@@ -42,9 +42,10 @@ for f in compose.yml gateway-authz.yml jwks.yml provider-signer.yml front.nginx.
 for f in idp-gateway-pool.service idp-gateway-pool-keep.service; do cp -p "$D/compose/$f" "$B/compose/"; done
 for f in pdp-mtls.yml pdp-mtls.nginx.conf.in gateway-limiter.yml; do cp -p "$D/install/compose/$f" "$B/compose/"; done
 [ "$LOCAL" = 1 ] && cp -p "$D/install/compose/pdp-mtls.local.yml" "$B/compose/"
-cp -p "$D"/install/install/* "$B/install/"
+# 只拷普通文件：工作区盖上来的目录里可能有 __pycache__，cp 遇到目录会以非零退出，set -e 下包就只做了一半。
+find "$D/install/install" -maxdepth 1 -type f -exec cp -p {} "$B/install/" \;
 cp -p "$D/install/mkunits.py" "$B/install/"
-cp -p "$D"/install/gk/* "$B/gk/"
+find "$D/install/gk" -maxdepth 1 -type f -exec cp -p {} "$B/gk/" \;
 cp -p "$SRC/tests/integration/gatekeeper/provider-account.types.json" "$B/gk/"
 cp -p "$D/providers/wanbexpress/agentgateway.yaml" "$B/providers/agentgateway.yaml"
 cp -p "$D/providers/wanbexpress/policy.example.json" "$B/providers/policy.example.json"

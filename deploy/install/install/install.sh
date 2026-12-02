@@ -62,6 +62,24 @@ ingress_check() {
 as_run() { if [ "$(id -un)" = "$RUN_USER" ]; then "$@"; else runuser -u "$RUN_USER" -- "$@"; fi; }
 compose() { ( cd "$C" && as_run docker compose -p "$POOL_NAME" $(printf -- '-f %s ' $FILES) "$@" ); }
 own() { [ "$(id -u)" = 0 ] && chown "$@" || true; }
+# 单文件的绑定挂载钉住 inode：layout 写配置是改名换入（或 install 先删后建），在跑的容器看到的还是旧文件，
+# 而 docker compose up -d 只在 compose 模型变了才重建，文件内容变了它不看。所以在 start 里把容器里的文件与磁盘上的逐个比，
+# 有一个不同才 --force-recreate 这一个服务：内容没变（重复跑 layout、start）什么也不碰，不多一次中断。
+# 不改成挂目录再 nginx -s reload：目录里有 .env 等不该进容器的东西，要另开子目录、动布局，而首次换挂载仍要重建一次；
+# 这两个 nginx 的配置变更本来就少，一次重建（front 的在途请求靠 SIGQUIT 做完）够了。
+# 容器没在跑就什么也不做：随后的 up -d 会按磁盘上的新文件建它。参数：服务名，其后若干 磁盘路径=容器内路径。
+conf_sync() {
+  local svc="$1" pair differ=
+  shift
+  [ -n "$(compose ps -q --status running "$svc")" ] || return 0
+  for pair; do
+    # cat 读不到也算不同：宁可多重建一次，不留旧配置。
+    compose exec -T "$svc" cat "${pair#*=}" | cmp -s - "${pair%%=*}" || { differ="${pair#*=}"; break; }
+  done
+  [ -z "$differ" ] && return 0
+  echo "start: $svc 容器里的 $differ 与磁盘上的不同，重建这一个服务（--no-deps）"
+  compose up -d --force-recreate --no-deps "$svc"
+}
 POOLFLAGS=(--config-dir "$ROOT/pool/config" --read-back "127.0.0.1:$READBACK_PORT" --read-back-name egress-gateway.idp.test
            --tls-cert "$ROOT/pki/publisher.crt" --tls-key "$ROOT/pki/publisher.key" --tls-ca "$ROOT/pki/ca.crt")
 readback() { curl -s --noproxy '*' -m 3 -o /dev/null -w '%{http_code}' --cert "$ROOT/pki/publisher.crt" --key "$ROOT/pki/publisher.key" \
@@ -250,6 +268,10 @@ start)
   compose config -q
   if [ "$KIND" = ingress ]; then compose up -d agentgateway ${JWKS_URL:+jwks} ${BRIDGE_SPEC:+backend-bridge} ${LIMITS_FILE:+gateway-limiter}
   else compose up -d agentgateway gateway-authz pdp-mtls ${JWKS_URL:+jwks} ${SF:+signer}; fi
+  # 桥要在网关拿到引它的路由之前换到新配置（新后端的 server 和证书上的名字）；也要在下面的 egress forget 之前：
+  # 重建后桥可能换了地址，forget 就是为此而跑。证书同在检查之列：nginx 只在启动时读它，换了名字的证书不重建就不生效。
+  [ "$KIND" = ingress ] && [ -n "${BRIDGE_SPEC:-}" ] && conf_sync backend-bridge \
+    "$C/backend-bridge.nginx.conf=/etc/backend-bridge/nginx.conf" "$ROOT/bridge-tls/server.crt=/bridge-tls/server.crt" "$ROOT/bridge-tls/server.key=/bridge-tls/server.key"
   if [ "$KIND" = ingress ] && [ -n "${LIMITS_FILE:-}" ]; then
     # 限额文件读不成，限流服务拒绝启动（安装脚本不另写一份解析）：在发布之前让它露出来，不要等到每个请求都 503。
     sleep 3
@@ -267,6 +289,9 @@ start)
     --history-dir "$ROOT/pool/history" --pool "$POOL_NAME" --note "${NOTE:-install}" \
     --image "$GATEWAY_IMAGE" --staging-name "${POOL_NAME}-scratch" --staging-publish "127.0.0.1:$STAGING_PORT" \
     --staging-container-port 8443 --staging-tls-dir "$ROOT/control/tls" --staging-work-dir "$ROOT/control/work"
+  # front 在发布之后才换：新前缀先有网关的路由再放进来（没有路由的前缀网关答 404，先换也只是这一差别）。front 在网关的
+  # 网络命名空间里，重建不换地址，不涉及出口规则。出站池的 front.nginx.conf 同理：layout 的 install 每次都换 inode。
+  conf_sync front "$C/$([ "$KIND" = ingress ] && echo ingress-front.nginx.conf || echo front.nginx.conf)=/etc/front/nginx.conf"
   compose up -d
   compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.ExitCode}}\t{{.Ports}}'
   ;;
