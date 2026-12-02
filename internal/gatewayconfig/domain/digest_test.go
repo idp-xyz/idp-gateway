@@ -378,3 +378,125 @@ func TestPublishedDigestIsUnchangedWhereTheSortDoesNothing(t *testing.T) {
 		t.Errorf("降序的两把：得到 %s", got)
 	}
 }
+
+// 路由级的 jwtAuth（入口编译器发的）在导出里的位置：
+// binds[*].listeners.<监听器名>.routes.<路由名>.inlinePolicies[*].jwtAuth.providers[*].keys。
+// 2026-12-02 在锁定的 1.7.0 上见到同一次加载里两条路由列出的顺序不同。listeners 与 routes 是按名字的对象，
+// binds 与 inlinePolicies 是列表。
+func inlineDump(first, second string) []byte {
+	route := func(name, keys string) string {
+		return `"` + name + `":{"name":"` + name + `","inlinePolicies":[{"transformation":{}},` +
+			`{"jwtAuth":{"mode":"strict","providers":[{"issuer":"i","keys":` + keys + `}]}}]}`
+	}
+	return []byte(`{"binds":[{"listeners":{"gateway/l":{"routes":{` + route("r1", first) + `,` + route("r2", second) + `}}}}]}`)
+}
+
+func TestPublishedDigestIsIndependentOfTheOrderOfTheRouteLevelJWKSKeys(t *testing.T) {
+	want := digest(t, inlineDump(`["kid-a","kid-b","kid-c"]`, `["kid-a","kid-b","kid-c"]`))
+	// 2026-12-02 实测的两种顺序落在两条路由上。
+	for name, c := range map[string][2]string{
+		"实测的两条路由":  {`["kid-a","kid-b","kid-c"]`, `["kid-c","kid-a","kid-b"]`},
+		"两条都换了":    {`["kid-c","kid-b","kid-a"]`, `["kid-b","kid-c","kid-a"]`},
+		"反过来的两条路由": {`["kid-c","kid-a","kid-b"]`, `["kid-a","kid-b","kid-c"]`},
+	} {
+		if got := digest(t, inlineDump(c[0], c[1])); got != want {
+			t.Errorf("%s：摘要变了", name)
+		}
+	}
+	for name, c := range map[string][2]string{
+		"换了一个 kid":  {`["kid-a","kid-b","kid-x"]`, `["kid-a","kid-b","kid-c"]`},
+		"少了一个 kid":  {`["kid-a","kid-b"]`, `["kid-a","kid-b","kid-c"]`},
+		"另一条换了 kid": {`["kid-a","kid-b","kid-c"]`, `["kid-a","kid-b","kid-y"]`},
+	} {
+		if got := digest(t, inlineDump(c[0], c[1])); got == want {
+			t.Errorf("%s：摘要没有变", name)
+		}
+	}
+}
+
+func TestPublishedDigestRouteLevelSortLeavesEverythingElseInOrder(t *testing.T) {
+	// 一个元素的列表原样。
+	if digest(t, inlineDump(`["k1"]`, `["k1"]`)) == digest(t, inlineDump(`["k2"]`, `["k1"]`)) {
+		t.Error("一个元素的 keys 被动了")
+	}
+	// 排序只动 keys：路由的顺序、inlinePolicies 的顺序、providers 的顺序都有意义。
+	policy := func(issuer string) string {
+		return `{"jwtAuth":{"providers":[{"issuer":"` + issuer + `","keys":["b","a"]}]}}`
+	}
+	withInline := func(items ...string) []byte {
+		return []byte(`{"binds":[{"listeners":{"l":{"routes":{"r":{"inlinePolicies":[` + strings.Join(items, ",") + `]}}}}}]}`)
+	}
+	if digest(t, withInline(`{"x":1}`, policy("p"))) == digest(t, withInline(policy("p"), `{"x":1}`)) {
+		t.Error("inlinePolicies 的顺序换了，摘要没有变")
+	}
+	providers := func(first, second string) []byte {
+		return []byte(`{"binds":[{"listeners":{"l":{"routes":{"r":{"inlinePolicies":[{"jwtAuth":{"providers":[` +
+			`{"issuer":"x","keys":` + first + `},{"issuer":"y","keys":` + second + `}]}}]}}}}}]}`)
+	}
+	if digest(t, providers(`["a","b"]`, `["c","d"]`)) != digest(t, providers(`["b","a"]`, `["d","c"]`)) {
+		t.Error("每个 provider 的 keys 应各自排序")
+	}
+	if digest(t, providers(`["a","b"]`, `["c","d"]`)) == digest(t, providers(`["c","d"]`, `["a","b"]`)) {
+		t.Error("providers 的顺序换了，摘要没有变")
+	}
+	// 路由是按名字的对象，顺序无从谈起（JSON 对象的键序规范形式里已排）；列表形式的 routes 不在这条路径上，keys 不排序。
+	asList := func(keys string) []byte {
+		return []byte(`{"binds":[{"listeners":{"l":{"routes":[{"inlinePolicies":[{"jwtAuth":{"providers":[{"keys":` + keys + `}]}}]}]}}}]}`)
+	}
+	if digest(t, asList(`["a","b"]`)) == digest(t, asList(`["b","a"]`)) {
+		t.Error("routes 不是对象时，keys 不应被排序")
+	}
+	// 路径之外的同名 keys 不排序。
+	other := func(keys string) []byte {
+		return []byte(`{"binds":[{"listeners":{"l":{"routes":{"r":{"inlinePolicies":[{"other":{"providers":[{"keys":` + keys + `}]}}]}}}}}]}`)
+	}
+	if digest(t, other(`["a","b"]`)) == digest(t, other(`["b","a"]`)) {
+		t.Error("路径之外的 keys 列表被排序了")
+	}
+}
+
+func TestPublishedDigestRouteLevelSortIgnoresUnexpectedShapes(t *testing.T) {
+	for name, dump := range map[string]string{
+		"binds 不是列表":            `{"binds":{"x":1}}`,
+		"bind 不是对象":             `{"binds":["x",null,3]}`,
+		"listeners 是列表":         `{"binds":[{"listeners":[1]}]}`,
+		"listener 不是对象":         `{"binds":[{"listeners":{"l":"x"}}]}`,
+		"routes 是字符串":           `{"binds":[{"listeners":{"l":{"routes":"x"}}}]}`,
+		"route 不是对象":            `{"binds":[{"listeners":{"l":{"routes":{"r":[1]}}}}]}`,
+		"inlinePolicies 是对象":    `{"binds":[{"listeners":{"l":{"routes":{"r":{"inlinePolicies":{"jwtAuth":1}}}}}}]}`,
+		"inlinePolicies 元素不是对象": `{"binds":[{"listeners":{"l":{"routes":{"r":{"inlinePolicies":[1,null]}}}}}]}`,
+		"jwtAuth 是字符串":          `{"binds":[{"listeners":{"l":{"routes":{"r":{"inlinePolicies":[{"jwtAuth":"x"}]}}}}}]}`,
+		"providers 是对象":         `{"binds":[{"listeners":{"l":{"routes":{"r":{"inlinePolicies":[{"jwtAuth":{"providers":{}}}]}}}}}]}`,
+		"provider 不是对象":         `{"binds":[{"listeners":{"l":{"routes":{"r":{"inlinePolicies":[{"jwtAuth":{"providers":["x"]}}]}}}}}]}`,
+		"keys 是字符串":             `{"binds":[{"listeners":{"l":{"routes":{"r":{"inlinePolicies":[{"jwtAuth":{"providers":[{"keys":"b,a"}]}}]}}}}}]}`,
+	} {
+		first := digest(t, []byte(dump))
+		if first == "" || first != digest(t, []byte(dump)) {
+			t.Errorf("%s：摘要不稳定", name)
+		}
+	}
+	// 类型不对的 keys 原样进摘要：换内容就变。
+	keys := func(text string) []byte {
+		return []byte(`{"binds":[{"listeners":{"l":{"routes":{"r":{"inlinePolicies":[{"jwtAuth":{"providers":[{"keys":` + text + `}]}}]}}}}}]}`)
+	}
+	if digest(t, keys(`"b,a"`)) == digest(t, keys(`"a,b"`)) {
+		t.Error("keys 不是列表时不应被动")
+	}
+}
+
+func TestPublishedDigestSortsBothJWKSKeyPositionsInOneDump(t *testing.T) {
+	dump := func(listenerKeys, routeKeys string) []byte {
+		return []byte(`{"policies":[{"policy":{"traffic":{"jwtAuth":{"providers":[{"issuer":"i","keys":` + listenerKeys + `}]}}}}],` +
+			`"binds":[{"listeners":{"l":{"routes":{"r":{"inlinePolicies":[{"jwtAuth":{"providers":[{"issuer":"i","keys":` + routeKeys + `}]}}]}}}}}]}`)
+	}
+	want := digest(t, dump(`["a","b","c"]`, `["a","b","c"]`))
+	if got := digest(t, dump(`["c","a","b"]`, `["b","c","a"]`)); got != want {
+		t.Error("两处同时换了顺序，摘要变了")
+	}
+	if got := digest(t, dump(`["a","b","c"]`, `["a","b","d"]`)); got == want {
+		t.Error("路由级的 kid 变了，摘要没有变")
+	}
+	if got := digest(t, dump(`["a","b","d"]`, `["a","b","c"]`)); got == want {
+		t.Error("监听器级的 kid 变了，摘要没有变")
+	}
+}

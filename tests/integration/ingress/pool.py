@@ -90,6 +90,7 @@ PATH = {'direct': '/v1/shipments', 'bridged': '/v1/items'}
 ONLY = {'direct': '/v1/only-direct', 'bridged': '/v1/only-bridged'}
 READBACK_NAME = 'ingress-readback.test'
 ISSUER = 'https://issuer.example/ingress-pool'
+KID_SPARE = ('ingress-pool-spare-a', 'ingress-pool-spare-b')   # JWKS 里不签令牌的另两把
 PUBLISHER_ID = 'spiffe://idp.test/ingress-pool/publisher'
 GATEWAY_ID = 'spiffe://idp.test/ingress-pool/gateway'
 SUB = 'caller.ingress.example'
@@ -348,10 +349,15 @@ def write_jwks_and_tokens() -> None:
     SECRETS.append(('other signing key', key_line(other_private)))
     numbers = key.public_key().public_numbers()
     kid = 'ingress-pool-test'
-    document = {'keys': [{
-        'kty': 'RSA', 'use': 'sig', 'alg': 'RS256', 'kid': kid,
-        'n': b64url_int(numbers.n), 'e': b64url_int(numbers.e),
-    }]}
+
+    def public_entry(key_id: str, public_numbers) -> dict:
+        return {'kty': 'RSA', 'use': 'sig', 'alg': 'RS256', 'kid': key_id,
+                'n': b64url_int(public_numbers.n), 'e': b64url_int(public_numbers.e)}
+
+    # 三把密钥：签令牌的那把夹在中间，另两把只出公钥（私钥丢掉）。网关列出一份 JWKS 的顺序每次加载都可能不同
+    # （2026-12-02），一把的文件看不出摘要对顺序敏感，IN-35 要有多把才有东西可比。
+    spares = [rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key().public_numbers() for _ in range(2)]
+    document = {'keys': [public_entry(KID_SPARE[0], spares[0]), public_entry(kid, numbers), public_entry(KID_SPARE[1], spares[1])]}
     text = json.dumps(document)
     put(WORK / 'pool/tls/jwks.json', text, 0o644)
     put(WORK / 'control/tls/jwks.json', text, 0o644)
@@ -787,6 +793,55 @@ def read_back(path: str) -> dict:
         return {'status': None, 'error': f'{type(exc).__name__}: {exc}'[:200]}
 
 
+def config_dump() -> dict | None:
+    """经回读口读完整的 /config_dump（用发布器的证书，与 read_back 相同）。读不到返回 None。"""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_verify_locations(WORK / 'certs/ca.crt')
+    context.load_cert_chain(WORK / 'certs/publisher.crt', WORK / 'certs/publisher.key')
+    try:
+        conn = ReadBack(context)
+        conn.request('GET', '/config_dump', headers={'Host': READBACK_NAME})
+        response = conn.getresponse()
+        body = response.read(8 * 1024 * 1024)
+        conn.close()
+        return json.loads(body) if response.status == 200 else None
+    except (OSError, ssl.SSLError, ValueError):
+        return None
+
+
+def route_key_orders(dump: dict | None) -> dict:
+    """路由名 -> 该路由 inlinePolicies 里 jwtAuth 各 provider 列出的 keys（kid 的顺序）。
+    位置：binds[*].listeners.<名>.routes.<名>.inlinePolicies[*].jwtAuth.providers[*].keys。"""
+    found = {}
+    for bind in (dump or {}).get('binds') or []:
+        for listener in (bind.get('listeners') or {}).values():
+            for name, route in (listener.get('routes') or {}).items():
+                for item in route.get('inlinePolicies') or []:
+                    for provider in (item.get('jwtAuth') or {}).get('providers') or []:
+                        found.setdefault(name.rsplit('/', 1)[-1], []).append(provider.get('keys'))
+    return found
+
+
+def reconcile() -> dict:
+    """gateway-control reconcile，参数与 compose 里 confirm 那一步相同，只是在本机、经本机的回读端口。"""
+    argv = [
+        str(WORK / 'bin/gateway-control'), 'reconcile', '--config-dir', str(WORK / 'pool/config'),
+        '--read-back', f"127.0.0.1:{PORT['readback']}", '--read-back-name', READBACK_NAME,
+        '--tls-cert', str(WORK / 'certs/publisher.crt'), '--tls-key', str(WORK / 'certs/publisher.key'),
+        '--tls-ca', str(WORK / 'certs/ca.crt'), '--timeout', '30s',
+    ]
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        return {'exit': None, 'outcome': None, 'stdout': '', 'stderr': 'timeout'}
+    try:
+        outcome = json.loads(done.stdout).get('outcome')
+    except ValueError:
+        outcome = None
+    return {'exit': done.returncode, 'outcome': outcome, 'stdout': done.stdout.strip(), 'stderr': done.stderr.strip()[-400:]}
+
+
 def read_records() -> dict:
     rows = {'direct': [], 'bridged': []}
     for name in rows:
@@ -1141,7 +1196,7 @@ def wait_for_front() -> None:
     wait_for(lambda: call('GET', PATH['bridged'], TOKENS['bridged'], backend='bridged')['status'] == 200, 40)
 
 
-def run_cases(results: Results, published: dict) -> None:
+def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     direct, bridged = TOKENS['direct'], TOKENS['bridged']
     both = ('direct', 'bridged')
 
@@ -1658,6 +1713,49 @@ def run_cases(results: Results, published: dict) -> None:
         results.check(f'{label}: whatever the gateway saw, its host is not the one the caller wrote in the request line',
                       all(line.get('http.host') != HOST['direct'] for line in new))
 
+    results.case('IN-35', 'the publication is confirmed with a multi-key JWKS, across gateway restarts, and publishing the same file again')
+    # 网关列出一份 JWKS 的各把密钥的顺序每次加载都可能不同，同一次加载里不同路由也可能不同（2026-12-02）；
+    # 摘要要与这个顺序无关（internal/gatewayconfig/domain/digest.go 的 sortJWKSKeys）。
+    orders = []
+
+    def seen_orders(label: str) -> dict:
+        found = route_key_orders(config_dump())
+        orders.append({label: {name: [','.join(k.replace('ingress-pool-', '') for k in keys) for keys in lists]
+                               for name, lists in sorted(found.items())}})
+        return found
+
+    first = seen_orders('after the publication')
+    results.note('JWKS keys in the file', 3)
+    results.check('the dump lists the three kids on a business route', any(
+        sorted(keys) == sorted([KID_SPARE[0], 'ingress-pool-test', KID_SPARE[1]]) for lists in first.values() for keys in lists))
+    again = reconcile()
+    results.note('reconcile after the publication', {key: again[key] for key in ('exit', 'outcome')})
+    results.check('reconcile reports the pool confirmed (exit 0, outcome IN_SYNC)', again['exit'] == 0 and again['outcome'] == 'IN_SYNC')
+    for turn in (1, 2, 3):
+        gateway = container('agentgateway')
+        restarted = docker('restart', gateway.get('id', ''), timeout=120) if gateway.get('id') else None
+        results.check(f'restart {turn}: the gateway container restarts', restarted is not None and restarted.returncode == 0)
+        wait_for(lambda: read_back('/api/runtime').get('status') == 200, 40)
+        seen_orders(f'after restart {turn}')
+        confirmed = reconcile()
+        results.note(f'reconcile after restart {turn}', {key: confirmed[key] for key in ('exit', 'outcome', 'stderr')})
+        results.check(f'restart {turn}: reconcile reports the pool confirmed (exit 0, outcome IN_SYNC)',
+                      confirmed['exit'] == 0 and confirmed['outcome'] == 'IN_SYNC')
+    for label, listed in ((next(iter(item)), next(iter(item.values()))) for item in orders):
+        results.note(f'key orders in /config_dump {label}, two routes ({len(listed)} routes in all)',
+                     {name: listed.get(name) for name in ('bridged-item-get', 'bridged-item-put')})
+    distinct = {text for item in orders for listed in item.values() for lists in listed.values() for text in lists}
+    # 同一次加载里两条路由，或不同加载之间，只要看到过两种顺序就算。
+    results.note('distinct key orders seen over the run', sorted(distinct))
+    if len(distinct) < 2:
+        results.note('NOTE', 'the gateway happened to list the keys in one order in every load of this run; the case rests on the confirmations')
+    resent = publish(snapshot)
+    results.note('publish of the same snapshot again', {key: resent[key] for key in ('exit', 'outcome', 'stderr')})
+    results.check('publishing the same snapshot again exits 0', resent['exit'] == 0)
+    results.check('publishing the same snapshot again: outcome ACTIVE', resent['outcome'] == 'ACTIVE')
+    after = call('GET', PATH['direct'], direct, backend='direct')['status']
+    results.check('a valid token is still served after the restarts', after == 200)
+
 
 def evidence_document(args, reported: dict, binary: Path, published: dict, snapshot: bytes,
                       results: Results, started: str, finished: str, proxies: dict, removed_proxy: list[str]) -> dict:
@@ -1765,7 +1863,7 @@ def run(args, binary: Path, reported: dict, wall_start: float) -> int:
             say('front did not answer as expected before the cases')
     results = Results()
     results.started = wall_start
-    run_cases(results, published)
+    run_cases(results, published, snapshot)
     proxies = proxy_in_containers()
     results.report()
     failed = results.failed()

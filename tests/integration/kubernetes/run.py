@@ -147,13 +147,31 @@ def without_certificates(node):
 
 
 def sorted_jwks_keys(document):
-    """policies[*].policy.traffic.jwtAuth.providers[*].keys（网关列出一份 JWKS 里各把密钥的 kid）的元素按各自的规范形式排序：
-    锁定的 1.7.0 每次加载列出的顺序都可能不同。只有这一个列表，按位置认；规则与 internal/gatewayconfig/domain/digest.go 的 sortJWKSKeys 相同。"""
+    """JWKS 密钥列表（每个 provider 的 keys，网关列出一份 JWKS 里各把密钥的 kid）的元素按各自的规范形式排序：
+    锁定的 1.7.0 每次加载列出的顺序都可能不同。有两处，按位置认：policies[*].policy.traffic.jwtAuth.providers[*].keys
+    （监听器级），与 binds[*].listeners.<名>.routes.<名>.inlinePolicies[*].jwtAuth.providers[*].keys（路由级，
+    2026-12-02 见到）。规则与 internal/gatewayconfig/domain/digest.go 的 sortJWKSKeys 相同：别处的列表、
+    类型不对的层都不动。"""
     document = json.loads(json.dumps(document))
-    for entry in document.get('policies') or []:
-        for provider in (((((entry or {}).get('policy') or {}).get('traffic') or {}).get('jwtAuth') or {}).get('providers') or []):
+
+    def sort_providers(jwt_auth):
+        providers = jwt_auth.get('providers')
+        for provider in providers if isinstance(providers, list) else []:
             if isinstance(provider, dict) and isinstance(provider.get('keys'), list):
                 provider['keys'] = sorted(provider['keys'], key=lambda key: json.dumps(key, sort_keys=True, separators=(',', ':')))
+
+    def obj(node, name):
+        value = node.get(name) if isinstance(node, dict) else None
+        return value if isinstance(value, dict) else {}
+
+    for entry in document.get('policies') if isinstance(document.get('policies'), list) else []:
+        sort_providers(obj(obj(obj(entry, 'policy'), 'traffic'), 'jwtAuth'))
+    for bind in document.get('binds') if isinstance(document.get('binds'), list) else []:
+        for listener in obj(bind, 'listeners').values():
+            for route in obj(listener, 'routes').values():
+                inline = route.get('inlinePolicies') if isinstance(route, dict) else None
+                for item in inline if isinstance(inline, list) else []:
+                    sort_providers(obj(item, 'jwtAuth'))
     return document
 
 
