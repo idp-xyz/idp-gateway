@@ -24,6 +24,7 @@
 | `install/mksnapshot.py` | 把一家承运商的 `agentgateway.yaml` 换上本机的签发者和调用方域名，写成这个池的快照 |
 | `install/smoke.py`、`smoke_sf.py` | 只读的冒烟：万邦 whoami；顺丰查一个不存在的单号 |
 | `install/smoke_ingress.py` | 入口池的冒烟：对着替身应用的三条路由，带令牌、不带令牌、别的受众的令牌、点段、编码的斜杠、没登记的前缀 |
+| `install/check_ingress.py` | 入口池真机检查：在宿主机上对已部署的入口池发有限的几十个请求（路由与路径形式的拒绝、伪造的令牌、错误的形状与 429、请求体大小、HTTP/2 与 TLS），宿主机模式下再只读替身的记录、池容器的日志和 `docker inspect`；证据写进一个 JSON。用法与覆盖了哪些验收行见 `tests/acceptance/ingress-host/README.md` |
 | `install/walk.py` | 在沙箱里把两家的业务流程各走一遍：万邦建单、查询、删除；顺丰建单、查询、面单、取消。请求体是两个套件里沙箱接受过的那两份；单号一拿到就写进日记文件，全部清掉才删 |
 | `gk/` | 改 Gatekeeper 用的脚本：`migrate_model.sh`、`fga_add_type.py`、`pdp_ask.py`、`gk_data.py`。`provider-account.types.json` 由 `make-bundle.sh` 从 `tests/integration/gatekeeper/` 取 |
 | `gk/onboard_client.py` | 外部客户的接入（ADR-0028 决定 8）：在 Gatekeeper 已有的租户下给一个客户建 M2M 客户端、只登记指定的受众、凭证写进 0600 的文件；另有 `list`、`show`、`rotate`、`revoke`。用法见下面「外部客户的接入」 |
@@ -168,7 +169,7 @@
 
 ### 入口池在真机上（2026-12-02）
 
-同一天装到了出站池所在的那台机器上，池的根是 `pools/ingress`，项目名 `idp-gateway-pool-ingress`，后面是一个替身应用（套件的 `standin.py`，明文，自己一个 docker 网络，只有桥够得着），签发者是那台机器上的 Gatekeeper，JWKS 由 `jwks` 服务同步（两把密钥），公网名字 `api.idp.xyz`。
+同一天装到了出站池所在的那台机器上，池的根是 `pools/ingress`，项目名 `idp-gateway-pool-ingress`，后面是一个替身应用（套件的 `standin.py`，明文，自己一个 docker 网络，只有桥够得着），签发者是那台机器上的 Gatekeeper，JWKS 由 `jwks` 服务同步（两把密钥），公网名字 `api.idp.xyz`。部署之后可重复做的检查见 [tests/acceptance/ingress-host/README.md](../../tests/acceptance/ingress-host/README.md)。
 
 - 第一次发布的结局是 `RESTORED`：发布器的摘要没有给路由级 `jwtAuth` 的密钥列表排序，签发者有两把密钥才显出来。池留在只有回读路由的配置上，`front` 没有起来。修在 `7607fb6`（[ADR-0027](../../docs/adr/ADR-0027.md)「头一次上真机时撞到的」）；换上修过的 `gateway-control` 之后再发布是 `ACTIVE`。
 - `install.sh` 这一次是以 root 跑、池的账号另是一个，`JWKS_URL` 给了：这两样本机的演练没有覆盖，在这里头一次走通。
