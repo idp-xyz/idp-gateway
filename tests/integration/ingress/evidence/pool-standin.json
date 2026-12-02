@@ -10,16 +10,16 @@
   "local_binary_sha256": "c7ef326b7b5702451e94bab55ff484d600d5abdc5344a4cdf7c72fc0bcff9e24"
  },
  "repository": {
-  "commit": "f56a0ff9c025adf693c7e4a74b6c22c34a58dd7e",
+  "commit": "3eecbd730df35155f3ff2db4f93352539202b11c",
   "uncommitted_files": 0
  },
- "gateway_configuration_sha256": "4e88effa67ae96c17bfb68e8cddde85e92e7d9621b95df103b45ea769018cd1f",
+ "gateway_configuration_sha256": "178bacd212c303ac533b31ef8e3429653d9a21d5e009db13ebe359d82fe9a5ad",
  "environment": [
   "TEST"
  ],
- "started_at_utc": "2026-12-02T16:44:34+00:00",
- "finished_at_utc": "2026-12-02T16:45:58+00:00",
- "wall_seconds": 84.6,
+ "started_at_utc": "2026-12-02T18:30:55+00:00",
+ "finished_at_utc": "2026-12-02T18:32:21+00:00",
+ "wall_seconds": 85.97,
  "upstream": {
   "direct": {
    "kind": "TLS stand-in",
@@ -40,8 +40,8 @@
  "publish": {
   "exit": 0,
   "outcome": "ACTIVE",
-  "outcome_line": "{\n  \"outcome\": \"ACTIVE\",\n  \"reason\": \"\",\n  \"snapshot\": \"4e88effa67ae96c17bfb68e8cddde85e92e7d9621b95df103b45ea769018cd1f\",\n  \"previous\": \"477145b45815b04c290dab29355e5ede3688a2fcbc57d8848f6d13efaf64c9cf\",\n  \"replaced\": true,\n  \"restarted\": false,\n  \"expected_digest\": \"47650efee58b20d6a027e44f97f264538688285a3d4c05c9668c6b42b8b89631\",\n  \"restart\": [],\n  \"observed\": {\n    \"digest\": \"47650efee58b20d6a027e44f97f264538688285a3d4c05c9668c6b42b8b89631\",\n    \"synchronized\": true,\n    \"last_error\": \"\",\n    \"storage_mode\": \"readOnly\",\n    \"version\": \"1.7.0\",\n    \"revision\": \"26f5aebe99a36a037fe54f8080a608aca5547e15\"\n  }\n}",
-  "seconds": 2.0
+  "outcome_line": "{\n  \"outcome\": \"ACTIVE\",\n  \"reason\": \"\",\n  \"snapshot\": \"178bacd212c303ac533b31ef8e3429653d9a21d5e009db13ebe359d82fe9a5ad\",\n  \"previous\": \"73510a3871bc35a175687684103766c99f90ce80794f137232e6a079d04f9ba5\",\n  \"replaced\": true,\n  \"restarted\": false,\n  \"expected_digest\": \"f27e4e68051999aedf0cd3a651993e7e3eeb6bf7dbef7980603f7f156f11cdbc\",\n  \"restart\": [],\n  \"observed\": {\n    \"digest\": \"f27e4e68051999aedf0cd3a651993e7e3eeb6bf7dbef7980603f7f156f11cdbc\",\n    \"synchronized\": true,\n    \"last_error\": \"\",\n    \"storage_mode\": \"readOnly\",\n    \"version\": \"1.7.0\",\n    \"revision\": \"26f5aebe99a36a037fe54f8080a608aca5547e15\"\n  }\n}",
+  "seconds": 1.8
  },
  "proxy_variables_removed_from_this_process": [
   "NO_PROXY",
@@ -88,7 +88,7 @@
     },
     {
      "note": "outcome line",
-     "value": "{\n  \"outcome\": \"ACTIVE\",\n  \"reason\": \"\",\n  \"snapshot\": \"4e88effa67ae96c17bfb68e8cddde85e92e7d9621b95df103b45ea769018cd1f\",\n  \"previous\": \"477145b45815b04c290dab29355e5ede3688a2fcbc57d8848f6d13efaf64c9cf\",\n  \"replaced\": true,\n  \"restarted\": false,\n  \"expected_digest\": \"47650efee58b20d6a027e44f97f264538688285a3d4c05c9668c6b42b8b89631\",\n  \"restart\": [],\n  \"observed\": {\n    \"digest\": \"47650efee58b20d6a027e44f97f264538688285a3d4c05c9668c6b42b8b89631\",\n    \"synchronized\": true,\n    \"last_error\": \"\",\n    \"storage_mode\": \"readOnly\",\n    \"version\": \"1.7.0\",\n    \"revision\": \"26f5aebe99a36a037fe54f8080a608aca5547e15\"\n  }\n}"
+     "value": "{\n  \"outcome\": \"ACTIVE\",\n  \"reason\": \"\",\n  \"snapshot\": \"178bacd212c303ac533b31ef8e3429653d9a21d5e009db13ebe359d82fe9a5ad\",\n  \"previous\": \"73510a3871bc35a175687684103766c99f90ce80794f137232e6a079d04f9ba5\",\n  \"replaced\": true,\n  \"restarted\": false,\n  \"expected_digest\": \"f27e4e68051999aedf0cd3a651993e7e3eeb6bf7dbef7980603f7f156f11cdbc\",\n  \"restart\": [],\n  \"observed\": {\n    \"digest\": \"f27e4e68051999aedf0cd3a651993e7e3eeb6bf7dbef7980603f7f156f11cdbc\",\n    \"synchronized\": true,\n    \"last_error\": \"\",\n    \"storage_mode\": \"readOnly\",\n    \"version\": \"1.7.0\",\n    \"revision\": \"26f5aebe99a36a037fe54f8080a608aca5547e15\"\n  }\n}"
     },
     {
      "note": "stderr",
@@ -96,7 +96,7 @@
     },
     {
      "note": "seconds",
-     "value": 2.0
+     "value": 1.8
     }
    ]
   },
@@ -250,7 +250,7 @@
       "headers": {
        "host": "bridged-app.example",
        "accept": "application/json",
-       "authorization": "sha256:15d4ba667a6e...",
+       "authorization": "sha256:ebbc6dd8d28b...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -306,7 +306,7 @@
       "headers": {
        "accept": "application/json",
        "content-type": "application/json",
-       "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-5fac80a2cddc4d71-01",
+       "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-e637182f1c4145ee-01",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example",
        "host": "stand-in.ingress.example"
@@ -421,7 +421,7 @@
        "headers": {
         "host": "bridged-app.example",
         "accept": "application/json",
-        "authorization": "sha256:15d4ba667a6e...",
+        "authorization": "sha256:ebbc6dd8d28b...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -851,7 +851,7 @@
     },
     {
      "note": "up stderr",
-     "value": "tch-1 Started \n Container idp-gateway-ingress-test-agentgateway-1 Started \n Container idp-gateway-ingress-test-confirm-1 Starting \n Container idp-gateway-ingress-test-confirm-1 Started \n Container idp-gateway-ingress-test-confirm-1 Waiting \n Container idp-gateway-ingress-test-confirm-1 Exited \n Container idp-gateway-ingress-test-front-1 Starting \n Container idp-gateway-ingress-test-front-1 Started"
+     "value": "way-1 Started \n Container idp-gateway-ingress-test-confirm-1 Starting \n Container idp-gateway-ingress-test-egress-watch-1 Started \n Container idp-gateway-ingress-test-confirm-1 Started \n Container idp-gateway-ingress-test-confirm-1 Waiting \n Container idp-gateway-ingress-test-confirm-1 Exited \n Container idp-gateway-ingress-test-front-1 Starting \n Container idp-gateway-ingress-test-front-1 Started"
     },
     {
      "note": "confirm exit",
@@ -931,7 +931,7 @@
       "headers": {
        "host": "bridged-app.example",
        "accept": "application/json",
-       "authorization": "sha256:15d4ba667a6e...",
+       "authorization": "sha256:ebbc6dd8d28b...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -993,41 +993,41 @@
        "127.0.0.1"
       ],
       "backend-bridge.idp.test:9443": [
-       "192.168.64.3"
+       "192.168.64.5"
       ],
       "gateway-limiter.idp.test:9445": [
-       "192.168.64.6"
+       "192.168.64.4"
       ],
       "stand-in.ingress.example:9443": [
-       "192.168.64.2"
+       "192.168.64.6"
       ]
      }
     },
     {
      "note": "stand-in address",
-     "value": "192.168.64.2"
+     "value": "192.168.64.6"
     },
     {
      "note": "bridge address",
-     "value": "192.168.64.3"
+     "value": "192.168.64.5"
     },
     {
      "note": "application address (its own network)",
-     "value": "192.168.48.2"
+     "value": "192.168.48.3"
     },
     {
      "note": "outsider address",
-     "value": "192.168.64.5"
+     "value": "192.168.64.2"
     },
     {
      "note": "connect",
      "value": {
-      "192.168.64.2:9443": 0,
-      "192.168.64.2:8000": 113,
-      "192.168.64.3:9443": 0,
-      "192.168.64.3:8000": 113,
-      "192.168.48.2:8000": 113,
+      "192.168.64.6:9443": 0,
+      "192.168.64.6:8000": 113,
+      "192.168.64.5:9443": 0,
       "192.168.64.5:8000": 113,
+      "192.168.48.3:8000": 113,
+      "192.168.64.2:8000": 113,
       "127.0.0.1:8081": 0,
       "127.0.0.1:15000": 0,
       "127.0.0.1:15020": 113
@@ -1147,7 +1147,7 @@
       "path": "/v1/items/42",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:15d4ba667a6e...",
+       "authorization": "sha256:ebbc6dd8d28b...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -1181,7 +1181,7 @@
       "path": "/v1/items/a.b_c-d~e",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:15d4ba667a6e...",
+       "authorization": "sha256:ebbc6dd8d28b...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -1215,7 +1215,7 @@
       "path": "/v1/items/42?expand=parts&x=%20y",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:15d4ba667a6e...",
+       "authorization": "sha256:ebbc6dd8d28b...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -1279,7 +1279,7 @@
        "path": "/v1/items/7",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:15d4ba667a6e...",
+        "authorization": "sha256:ebbc6dd8d28b...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1311,7 +1311,7 @@
        "path": "/v1/items/7/parts",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:15d4ba667a6e...",
+        "authorization": "sha256:ebbc6dd8d28b...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1343,7 +1343,7 @@
        "path": "/v1/items/new",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:15d4ba667a6e...",
+        "authorization": "sha256:ebbc6dd8d28b...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1674,7 +1674,7 @@
        "path": "/v1/items",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:15d4ba667a6e...",
+        "authorization": "sha256:ebbc6dd8d28b...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1777,7 +1777,7 @@
        "headers": {
         "host": "bridged-app.example",
         "idempotency-key": "key-0001",
-        "authorization": "sha256:15d4ba667a6e...",
+        "authorization": "sha256:ebbc6dd8d28b...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1902,7 +1902,7 @@
        "host": "bridged-app.example",
        "content-length": "<present, 4 bytes>",
        "content-type": "application/json",
-       "authorization": "sha256:15d4ba667a6e...",
+       "authorization": "sha256:ebbc6dd8d28b...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -1930,7 +1930,7 @@
        "host": "bridged-app.example",
        "content-length": "<present, 4 bytes>",
        "content-type": "application/json",
-       "authorization": "sha256:15d4ba667a6e...",
+       "authorization": "sha256:ebbc6dd8d28b...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -2051,11 +2051,11 @@
     },
     {
      "note": "the gateway namespace address",
-     "value": "192.168.64.4"
+     "value": "192.168.64.3"
     },
     {
      "note": "a bridge log line of a request the gateway sent",
-     "value": "192.168.64.4 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test PUT /v1/items/9 -> 200"
+     "value": "192.168.64.3 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test PUT /v1/items/9 -> 200"
     }
    ]
   },
@@ -2084,13 +2084,13 @@
    "notes": [
     {
      "note": "application address",
-     "value": "192.168.48.2"
+     "value": "192.168.48.3"
     },
     {
      "note": "from a throwaway container on the pool network",
      "value": {
       "bridged-app:8000": "gaierror",
-      "192.168.48.2:8000": 11,
+      "192.168.48.3:8000": 11,
       "backend-bridge:8000": 111
      }
     }
@@ -2147,7 +2147,7 @@
     {
      "note": "application address before and after",
      "value": [
-      "192.168.48.2",
+      "192.168.48.3",
       "192.168.48.4"
      ]
     },
@@ -2155,30 +2155,30 @@
      "note": "status trail since the restart command began (seconds, status)",
      "value": [
       [
-       5.4,
+       5.1,
        504
       ],
       [
-       5.9,
+       5.6,
        200
       ]
      ]
     },
     {
      "note": "seconds from the restart command to the first 200",
-     "value": 5.9
+     "value": 5.6
     },
     {
      "note": "bridge log, last gateway lines",
      "value": [
-      "192.168.64.4 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test PUT /v1/items/9 -> 200",
+      "192.168.64.3 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test PUT /v1/items/9 -> 200",
       "192.168.64.7 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200",
       "192.168.64.7 verify=SUCCESS dn=\"CN=gateway\" sni=spare.bridge.idp.test server=spare.bridge.idp.test GET /v1/items -> 200",
       "192.168.64.7 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 421",
       "192.168.64.7 verify=SUCCESS dn=\"CN=gateway\" sni=unknown.bridge.idp.test server=_ GET /v1/items -> 404",
-      "192.168.64.4 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200",
-      "192.168.64.4 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 504",
-      "192.168.64.4 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200"
+      "192.168.64.3 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200",
+      "192.168.64.3 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 504",
+      "192.168.64.3 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200"
      ]
     },
     {
@@ -2201,7 +2201,7 @@
       "path": "/v1/items",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:15d4ba667a6e...",
+       "authorization": "sha256:ebbc6dd8d28b...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -2223,7 +2223,7 @@
    "result": "pass",
    "checks": [
     {
-     "check": "encoded letter: the gateway logged one request with http.path exactly /v1/items/%41",
+     "check": "encoded letter: the gateway logged one request with http.path exactly the path of /v1/items/%41, query string left out",
      "result": "pass"
     },
     {
@@ -2231,7 +2231,7 @@
      "result": "pass"
     },
     {
-     "check": "%20 in a query string: the gateway logged one request with http.path exactly /v1/items/42?expand=parts&x=%20y",
+     "check": "%20 in a query string: the gateway logged one request with http.path exactly the path of /v1/items/42?expand=parts&x=%20y, query string left out",
      "result": "pass"
     },
     {
@@ -2239,7 +2239,7 @@
      "result": "pass"
     },
     {
-     "check": "%2F and ../.. in a query string: the gateway logged one request with http.path exactly /v1/items/42?next=%2Fa/../..&x=1",
+     "check": "%2F and ../.. in a query string: the gateway logged one request with http.path exactly the path of /v1/items/42?next=%2Fa/../..&x=1, query string left out",
      "result": "pass"
     },
     {
@@ -2247,7 +2247,7 @@
      "result": "pass"
     },
     {
-     "check": "trailing slash: the gateway logged one request with http.path exactly /v1/things/",
+     "check": "trailing slash: the gateway logged one request with http.path exactly the path of /v1/things/, query string left out",
      "result": "pass"
     },
     {
@@ -2306,16 +2306,16 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:44048",
+       "src.addr": "127.0.0.1:41536",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
-       "http.path": "/v1/items/%41",
        "http.version": "HTTP/1.1",
        "http.status": "404",
        "protocol": "http",
        "error": "route not found",
        "reason": "NotFound",
-       "duration": "0ms"
+       "duration": "0ms",
+       "http.path": "/v1/items/%41"
       }
      ]
     },
@@ -2335,18 +2335,18 @@
        "listener": "ingress-test",
        "route": "default/bridged-item-get",
        "endpoint": "backend-bridge.idp.test:9443",
-       "src.addr": "127.0.0.1:44054",
+       "src.addr": "127.0.0.1:41546",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
-       "http.path": "/v1/items/42?expand=parts&x=%20y",
        "http.version": "HTTP/1.1",
        "http.status": "200",
        "jwt.sub": "caller.ingress.example",
        "protocol": "http",
        "duration": "4ms",
+       "http.path": "/v1/items/42",
        "tenant_ref": "tenant-a.example",
        "subject_ref": "caller.ingress.example",
-       "limit_decision_id": "dec-31022ea04c9a"
+       "limit_decision_id": "dec-d424c26201eb"
       }
      ]
     },
@@ -2359,7 +2359,7 @@
        "path": "/v1/items/42?expand=parts&x=%20y",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:15d4ba667a6e...",
+        "authorization": "sha256:ebbc6dd8d28b...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -2386,18 +2386,18 @@
        "listener": "ingress-test",
        "route": "default/bridged-item-get",
        "endpoint": "backend-bridge.idp.test:9443",
-       "src.addr": "127.0.0.1:44062",
+       "src.addr": "127.0.0.1:41560",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
-       "http.path": "/v1/items/42?next=%2Fa/../..&x=1",
        "http.version": "HTTP/1.1",
        "http.status": "200",
        "jwt.sub": "caller.ingress.example",
        "protocol": "http",
-       "duration": "4ms",
+       "duration": "5ms",
+       "http.path": "/v1/items/42",
        "tenant_ref": "tenant-a.example",
        "subject_ref": "caller.ingress.example",
-       "limit_decision_id": "dec-5151bd8e9e3d"
+       "limit_decision_id": "dec-9ff6464b00e0"
       }
      ]
     },
@@ -2410,7 +2410,7 @@
        "path": "/v1/items/42?next=%2Fa/../..&x=1",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:15d4ba667a6e...",
+        "authorization": "sha256:ebbc6dd8d28b...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -2437,18 +2437,18 @@
        "listener": "ingress-test",
        "route": "default/bridged-things-slash",
        "endpoint": "backend-bridge.idp.test:9443",
-       "src.addr": "127.0.0.1:44072",
+       "src.addr": "127.0.0.1:41576",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
-       "http.path": "/v1/things/",
        "http.version": "HTTP/1.1",
        "http.status": "200",
        "jwt.sub": "caller.ingress.example",
        "protocol": "http",
        "duration": "4ms",
+       "http.path": "/v1/things/",
        "tenant_ref": "tenant-a.example",
        "subject_ref": "caller.ingress.example",
-       "limit_decision_id": "dec-3e43f6a67454"
+       "limit_decision_id": "dec-85af5a4b9c92"
       }
      ]
     },
@@ -2461,7 +2461,7 @@
        "path": "/v1/things/",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:15d4ba667a6e...",
+        "authorization": "sha256:ebbc6dd8d28b...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -2486,16 +2486,16 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:44080",
+       "src.addr": "127.0.0.1:41592",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
-       "http.path": "/v1/items/a%2Fb",
        "http.version": "HTTP/1.1",
        "http.status": "404",
        "protocol": "http",
        "error": "route not found",
        "reason": "NotFound",
-       "duration": "0ms"
+       "duration": "0ms",
+       "http.path": "/v1/items/a%2Fb"
       }
      ]
     },
@@ -2509,16 +2509,16 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:44086",
+       "src.addr": "127.0.0.1:41602",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
-       "http.path": "/v1/items/..",
        "http.version": "HTTP/1.1",
        "http.status": "404",
        "protocol": "http",
        "error": "route not found",
        "reason": "NotFound",
-       "duration": "0ms"
+       "duration": "0ms",
+       "http.path": "/v1/items/.."
       }
      ]
     },
@@ -2532,16 +2532,16 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:44098",
+       "src.addr": "127.0.0.1:41608",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
-       "http.path": "/v1/items/%2e%2e",
        "http.version": "HTTP/1.1",
        "http.status": "404",
        "protocol": "http",
        "error": "route not found",
        "reason": "NotFound",
-       "duration": "0ms"
+       "duration": "0ms",
+       "http.path": "/v1/items/%2e%2e"
       }
      ]
     },
@@ -2555,16 +2555,16 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:44102",
+       "src.addr": "127.0.0.1:41610",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
-       "http.path": "/v1/items//1",
        "http.version": "HTTP/1.1",
        "http.status": "404",
        "protocol": "http",
        "error": "route not found",
        "reason": "NotFound",
-       "duration": "0ms"
+       "duration": "0ms",
+       "http.path": "/v1/items//1"
       }
      ]
     },
@@ -2578,16 +2578,16 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:44106",
+       "src.addr": "127.0.0.1:41620",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
-       "http.path": "/v1/items/a%252fb",
        "http.version": "HTTP/1.1",
        "http.status": "404",
        "protocol": "http",
        "error": "route not found",
        "reason": "NotFound",
-       "duration": "0ms"
+       "duration": "0ms",
+       "http.path": "/v1/items/a%252fb"
       }
      ]
     }
@@ -2890,18 +2890,18 @@
        "listener": "ingress-test",
        "route": "default/bridged-items-get",
        "endpoint": "backend-bridge.idp.test:9443",
-       "src.addr": "127.0.0.1:44152",
+       "src.addr": "127.0.0.1:41662",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
-       "http.path": "/v1/items",
        "http.version": "HTTP/1.1",
        "http.status": "200",
        "jwt.sub": "caller.ingress.example",
        "protocol": "http",
-       "duration": "5ms",
+       "duration": "13ms",
+       "http.path": "/v1/items",
        "tenant_ref": "tenant-a.example",
        "subject_ref": "caller.ingress.example",
-       "limit_decision_id": "dec-7bdcb78e5dc3"
+       "limit_decision_id": "dec-4327160180d5"
       }
      ]
     },
@@ -2925,7 +2925,7 @@
       "path": "/v1/items",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:15d4ba667a6e...",
+       "authorization": "sha256:ebbc6dd8d28b...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -2951,18 +2951,18 @@
        "listener": "ingress-test",
        "route": "default/direct-shipments-get",
        "endpoint": "stand-in.ingress.example:9443",
-       "src.addr": "127.0.0.1:44162",
+       "src.addr": "127.0.0.1:41678",
        "http.method": "GET",
        "http.host": "direct.ingress.example",
-       "http.path": "/v1/shipments",
        "http.version": "HTTP/1.1",
        "http.status": "200",
        "jwt.sub": "caller.ingress.example",
        "protocol": "http",
-       "duration": "4ms",
+       "duration": "5ms",
+       "http.path": "/v1/shipments",
        "tenant_ref": "tenant-a.example",
        "subject_ref": "caller.ingress.example",
-       "limit_decision_id": "dec-187635db2400"
+       "limit_decision_id": "dec-8c097a40f8e0"
       }
      ]
     },
@@ -3069,7 +3069,7 @@
        "path": "/v1/items",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:15d4ba667a6e...",
+        "authorization": "sha256:ebbc6dd8d28b...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -3110,7 +3110,7 @@
        "path": "/v1/items",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:15d4ba667a6e...",
+        "authorization": "sha256:ebbc6dd8d28b...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -3230,46 +3230,46 @@
      }
     },
     {
-     "note": "key orders in /config_dump after the publication, two routes (13 routes in all)",
+     "note": "key orders in /config_dump after the publication, two routes (14 routes in all)",
      "value": {
       "bridged-item-get": [
-       "spare-a,test,spare-b"
+       "test,spare-a,spare-b"
       ],
       "bridged-item-put": [
-       "spare-a,test,spare-b"
+       "spare-a,spare-b,test"
       ]
      }
     },
     {
-     "note": "key orders in /config_dump after restart 1, two routes (13 routes in all)",
-     "value": {
-      "bridged-item-get": [
-       "spare-a,test,spare-b"
-      ],
-      "bridged-item-put": [
-       "spare-b,test,spare-a"
-      ]
-     }
-    },
-    {
-     "note": "key orders in /config_dump after restart 2, two routes (13 routes in all)",
+     "note": "key orders in /config_dump after restart 1, two routes (14 routes in all)",
      "value": {
       "bridged-item-get": [
        "spare-b,spare-a,test"
       ],
       "bridged-item-put": [
-       "test,spare-a,spare-b"
+       "spare-b,spare-a,test"
       ]
      }
     },
     {
-     "note": "key orders in /config_dump after restart 3, two routes (13 routes in all)",
+     "note": "key orders in /config_dump after restart 2, two routes (14 routes in all)",
      "value": {
       "bridged-item-get": [
-       "test,spare-b,spare-a"
+       "spare-b,spare-a,test"
       ],
       "bridged-item-put": [
-       "test,spare-b,spare-a"
+       "spare-a,test,spare-b"
+      ]
+     }
+    },
+    {
+     "note": "key orders in /config_dump after restart 3, two routes (14 routes in all)",
+     "value": {
+      "bridged-item-get": [
+       "spare-b,spare-a,test"
+      ],
+      "bridged-item-put": [
+       "spare-b,spare-a,test"
       ]
      }
     },
@@ -3834,7 +3834,7 @@
      "note": "the 403",
      "value": {
       "x-idp-reason": "UNAUTHENTICATED",
-      "body": "{\"decision_id\":\"dec-154b83df652d\",\"result\":\"DENY\",\"reason_code\":\"UNAUTHENTICATED\"}"
+      "body": "{\"decision_id\":\"dec-781e34ad6a39\",\"result\":\"DENY\",\"reason_code\":\"UNAUTHENTICATED\"}"
      }
     },
     {
@@ -4006,7 +4006,7 @@
       "route": "default/bridged-items-get",
       "subject_ref": "lim-log-s",
       "tenant_ref": "lim-caller-t",
-      "limit_decision_id": "dec-a989cb73e6f6"
+      "limit_decision_id": "dec-c5593751da75"
      }
     },
     {
@@ -4033,7 +4033,7 @@
       "route": "default/bridged-items-get",
       "subject_ref": "lim-log-s",
       "tenant_ref": "lim-caller-t",
-      "limit_decision_id": "dec-d5346c040c40"
+      "limit_decision_id": "dec-07b30a640653"
      }
     },
     {
@@ -4143,7 +4143,7 @@
     },
     {
      "note": "limiter started at",
-     "value": "2026-12-02T16:44:46.528164109Z"
+     "value": "2026-12-02T18:31:07.788258473Z"
     }
    ]
   },
@@ -4169,26 +4169,26 @@
        "127.0.0.1"
       ],
       "backend-bridge.idp.test:9443": [
-       "192.168.64.3"
+       "192.168.64.5"
       ],
       "gateway-limiter.idp.test:9445": [
-       "192.168.64.6"
+       "192.168.64.4"
       ],
       "stand-in.ingress.example:9443": [
-       "192.168.64.2"
+       "192.168.64.6"
       ]
      }
     },
     {
      "note": "limiter address",
-     "value": "192.168.64.6"
+     "value": "192.168.64.4"
     },
     {
      "note": "connect",
      "value": {
-      "192.168.64.6:9445": 0,
-      "192.168.64.6:8000": 113,
-      "192.168.64.6:9443": 113
+      "192.168.64.4:9445": 0,
+      "192.168.64.4:8000": 113,
+      "192.168.64.4:9443": 113
      }
     }
    ]
@@ -4249,7 +4249,7 @@
       {
        "level": "WARN",
        "msg": "http server",
-       "detail": "http: TLS handshake error from 192.168.64.7:32920: tls: client didn't provide a certificate"
+       "detail": "http: TLS handshake error from 192.168.64.7:36746: tls: client didn't provide a certificate"
       },
       {
        "level": "WARN",
@@ -4300,11 +4300,11 @@
      "value": {
       "direct": [
        503,
-       1003.6
+       1003.5
       ],
       "bridged": [
        503,
-       1003.3
+       1003.4
       ]
      }
     },
@@ -4322,18 +4322,18 @@
     {
      "note": "limiter address before the stop / after the start",
      "value": [
-      "192.168.64.6",
-      "192.168.64.6"
+      "192.168.64.4",
+      "192.168.64.4"
      ]
     },
     {
      "note": "pinned before / after",
      "value": [
       [
-       "192.168.64.6"
+       "192.168.64.4"
       ],
       [
-       "192.168.64.6"
+       "192.168.64.4"
       ]
      ]
     },
@@ -4368,7 +4368,7 @@
     {
      "note": "another container took the old address",
      "value": {
-      "address": "192.168.64.6",
+      "address": "192.168.64.4",
       "exit": 0,
       "stderr": ""
      }
@@ -4376,14 +4376,14 @@
     {
      "note": "limiter address before / after",
      "value": [
-      "192.168.64.6",
+      "192.168.64.4",
       "192.168.64.7"
      ]
     },
     {
      "note": "pinned (still the old address)",
      "value": [
-      "192.168.64.6"
+      "192.168.64.4"
      ]
     },
     {
@@ -4402,7 +4402,7 @@
      "note": "served again",
      "value": {
       "how": "after forget, stop front and gateway, up -d",
-      "seconds from egress forget": 23.6
+      "seconds from egress forget": 23.0
      }
     },
     {
@@ -4412,13 +4412,407 @@
      ]
     }
    ]
+  },
+  {
+   "id": "IN-48",
+   "title": "the request body limit is per backend (max_request_body): below it the body arrives byte for byte, above it front answers 413",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "direct (1m), 943718 bytes, Content-Length: 200 and the stand-in has the body byte for byte (length and SHA-256)",
+     "result": "pass"
+    },
+    {
+     "check": "direct (1m), 943718 bytes, chunked: 200 and the stand-in has the body byte for byte (length and SHA-256)",
+     "result": "pass"
+    },
+    {
+     "check": "direct (1m), 1572864 bytes, Content-Length: 413 from front's own page and the stand-in received nothing",
+     "result": "pass"
+    },
+    {
+     "check": "direct (1m), 1572864 bytes, chunked: 413 from front's own page and the stand-in received nothing",
+     "result": "pass"
+    },
+    {
+     "check": "bridged (4m), 3145728 bytes, Content-Length: 200 and the stand-in has the body byte for byte (length and SHA-256)",
+     "result": "pass"
+    },
+    {
+     "check": "bridged (4m), 3145728 bytes, chunked: 200 and the stand-in has the body byte for byte (length and SHA-256)",
+     "result": "pass"
+    },
+    {
+     "check": "bridged (4m), 5242880 bytes, Content-Length: 413 from front's own page and the stand-in received nothing",
+     "result": "pass"
+    },
+    {
+     "check": "bridged (4m), 5242880 bytes, chunked: 413 from front's own page and the stand-in received nothing",
+     "result": "pass"
+    },
+    {
+     "check": "/direct/../bridged/… with 2 MiB: 413 (the prefix in the raw request line, direct, decides the limit) and nothing at a stand-in",
+     "result": "pass"
+    },
+    {
+     "check": "/bridged/../direct/… with 2 MiB: not served (bridged's 4m let it past front; the gateway rejects the remainder /../direct/…) and nothing at a stand-in",
+     "result": "pass"
+    },
+    {
+     "check": "an unregistered key with 5 MiB is 404, not 413, and nothing reached a stand-in",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "direct (1m), 943718 bytes, Content-Length",
+     "value": {
+      "status": 200,
+      "stand-in": [
+       {
+        "backend": "direct",
+        "method": "POST",
+        "path": "/v1/uploads",
+        "body_len": 943718
+       }
+      ]
+     }
+    },
+    {
+     "note": "direct (1m), 943718 bytes, chunked",
+     "value": {
+      "status": 200,
+      "stand-in": [
+       {
+        "backend": "direct",
+        "method": "POST",
+        "path": "/v1/uploads",
+        "body_len": 943718
+       }
+      ]
+     }
+    },
+    {
+     "note": "direct (1m), 1572864 bytes, Content-Length",
+     "value": {
+      "status": 413,
+      "stand-in": []
+     }
+    },
+    {
+     "note": "direct (1m), 1572864 bytes, chunked",
+     "value": {
+      "status": 413,
+      "stand-in": []
+     }
+    },
+    {
+     "note": "bridged (4m), 3145728 bytes, Content-Length",
+     "value": {
+      "status": 200,
+      "stand-in": [
+       {
+        "backend": "bridged",
+        "method": "POST",
+        "path": "/v1/items",
+        "body_len": 3145728
+       }
+      ]
+     }
+    },
+    {
+     "note": "bridged (4m), 3145728 bytes, chunked",
+     "value": {
+      "status": 200,
+      "stand-in": [
+       {
+        "backend": "bridged",
+        "method": "POST",
+        "path": "/v1/items",
+        "body_len": 3145728
+       }
+      ]
+     }
+    },
+    {
+     "note": "bridged (4m), 5242880 bytes, Content-Length",
+     "value": {
+      "status": 413,
+      "stand-in": []
+     }
+    },
+    {
+     "note": "bridged (4m), 5242880 bytes, chunked",
+     "value": {
+      "status": 413,
+      "stand-in": []
+     }
+    },
+    {
+     "note": "/direct/../bridged/… with 2 MiB (direct allows 1m, bridged 4m)",
+     "value": 413
+    },
+    {
+     "note": "/bridged/../direct/… with 2 MiB (bridged allows 4m): status",
+     "value": 502
+    },
+    {
+     "note": "unregistered key with 5 MiB",
+     "value": 404
+    }
+   ]
+  },
+  {
+   "id": "IN-49",
+   "title": "the gateway's access log has the path without the query string, and a marker put in the query appears in no gateway log",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "200: status 200",
+     "result": "pass"
+    },
+    {
+     "check": "200: one access line, status 200, http.path is /v1/items and has no query string",
+     "result": "pass"
+    },
+    {
+     "check": "200: the stand-in still got the query string (it is the application's)",
+     "result": "pass"
+    },
+    {
+     "check": "401 without a token: status 401",
+     "result": "pass"
+    },
+    {
+     "check": "401 without a token: one access line, status 401, http.path is /v1/items and has no query string",
+     "result": "pass"
+    },
+    {
+     "check": "404 (a path nobody registered, behind a registered prefix): status 404",
+     "result": "pass"
+    },
+    {
+     "check": "404 (a path nobody registered, behind a registered prefix): one access line, status 404, http.path is /v1/nosuch-qm6937 and has no query string",
+     "result": "pass"
+    },
+    {
+     "check": "429: the statuses are 200, 200, 200, 429, 429",
+     "result": "pass"
+    },
+    {
+     "check": "429: five access lines, the two limited ones among them, every http.path without the query string",
+     "result": "pass"
+    },
+    {
+     "check": "the marker (query string, forged access_token, sign, phone) appears 0 times in the gateway's logs at any level",
+     "result": "pass"
+    },
+    {
+     "check": "and 0 times in the limiter's, front's and the bridge's logs for these requests",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "200: status",
+     "value": 200
+    },
+    {
+     "note": "200: the access line",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "route": "default/bridged-items-get",
+       "endpoint": "backend-bridge.idp.test:9443",
+       "src.addr": "127.0.0.1:46082",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.version": "HTTP/1.1",
+       "http.status": "200",
+       "jwt.sub": "caller.ingress.example",
+       "protocol": "http",
+       "duration": "4ms",
+       "http.path": "/v1/items",
+       "tenant_ref": "tenant-a.example",
+       "subject_ref": "caller.ingress.example",
+       "limit_decision_id": "dec-23a4162a0096"
+      }
+     ]
+    },
+    {
+     "note": "401 without a token: status",
+     "value": 401
+    },
+    {
+     "note": "401 without a token: the access line",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "route": "default/bridged-items-get",
+       "src.addr": "127.0.0.1:46090",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.version": "HTTP/1.1",
+       "http.status": "401",
+       "protocol": "http",
+       "error": "authentication failure: no bearer token found",
+       "reason": "JwtAuth",
+       "duration": "0ms",
+       "http.path": "/v1/items"
+      }
+     ]
+    },
+    {
+     "note": "404 (a path nobody registered, behind a registered prefix): status",
+     "value": 404
+    },
+    {
+     "note": "404 (a path nobody registered, behind a registered prefix): the access line",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "src.addr": "127.0.0.1:46092",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.version": "HTTP/1.1",
+       "http.status": "404",
+       "protocol": "http",
+       "error": "route not found",
+       "reason": "NotFound",
+       "duration": "0ms",
+       "http.path": "/v1/nosuch-qm6937"
+      }
+     ]
+    },
+    {
+     "note": "429: statuses of five requests from one subject",
+     "value": [
+      200,
+      200,
+      200,
+      429,
+      429
+     ]
+    },
+    {
+     "note": "429: the access lines",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "route": "default/bridged-items-get",
+       "endpoint": "backend-bridge.idp.test:9443",
+       "src.addr": "127.0.0.1:46094",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.version": "HTTP/1.1",
+       "http.status": "200",
+       "jwt.sub": "lim-caller-query-s",
+       "protocol": "http",
+       "duration": "4ms",
+       "http.path": "/v1/items",
+       "tenant_ref": "lim-caller-t",
+       "subject_ref": "lim-caller-query-s",
+       "limit_decision_id": "dec-18cacdd7efb6"
+      },
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "route": "default/bridged-items-get",
+       "endpoint": "backend-bridge.idp.test:9443",
+       "src.addr": "127.0.0.1:46100",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.version": "HTTP/1.1",
+       "http.status": "200",
+       "jwt.sub": "lim-caller-query-s",
+       "protocol": "http",
+       "duration": "3ms",
+       "http.path": "/v1/items",
+       "tenant_ref": "lim-caller-t",
+       "subject_ref": "lim-caller-query-s",
+       "limit_decision_id": "dec-c4782bd8d953"
+      },
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "route": "default/bridged-items-get",
+       "endpoint": "backend-bridge.idp.test:9443",
+       "src.addr": "127.0.0.1:46112",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.version": "HTTP/1.1",
+       "http.status": "200",
+       "jwt.sub": "lim-caller-query-s",
+       "protocol": "http",
+       "duration": "2ms",
+       "http.path": "/v1/items",
+       "tenant_ref": "lim-caller-t",
+       "subject_ref": "lim-caller-query-s",
+       "limit_decision_id": "dec-b10b37bafe0e"
+      },
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "route": "default/bridged-items-get",
+       "src.addr": "127.0.0.1:46116",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.version": "HTTP/1.1",
+       "http.status": "429",
+       "jwt.sub": "lim-caller-query-s",
+       "protocol": "http",
+       "reason": "DirectResponse",
+       "duration": "0ms",
+       "http.path": "/v1/items",
+       "tenant_ref": "lim-caller-t",
+       "subject_ref": "lim-caller-query-s",
+       "limit_decision_id": "dec-a2447e15dc38"
+      },
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "route": "default/bridged-items-get",
+       "src.addr": "127.0.0.1:46130",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.version": "HTTP/1.1",
+       "http.status": "429",
+       "jwt.sub": "lim-caller-query-s",
+       "protocol": "http",
+       "reason": "DirectResponse",
+       "duration": "0ms",
+       "http.path": "/v1/items",
+       "tenant_ref": "lim-caller-t",
+       "subject_ref": "lim-caller-query-s",
+       "limit_decision_id": "dec-2677b6140d8c"
+      }
+     ]
+    },
+    {
+     "note": "occurrences of the marker per log",
+     "value": {
+      "agentgateway log": 0,
+      "gateway-limiter log": 0,
+      "front log": 0,
+      "bridge log": 0
+     }
+    },
+    {
+     "note": "NOTE: occurrences of a marker put in the query of a 413 request, in front's log (nginx writes the request line to its error log on 413)",
+     "value": 1
+    }
+   ]
   }
  ],
  "summary": {
-  "cases": 47,
+  "cases": 49,
   "cases_failed": 0,
-  "checks": 298,
-  "checks_passed": 298,
+  "checks": 320,
+  "checks_passed": 320,
   "checks_failed": 0
  }
 }
