@@ -10,16 +10,16 @@
   "local_binary_sha256": "c7ef326b7b5702451e94bab55ff484d600d5abdc5344a4cdf7c72fc0bcff9e24"
  },
  "repository": {
-  "commit": "6ab3685c75afc928eec065dfde82d5ec3145a689",
+  "commit": "192e34ef6ae1488e64dae78a11e3feadf32f52ad",
   "uncommitted_files": 0
  },
  "gateway_configuration_sha256": "3923520646763a586433051d719cf7c8e037a361ff19f5c006fa1000239161f7",
  "environment": [
   "TEST"
  ],
- "started_at_utc": "2026-12-02T13:09:04+00:00",
- "finished_at_utc": "2026-12-02T13:09:35+00:00",
- "wall_seconds": 31.29,
+ "started_at_utc": "2026-12-02T13:34:02+00:00",
+ "finished_at_utc": "2026-12-02T13:34:43+00:00",
+ "wall_seconds": 40.65,
  "upstream": {
   "direct": {
    "kind": "TLS stand-in",
@@ -41,7 +41,7 @@
   "exit": 0,
   "outcome": "ACTIVE",
   "outcome_line": "{\n  \"outcome\": \"ACTIVE\",\n  \"reason\": \"\",\n  \"snapshot\": \"3923520646763a586433051d719cf7c8e037a361ff19f5c006fa1000239161f7\",\n  \"previous\": \"a823298a2488760b7b98d8e603a010d13faea638aa93ac58dfff08633580517c\",\n  \"replaced\": true,\n  \"restarted\": false,\n  \"expected_digest\": \"e312a86411eb5470cefb858d409bbd48e2ba88e996a8641e8320dd69312a8ca9\",\n  \"restart\": [],\n  \"observed\": {\n    \"digest\": \"e312a86411eb5470cefb858d409bbd48e2ba88e996a8641e8320dd69312a8ca9\",\n    \"synchronized\": true,\n    \"last_error\": \"\",\n    \"storage_mode\": \"readOnly\",\n    \"version\": \"1.7.0\",\n    \"revision\": \"26f5aebe99a36a037fe54f8080a608aca5547e15\"\n  }\n}",
-  "seconds": 1.9
+  "seconds": 1.93
  },
  "proxy_variables_removed_from_this_process": [
   "NO_PROXY",
@@ -95,7 +95,7 @@
     },
     {
      "note": "seconds",
-     "value": 1.9
+     "value": 1.93
     }
    ]
   },
@@ -249,7 +249,7 @@
       "headers": {
        "host": "bridged-app.example",
        "accept": "application/json",
-       "authorization": "sha256:985ef5b10f57...",
+       "authorization": "sha256:57a39a20caae...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -305,7 +305,7 @@
       "headers": {
        "accept": "application/json",
        "content-type": "application/json",
-       "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-863b6d40bf9d4bf4-01",
+       "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-10fdd5e55dd3c953-01",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example",
        "host": "stand-in.ingress.example"
@@ -420,7 +420,7 @@
        "headers": {
         "host": "bridged-app.example",
         "accept": "application/json",
-        "authorization": "sha256:985ef5b10f57...",
+        "authorization": "sha256:57a39a20caae...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -610,26 +610,70 @@
   },
   {
    "id": "IN-09",
-   "title": "another Host header",
+   "title": "the caller's Host is not looked at: another Host is served by the prefix, and the backend sees the Host front set",
    "result": "pass",
    "checks": [
     {
-     "check": "no stand-in received anything",
+     "check": "Host other.ingress.example: status 200",
      "result": "pass"
     },
     {
-     "check": "the caller got 403 or 404",
+     "check": "Host other.ingress.example: body is the stand-in body",
+     "result": "pass"
+    },
+    {
+     "check": "Host other.ingress.example: the direct stand-in received one request",
+     "result": "pass"
+    },
+    {
+     "check": "Host other.ingress.example: the stand-in saw the same path",
+     "result": "pass"
+    },
+    {
+     "check": "Host other.ingress.example: the stand-in saw the gateway client certificate and the spec authority as Host",
      "result": "pass"
     }
    ],
    "notes": [
     {
-     "note": "status",
-     "value": 404
+     "note": "Host other.ingress.example: status",
+     "value": 200
     },
     {
-     "note": "stand-in requests",
-     "value": 0
+     "note": "Host other.ingress.example: body",
+     "value": "stand-in-ok\n"
+    },
+    {
+     "note": "Host other.ingress.example: stand-in requests",
+     "value": 1
+    },
+    {
+     "note": "Host other.ingress.example: stand-in",
+     "value": {
+      "backend": "direct",
+      "method": "GET",
+      "path": "/v1/shipments",
+      "headers": {
+       "x-idp-verified-subject": "caller.ingress.example",
+       "x-idp-verified-tenant": "tenant-a.example",
+       "host": "stand-in.ingress.example"
+      },
+      "tls": true,
+      "body_bytes": 0,
+      "client_subject": [
+       "commonName=gateway"
+      ],
+      "client_sans": [
+       {
+        "kind": "URI",
+        "value": "spiffe://idp.test/ingress-pool/gateway"
+       }
+      ],
+      "sent_headers": [
+       "location",
+       "set-cookie"
+      ]
+     }
     }
    ]
   },
@@ -886,7 +930,7 @@
       "headers": {
        "host": "bridged-app.example",
        "accept": "application/json",
-       "authorization": "sha256:985ef5b10f57...",
+       "authorization": "sha256:57a39a20caae...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -948,7 +992,7 @@
        "127.0.0.1"
       ],
       "backend-bridge.idp.test:9443": [
-       "192.168.64.4"
+       "192.168.64.2"
       ],
       "stand-in.ingress.example:9443": [
        "192.168.64.5"
@@ -961,11 +1005,11 @@
     },
     {
      "note": "bridge address",
-     "value": "192.168.64.4"
+     "value": "192.168.64.2"
     },
     {
      "note": "application address (its own network)",
-     "value": "192.168.48.2"
+     "value": "192.168.48.3"
     },
     {
      "note": "outsider address",
@@ -976,9 +1020,9 @@
      "value": {
       "192.168.64.5:9443": 0,
       "192.168.64.5:8000": 113,
-      "192.168.64.4:9443": 0,
-      "192.168.64.4:8000": 113,
-      "192.168.48.2:8000": 113,
+      "192.168.64.2:9443": 0,
+      "192.168.64.2:8000": 113,
+      "192.168.48.3:8000": 113,
       "192.168.64.3:8000": 113,
       "127.0.0.1:8081": 0,
       "127.0.0.1:15000": 0,
@@ -1098,7 +1142,7 @@
       "path": "/v1/items/42",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:985ef5b10f57...",
+       "authorization": "sha256:57a39a20caae...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -1132,7 +1176,7 @@
       "path": "/v1/items/a.b_c-d~e",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:985ef5b10f57...",
+       "authorization": "sha256:57a39a20caae...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -1166,7 +1210,7 @@
       "path": "/v1/items/42?expand=parts&x=%20y",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:985ef5b10f57...",
+       "authorization": "sha256:57a39a20caae...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -1230,7 +1274,7 @@
        "path": "/v1/items/7",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:985ef5b10f57...",
+        "authorization": "sha256:57a39a20caae...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1262,7 +1306,7 @@
        "path": "/v1/items/7/parts",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:985ef5b10f57...",
+        "authorization": "sha256:57a39a20caae...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1294,7 +1338,7 @@
        "path": "/v1/items/new",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:985ef5b10f57...",
+        "authorization": "sha256:57a39a20caae...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1625,7 +1669,7 @@
        "path": "/v1/items",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:985ef5b10f57...",
+        "authorization": "sha256:57a39a20caae...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1728,7 +1772,7 @@
        "headers": {
         "host": "bridged-app.example",
         "idempotency-key": "key-0001",
-        "authorization": "sha256:985ef5b10f57...",
+        "authorization": "sha256:57a39a20caae...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1777,33 +1821,33 @@
   },
   {
    "id": "IN-24",
-   "title": "two backends by hostname: a path only the other backend has is not served",
+   "title": "two backends by prefix: a path only the other backend has, under this backend's prefix, is not served",
    "result": "pass",
    "checks": [
     {
-     "check": "/v1/only-bridged (the bridged backend's) with the direct Host and a direct token: 403 or 404, no stand-in received anything",
+     "check": "/v1/only-bridged (the bridged backend's) under the direct prefix with a direct token: 403 or 404, no stand-in received anything",
      "result": "pass"
     },
     {
-     "check": "/v1/only-bridged on its own host is served by the bridged stand-in",
+     "check": "/v1/only-bridged under its own prefix is served by the bridged stand-in",
      "result": "pass"
     },
     {
-     "check": "/v1/only-direct (the direct backend's) with the bridged Host and a bridged token: 403 or 404, no stand-in received anything",
+     "check": "/v1/only-direct (the direct backend's) under the bridged prefix with a bridged token: 403 or 404, no stand-in received anything",
      "result": "pass"
     },
     {
-     "check": "/v1/only-direct on its own host is served by the direct stand-in",
+     "check": "/v1/only-direct under its own prefix is served by the direct stand-in",
      "result": "pass"
     }
    ],
    "notes": [
     {
-     "note": "/v1/only-bridged on the direct host: status",
+     "note": "/v1/only-bridged under the direct prefix: status",
      "value": 404
     },
     {
-     "note": "/v1/only-direct on the bridged host: status",
+     "note": "/v1/only-direct under the bridged prefix: status",
      "value": 404
     }
    ]
@@ -1853,7 +1897,7 @@
        "host": "bridged-app.example",
        "content-length": "<present, 4 bytes>",
        "content-type": "application/json",
-       "authorization": "sha256:985ef5b10f57...",
+       "authorization": "sha256:57a39a20caae...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -1881,7 +1925,7 @@
        "host": "bridged-app.example",
        "content-length": "<present, 4 bytes>",
        "content-type": "application/json",
-       "authorization": "sha256:985ef5b10f57...",
+       "authorization": "sha256:57a39a20caae...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -2002,11 +2046,11 @@
     },
     {
      "note": "the gateway namespace address",
-     "value": "192.168.64.2"
+     "value": "192.168.64.4"
     },
     {
      "note": "a bridge log line of a request the gateway sent",
-     "value": "192.168.64.2 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test PUT /v1/items/9 -> 200"
+     "value": "192.168.64.4 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test PUT /v1/items/9 -> 200"
     }
    ]
   },
@@ -2035,13 +2079,13 @@
    "notes": [
     {
      "note": "application address",
-     "value": "192.168.48.2"
+     "value": "192.168.48.3"
     },
     {
      "note": "from a throwaway container on the pool network",
      "value": {
       "bridged-app:8000": "gaierror",
-      "192.168.48.2:8000": 11,
+      "192.168.48.3:8000": 11,
       "backend-bridge:8000": 111
      }
     }
@@ -2098,7 +2142,7 @@
     {
      "note": "application address before and after",
      "value": [
-      "192.168.48.2",
+      "192.168.48.3",
       "192.168.48.4"
      ]
     },
@@ -2106,18 +2150,18 @@
      "note": "status trail since the restart command began (seconds, status)",
      "value": [
       [
-       5.0,
+       5.2,
        504
       ],
       [
-       8.0,
+       8.2,
        200
       ]
      ]
     },
     {
      "note": "seconds from the restart command to the first 200",
-     "value": 8.0
+     "value": 8.2
     },
     {
      "note": "bridge log, last gateway lines",
@@ -2126,10 +2170,10 @@
       "192.168.64.6 verify=SUCCESS dn=\"CN=gateway\" sni=spare.bridge.idp.test server=spare.bridge.idp.test GET /v1/items -> 200",
       "192.168.64.6 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 421",
       "192.168.64.6 verify=SUCCESS dn=\"CN=gateway\" sni=unknown.bridge.idp.test server=_ GET /v1/items -> 404",
-      "192.168.64.2 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200",
-      "192.168.64.2 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 504",
-      "192.168.64.2 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 504",
-      "192.168.64.2 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200"
+      "192.168.64.4 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200",
+      "192.168.64.4 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 504",
+      "192.168.64.4 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 504",
+      "192.168.64.4 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200"
      ]
     },
     {
@@ -2152,7 +2196,7 @@
       "path": "/v1/items",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:985ef5b10f57...",
+       "authorization": "sha256:57a39a20caae...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -2167,13 +2211,929 @@
      }
     }
    ]
+  },
+  {
+   "id": "IN-30",
+   "title": "the path after the prefix reaches the gateway byte for byte (its access log shows the raw remainder)",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "encoded letter: the gateway logged one request with http.path exactly /v1/items/%41",
+     "result": "pass"
+    },
+    {
+     "check": "encoded letter: not served (400, 403 or 404) and the stand-in received nothing",
+     "result": "pass"
+    },
+    {
+     "check": "%20 in a query string: the gateway logged one request with http.path exactly /v1/items/42?expand=parts&x=%20y",
+     "result": "pass"
+    },
+    {
+     "check": "%20 in a query string: 200 and the stand-in saw the same path",
+     "result": "pass"
+    },
+    {
+     "check": "%2F and ../.. in a query string: the gateway logged one request with http.path exactly /v1/items/42?next=%2Fa/../..&x=1",
+     "result": "pass"
+    },
+    {
+     "check": "%2F and ../.. in a query string: 200 and the stand-in saw the same path",
+     "result": "pass"
+    },
+    {
+     "check": "trailing slash: the gateway logged one request with http.path exactly /v1/things/",
+     "result": "pass"
+    },
+    {
+     "check": "trailing slash: 200 and the stand-in saw the same path",
+     "result": "pass"
+    },
+    {
+     "check": "encoded slash (/v1/items/a%2Fb): the gateway logged one request with the raw remainder as http.path",
+     "result": "pass"
+    },
+    {
+     "check": "encoded slash (/v1/items/a%2Fb): 400, 403 or 404 (as IN-18) and the stand-in received nothing",
+     "result": "pass"
+    },
+    {
+     "check": "dot-dot (/v1/items/..): the gateway logged one request with the raw remainder as http.path",
+     "result": "pass"
+    },
+    {
+     "check": "dot-dot (/v1/items/..): 400, 403 or 404 (as IN-18) and the stand-in received nothing",
+     "result": "pass"
+    },
+    {
+     "check": "encoded dot-dot (/v1/items/%2e%2e): the gateway logged one request with the raw remainder as http.path",
+     "result": "pass"
+    },
+    {
+     "check": "encoded dot-dot (/v1/items/%2e%2e): 400, 403 or 404 (as IN-18) and the stand-in received nothing",
+     "result": "pass"
+    },
+    {
+     "check": "double slash (/v1/items//1): the gateway logged one request with the raw remainder as http.path",
+     "result": "pass"
+    },
+    {
+     "check": "double slash (/v1/items//1): 400, 403 or 404 (as IN-18) and the stand-in received nothing",
+     "result": "pass"
+    },
+    {
+     "check": "double-encoded slash (/v1/items/a%252fb): the gateway logged one request with the raw remainder as http.path",
+     "result": "pass"
+    },
+    {
+     "check": "double-encoded slash (/v1/items/a%252fb): 400, 403 or 404 (as IN-18) and the stand-in received nothing",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "encoded letter (/v1/items/%41): status",
+     "value": 404
+    },
+    {
+     "note": "encoded letter: gateway access log",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "src.addr": "127.0.0.1:57634",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.path": "/v1/items/%41",
+       "http.version": "HTTP/1.1",
+       "http.status": "404",
+       "protocol": "http",
+       "error": "route not found",
+       "reason": "NotFound",
+       "duration": "0ms"
+      }
+     ]
+    },
+    {
+     "note": "encoded letter: stand-in",
+     "value": []
+    },
+    {
+     "note": "%20 in a query string (/v1/items/42?expand=parts&x=%20y): status",
+     "value": 200
+    },
+    {
+     "note": "%20 in a query string: gateway access log",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "route": "default/bridged-item-get",
+       "endpoint": "backend-bridge.idp.test:9443",
+       "src.addr": "127.0.0.1:57642",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.path": "/v1/items/42?expand=parts&x=%20y",
+       "http.version": "HTTP/1.1",
+       "http.status": "200",
+       "jwt.sub": "caller.ingress.example",
+       "protocol": "http",
+       "duration": "4ms",
+       "tenant_ref": "tenant-a.example"
+      }
+     ]
+    },
+    {
+     "note": "%20 in a query string: stand-in",
+     "value": [
+      {
+       "backend": "bridged",
+       "method": "GET",
+       "path": "/v1/items/42?expand=parts&x=%20y",
+       "headers": {
+        "host": "bridged-app.example",
+        "authorization": "sha256:57a39a20caae...",
+        "x-idp-verified-subject": "caller.ingress.example",
+        "x-idp-verified-tenant": "tenant-a.example"
+       },
+       "tls": false,
+       "body_bytes": 0,
+       "client_subject": [],
+       "client_sans": [],
+       "sent_headers": [
+        "location",
+        "set-cookie"
+       ]
+      }
+     ]
+    },
+    {
+     "note": "%2F and ../.. in a query string (/v1/items/42?next=%2Fa/../..&x=1): status",
+     "value": 200
+    },
+    {
+     "note": "%2F and ../.. in a query string: gateway access log",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "route": "default/bridged-item-get",
+       "endpoint": "backend-bridge.idp.test:9443",
+       "src.addr": "127.0.0.1:57652",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.path": "/v1/items/42?next=%2Fa/../..&x=1",
+       "http.version": "HTTP/1.1",
+       "http.status": "200",
+       "jwt.sub": "caller.ingress.example",
+       "protocol": "http",
+       "duration": "3ms",
+       "tenant_ref": "tenant-a.example"
+      }
+     ]
+    },
+    {
+     "note": "%2F and ../.. in a query string: stand-in",
+     "value": [
+      {
+       "backend": "bridged",
+       "method": "GET",
+       "path": "/v1/items/42?next=%2Fa/../..&x=1",
+       "headers": {
+        "host": "bridged-app.example",
+        "authorization": "sha256:57a39a20caae...",
+        "x-idp-verified-subject": "caller.ingress.example",
+        "x-idp-verified-tenant": "tenant-a.example"
+       },
+       "tls": false,
+       "body_bytes": 0,
+       "client_subject": [],
+       "client_sans": [],
+       "sent_headers": [
+        "location",
+        "set-cookie"
+       ]
+      }
+     ]
+    },
+    {
+     "note": "trailing slash (/v1/things/): status",
+     "value": 200
+    },
+    {
+     "note": "trailing slash: gateway access log",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "route": "default/bridged-things-slash",
+       "endpoint": "backend-bridge.idp.test:9443",
+       "src.addr": "127.0.0.1:57666",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.path": "/v1/things/",
+       "http.version": "HTTP/1.1",
+       "http.status": "200",
+       "jwt.sub": "caller.ingress.example",
+       "protocol": "http",
+       "duration": "4ms",
+       "tenant_ref": "tenant-a.example"
+      }
+     ]
+    },
+    {
+     "note": "trailing slash: stand-in",
+     "value": [
+      {
+       "backend": "bridged",
+       "method": "GET",
+       "path": "/v1/things/",
+       "headers": {
+        "host": "bridged-app.example",
+        "authorization": "sha256:57a39a20caae...",
+        "x-idp-verified-subject": "caller.ingress.example",
+        "x-idp-verified-tenant": "tenant-a.example"
+       },
+       "tls": false,
+       "body_bytes": 0,
+       "client_subject": [],
+       "client_sans": [],
+       "sent_headers": [
+        "location",
+        "set-cookie"
+       ]
+      }
+     ]
+    },
+    {
+     "note": "encoded slash (/v1/items/a%2Fb): status",
+     "value": 404
+    },
+    {
+     "note": "encoded slash: gateway access log",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "src.addr": "127.0.0.1:57676",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.path": "/v1/items/a%2Fb",
+       "http.version": "HTTP/1.1",
+       "http.status": "404",
+       "protocol": "http",
+       "error": "route not found",
+       "reason": "NotFound",
+       "duration": "0ms"
+      }
+     ]
+    },
+    {
+     "note": "dot-dot (/v1/items/..): status",
+     "value": 404
+    },
+    {
+     "note": "dot-dot: gateway access log",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "src.addr": "127.0.0.1:57684",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.path": "/v1/items/..",
+       "http.version": "HTTP/1.1",
+       "http.status": "404",
+       "protocol": "http",
+       "error": "route not found",
+       "reason": "NotFound",
+       "duration": "0ms"
+      }
+     ]
+    },
+    {
+     "note": "encoded dot-dot (/v1/items/%2e%2e): status",
+     "value": 404
+    },
+    {
+     "note": "encoded dot-dot: gateway access log",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "src.addr": "127.0.0.1:57692",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.path": "/v1/items/%2e%2e",
+       "http.version": "HTTP/1.1",
+       "http.status": "404",
+       "protocol": "http",
+       "error": "route not found",
+       "reason": "NotFound",
+       "duration": "0ms"
+      }
+     ]
+    },
+    {
+     "note": "double slash (/v1/items//1): status",
+     "value": 404
+    },
+    {
+     "note": "double slash: gateway access log",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "src.addr": "127.0.0.1:57702",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.path": "/v1/items//1",
+       "http.version": "HTTP/1.1",
+       "http.status": "404",
+       "protocol": "http",
+       "error": "route not found",
+       "reason": "NotFound",
+       "duration": "0ms"
+      }
+     ]
+    },
+    {
+     "note": "double-encoded slash (/v1/items/a%252fb): status",
+     "value": 404
+    },
+    {
+     "note": "double-encoded slash: gateway access log",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "src.addr": "127.0.0.1:57704",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.path": "/v1/items/a%252fb",
+       "http.version": "HTTP/1.1",
+       "http.status": "404",
+       "protocol": "http",
+       "error": "route not found",
+       "reason": "NotFound",
+       "duration": "0ms"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "IN-31",
+   "title": "a prefix followed by ../ and another prefix belongs to the first prefix, whichever token is sent",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "/direct/../bridged/v1/only-bridged with a token for bridged: not served by bridged (no stand-in received anything)",
+     "result": "pass"
+    },
+    {
+     "check": "/direct/../bridged/v1/only-bridged with a token for bridged: 400, 403, 404 or 401",
+     "result": "pass"
+    },
+    {
+     "check": "/direct/../bridged/v1/only-bridged with a token for bridged: the gateway logged the request under direct's host and the raw remainder",
+     "result": "pass"
+    },
+    {
+     "check": "/direct/../bridged/v1/only-bridged with a token for direct: not served by bridged (no stand-in received anything)",
+     "result": "pass"
+    },
+    {
+     "check": "/direct/../bridged/v1/only-bridged with a token for direct: 400, 403, 404 or 401",
+     "result": "pass"
+    },
+    {
+     "check": "/direct/../bridged/v1/only-bridged with a token for direct: the gateway logged the request under direct's host and the raw remainder",
+     "result": "pass"
+    },
+    {
+     "check": "/bridged/../direct/v1/only-direct with a token for direct: not served by direct (no stand-in received anything)",
+     "result": "pass"
+    },
+    {
+     "check": "/bridged/../direct/v1/only-direct with a token for direct: 400, 403, 404 or 401",
+     "result": "pass"
+    },
+    {
+     "check": "/bridged/../direct/v1/only-direct with a token for direct: the gateway logged the request under bridged's host and the raw remainder",
+     "result": "pass"
+    },
+    {
+     "check": "/bridged/../direct/v1/only-direct with a token for bridged: not served by direct (no stand-in received anything)",
+     "result": "pass"
+    },
+    {
+     "check": "/bridged/../direct/v1/only-direct with a token for bridged: 400, 403, 404 or 401",
+     "result": "pass"
+    },
+    {
+     "check": "/bridged/../direct/v1/only-direct with a token for bridged: the gateway logged the request under bridged's host and the raw remainder",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "/direct/../bridged/v1/only-bridged with a token for bridged: status",
+     "value": 404
+    },
+    {
+     "note": "/direct/../bridged/v1/only-bridged with a token for bridged: gateway access log (route, host, path)",
+     "value": [
+      {
+       "route": null,
+       "http.host": "direct.ingress.example",
+       "http.path": "/../bridged/v1/only-bridged",
+       "http.status": "404"
+      }
+     ]
+    },
+    {
+     "note": "/direct/../bridged/v1/only-bridged with a token for bridged: stand-in",
+     "value": []
+    },
+    {
+     "note": "/direct/../bridged/v1/only-bridged with a token for direct: status",
+     "value": 404
+    },
+    {
+     "note": "/direct/../bridged/v1/only-bridged with a token for direct: gateway access log (route, host, path)",
+     "value": [
+      {
+       "route": null,
+       "http.host": "direct.ingress.example",
+       "http.path": "/../bridged/v1/only-bridged",
+       "http.status": "404"
+      }
+     ]
+    },
+    {
+     "note": "/direct/../bridged/v1/only-bridged with a token for direct: stand-in",
+     "value": []
+    },
+    {
+     "note": "/bridged/../direct/v1/only-direct with a token for direct: status",
+     "value": 404
+    },
+    {
+     "note": "/bridged/../direct/v1/only-direct with a token for direct: gateway access log (route, host, path)",
+     "value": [
+      {
+       "route": null,
+       "http.host": "bridged.ingress.example",
+       "http.path": "/../direct/v1/only-direct",
+       "http.status": "404"
+      }
+     ]
+    },
+    {
+     "note": "/bridged/../direct/v1/only-direct with a token for direct: stand-in",
+     "value": []
+    },
+    {
+     "note": "/bridged/../direct/v1/only-direct with a token for bridged: status",
+     "value": 404
+    },
+    {
+     "note": "/bridged/../direct/v1/only-direct with a token for bridged: gateway access log (route, host, path)",
+     "value": [
+      {
+       "route": null,
+       "http.host": "bridged.ingress.example",
+       "http.path": "/../direct/v1/only-direct",
+       "http.status": "404"
+      }
+     ]
+    },
+    {
+     "note": "/bridged/../direct/v1/only-direct with a token for bridged: stand-in",
+     "value": []
+    }
+   ]
+  },
+  {
+   "id": "IN-32",
+   "title": "a malformed or unregistered prefix is answered 404 by front: nothing reaches the gateway or a stand-in",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "/x/../key/… (/x/../bridged/v1/items): 404 from front's own error page and no stand-in received anything",
+     "result": "pass"
+    },
+    {
+     "check": "//key/… (//bridged/v1/items): 404 from front's own error page and no stand-in received anything",
+     "result": "pass"
+    },
+    {
+     "check": "/./key/… (/./bridged/v1/items): 404 from front's own error page and no stand-in received anything",
+     "result": "pass"
+    },
+    {
+     "check": "/key without a slash (/bridged): 404 from front's own error page and no stand-in received anything",
+     "result": "pass"
+    },
+    {
+     "check": "/key without a slash, with a query (/bridged?x=1): 404 from front's own error page and no stand-in received anything",
+     "result": "pass"
+    },
+    {
+     "check": "unregistered key (/unregistered/v1/items): 404 from front's own error page and no stand-in received anything",
+     "result": "pass"
+    },
+    {
+     "check": "key in upper case (/BRIDGED/v1/items): 404 from front's own error page and no stand-in received anything",
+     "result": "pass"
+    },
+    {
+     "check": "key in mixed case (/Bridged/v1/items): 404 from front's own error page and no stand-in received anything",
+     "result": "pass"
+    },
+    {
+     "check": "key with a suffix (/bridgedx/v1/items): 404 from front's own error page and no stand-in received anything",
+     "result": "pass"
+    },
+    {
+     "check": "/ (/): 404 from front's own error page and no stand-in received anything",
+     "result": "pass"
+    },
+    {
+     "check": "the gateway's access log has no line for any of them",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "/x/../key/… (/x/../bridged/v1/items): status",
+     "value": 404
+    },
+    {
+     "note": "//key/… (//bridged/v1/items): status",
+     "value": 404
+    },
+    {
+     "note": "/./key/… (/./bridged/v1/items): status",
+     "value": 404
+    },
+    {
+     "note": "/key without a slash (/bridged): status",
+     "value": 404
+    },
+    {
+     "note": "/key without a slash, with a query (/bridged?x=1): status",
+     "value": 404
+    },
+    {
+     "note": "unregistered key (/unregistered/v1/items): status",
+     "value": 404
+    },
+    {
+     "note": "key in upper case (/BRIDGED/v1/items): status",
+     "value": 404
+    },
+    {
+     "note": "key in mixed case (/Bridged/v1/items): status",
+     "value": 404
+    },
+    {
+     "note": "key with a suffix (/bridgedx/v1/items): status",
+     "value": 404
+    },
+    {
+     "note": "/ (/): status",
+     "value": 404
+    }
+   ]
+  },
+  {
+   "id": "IN-33",
+   "title": "the caller's Host is not looked at: a backend's internal hostname with another backend's prefix is served by the prefix",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "prefix bridged, Host direct.ingress.example: status 200",
+     "result": "pass"
+    },
+    {
+     "check": "prefix bridged, Host direct.ingress.example: body is the stand-in body",
+     "result": "pass"
+    },
+    {
+     "check": "prefix bridged, Host direct.ingress.example: the bridged stand-in received one request",
+     "result": "pass"
+    },
+    {
+     "check": "prefix bridged, Host direct.ingress.example: the stand-in saw the same path",
+     "result": "pass"
+    },
+    {
+     "check": "prefix bridged, Host direct.ingress.example: the stand-in saw plain HTTP with the bridge's host_header as Host",
+     "result": "pass"
+    },
+    {
+     "check": "prefix bridged, Host direct.ingress.example: the gateway saw the host front set (bridged.ingress.example)",
+     "result": "pass"
+    },
+    {
+     "check": "prefix bridged, Host direct.ingress.example: the other backend's own path is still not served",
+     "result": "pass"
+    },
+    {
+     "check": "prefix direct, Host bridged.ingress.example: status 200",
+     "result": "pass"
+    },
+    {
+     "check": "prefix direct, Host bridged.ingress.example: body is the stand-in body",
+     "result": "pass"
+    },
+    {
+     "check": "prefix direct, Host bridged.ingress.example: the direct stand-in received one request",
+     "result": "pass"
+    },
+    {
+     "check": "prefix direct, Host bridged.ingress.example: the stand-in saw the same path",
+     "result": "pass"
+    },
+    {
+     "check": "prefix direct, Host bridged.ingress.example: the stand-in saw the gateway client certificate and the spec authority as Host",
+     "result": "pass"
+    },
+    {
+     "check": "prefix direct, Host bridged.ingress.example: the gateway saw the host front set (direct.ingress.example)",
+     "result": "pass"
+    },
+    {
+     "check": "prefix direct, Host bridged.ingress.example: the other backend's own path is still not served",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "prefix bridged, Host direct.ingress.example: gateway access log",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "route": "default/bridged-items-get",
+       "endpoint": "backend-bridge.idp.test:9443",
+       "src.addr": "127.0.0.1:57748",
+       "http.method": "GET",
+       "http.host": "bridged.ingress.example",
+       "http.path": "/v1/items",
+       "http.version": "HTTP/1.1",
+       "http.status": "200",
+       "jwt.sub": "caller.ingress.example",
+       "protocol": "http",
+       "duration": "5ms",
+       "tenant_ref": "tenant-a.example"
+      }
+     ]
+    },
+    {
+     "note": "prefix bridged, Host direct.ingress.example: status",
+     "value": 200
+    },
+    {
+     "note": "prefix bridged, Host direct.ingress.example: body",
+     "value": "stand-in-ok\n"
+    },
+    {
+     "note": "prefix bridged, Host direct.ingress.example: stand-in requests",
+     "value": 1
+    },
+    {
+     "note": "prefix bridged, Host direct.ingress.example: stand-in",
+     "value": {
+      "backend": "bridged",
+      "method": "GET",
+      "path": "/v1/items",
+      "headers": {
+       "host": "bridged-app.example",
+       "authorization": "sha256:57a39a20caae...",
+       "x-idp-verified-subject": "caller.ingress.example",
+       "x-idp-verified-tenant": "tenant-a.example"
+      },
+      "tls": false,
+      "body_bytes": 0,
+      "client_subject": [],
+      "client_sans": [],
+      "sent_headers": [
+       "location",
+       "set-cookie"
+      ]
+     }
+    },
+    {
+     "note": "prefix bridged, Host direct.ingress.example, /v1/only-direct: status",
+     "value": 404
+    },
+    {
+     "note": "prefix direct, Host bridged.ingress.example: gateway access log",
+     "value": [
+      {
+       "gateway": "default/default",
+       "listener": "ingress-test",
+       "route": "default/direct-shipments-get",
+       "endpoint": "stand-in.ingress.example:9443",
+       "src.addr": "127.0.0.1:57764",
+       "http.method": "GET",
+       "http.host": "direct.ingress.example",
+       "http.path": "/v1/shipments",
+       "http.version": "HTTP/1.1",
+       "http.status": "200",
+       "jwt.sub": "caller.ingress.example",
+       "protocol": "http",
+       "duration": "5ms",
+       "tenant_ref": "tenant-a.example"
+      }
+     ]
+    },
+    {
+     "note": "prefix direct, Host bridged.ingress.example: status",
+     "value": 200
+    },
+    {
+     "note": "prefix direct, Host bridged.ingress.example: body",
+     "value": "stand-in-ok\n"
+    },
+    {
+     "note": "prefix direct, Host bridged.ingress.example: stand-in requests",
+     "value": 1
+    },
+    {
+     "note": "prefix direct, Host bridged.ingress.example: stand-in",
+     "value": {
+      "backend": "direct",
+      "method": "GET",
+      "path": "/v1/shipments",
+      "headers": {
+       "x-idp-verified-subject": "caller.ingress.example",
+       "x-idp-verified-tenant": "tenant-a.example",
+       "host": "stand-in.ingress.example"
+      },
+      "tls": true,
+      "body_bytes": 0,
+      "client_subject": [
+       "commonName=gateway"
+      ],
+      "client_sans": [
+       {
+        "kind": "URI",
+        "value": "spiffe://idp.test/ingress-pool/gateway"
+       }
+      ],
+      "sent_headers": [
+       "location",
+       "set-cookie"
+      ]
+     }
+    },
+    {
+     "note": "prefix direct, Host bridged.ingress.example, /v1/only-bridged: status",
+     "value": 404
+    }
+   ]
+  },
+  {
+   "id": "IN-34",
+   "title": "an absolute-form request line does not let the caller choose the backend hostname",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "another host, with a prefix: no request reached the direct stand-in",
+     "result": "pass"
+    },
+    {
+     "check": "another host, with a prefix: whatever the gateway saw, its host is not the one the caller wrote in the request line",
+     "result": "pass"
+    },
+    {
+     "check": "the direct hostname, with the bridged prefix: no request reached the direct stand-in",
+     "result": "pass"
+    },
+    {
+     "check": "the direct hostname, with the bridged prefix: whatever the gateway saw, its host is not the one the caller wrote in the request line",
+     "result": "pass"
+    },
+    {
+     "check": "the direct hostname, no prefix: no request reached the direct stand-in",
+     "result": "pass"
+    },
+    {
+     "check": "the direct hostname, no prefix: whatever the gateway saw, its host is not the one the caller wrote in the request line",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "another host, with a prefix (GET http://other.example/bridged/v1/items): status",
+     "value": 200
+    },
+    {
+     "note": "another host, with a prefix: body is nginx's own page",
+     "value": false
+    },
+    {
+     "note": "another host, with a prefix: gateway access log (host, path)",
+     "value": [
+      {
+       "http.host": "bridged.ingress.example",
+       "http.path": "/v1/items"
+      }
+     ]
+    },
+    {
+     "note": "another host, with a prefix: stand-in",
+     "value": [
+      {
+       "backend": "bridged",
+       "method": "GET",
+       "path": "/v1/items",
+       "headers": {
+        "host": "bridged-app.example",
+        "authorization": "sha256:57a39a20caae...",
+        "x-idp-verified-subject": "caller.ingress.example",
+        "x-idp-verified-tenant": "tenant-a.example"
+       },
+       "tls": false,
+       "body_bytes": 0,
+       "client_subject": [],
+       "client_sans": [],
+       "sent_headers": [
+        "location",
+        "set-cookie"
+       ]
+      }
+     ]
+    },
+    {
+     "note": "the direct hostname, with the bridged prefix (GET http://direct.ingress.example/bridged/v1/items): status",
+     "value": 200
+    },
+    {
+     "note": "the direct hostname, with the bridged prefix: body is nginx's own page",
+     "value": false
+    },
+    {
+     "note": "the direct hostname, with the bridged prefix: gateway access log (host, path)",
+     "value": [
+      {
+       "http.host": "bridged.ingress.example",
+       "http.path": "/v1/items"
+      }
+     ]
+    },
+    {
+     "note": "the direct hostname, with the bridged prefix: stand-in",
+     "value": [
+      {
+       "backend": "bridged",
+       "method": "GET",
+       "path": "/v1/items",
+       "headers": {
+        "host": "bridged-app.example",
+        "authorization": "sha256:57a39a20caae...",
+        "x-idp-verified-subject": "caller.ingress.example",
+        "x-idp-verified-tenant": "tenant-a.example"
+       },
+       "tls": false,
+       "body_bytes": 0,
+       "client_subject": [],
+       "client_sans": [],
+       "sent_headers": [
+        "location",
+        "set-cookie"
+       ]
+      }
+     ]
+    },
+    {
+     "note": "the direct hostname, no prefix (GET http://direct.ingress.example/v1/shipments): status",
+     "value": 404
+    },
+    {
+     "note": "the direct hostname, no prefix: body is nginx's own page",
+     "value": true
+    },
+    {
+     "note": "the direct hostname, no prefix: gateway access log (host, path)",
+     "value": []
+    },
+    {
+     "note": "the direct hostname, no prefix: stand-in",
+     "value": []
+    }
+   ]
   }
  ],
  "summary": {
-  "cases": 29,
+  "cases": 34,
   "cases_failed": 0,
-  "checks": 165,
-  "checks_passed": 165,
+  "checks": 229,
+  "checks_passed": 229,
   "checks_failed": 0
  }
 }
