@@ -1,6 +1,5 @@
-
-# idp-gateway 的出站池（/opt/idp-gateway）。业务请求只进它的 front（127.0.0.1:28080）；
-# 认证、授权、路由都在池里：这里不加也不改 Authorization，Host 原样传（路由按 gateway.example 匹配）。
+# idp-gateway 的出站池。一家承运商一个池，各是完整的一套（/opt/idp-gateway/pools/<名字>），各听一个本机口：
+# 路径前缀决定请求去哪个池的 front，Host 原样传。认证、授权、路由都在池里：这里不加也不改 Authorization。
 server {
     listen 443 ssl;
     listen [::]:443 ssl;
@@ -16,15 +15,26 @@ server {
 
     client_max_body_size 2m;
 
-    location / {
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Connection "";
+    proxy_next_upstream off;
+    proxy_connect_timeout 2s;
+    # 池的 front 等网关最多 10 秒，路由超时是 9 秒；这里比它们长，调用方看到的是网关自己的应答。
+    proxy_read_timeout 15s;
+    proxy_send_timeout 15s;
+
+    # 万邦速达的池：CALLERS_LISTEN 是 127.0.0.1:28080
+    location /providers/wanbexpress/ {
         proxy_pass http://127.0.0.1:28080;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header Connection "";
-        proxy_next_upstream off;
-        proxy_connect_timeout 2s;
-        # 池的 front 等网关最多 10 秒，路由超时是 9 秒；这里比它们长，调用方看到的是网关自己的应答。
-        proxy_read_timeout 15s;
-        proxy_send_timeout 15s;
+    }
+
+    # 顺丰国际的池：CALLERS_LISTEN 是 127.0.0.1:28180
+    location /providers/sfintl/ {
+        proxy_pass http://127.0.0.1:28180;
+    }
+
+    location / {
+        return 404;
     }
 }

@@ -1,25 +1,37 @@
 #!/usr/bin/env bash
 # 把 idp-gateway 的单机出站池装到一台机器上。照 idp-gateway 仓库 deploy/compose/README.md 的「准备」「头一次安装」
 # 和 tests/integration/wanbexpress/pool.py 的做法。每一步可以单独跑、重复跑。
+# 一个池只带一家承运商（ADR-0020 决定 4）：一台机器上装几家就装几个池，各用各的 site.env、各有一个完整的 ROOT。
 #
 #   install.sh <site.env> layout     目录、二进制、compose 文件、证书、会话密钥、.env
-#   install.sh <site.env> config     快照（万邦四条路由）和启动用的第一份配置；要求 authz/ 下三样已经放好
-#   install.sh <site.env> start      起网关、gateway-authz、pdp-mtls（和 jwks），发布快照，再起全
+#   install.sh <site.env> config     这一家的快照和启动用的第一份配置；要求 authz/ 下这一家要的文件已经放好
+#   install.sh <site.env> start      起网关、gateway-authz、pdp-mtls（和 jwks、顺丰的签名器），发布快照，再起全
 #   install.sh <site.env> status
 #
-# site.env 里：ROOT RUN_USER ISSUER CALLER_HOST CALLERS_LISTEN READBACK_PORT STAGING_PORT KEEPER_METRICS_LISTEN
+# site.env 里：ROOT RUN_USER POOL_NAME CARRIER ISSUER CALLER_HOST CALLERS_LISTEN READBACK_PORT STAGING_PORT KEEPER_METRICS_LISTEN
 #              PDP_UPSTREAM JWKS_URL(可空) EXTRA_COMPOSE(可空，空格分隔的文件名) GATEWAY_IMAGE EGRESS_IMAGE(可空)
-#              顺丰国际（三项都给才启用）：SF_CARRIER_URL SF_PLAIN_HTTP_HOST(可空) SF_EGRESS_HOST(名字:端口)
+#   POOL_NAME  docker compose 的项目名、发布历史里的 --pool、systemd 单元的基名；小写字母、数字、_ -（compose 项目名的写法），至多 64 个字符
+#   CARRIER    wanbexpress 或 sfintl
+#   CARRIER=sfintl 时另要：SF_CARRIER_URL SF_EGRESS_HOST(名字:端口)；SF_PLAIN_HTTP_HOST 可空。CARRIER=wanbexpress 时不读 SF_*
 set -euo pipefail
 SITE="$(readlink -f "$1")"; STEP="$2"; . "$SITE"
 HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"     # 安装包的根
 UIDGID="$(id -u "$RUN_USER"):$(id -g "$RUN_USER")"
 C="$ROOT/deploy/compose"
-SF="${SF_CARRIER_URL:-}"
+# POOL_NAME 要进 compose 的 -p、单元名和命令行，先卡死写法；CARRIER 只有两个值。
+[[ "${POOL_NAME:-}" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] || { echo "site.env：POOL_NAME 必填，小写字母、数字、_ -，以字母或数字开头，至多 64 个字符" >&2; exit 2; }
+case "${CARRIER:-}" in
+  wanbexpress) SF=;;
+  sfintl)
+    SF=1
+    # 只有 sfintl 才读 SF_*；wanbexpress 的池里它们不起任何作用。
+    [ -n "${SF_CARRIER_URL:-}" ] && [ -n "${SF_EGRESS_HOST:-}" ] || { echo "site.env：CARRIER=sfintl 时 SF_CARRIER_URL 和 SF_EGRESS_HOST 必填" >&2; exit 2; };;
+  *) echo "site.env：CARRIER 必填，wanbexpress 或 sfintl" >&2; exit 2;;
+esac
 FILES="compose.yml gateway-authz.yml pdp-mtls.yml${JWKS_URL:+ jwks.yml}${SF:+ provider-signer.yml}${EXTRA_COMPOSE:+ $EXTRA_COMPOSE}"
 SNAPSHOT="$ROOT/control/snapshots/pool.yaml"
 as_run() { if [ "$(id -un)" = "$RUN_USER" ]; then "$@"; else runuser -u "$RUN_USER" -- "$@"; fi; }
-compose() { ( cd "$C" && as_run docker compose $(printf -- '-f %s ' $FILES) "$@" ); }
+compose() { ( cd "$C" && as_run docker compose -p "$POOL_NAME" $(printf -- '-f %s ' $FILES) "$@" ); }
 own() { [ "$(id -u)" = 0 ] && chown "$@" || true; }
 POOLFLAGS=(--config-dir "$ROOT/pool/config" --read-back "127.0.0.1:$READBACK_PORT" --read-back-name egress-gateway.idp.test
            --tls-cert "$ROOT/pki/publisher.crt" --tls-key "$ROOT/pki/publisher.key" --tls-ca "$ROOT/pki/ca.crt")
@@ -58,6 +70,7 @@ PUBLISHER_KEY=$ROOT/pki/publisher.key
 READBACK_CA=$ROOT/pki/ca.crt
 KEEPER_METRICS_LISTEN=$KEEPER_METRICS_LISTEN
 GATEWAY_IMAGE=$GATEWAY_IMAGE
+COMPOSE_PROJECT_NAME=$POOL_NAME
 ${EGRESS_IMAGE:+EGRESS_IMAGE=$EGRESS_IMAGE}
 GATEWAY_AUTHZ=$ROOT/bin/gateway-authz
 GATEWAY_AUTHZ_USER=$UIDGID
@@ -95,10 +108,16 @@ ENV
   echo "layout: $ROOT 就绪，池的账号 $RUN_USER ($UIDGID)"
   ;;
 config)
-  for f in policy.json pdp-token credentials/developer-tokens.json; do [ -s "$ROOT/authz/$f" ] || { echo "config: 缺 $ROOT/authz/$f" >&2; exit 2; }; done
+  if [ -n "$SF" ]; then SNAPSRC="$HERE/providers/sfintl.agentgateway.yaml"; NEED="policy.json pdp-token credentials/sfintl.apps.json"
+  else SNAPSRC="$HERE/providers/agentgateway.yaml"; NEED="policy.json pdp-token credentials/developer-tokens.json"; fi
+  for f in $NEED; do [ -s "$ROOT/authz/$f" ] || { echo "config: 缺 $ROOT/authz/$f" >&2; exit 2; }; done
+  if [ -n "$SF" ] && [ ! -e "$ROOT/authz/credentials/developer-tokens.json" ]; then
+    # gateway-authz 的命令总带 --developer-tokens；池里只有顺丰这一家时 {} 就是合法的空表。
+    ( umask 077; echo '{}' > "$ROOT/authz/credentials/developer-tokens.json" ); chmod 0600 "$ROOT/authz/credentials/developer-tokens.json"
+    own "$RUN_USER:" "$ROOT/authz/credentials/developer-tokens.json"
+  fi
   [ -s "$ROOT/pool/tls/jwks.json" ] || [ -n "${JWKS_URL:-}" ] || { echo "config: 没有 JWKS_URL，也没有 $ROOT/pool/tls/jwks.json" >&2; exit 2; }
-  if [ -n "$SF" ]; then [ -s "$ROOT/authz/credentials/sfintl.apps.json" ] || { echo "config: 缺 $ROOT/authz/credentials/sfintl.apps.json" >&2; exit 2; }; fi
-  python3 -I "$HERE/install/mksnapshot.py" "$SNAPSHOT" "$ISSUER" "$CALLER_HOST" "$HERE/providers/agentgateway.yaml" ${SF:+"$HERE/providers/sfintl.agentgateway.yaml"}
+  python3 -I "$HERE/install/mksnapshot.py" "$SNAPSHOT" "$ISSUER" "$CALLER_HOST" "$SNAPSRC"
   chmod 0644 "$SNAPSHOT"; own "$RUN_USER:" "$SNAPSHOT"
   if [ ! -e "$ROOT/pool/config/config.yaml" ]; then
     # 启动用的第一份：只有回读监听和它的路由（pool.py 的做法）。真正的那份由发布器发布上去。
@@ -149,8 +168,8 @@ start)
   install -m 0644 "$ROOT/pool/tls/jwks.json" "$ROOT/control/tls/jwks.json" 2>/dev/null || as_run cp "$ROOT/pool/tls/jwks.json" "$ROOT/control/tls/jwks.json"
   own "$RUN_USER:" "$ROOT/control/tls/jwks.json"
   as_run "$ROOT/bin/gateway-control" publish --snapshot "$SNAPSHOT" "${POOLFLAGS[@]}" \
-    --history-dir "$ROOT/pool/history" --pool idp-gateway-pool --note "${NOTE:-install}" \
-    --image "$GATEWAY_IMAGE" --staging-name idp-gateway-pool-scratch --staging-publish "127.0.0.1:$STAGING_PORT" \
+    --history-dir "$ROOT/pool/history" --pool "$POOL_NAME" --note "${NOTE:-install}" \
+    --image "$GATEWAY_IMAGE" --staging-name "${POOL_NAME}-scratch" --staging-publish "127.0.0.1:$STAGING_PORT" \
     --staging-container-port 8443 --staging-tls-dir "$ROOT/control/tls" --staging-work-dir "$ROOT/control/work"
   compose up -d
   compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.ExitCode}}\t{{.Ports}}'
