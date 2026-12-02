@@ -22,6 +22,7 @@
 | `install/mkpolicy.py`、`mktokens.py`、`mkapps.py` | 登记表（一家的样例、一个账户、一个或几个客户端，逗号分开）、万邦的开发者令牌表、顺丰的应用文件 |
 | `install/mksnapshot.py` | 把一家承运商的 `agentgateway.yaml` 换上本机的签发者和调用方域名，写成这个池的快照 |
 | `install/smoke.py`、`smoke_sf.py` | 只读的冒烟：万邦 whoami；顺丰查一个不存在的单号 |
+| `install/smoke_ingress.py` | 入口池的冒烟：对着替身应用的三条路由，带令牌、不带令牌、别的受众的令牌、点段、编码的斜杠、没登记的前缀 |
 | `install/walk.py` | 在沙箱里把两家的业务流程各走一遍：万邦建单、查询、删除；顺丰建单、查询、面单、取消。请求体是两个套件里沙箱接受过的那两份；单号一拿到就写进日记文件，全部清掉才删 |
 | `gk/` | 改 Gatekeeper 用的脚本：`migrate_model.sh`、`fga_add_type.py`、`pdp_ask.py`、`gk_data.py`。`provider-account.types.json` 由 `make-bundle.sh` 从 `tests/integration/gatekeeper/` 取 |
 | `compose/pdp-mtls.yml`、`pdp-mtls.nginx.conf.in` | 池和 Gatekeeper 授权口之间的 mTLS 代理（一个 nginx 容器）。`install.sh` 的 `layout` 把 `@PDP_UPSTREAM@` 换成 `PDP_UPSTREAM` |
@@ -118,6 +119,16 @@
 - 看守（用生成的单元里的命令行直接跑，没有装进 systemd）：`docker kill` 了 `front` 和桥，5.5 到 5.9 秒后两个都在跑，6 秒左右请求又得 200（跑了两次）；桥的地址被别的容器占了、桥换了地址的那一次，看守的一行是 `forget+stop+start`，请求在 13 秒左右恢复，网关没有死留在旧地址上。
 - `layout` 和 `config` 在装好的池上再跑一遍：CA、各叶子证书、桥的证书、`.env`、`config.yaml`、生成的 front 和桥的配置一字节不变；`status` 回读 200。
 
+### 入口池在真机上（2026-12-02）
+
+同一天装到了出站池所在的那台机器上，池的根是 `pools/ingress`，项目名 `idp-gateway-pool-ingress`，后面是一个替身应用（套件的 `standin.py`，明文，自己一个 docker 网络，只有桥够得着），签发者是那台机器上的 Gatekeeper，JWKS 由 `jwks` 服务同步（两把密钥），公网名字 `api.idp.xyz`。
+
+- 第一次发布的结局是 `RESTORED`：发布器的摘要没有给路由级 `jwtAuth` 的密钥列表排序，签发者有两把密钥才显出来。池留在只有回读路由的配置上，`front` 没有起来。修在 `7607fb6`（[ADR-0027](../../docs/adr/ADR-0027.md)「头一次上真机时撞到的」）；换上修过的 `gateway-control` 之后再发布是 `ACTIVE`。
+- `install.sh` 这一次是以 root 跑、池的账号另是一个，`JWKS_URL` 给了：这两样本机的演练没有覆盖，在这里头一次走通。
+- 经 `https://api.idp.xyz`（宿主机 nginx 的一个站点，原样转给池的 `front`），用 Gatekeeper 签给一个只登记了这一个受众的客户端的令牌，`install/smoke_ingress.py`：没带令牌 401；带令牌，精确路径、模板路径、末尾带斜杠的 POST 各 200；点段、编码的斜杠、没登记的方法 404（网关的 `route not found`）；没登记的前缀、不带斜杠的前缀 404（`front` 的）；出站受众的令牌 401。替身应用看到的是去掉前缀的路径、桥设的 Host、两个身份头，没有 `Authorization`（这个后端是 `STRIP`）。从机器之外不带令牌是 401，证书校验通过；`/standin/../nosuch/…` 原样发是 404。
+- 两个单元由包里的 `mkunits.py` 在机器上生成并启用。真的 systemd 下看守在 5 秒内把被杀掉的 `front` 和桥起了回来，随后请求又是 200。
+- 没有做：重启那台机器；桥后面的应用重启；更多的后端；任何产品应用。请求体在那台机器上到没到齐没有核对（替身的记录里我没有读到正文长度）。都不是验收通过。
+
 ## 为什么一家一个池
 
 2026-12-02 头一次装机，把两家承运商放进了一个池，用合成的快照和一份合在一起的登记表（那个池的发布 1 和发布 2）。同一天发现这与 ADR-0020 决定 4 不合：接到那个池上的 `gateway-fabric` 会编译并发布一家承运商的配置，盖掉合成的那份。负责人定了一家一个池，合成的做法从这些脚本里删掉了。
@@ -155,5 +166,6 @@
 - 桥后面的应用重启之后，请求会失败几秒：套件里在应用停下之后看到 504，分别持续到 5.6 秒和 8.1 秒（两次运行）。
 - front 不看调用方送来的 Host：公网名字由宿主机 nginx 的站点管，front 只看路径的第一段。
 - 没有限流。
-- 入口池写这份说明时没有装在任何一台真的主机上，只在开发机上演练过（上一节）。
+- 入口池在真机上后面只有一个替身应用（下面「入口池在真机上」），没有接过任何产品应用。
+- 两份 nginx 站点示例的占位名不同：出站的是 `gateway.example`，入口的是 `ingress.example`。替换时各换各的；2026-12-02 在真机上就因为拿出站的占位名去换入口那一份，`nginx -t` 没过（证书路径还是占位名），按步骤退回到只有 80 口的那一份之后改对重做的。
 - 入口池的 `pki/` 里只有 CA、网关、回读口、发布器这几张，带桥时另有桥的那一张（`mkpki.sh --ingress`）；出站池才有的四张不做。
