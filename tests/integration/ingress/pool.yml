@@ -1,4 +1,5 @@
-# Laid over deploy/compose/compose.yml and the generated backend-bridge.yml by pool.py (this file goes last).
+# Laid over deploy/compose/compose.yml, the generated backend-bridge.yml and the generated ingress-front.yml by pool.py
+# (this file goes last).
 # The pool file is not changed. This adds the stand-in backends and one listener the published file does not name.
 #
 # standin:     the backend "direct". TLS, requires a client certificate from the pool CA, records each
@@ -13,6 +14,8 @@
 # backend-bridge's nginx.conf is generated into the run's temporary directory, not next to compose.yml:
 # the volume with the same target replaces the generated overlay's `./backend-bridge.nginx.conf`, which
 # would resolve into deploy/compose here. Everything else of that service is the generated overlay's.
+# The same for front: the generated ingress-front.yml mounts ./ingress-front.nginx.conf over compose.yml's
+# front.nginx.conf; the volume with the same target here points it at the run's file.
 services:
   standin:
     image: ${TOOLS_IMAGE:?}
@@ -85,6 +88,10 @@ services:
   backend-bridge:
     volumes:
       - "${BRIDGE_CONF:?}:/etc/backend-bridge/nginx.conf:ro"
+
+  front:
+    volumes:
+      - "${FRONT_CONF:?}:/etc/front/nginx.conf:ro"
 
   outsider:
     image: ${TOOLS_IMAGE:?}

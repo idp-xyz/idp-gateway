@@ -375,11 +375,11 @@ func TestIngressRefusals(t *testing.T) {
 		{"no backends", func(s *IngressSpec) { s.Backends = nil }, "NO_BACKENDS"},
 		{"duplicate backend key", func(s *IngressSpec) { s.Backends[1].Key = "shipment" }, "DUPLICATE_BACKEND_KEY"},
 		{"bad backend key", func(s *IngressSpec) { s.Backends[0].Key = "Shipment" }, "BACKEND_KEY"},
-		{"duplicate hostname", func(s *IngressSpec) { s.Backends[1].PublicHostname = s.Backends[0].PublicHostname }, "DUPLICATE_PUBLIC_HOSTNAME"},
-		{"hostname is not DNS", func(s *IngressSpec) { s.Backends[0].PublicHostname = "not_dns" }, "PUBLIC_HOSTNAME"},
+		{"duplicate hostname", func(s *IngressSpec) { s.Backends[1].Hostname = s.Backends[0].Hostname }, "DUPLICATE_HOSTNAME"},
+		{"hostname is not DNS", func(s *IngressSpec) { s.Backends[0].Hostname = "not_dns" }, "HOSTNAME"},
 		{"unused backend", func(s *IngressSpec) {
 			s.Backends = append(s.Backends, IngressBackend{
-				Key: "spare", BackendServiceRef: "service:cargopai/spare", PublicHostname: "spare.cargopai.example",
+				Key: "spare", BackendServiceRef: "service:cargopai/spare", Hostname: "spare.cargopai.example",
 				Audiences: []string{"spare"}, UpstreamHost: "spare.example", UpstreamPort: 443,
 				UpstreamTLS: TLSVerifyRequired, RouteTimeout: "5s",
 			})
@@ -498,6 +498,11 @@ func TestParseIngressSpecRefusesOldFields(t *testing.T) {
 		change func()
 	}{
 		{"pool public_hostname", func() { pool()["public_hostname"] = "api.cargopai.example" }},
+		{"backend public_hostname", func() {
+			backend := doc["backends"].([]any)[0].(map[string]any)
+			backend["public_hostname"] = backend["hostname"]
+			delete(backend, "hostname")
+		}},
 		{"pool jwt_audiences", func() { pool()["jwt_audiences"] = []any{"example-ingress"} }},
 		{"single backend", func() { doc["backend"] = doc["backends"].([]any)[0] }},
 	}

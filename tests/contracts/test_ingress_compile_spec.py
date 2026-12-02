@@ -59,7 +59,7 @@ class IngressCompileSpec(unittest.TestCase):
                 # RouteIntent 的路径 pattern 不许花括号（这一期不改它），模板段换成字面段再核。
                 "logical_path": TEMPLATE.sub("x", route["logical_path"]),
                 "allowed_methods": route["allowed_methods"],
-                "public_hostname": backend["public_hostname"],
+                "public_hostname": backend["hostname"],
                 "backend_service_ref": backend["backend_service_ref"],
                 "api_asset_ref": route["api_asset_ref"],
                 "authz_profile": route["authz_profile"],
@@ -72,7 +72,7 @@ class IngressCompileSpec(unittest.TestCase):
 
     def test_example_backends_and_routes_are_consistent(self):
         keys = [b["key"] for b in EXAMPLE["backends"]]
-        hosts = [b["public_hostname"] for b in EXAMPLE["backends"]]
+        hosts = [b["hostname"] for b in EXAMPLE["backends"]]
         self.assertEqual(len(keys), len(set(keys)))
         self.assertEqual(len(hosts), len(set(hosts)))
         named = {r["backend"] for r in EXAMPLE["routes"]}
@@ -101,6 +101,9 @@ class IngressCompileSpec(unittest.TestCase):
     def test_old_shape_is_refused(self):
         self.assertTrue(self.mutated(lambda d: d["pool"].update(public_hostname="api.cargopai.example")))
         self.assertTrue(self.mutated(lambda d: d["pool"].update(jwt_audiences=["a"])))
+        # 后端的 hostname 原先叫 public_hostname：旧名字当未知字段拒绝，只换名字不改值也一样。
+        self.assertTrue(self.mutated(lambda d: d["backends"][0].update(public_hostname="api.cargopai.example")))
+        self.assertTrue(self.mutated(lambda d: d["backends"][0].update(public_hostname=d["backends"][0].pop("hostname"))))
         self.assertTrue(self.mutated(lambda d: d.update(backend=d["backends"][0])))
         self.assertTrue(self.mutated(lambda d: d.pop("backends")))
 
@@ -113,7 +116,7 @@ class IngressCompileSpec(unittest.TestCase):
         self.assertTrue(self.mutated(first(audiences=["has space"])))
         self.assertTrue(self.mutated(first(caller_token="KEEP")))
         self.assertTrue(self.mutated(first(key="A")))
-        self.assertTrue(self.mutated(first(public_hostname="not_a_dns_name")))
+        self.assertTrue(self.mutated(first(hostname="not_a_dns_name")))
         self.assertEqual(self.mutated(first(caller_token="STRIP")), [])
         self.assertTrue(self.mutated(lambda d: d["backends"][0].pop("audiences")))
         self.assertTrue(self.mutated(lambda d: d["routes"][0].pop("backend")))

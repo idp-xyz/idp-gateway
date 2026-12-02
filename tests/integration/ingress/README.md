@@ -7,7 +7,7 @@
 - `direct`：`caller_token: STRIP`，替身是要网关客户端证书的 TLS 服务（`standin.py`），自己的证书。
 - `bridged`：`caller_token: PRESERVE`，`forward_request_headers: ["idempotency-key"]`，替身是明文 HTTP（`standin.py --plain`），在套件自己建的一个 docker 网络里（`idp-gateway-ingress-test-app`，代表应用的网络），不在池的默认网络上。只有 `backend-bridge` 够得着它：桥由 [`deploy/install/install/mkbridge.py`](../../../deploy/install/install/mkbridge.py) 生成，叠加文件和 nginx 配置都在本次运行的临时目录里。桥的服务端证书由套件自己的 CA 签（套件已有签发的办法，CA 在内存里，不走 `mkpki.sh --server-leaf`），带桥的每个 `server_name` 作 DNS 名。桥有 `host_header`，应用看到的 Host 就是它。
 
-调用方只打 `front`，不打网关自己的业务端口。没有 `gateway-authz`，没有 ExtAuthZ，没有承运商凭证。`pool.yml` 最后一个叠加，只多出替身和一个 `outsider`；它还把桥的 nginx.conf 那个卷换成运行目录里的文件（生成的叠加文件里写的是 `./backend-bridge.nginx.conf`，在这里会落到 `deploy/compose/`）。
+调用方只打 `front`，不打网关自己的业务端口。池的 `front` 跑的是由本次运行的规格生成的配置：[`deploy/install/install/mkfront.py`](../../../deploy/install/install/mkfront.py) 读同一份规格，写出 `ingress-front.nginx.conf` 与只换 `front` 配置挂载的叠加文件（都在运行的临时目录里）。**对外一个域名**：调用方对 `front` 的每个请求都是 `/<后端 key>/<后端自己的路径>`，Host 都是同一个（`api.unified.example`）；规格里后端的 `hostname`（`direct.ingress.example`、`bridged.ingress.example`）只在 `front` 与网关之间用，调用方不再送。`front` 按请求行的原文切第一段，后面的部分（含查询串）一个字节不改地交给网关，Host 换成按第一段查出的 `hostname`（ADR-0027「去前缀按请求行的原文切」）。替身与网关看到的路径因此仍是后端自己的路径，不带前缀。没有 `gateway-authz`，没有 ExtAuthZ，没有承运商凭证。`pool.yml` 最后一个叠加，只多出替身和一个 `outsider`；它还把桥和 `front` 的 nginx.conf 那两个卷换成运行目录里的文件（生成的叠加文件里写的是 `./backend-bridge.nginx.conf` 与 `./ingress-front.nginx.conf`，在这里会落到 `deploy/compose/`）。
 
 ## 怎么跑
 
@@ -20,6 +20,7 @@
 .venv/bin/python tests/integration/ingress/pool.py --control shared-audience
 .venv/bin/python tests/integration/ingress/pool.py --control no-subject-rule
 .venv/bin/python tests/integration/ingress/pool.py --control bridge-no-client-check
+.venv/bin/python tests/integration/ingress/pool.py --control front-normalising
 ```
 
 要 docker、`/usr/local/go/bin/go`、锁定的 agentgateway 1.7.0 二进制，以及仓库的 `.venv`（PyJWT、cryptography、PyYAML）。`--evidence` 把这一次运行记到 `evidence/pool-standin.json`，与万邦、顺丰的池套件同一个做法：先提交代码，从干净的工作区跑，证据单独提交，文件里的 `commit` 指向被测的那份代码。它不能和 `--control` 一起用：对照不是这份配置的证据。
@@ -28,7 +29,7 @@
 
 compose 项目名是 `idp-gateway-ingress-test`。结束时不论成败都 `docker compose down -v`，再删自己的容器、两个网络（池的和应用的）和临时目录。证书、密钥和令牌每次现做，不进仓库，也不进证据文件。替身记录里的 `Authorization` 只留 SHA-256，所以 `PRESERVE` 后端的记录里没有令牌，逐字节的比较靠哈希。
 
-规格里的主机名、签发者、受众是 `.example` 或 `.test`。`listen_port` 是 8081，`readback_port` 是 8443，这是 `compose.yml` 和 `front.nginx.conf` 用的端口。`direct` 的上游名字是 `stand-in.ingress.example`，在 compose 网络上是替身的别名。`bridged` 的 `upstream_host` 是 `backend-bridge.idp.test:9443`，那是桥服务在池网络上的别名（编译器只收带点的名字，服务名 `backend-bridge` 写不进规格，见 `mkbridge.py` 的 `gateway_name`）；`upstream_sni` 是桥的 `server_name`。网关把这个名字同时用作 SNI 和 Host，桥按它选 server。出口规则只放行发布文件里写了的地址，替身从这条规则出去，不绕开。
+规格里的主机名、签发者、受众是 `.example` 或 `.test`。`listen_port` 也是 `front` 转给网关的端口（`mkfront.py` 取它）。`listen_port` 是 8081，`readback_port` 是 8443，这是 `compose.yml` 和 `front.nginx.conf` 用的端口。`direct` 的上游名字是 `stand-in.ingress.example`，在 compose 网络上是替身的别名。`bridged` 的 `upstream_host` 是 `backend-bridge.idp.test:9443`，那是桥服务在池网络上的别名（编译器只收带点的名字，服务名 `backend-bridge` 写不进规格，见 `mkbridge.py` 的 `gateway_name`）；`upstream_sni` 是桥的 `server_name`。网关把这个名字同时用作 SNI 和 Host，桥按它选 server。出口规则只放行发布文件里写了的地址，替身从这条规则出去，不绕开。
 
 ## 用例
 
@@ -42,7 +43,7 @@ compose 项目名是 `idp-gateway-ingress-test`。结束时不论成败都 `dock
 | IN-06 | 未登记的方法：`direct` 的 `POST`，`bridged` 的 `DELETE`。状态是 403、404 或 405，替身收到 0 次 |
 | IN-07 | 深一段的 `/v1/shipments/123`，只在字符串上共用前缀的 `/v1/shipmentsX` 与 `/v1/itemsX`：403 或 404，替身收到 0 次 |
 | IN-08 | 错受众、错签发者、过期、另一把密钥签名。每次都是 401，替身收到 0 次 |
-| IN-09 | 另一个 Host。状态是 403 或 404，替身收到 0 次 |
+| IN-09 | 调用方的 Host 不被看：另一个 Host 照样按前缀被送到 `direct` 的替身，替身看到的 Host 仍是规格里的 authority（原先是「另一个 Host 不被送出」，网关那一层的主机名绑定见 IN-33） |
 | IN-10 | 两个替身的应答都带 `Location` 和 `Set-Cookie`。这两项都不到调用方 |
 | IN-11 | 经 front 送两个 Host 头。nginx 答 400，正文是它自己的错误页。替身收到 0 次 |
 | IN-12 | `docker compose stop` 再 `up -d`。place 和 confirm 都退出 0，两个后端各自再做一次 IN-03 |
@@ -57,16 +58,21 @@ compose 项目名是 `idp-gateway-ingress-test`。结束时不论成败都 `dock
 | IN-21 | `STRIP`：替身没有 `Authorization`。`PRESERVE`：替身的 `Authorization` 与调用方的逐字节相同（比较 SHA-256） |
 | IN-22 | 替身的两个身份头等于令牌的 `sub` 与 `tenant_id`；调用方自己送的 `x-idp-verified-*`（几种大小写，同一个头送两次）一个也没到；没有 `tenant_id` 的令牌给 subject 头，不给 tenant 头，调用方送的 tenant 头也不到 |
 | IN-23 | `forward_request_headers`：`idempotency-key` 到了列了它的 `bridged`，没有到 `direct` |
-| IN-24 | 两个后端按主机名分开：只有一个后端登记的路径，用另一个后端的 Host 和那个后端的有效令牌发，不被送出；用自己的 Host 则被自己的替身收到 |
+| IN-24 | 两个后端按前缀分开：只有一个后端登记的路径，放在另一个后端的前缀下、用另一个后端的有效令牌发，不被送出；放在自己的前缀下则被自己的替身收到 |
 | IN-25 | 经 `PRESERVE` 后端的 `POST`（5 kB）和 `PUT`（10 kB），JSON 正文含非 ASCII：替身收到的正文与发出的逐字节相同，令牌也一起到 |
 | IN-26 | 在池网络上的一次性容器里直连桥：不带客户端证书、用发布器的证书（同一个 CA，CN 不同）都被拒，替身收到 0 次。记下怎么被拒的 |
 | IN-27 | 用网关的证书直连桥：按名字选 server，应用看到各自的 `host_header`；SNI 与 Host 是两个 server 的名字时的结果；不认识的名字 404；网关自己的请求（按源地址认）在桥的日志里 SNI 和 server 名都是 `bridged` 的那个名字 |
 | IN-28 | 应用的名字在池网络上解析不了，它在自己网络上的地址从池网络连不上，桥只听自己的端口 |
 | IN-29 | 应用容器停掉、另一个容器占了它的地址、再起它（地址变了）。桥没有重启，请求又被送到。记下状态序列和用了多久 |
+| IN-30 | 前缀之后的路径逐字节到网关：读网关访问日志的 `http.path`。`%41`、查询串里的 `%20`、查询串里的 `%2F` 与 `../..`、末尾斜杠，日志里都是调用方写的原文，能被路由匹配的 200 且替身看到同一个路径；`a%2Fb`、`..`、`%2e%2e`、`//`、`%252f` 日志里是原文的余下部分，答 IN-18 要求的状态，替身收到 0 次 |
+| IN-31 | `/<keyA>/../<keyB>/<B 的路径>`：按原文的第一段归 A，网关日志里 Host 是 A 的 hostname、路径是 `/../<keyB>/…`；不论带 B 的令牌还是 A 的令牌都不被送出，替身收到 0 次。两个方向都做，记状态和日志里的路由与 Host |
+| IN-32 | `/x/../<key>/…`、`//<key>/…`、`/./<key>/…`、没有末尾斜杠的 `/<key>`（带和不带查询串）、没有登记的 key、大写与混合大小写的 key、只在字符串上多出一截的 key、`/`：由 `front` 自己答 404（nginx 的错误页），网关访问日志里没有新的行，替身收到 0 次 |
+| IN-33 | 调用方送一个后端的内部 hostname 当 Host、配另一个后端的前缀：按前缀送到前缀那个后端（替身看到那个后端的 authority 或 `host_header`，网关日志里的 Host 是 `front` 换的那个）；另一个后端自己的路径放在这个前缀下仍不被送出 |
+| IN-34 | 绝对形式的请求行（`GET http://other.example/<key>/… HTTP/1.1`，以及写着 `direct` 的 hostname 的两种）：记状态、网关日志的 Host 与路径、替身记录。不许有请求到达 `direct` 的替身，网关日志里的 Host 不许是调用方在请求行里写的名字 |
 
 ## 对照
 
-对照改的是这一次编译出来的文件，或者桥生成出来的配置，或者替身出示的证书。不改 `compose.yml`、编译器和 `mkbridge.py`。
+对照改的是这一次编译出来的文件，或者桥与 `front` 生成出来的配置，或者替身出示的证书。不改 `compose.yml`、编译器、`mkbridge.py` 和 `mkfront.py`。
 
 | `--control` | 改了什么 | 应当不通过的用例 |
 |---|---|---|
@@ -76,17 +82,21 @@ compose 项目名是 `idp-gateway-ingress-test`。结束时不论成败都 `dock
 | `shared-audience` | 每条路由的 `jwtAuth` 同时认两个受众 | IN-19 |
 | `no-subject-rule` | 去掉每条业务路由的授权规则 | IN-20 |
 | `bridge-no-client-check` | 桥的配置去掉 CN 核对 | IN-26 的发布器证书那一项：200，替身收到请求 |
+| `front-normalising` | 生成的 `front` 换成 `rewrite … break` 加不带 URI 的 `proxy_pass`、每个后端一个 `location /<key>/`（ADR-0027 否掉的那种去前缀写法）。只改本次运行生成的文件 | IN-30：编码的斜杠、`..`、`//` 到网关时已被 nginx 规范化，日志里的 `http.path` 不是原文 |
 
 ## 结果（2026-12-02，未提交的工作树）
 
-跑的是未提交的工作树（P1-b 的编译器改动、桥、本套件都还没有提交）。提交之后要从干净的工作区重跑，证据单独提交。
+跑的是未提交的工作树（P1-b 的编译器改动、`hostname` 改名、桥、`mkfront.py`、本套件都还没有提交）。提交之后要从干净的工作区重跑，证据单独提交；`evidence/pool-standin.json` 是旧规格形状的，这一轮没有新的证据文件。这不是验收。
 
-- 完整运行两次，每次 29/29 个用例、165/165 项检查，墙钟约 30 秒，之后没有剩下容器、网络和端口。
-- IN-29：重启后应用的地址变了（`192.168.48.2` 到 `192.168.48.4`），桥没有重启。重启前先经桥打一个请求，让桥里的解析结果是新鲜的。随后第一个请求撞上旧地址，答 504，大约 5 秒时；0.5 到 3 秒之后又是 200，从停掉应用起算 5.6 秒与 8.1 秒各一次。桥的 `resolver 127.0.0.11 valid=5s` 起了作用，窗口是几秒，不是零。
-- IN-26：不带证书是 400，发布器的证书是 403，TLS 1.3。IN-27：SNI 与 Host 是两个 server 的名字时，nginx 答 421。
-- IN-18：`..`、`.` 与编码形式都是 404（网关路由没有匹配），`%00` 是 400；`loose-segment-class` 对照下 `..` 与 `.` 是 200，替身看到 `/v1/items/..`。
-- 对照各跑一次，上表里写的用例不通过：`no-readback-route` 是 IN-01，另有一连串用例随 front 起不来而不通过，只有 IN-14、IN-26、IN-28 通过；`backend-untrusted-ca` 的 IN-03 `direct` 是 503，另外 IN-04、IN-05、IN-10、IN-12、IN-21 至 IN-24 里涉及 `direct` 的检查跟着不通过；其余四个对照各只有一个用例不通过：IN-18（12/14）、IN-19（0/2）、IN-20（0/6）、IN-26（1/3）。
+- 完整运行两次，每次 34/34 个用例、229/229 项检查，墙钟约 37 秒，之后没有剩下容器、网络和端口。
+- IN-29：重启后应用的地址变了，桥没有重启；第一个请求撞上旧地址答 504（5.0 秒），8.0 秒时又是 200。桥的 `resolver 127.0.0.11 valid=5s` 起了作用，窗口是几秒，不是零。
+- IN-26：不带证书是 400，发布器的证书是 403。IN-27：SNI 与 Host 是两个 server 的名字时，nginx 答 421。
+- IN-30：前缀之后的路径在网关访问日志里逐字节是调用方写的原文：`%41` 是 `/v1/items/%41`，查询串里的 `%20`、`%2F`、`../..` 原样，末尾斜杠原样；`a%2Fb`、`..`、`%2e%2e`、`//`、`%252f` 都是 404（`route not found`，`http.path` 是原文），与 IN-18 一致。
+- IN-31：`/direct/../bridged/v1/only-bridged` 在网关日志里是 Host `direct.ingress.example`、路径 `/../bridged/v1/only-bridged`、没有路由、404；`/bridged/../direct/…` 对称。带哪个令牌都一样，替身收到 0 次。
+- IN-34：绝对形式的请求行，nginx 的 `$request_uri` 取的是 URI 里的路径部分：`GET http://other.example/bridged/v1/items` 与 `GET http://direct.ingress.example/bridged/v1/items` 都按前缀 `bridged` 被送到 `bridged` 的替身（网关日志的 Host 是 `bridged.ingress.example`，路径 `/v1/items`），请求行里写的主机名没有被用；`GET http://direct.ingress.example/v1/shipments`（没有前缀）是 `front` 自己的 404，网关没有日志行。
+- 对照各跑一次，上表里写的用例不通过：`no-readback-route` 的 IN-01 与随之而来的一连串（4/34 个用例通过，只有 IN-14、IN-26、IN-28 与 IN-34 通过，墙钟约 300 秒）；`backend-untrusted-ca` 是 IN-03、04、05、09、10、12、21、22、23、24、33 里涉及 `direct` 的检查（23/34）；`loose-segment-class` 是 IN-18 与 IN-30 的 `..` 一项（32/34）；`shared-audience` 是 IN-19（33/34）；`no-subject-rule` 是 IN-20（33/34）；`bridge-no-client-check` 是 IN-26 的发布器证书那一项（33/34）。
+- `front-normalising`（29/34）：IN-30 里 `%41`（到网关成了 `/v1/items/A`，200）、`a%2Fb`、`..`、`%2e%2e`、`//`（`/v1/items//1` 成了 `/v1/items/1`，200）到网关时日志里的 `http.path` 不是原文；另外 IN-17（`/v1/things//` 被并成 `/v1/things/`）、IN-18（两项 `//` 和一项 `%2f`）、IN-31（`/direct/../bridged/v1/only-bridged` 被折成 `/bridged/…`，网关日志里是 `bridged` 的 Host 和路由，带 `bridged` 的令牌 200、替身收到；带 `direct` 的令牌 401）、IN-32（`/x/../key/…`、`//key/…`、`/./key/…` 被折进 `/key/` 而被送出；没有末尾斜杠的 `/key` 不是 front 自己的 404 页）也不通过。
 
 ## 不覆盖
 
-这不是验收。没有真实应用，没有真实签发者，没有压测。`front` 在路径里，宿主机的 nginx 不在。没有限流。`Location` 和 `Set-Cookie` 仍是一律去掉，没有按后端配置。桥只核对证书的 CN，不核对 SAN 里的 URI。应用原有的入口一处没动，也没有测它。每个后端一个公开主机名，没有测同一个名字上的多个应用。入口池不在 `compose.yml` 里。主机名不是产品常量。不跑黑盒套件、compose 套件、万邦套件或顺丰套件。不把任何正式门禁或验收用例标成已跑。
+这不是验收。没有真实应用，没有真实签发者，没有压测。`front` 在路径里，宿主机的 nginx 不在。没有限流。`Location` 和 `Set-Cookie` 仍是一律去掉，没有按后端配置。桥只核对证书的 CN，不核对 SAN 里的 URI。应用原有的入口一处没动，也没有测它。宿主机上 `front` 前面的那个 nginx（公网名字、证书、它自己对路径的处理）不在套件里：套件里调用方直接打 `front`，Host 是我们自己定的一个名字。入口池不在 `compose.yml` 里。主机名不是产品常量。不跑黑盒套件、compose 套件、万邦套件或顺丰套件。不把任何正式门禁或验收用例标成已跑。

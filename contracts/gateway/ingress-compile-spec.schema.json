@@ -74,7 +74,7 @@
       "required": [
         "key",
         "backend_service_ref",
-        "public_hostname",
+        "hostname",
         "audiences",
         "upstream_host",
         "upstream_port",
@@ -87,7 +87,7 @@
           "type": "string",
           "pattern": "^service:[a-z0-9][a-z0-9._/-]{2,127}$"
         },
-        "public_hostname": { "type": "string", "pattern": "^(?:[a-z0-9-]+\\.)+[a-z]{2,}$" },
+        "hostname": { "type": "string", "pattern": "^(?:[a-z0-9-]+\\.)+[a-z]{2,}$" },
         "audiences": {
           "type": "array",
           "minItems": 1,

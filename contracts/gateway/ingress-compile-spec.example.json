@@ -19,7 +19,7 @@
     {
       "key": "shipment",
       "backend_service_ref": "service:cargopai/shipment-api",
-      "public_hostname": "api.cargopai.example",
+      "hostname": "api.cargopai.example",
       "audiences": [
         "example-ingress"
       ],
@@ -33,7 +33,7 @@
     {
       "key": "orders",
       "backend_service_ref": "service:cargopai/orders-api",
-      "public_hostname": "orders.cargopai.example",
+      "hostname": "orders.cargopai.example",
       "audiences": [
         "example-orders"
       ],

@@ -90,11 +90,12 @@ type IngressPool struct {
 }
 
 // IngressBackend 是入口后面的一个服务。upstream_tls 只能是 VERIFY_REQUIRED。
-// 不同后端靠公开主机名分开；公开路径就是后端自己的路径，不改写。
+// hostname 只在池的 front 与网关之间用（路由的 hostnames），不是公网名字；不同后端靠它分开。
+// 网关不改写路径，去掉 /<key> 前缀是 front 的事。
 type IngressBackend struct {
 	Key                   string   `json:"key"`
 	BackendServiceRef     string   `json:"backend_service_ref"`
-	PublicHostname        string   `json:"public_hostname"`
+	Hostname              string   `json:"hostname"`
 	Audiences             []string `json:"audiences"`
 	CallerToken           string   `json:"caller_token,omitempty"`
 	ForwardRequestHeaders []string `json:"forward_request_headers,omitempty"`
@@ -247,10 +248,10 @@ func ingressIssues(spec IngressSpec) []Issue {
 		}
 		keys[backend.Key] = struct{}{}
 		// 不同后端靠主机名分开；两个后端同名，路由归谁就没有答案。
-		if _, ok := hostnames[backend.PublicHostname]; ok {
-			add("DUPLICATE_PUBLIC_HOSTNAME", "public_hostname "+backend.PublicHostname+" is used by more than one backend")
+		if _, ok := hostnames[backend.Hostname]; ok {
+			add("DUPLICATE_HOSTNAME", "hostname "+backend.Hostname+" is used by more than one backend")
 		}
-		hostnames[backend.PublicHostname] = struct{}{}
+		hostnames[backend.Hostname] = struct{}{}
 	}
 
 	used := map[string]struct{}{}
@@ -308,8 +309,8 @@ func ingressBackendIssues(backend IngressBackend) []Issue {
 	if !reIngressBackendKey.MatchString(backend.Key) {
 		add("BACKEND_KEY", "key must match ^[a-z][a-z0-9-]{1,31}$")
 	}
-	if !reHostname.MatchString(backend.PublicHostname) {
-		add("PUBLIC_HOSTNAME", "public_hostname is not a DNS name")
+	if !reHostname.MatchString(backend.Hostname) {
+		add("HOSTNAME", "hostname is not a DNS name")
 	}
 	if !reHostname.MatchString(backend.UpstreamHost) {
 		add("UPSTREAM_HOST", "upstream_host is not a DNS name")
@@ -498,7 +499,7 @@ func (s IngressSpec) intentRaws() []map[string]any {
 			"environment":         s.Pool.Environment,
 			"logical_path":        "/" + route.RouteID,
 			"allowed_methods":     methods,
-			"public_hostname":     backend.PublicHostname,
+			"public_hostname":     backend.Hostname,
 			"backend_service_ref": backend.BackendServiceRef,
 			"api_asset_ref":       route.APIAssetRef,
 			"authz_profile":       route.AuthzProfile,
@@ -640,7 +641,7 @@ func ingressBusinessRoute(spec IngressSpec, backend IngressBackend, name, method
 	return ym(
 		yp("name", ys(name)),
 		yp("gateways", stringSeq([]string{spec.Pool.Name})),
-		yp("hostnames", stringSeq([]string{backend.PublicHostname})),
+		yp("hostnames", stringSeq([]string{backend.Hostname})),
 		yp("matches", yq(ym(
 			yp("path", ym(yp(matchKind, ys(matchValue)))),
 			yp("method", ys(method)),
