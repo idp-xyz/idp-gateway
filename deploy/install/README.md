@@ -25,6 +25,7 @@
 | `install/smoke_ingress.py` | 入口池的冒烟：对着替身应用的三条路由，带令牌、不带令牌、别的受众的令牌、点段、编码的斜杠、没登记的前缀 |
 | `install/walk.py` | 在沙箱里把两家的业务流程各走一遍：万邦建单、查询、删除；顺丰建单、查询、面单、取消。请求体是两个套件里沙箱接受过的那两份；单号一拿到就写进日记文件，全部清掉才删 |
 | `gk/` | 改 Gatekeeper 用的脚本：`migrate_model.sh`、`fga_add_type.py`、`pdp_ask.py`、`gk_data.py`。`provider-account.types.json` 由 `make-bundle.sh` 从 `tests/integration/gatekeeper/` 取 |
+| `gk/onboard_client.py` | 外部客户的接入（ADR-0028 决定 8）：在 Gatekeeper 已有的租户下给一个客户建 M2M 客户端、只登记指定的受众、凭证写进 0600 的文件；另有 `list`、`show`、`rotate`、`revoke`。用法见下面「外部客户的接入」 |
 | `compose/pdp-mtls.yml`、`pdp-mtls.nginx.conf.in` | 池和 Gatekeeper 授权口之间的 mTLS 代理（一个 nginx 容器）。`install.sh` 的 `layout` 把 `@PDP_UPSTREAM@` 换成 `PDP_UPSTREAM` |
 | `compose/pdp-mtls.local.yml` | 只供本机演练：把 `pdp-mtls` 另接进本机 Gatekeeper 的网络。装包时要加 `--with-local-overlay` 才放进去 |
 
@@ -128,6 +129,67 @@
 - 经 `https://api.idp.xyz`（宿主机 nginx 的一个站点，原样转给池的 `front`），用 Gatekeeper 签给一个只登记了这一个受众的客户端的令牌，`install/smoke_ingress.py`：没带令牌 401；带令牌，精确路径、模板路径、末尾带斜杠的 POST 各 200；点段、编码的斜杠、没登记的方法 404（网关的 `route not found`）；没登记的前缀、不带斜杠的前缀 404（`front` 的）；出站受众的令牌 401。替身应用看到的是去掉前缀的路径、桥设的 Host、两个身份头，没有 `Authorization`（这个后端是 `STRIP`）。从机器之外不带令牌是 401，证书校验通过；`/standin/../nosuch/…` 原样发是 404。
 - 两个单元由包里的 `mkunits.py` 在机器上生成并启用。真的 systemd 下看守在 5 秒内把被杀掉的 `front` 和桥起了回来，随后请求又是 200。
 - 没有做：重启那台机器；桥后面的应用重启；更多的后端；任何产品应用。请求体在那台机器上到没到齐没有核对（替身的记录里我没有读到正文长度）。都不是验收通过。
+
+## 外部客户的接入
+
+[ADR-0028](../../docs/adr/ADR-0028.md) 决定 8。一个外部客户的系统在 Gatekeeper 里有自己的一个 M2M 客户端，客户端只登记它可以调的那些应用的受众；入口池于是只在这些应用的路由上收它的令牌，别的应用的路由上令牌的受众不对，一律 401。接入靠 `gk/onboard_client.py` 加下面这套流程，由人来跑。
+
+**谁来跑。** 仓库所有者，或他指名的人。每一次运行（`create`、`rotate`、`revoke`）都是对生产 Gatekeeper 的写，每一次都要仓库所有者对这一次运行点头；上一次的同意不算这一次的。Agent 不自己对生产跑它。`list` 和 `show` 只读，但同样用管理密钥。
+
+**前提。** 租户已经在 Gatekeeper 里：脚本不建租户，租户不存在就退出码 2、什么也不改。要调的应用的受众已经定了（应用的 key 与它在 Gatekeeper 里登记的受众名由所有者给出）。
+
+**管理密钥。** 脚本只从环境变量 `ADMIN_API_KEY` 读，不收参数，不打印。这个值在 Gatekeeper 一侧（「二、Gatekeeper 一侧」里 `gk_data.py` 用的是同一个）；由所有者在宿主机上读入当前 shell 的环境变量，不写进命令行、不写进文件、不贴进对话。这份 README 其余各节没有写它在宿主机上的存放位置，这里也不写。
+
+**步骤。**
+
+1. 所有者点头之后，在宿主机上，`ADMIN_API_KEY` 已在环境里：
+
+   ```bash
+   python3 gk/onboard_client.py create --admin-url <login-consent 的地址> --token-url <令牌端点> \
+       --tenant-id <租户 id> --name <客户端名> --audience <应用的受众> [--audience <另一个受众> ...] \
+       --out <凭证文件>
+   ```
+
+   脚本先核对：`--out` 不存在、租户存在、租户下没有同名的客户端，任何一条不满足就退出码 2、什么也没创建。然后建客户端，把受众设成恰好给定的那些，再验证：每个受众取得到令牌，令牌的 `aud` 含它、`sub` 是客户端 id、`tenant_id` 是租户；一个没登记的受众（`onboard-not-registered-probe`）取不到。凭证文件权限 0600、独占创建，内容是 `tenant_id`、`client_id`、`client_secret`、`audiences`、`token_url`、`created_at`。报告里没有密钥。建好之后哪一步失败，脚本写明 Gatekeeper 里现在留着哪个客户端和怎么用 `revoke` 清掉；它不重试，不会建出第二个。
+2. `show --admin-url … --tenant-id … --client-id …` 看名字和登记的受众。
+3. 把凭证文件交给客户（见下面「交接」），然后按下面的办法处理本机的那份。
+4. 以后换密钥：
+
+   ```bash
+   python3 gk/onboard_client.py rotate --admin-url … --token-url … --tenant-id … --client-id … \
+       --out <新凭证文件> [--old <旧凭证文件>]
+   ```
+
+   旧密钥立即失效；新密钥对每个登记的受众验证；给了 `--old` 就再验证旧密钥确实被拒绝。新密钥只返回这一次，写不进文件就只能再轮换一次。
+5. 以后停掉一个客户：
+
+   ```bash
+   python3 gk/onboard_client.py revoke --admin-url … --tenant-id … --client-id … [--token-url … --credentials <凭证文件>]
+   ```
+
+   删这一个客户端，不碰别的；给了凭证就验证删除后取不到令牌。已经签发的令牌到各自的有效期结束前仍然有效，`rotate` 与 `revoke` 都不收回它们。
+
+退出码：0 成功；2 用法错误或前置条件不满足（什么也没改）；1 某一步失败（报告写明现状）。
+
+**交接。怎么把凭证文件交给客户，没有定，由仓库所有者决定。** 选项：
+
+- 当面交，客户当场收下；
+- 所有者与客户商定的一条加密通道；
+- 客户自己什么也不生成，只收这一次的文件（Gatekeeper 只在创建和轮换时给一次密钥，没有第二次）。
+
+交接之后，本机的凭证文件要删掉，或者只放在只有 root 能读的密钥目录里（入口池的 `$ROOT/secrets` 是那一类位置）。不放进仓库，不贴进对话和工单。
+
+**对客户说什么。**
+
+- 令牌端点是 `<令牌端点>`，授权方式是 client credentials：`POST`，表单 `grant_type=client_credentials&audience=<应用的受众>`，用 `client_id` 和 `client_secret` 做 HTTP Basic。一个令牌对应一个受众；客户调几个应用就按各自的受众取几次。
+- 公网地址是 `https://<公网名字>/<应用的 key>/<应用自己的路径>`。
+- 令牌会过期，过期前或收到 401 之后重新取，不要长期存着用。
+- 限额（ADR-0028 的起始值，没有压测依据，接真的应用时会调）：按调用方每个应用每秒 10 个请求、突发 20；每个应用合计每秒 100 个。超了得 429，带 `Retry-After`，等这么久再试。具体数字以部署里的限额文件为准。
+- 网关自己的状态码：401 没有令牌、令牌无效或受众不对；403 令牌里没有主体（`sub`）；404 路径没有登记；429 超限；503 限流服务或后端不可用。应用自己的状态码另算，原样透出。
+
+**不做的。** 客户自助申请、审批流程、API key、按客户的 IP 白名单。
+
+**测过什么。** 2026-12-02 只对着本机的 Gatekeeper 栈（`tests/integration/gatekeeper/stack.sh`）测过，没有碰生产。测的是：建一个有两个受众的客户端；同名再建被拒绝且客户端个数没变；租户不存在被拒绝；`show`；带 `--old` 的 `rotate`（旧密钥 401、新密钥取得到令牌）；带凭证的 `revoke`（之后取不到令牌）；`--out` 已存在被拒绝且什么也没创建；没有 `ADMIN_API_KEY` 退出码 2；建好之后验证失败时的报告和用 `revoke` 清掉；凭证文件权限 0600；所有输出里找不到客户端密钥和管理密钥。没有测的：对生产 Gatekeeper 跑；经入口池带着这个客户端的令牌打真的应用路由（本机栈没有入口池）；限额的实际数字。
 
 ## 为什么一家一个池
 
