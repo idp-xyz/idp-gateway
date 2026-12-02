@@ -2,7 +2,7 @@
 
 这个目录是把 [`deploy/compose/`](../compose/README.md) 的单机池装到一台机器上的脚本，机器上已经有一个 Gatekeeper。2026-12-02 头一次用：装在 gw.idp.xyz，调用方令牌由同一台机器上的 gk.idp.xyz（Gatekeeper）签发，承运商接了两家沙箱，万邦速达和顺丰国际。
 
-一个池只带一家承运商，这是 ADR-0020 决定 4 给 `gateway-fabric` 定的形状：一个进程、一个池、一家承运商。一台机器上装几家就装几个池，并排放，各用各的 `site.env`。
+出站池一个只带一家承运商，这是 ADR-0020 决定 4 给 `gateway-fabric` 定的形状：一个进程、一个池、一家承运商。一台机器上装几家就装几个池，并排放，各用各的 `site.env`。另有一种入口池（`KIND=ingress`，见下面「入口池」一节）：不带承运商，装的是对外开放的后端，输入是一份入口编译规格。
 
 它不是通用的安装器。脚本是那一次装机里跑过的，按那台机器的样子写；换一台机器要先读、再改。池本身是什么、各组件做什么，仍以 [`deploy/compose/README.md`](../compose/README.md) 为准。
 
@@ -12,9 +12,12 @@
 |---|---|
 | `make-bundle.sh` | 从一个提交的干净导出里编出三个二进制，连同下面的文件和 `deploy/compose`、`deploy/providers` 里的文件装成一个目录（装机包） |
 | `mkunits.py` | 由 `deploy/compose` 的两个 systemd 单元，给一个命名的池（`--pool-name`）和它的根目录（`--root`）生成带项目名、叠加文件和 `--tend` 的版本，单元名取自池名 |
-| `site.env.example` | `install.sh` 的输入，每项一行说明；例子是万邦速达的池，顺丰国际的池要改哪几项写在它的注释里 |
+| `site.env.example` | `install.sh` 的输入，每项一行说明；例子是万邦速达的池，顺丰国际的池要改哪几项、入口池要加哪几项写在它的注释里 |
 | `nginx-site.example.http`、`nginx-site.example.https` | 宿主机 nginx 的站点：先只有 80 口（certbot 的 webroot 验证和跳转），证书有了之后再接上 443 的那一段；443 这一段一个公网名字，按路径前缀 `/providers/wanbexpress/`、`/providers/sfintl/` 分给两个池的 front |
-| `install/install.sh` | `layout`、`config`、`start`、`status` 四步；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME` 和 `CARRIER` 定是哪一个 |
+| `install/install.sh` | `layout`、`config`、`start`、`status` 四步；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME`、`KIND` 和（出站池的）`CARRIER` 定是哪一个 |
+| `install/ingresscheck.py` | 入口池装之前核对入口编译规格和桥的 `bridge.json`：端口、目录、发布器身份、桥的名字、SNI 和端口都对得上才往下走；另给桥的证书取 `server_name` 的列表 |
+| `install/mkfront.py`、`mkbridge.py` | 入口池的 front 和同机明文后端前面的桥：从规格和 `bridge.json` 生成 nginx 配置和 compose 叠加文件（两个脚本的说明在各自开头） |
+| `nginx-site.ingress.example.https`、`bridge.example.json` | 入口池的宿主机 nginx 站点（一个公网名字，整个转给 front）和 `bridge.json` 的样子；入口编译规格的样子见 `contracts/gateway/ingress-compile-spec.example.json` |
 | `install/mkpki.sh` | 这个池自己的 CA 和各跳的证书（openssl） |
 | `install/mkpolicy.py`、`mktokens.py`、`mkapps.py` | 登记表（一家的样例、一个账户、一个或几个客户端，逗号分开）、万邦的开发者令牌表、顺丰的应用文件 |
 | `install/mksnapshot.py` | 把一家承运商的 `agentgateway.yaml` 换上本机的签发者和调用方域名，写成这个池的快照 |
@@ -67,6 +70,54 @@
 
 宿主机 nginx 先放 `nginx-site.example.http` 的样子，用 certbot（webroot）取证书，再接上 `nginx-site.example.https` 那一段：一个公网名字，`/providers/wanbexpress/` 转到万邦池的 front，`/providers/sfintl/` 转到顺丰池的 front，其余 404，Host 原样传。然后跑 `install/smoke.py`，顺丰的池再跑 `install/smoke_sf.py`。参数的次序见两个脚本开头的说明。
 
+## 入口池
+
+入口池装的是对外开放的后端：调用方带 JWT 经一个公网名字进来，网关验令牌、按路由转给后端。设计在 [ADR-0027](../../docs/adr/ADR-0027.md)；起来的样子与 `tests/integration/ingress/pool.py` 做的一样，那是它的参照。与出站池不同的地方：
+
+- 没有 `gateway-authz`、`pdp-mtls`，没有 Gatekeeper 授权口、PDP 令牌、签名器：`layout` 不建 `authz/`、`pdp-tls/`，`.env` 里没有 `GATEWAY_AUTHZ_*`。认证在网关里（令牌的签发者、受众、主体都写在规格里），`ISSUER`、`CALLER_HOST`、`PDP_UPSTREAM` 不用。
+- 输入是一份入口编译规格（`INGRESS_SPEC`）。`layout` 把它拷到 `$ROOT/control/ingress-spec.json`，`config` 用池里的 `gateway-control compile` 编成 `$ROOT/control/snapshots/pool.yaml`，`start` 发布它。规格和 `bridge.json` 是部署自己的输入，不在装机包里。
+- front 不再是 `front.nginx.conf`，是 `mkfront.py` 从规格生成的 `ingress-front.nginx.conf` 和 `ingress-front.yml`。后端要经桥（同机、自己的 docker 网络里听明文 HTTP 的应用）时，再由 `mkbridge.py` 生成 `backend-bridge.nginx.conf` 和 `backend-bridge.yml`，桥的服务端证书由池自己的 CA 签（`mkpki.sh --server-leaf`，每个后端一个名字），放在 `$ROOT/bridge-tls/`。
+- 对外一个公网名字，调用方请求 `/<后端 key>/<后端自己的路径>`。front 按第一段路径选后端，原样去掉前缀交给网关，Host 换成规格里那个后端的 `hostname`；没有登记的前缀、没有末尾斜杠的 `/<key>`、`/` 都是 404，不到网关。宿主机 nginx 只有一个站点，整个转给 front，不拆路径（`nginx-site.ingress.example.https`）。
+
+规格里有几处要对得上这套文件，`layout` 和 `config` 都会核对，不对就退出码 2 并写明哪一条（`install/ingresscheck.py`）：`pool.listen_port` 是 8081、`pool.readback_port` 是 8443（`compose.yml` 的出口规则和端口映射、front 的转发写死了它们）、`pool.admin_addr` 是 `127.0.0.1:15000`（compose 文件里没有谁读它，这是规格示例和入口套件用的值）、`pool.tls_dir` 是 `tls`、`pool.jwks_file` 是 `tls/jwks.json`、`pool.publisher_identity` 是 `spiffe://idp.test/gateway-control/publisher`（`mkpki.sh` 给发布器证书的身份）。`pool.name` 要写成 `ingress-<环境>`（环境写 `TEST` 就是 `ingress-test`），否则 `compile` 拒绝。后端的 `upstream_host` 是桥的 `gateway_name`（缺省 `backend-bridge.idp.test`，编译器不收没有点的名字）时，`upstream_sni` 要是桥的某个 `server_name`，`upstream_port` 要是桥的 `listen_port`；规格点名了桥而 `site.env` 没有 `BRIDGE_SPEC`，也拒绝。
+
+`site.env` 写 `KIND=ingress`，不写 `CARRIER`（写了拒绝），再写 `INGRESS_SPEC=<规格的绝对路径>`，有桥再写 `BRIDGE_SPEC=<bridge.json 的绝对路径>`；其余项与出站池一样（`ROOT`、`RUN_USER`、`POOL_NAME`、四个本机端口、`JWKS_URL`、镜像、`EXTRA_COMPOSE`）。样子见 `site.env.example` 末尾。compose 文件的顺序是 `compose.yml`、`jwks.yml`（有 `JWKS_URL` 时）、`ingress-front.yml`、`backend-bridge.yml`（有桥时）、`EXTRA_COMPOSE`。
+
+步骤：
+
+1. 包、镜像、账号：与出站池的「一」相同（出口规则用的工具镜像也要）。
+2. `install/install.sh <site.env> layout`：目录、二进制、compose 文件、池的 CA 和各跳证书、会话密钥、`.env`；入口池另生成 front，有桥时另生成桥的配置和证书。
+3. 要么 `JWKS_URL` 给了（起 `jwks` 同步），要么自己把签发者的 JWKS 放到 `$ROOT/pool/tls/jwks.json`。
+4. `install.sh <site.env> config`：编译规格（没有说 `COMPILED` 就失败），写启动用的第一份 `config.yaml`（只有回读监听和它的路由）。
+5. `install.sh <site.env> start`：起网关（和 `jwks`、桥），`egress forget`，带历史发布快照（`--pool` 是 `POOL_NAME`），再起全，最后打印各服务的状态。
+6. 两个单元，单元名取自 `POOL_NAME`（方括号里的是有 `JWKS_URL` 时才要的）。没有桥：
+
+   ```bash
+   install/mkunits.py <deploy/compose 目录> <输出目录> --pool-name <POOL_NAME> --root <ROOT> \
+       [jwks.yml] ingress-front.yml [--tend jwks]
+   ```
+
+   有桥：
+
+   ```bash
+   install/mkunits.py <deploy/compose 目录> <输出目录> --pool-name <POOL_NAME> --root <ROOT> \
+       [jwks.yml] ingress-front.yml backend-bridge.yml --tend-pinned backend-bridge [--tend jwks]
+   ```
+
+   叠加文件的先后与 `install.sh` 里 `FILES` 的一致。两个单元放进 `/etc/systemd/system/`、`systemctl enable --now`，改文件之前先停看守，都与出站池一样。
+
+7. 宿主机 nginx：`nginx-site.example.http` 的 80 口取证书，再接 `nginx-site.ingress.example.https`，把名字和 `CALLERS_LISTEN` 的端口改成自己的。
+
+**为什么桥写 `--tend-pinned`，不写 `--tend`。** 网关按别名 `backend-bridge.idp.test` 连桥，不是按服务名；看守看的却是 compose 的服务名 `backend-bridge`：它列这个服务容器在项目网络上的地址，别名指向的就是同一个容器，所以地址对得上。出口规则按名字钉的是地址，桥的容器换了地址（容器被重建，原来的地址被别人占了）网关还连着旧地址；`--tend-pinned` 让看守发现新地址后先 `egress forget`，再停下 `front` 和网关、跑启动命令。只写 `--tend` 看守只管桥的容器在不在跑，不管地址换没换。本机演练里量过这条（见下）。`jwks` 不是网关连的服务，写 `--tend`。
+
+### 入口池在本机的演练
+
+2026-12-02 在开发机上按上面的步骤从空的 `ROOT` 装了一遍：包用 `BUNDLE_FROM_WORKTREE_PATHS=deploy/install make-bundle.sh` 编（脚本还没有提交）；一个临时的签发者（一把 RSA 密钥、一份 JWKS 放在 `pool/tls/jwks.json`，`JWKS_URL` 空）；应用是入口套件的替身（`tests/integration/ingress/standin.py` 的明文模式，在自己的 docker 网络里，只经桥够得着）；一个后端 `app`，`caller_token: PRESERVE`，四条路由（精确路径、模板路径、带末尾斜杠的路径、集合上的 POST）。这一遍不是验收，是脚本能不能装出一个能用的池。
+
+- 经 front，Host 随便写：没带令牌 401，令牌乱写 401，受众不对 401，没登记的前缀 404，`/app` 404，`/app/v1/items/..` 不是 200 且应用没有收到；带有效令牌，四条路由各 200，应用看到的是去掉前缀的路径（含查询串原样），Host 是桥设的那个，令牌与调用方送来的字节相同，两个身份头在，POST 的请求体一个字节不差。
+- 看守（用生成的单元里的命令行直接跑，没有装进 systemd）：`docker kill` 了 `front` 和桥，5.5 到 5.9 秒后两个都在跑，6 秒左右请求又得 200（跑了两次）；桥的地址被别的容器占了、桥换了地址的那一次，看守的一行是 `forget+stop+start`，请求在 13 秒左右恢复，网关没有死留在旧地址上。
+- `layout` 和 `config` 在装好的池上再跑一遍：CA、各叶子证书、桥的证书、`.env`、`config.yaml`、生成的 front 和桥的配置一字节不变；`status` 回读 200。
+
 ## 为什么一家一个池
 
 2026-12-02 头一次装机，把两家承运商放进了一个池，用合成的快照和一份合在一起的登记表（那个池的发布 1 和发布 2）。同一天发现这与 ADR-0020 决定 4 不合：接到那个池上的 `gateway-fabric` 会编译并发布一家承运商的配置，盖掉合成的那份。负责人定了一家一个池，合成的做法从这些脚本里删掉了。
@@ -97,3 +148,12 @@
 - 顺丰的访问令牌，同一个沙箱应用只有最新的一枚有效：别处用同一个应用取了，机器上缓存的那枚就作废。
 - 一台机器上两个池就是两个看守、两套 CA、两个 gateway-authz；顺丰令牌的取用不是两份：只有顺丰的池取。单元名和项目名都来自 `POOL_NAME`。
 - 这些脚本只在一台机器上跑过。
+
+入口池另有：
+
+- 桥只核对客户端证书的 CN（`gateway`），不是 SAN 里的 URI（与 `pdp-mtls` 一样）。
+- 桥后面的应用重启之后，请求会失败几秒：套件里在应用停下之后看到 504，分别持续到 5.6 秒和 8.1 秒（两次运行）。
+- front 不看调用方送来的 Host：公网名字由宿主机 nginx 的站点管，front 只看路径的第一段。
+- 没有限流。
+- 入口池写这份说明时没有装在任何一台真的主机上，只在开发机上演练过（上一节）。
+- 入口池的 `pki/` 里只有 CA、网关、回读口、发布器这几张，带桥时另有桥的那一张（`mkpki.sh --ingress`）；出站池才有的四张不做。

@@ -1,0 +1,13 @@
+{
+  "listen_port": 9443,
+  "gateway_name": "backend-bridge.idp.test",
+  "backends": [
+    {
+      "key": "myapp",
+      "server_name": "myapp.bridge.idp.test",
+      "upstream": "myapp-api-1:8000",
+      "host_header": "myapp.example",
+      "network": "myapp_default"
+    }
+  ]
+}

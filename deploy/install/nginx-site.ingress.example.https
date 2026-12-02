@@ -1,0 +1,32 @@
+# idp-gateway 的入口池：对外只有一个域名，请求写成 /<后端的 key>/<后端自己的路径>。
+# 这里不拆路径：一律原样转给池的 front，Host 和路径一个字节不改；front 按第一段路径选后端，没有登记的前缀它答 404。
+# 认证、授权、路由都在池里：这里不加也不改 Authorization。
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name ingress.example;
+    server_tokens off;
+
+    ssl_certificate /etc/letsencrypt/live/ingress.example/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/ingress.example/privkey.pem;
+
+    add_header Strict-Transport-Security "max-age=63072000" always;
+    add_header X-Content-Type-Options nosniff always;
+
+    client_max_body_size 2m;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Connection "";
+    proxy_next_upstream off;
+    proxy_connect_timeout 2s;
+    # 池的 front 等网关最多 10 秒，路由超时要比它短；这里比它们长，调用方看到的是网关自己的应答。
+    proxy_read_timeout 15s;
+    proxy_send_timeout 15s;
+
+    # 入口池：CALLERS_LISTEN 是 127.0.0.1:28380。proxy_pass 不带路径，nginx 就把请求行里的路径原样交出去。
+    location / {
+        proxy_pass http://127.0.0.1:28380;
+    }
+}

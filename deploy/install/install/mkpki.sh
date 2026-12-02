@@ -2,6 +2,9 @@
 # 这个池自己的工作负载 CA 和各跳的证书，用 openssl 现做。照 idp-gateway 仓库 tests/acceptance/blackbox/pki.py
 # 的样子：P-256，身份是 subjectAltName 里的 URI，服务端证书另带 DNS 名，CN 是文件名。
 #   mkpki.sh <目录>        CA 已在就不重做；叶子证书缺哪张补哪张（补要用 CA 私钥）
+#   mkpki.sh <目录> --ingress
+#                          入口池用：只做网关、回读口和发布器这三张。入口池没有 gateway-authz、PDP 前的代理和签名器，
+#                          不给它留用不上的私钥。
 #   mkpki.sh <目录> --server-leaf <文件名> <URI> <DNS名>[,<DNS名>...]
 #                          用已有的 CA 单独签一张带几个 DNS 名的服务端证书（桥用：每个后端一个名字）。
 #                          CA 或它的私钥不在就失败，不会新做 CA；证书已在而且 URI 和 DNS 名的集合都一样就什么都不做，
@@ -48,8 +51,10 @@ fi
 leaf gateway          spiffe://idp.test/egress/agentgateway
 leaf gateway-readback spiffe://idp.test/egress/agentgateway egress-gateway.idp.test
 leaf publisher        spiffe://idp.test/gateway-control/publisher
-leaf gatekeeper       spiffe://idp.test/gatekeeper gatekeeper.idp.test
-leaf gateway-authz    spiffe://idp.test/egress/gateway-authz
-leaf pdp              spiffe://idp.test/gatekeeper/pdp pdp.gatekeeper.idp.test
-leaf provider-signer  spiffe://idp.test/egress/provider-signer provider-signer.idp.test
+if [ "${2:-}" != "--ingress" ]; then
+  leaf gatekeeper       spiffe://idp.test/gatekeeper gatekeeper.idp.test
+  leaf gateway-authz    spiffe://idp.test/egress/gateway-authz
+  leaf pdp              spiffe://idp.test/gatekeeper/pdp pdp.gatekeeper.idp.test
+  leaf provider-signer  spiffe://idp.test/egress/provider-signer provider-signer.idp.test
+fi
 chmod 644 ./*.crt; chmod 600 ./*.key
