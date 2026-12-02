@@ -127,7 +127,10 @@ def nginx_conf(doc: dict) -> str:
   server {{
     listen {port} ssl;
     server_name {item['server_name']};
-{tls}    location / {{
+{tls}    # 请求体上限由 front 按入口规格的 max_request_body 按后端定，到这里的已经过了那一关；桥只要不压低它。
+    # 64m 是那个字段的上界（mkfront.py 的 BODY_PATTERN），两处要一起改。
+    client_max_body_size 64m;
+    location / {{
       if ($bridge_gateway = 0) {{ return 403; }}
       set $bridge_upstream http://{item['host']}:{item['port']};
       proxy_pass $bridge_upstream;

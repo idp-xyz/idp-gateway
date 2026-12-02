@@ -111,7 +111,8 @@
         "upstream_host",
         "upstream_port",
         "upstream_tls",
-        "route_timeout"
+        "route_timeout",
+        "max_request_body"
       ],
       "properties": {
         "key": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,31}$" },
@@ -139,7 +140,12 @@
         "upstream_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "upstream_tls": { "type": "string", "enum": ["VERIFY_REQUIRED"] },
         "upstream_sni": { "type": "string", "pattern": "^(?:[a-z0-9-]+\\.)+[a-z]{2,}$" },
-        "route_timeout": { "type": "string", "pattern": "^[1-9][0-9]*s$" }
+        "route_timeout": { "type": "string", "pattern": "^[1-9][0-9]*s$" },
+        "max_request_body": {
+          "description": "Largest request body this backend accepts, in nginx size notation: 1k to 999k or 1m to 64m. Required, no default. The pool's front sets client_max_body_size from it for this backend's prefix; the gateway has no request body limit of its own, so the compiler writes nothing for it. The host nginx site in front of the pool must allow at least the largest value of all backends (ingresscheck.py prints it). 0 and g are refused on purpose.",
+          "type": "string",
+          "pattern": "^([1-9][0-9]{0,2}k|([1-9]|[1-5][0-9]|6[0-4])m)$"
+        }
       }
     },
     "route": {

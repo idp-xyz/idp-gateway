@@ -122,6 +122,18 @@ class IngressCompileSpec(unittest.TestCase):
         self.assertTrue(self.mutated(lambda d: d["routes"][0].pop("backend")))
         self.assertTrue(self.mutated(lambda d: d.update(backends=[])))
 
+    def test_max_request_body(self):
+        def first(**kw):
+            return lambda d: d["backends"][0].update(**kw)
+
+        # 必填，没有默认值：没人选过的上限正是这个字段要消灭的状态。
+        self.assertTrue(self.mutated(lambda d: d["backends"][0].pop("max_request_body")))
+        for good in ("1k", "512k", "999k", "1m", "4m", "10m", "64m"):
+            self.assertEqual(self.mutated(first(max_request_body=good)), [], good)
+        # 0 在 nginx 里是不限；g、小数、大写、带空格、超过 64m、1000k（要写 1m）都不收。
+        for bad in ("", "0", "0m", "0k", "1", "1g", "65m", "100m", "1000k", "1.5m", "1M", "1 m", " 1m", "-1m", "01m", "m", 1048576, None):
+            self.assertTrue(self.mutated(first(max_request_body=bad)), repr(bad))
+
     def test_example_has_the_limiter_and_frontend_limits(self):
         pool = EXAMPLE["pool"]
         self.assertEqual(set(pool["limiter"]), {"host", "port", "tls_hostname", "timeout"})

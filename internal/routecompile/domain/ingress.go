@@ -22,6 +22,12 @@ const ingressLimiterTimeoutMax = 2 * time.Second
 // 限流服务的路径与 cmd/gateway-limiter 里 httpapi.PathLimit 是同一个，两边靠常量对不上就由部署套件发现。
 const ingressLimiterPath = "/v1/limit"
 
+// max_request_body 与契约的 pattern 相同：nginx 的大小写法，只收 k 与 m 两个单位，1k 到 999k 或 1m 到 64m。
+// 上限 64m 的理由：网关自己不限请求体也不缓冲（2026-12-03 量到 256 MiB 内存不涨），所以上限不来自网关；
+// 来自 front：它把请求体先收进 /tmp（tmpfs，占内存）再转，几个并发的大请求就是几倍的内存。
+// 不收 0（nginx 里 0 是不限）也不收 g：「没人选过」正是这个字段要消灭的状态。
+var reIngressMaxRequestBody = regexp.MustCompile(`^([1-9][0-9]{0,2}k|([1-9]|[1-5][0-9]|6[0-4])m)$`)
+
 // 入口路由名与契约的 route_id 相同。多个方法时再加小写方法，那个名字可以更长。
 var reIngressRouteID = regexp.MustCompile(`^[a-z][a-z0-9-]{2,63}$`)
 
@@ -125,6 +131,10 @@ type IngressBackend struct {
 	UpstreamTLS           string   `json:"upstream_tls"`
 	UpstreamSNI           string   `json:"upstream_sni,omitempty"`
 	RouteTimeout          string   `json:"route_timeout"`
+	// MaxRequestBody 是这个后端接受的请求体上限，nginx 的大小写法（`1m`、`512k`）。必填，代码里没有默认值：
+	// 编译器不用它（网关没有自己的请求体上限，量到的），它写进 front 的 client_max_body_size（mkfront.py）
+	// 并由 ingresscheck.py 核对；放在这份规格里，是因为它按后端定，而规格是后端清单的唯一出处。
+	MaxRequestBody string `json:"max_request_body"`
 }
 
 // IngressRoute 是一条入口路由。公开主机名不在这里，它跟着 backend 指名的那个后端。
@@ -401,6 +411,9 @@ func ingressBackendIssues(backend IngressBackend) []Issue {
 	if !reIngressRouteTimeout.MatchString(backend.RouteTimeout) {
 		add("ROUTE_TIMEOUT", "route_timeout must match ^[1-9][0-9]*s$")
 	}
+	if !reIngressMaxRequestBody.MatchString(backend.MaxRequestBody) {
+		add("MAX_REQUEST_BODY", "max_request_body is required and must be 1k to 999k or 1m to 64m")
+	}
 	if backend.UpstreamPort < 1 || backend.UpstreamPort > 65535 {
 		add("UPSTREAM_PORT", "upstream_port is out of range")
 	}
@@ -658,7 +671,12 @@ func ingressFrontend(spec IngressSpec) *ynode {
 				ym(yp("allow", ys("destination.port == "+strconv.Itoa(spec.Pool.ReadbackPort)+" && source.spiffeId == "+strconv.Quote(spec.Pool.PublisherIdentity)))),
 			)),
 		)),
-		yp("accessLog", ym(yp("add", ym(ingressAccessLogFields(spec)...)))),
+		// remove 去掉网关内置的 http.path（它带完整查询串），add 再写回不含查询串的同名字段：
+		// 调用方把令牌、签名和个人信息放在查询串里（2026-12-03 真机上看到）。出站与 AI 的日志不动。
+		yp("accessLog", ym(
+			yp("remove", stringSeq([]string{"http.path"})),
+			yp("add", ym(ingressAccessLogFields(spec)...)),
+		)),
 	}
 	pairs = append(pairs, frontendLimitPairs(spec.Pool.FrontendLimits)...)
 	if spec.Pool.Tracing != nil {
@@ -674,6 +692,8 @@ func ingressFrontend(spec IngressSpec) *ynode {
 // 改写之前被拒的请求是调用方的主机），同一个字段两种含义，会误导。
 func ingressAccessLogFields(spec IngressSpec) []ypair {
 	fields := []ypair{
+		// request.path 是请求行里的路径原文，不含查询串，也不解码、不规范化（量到的），所以 IN-30 要的「原文」仍成立。
+		yp("http.path", ys("request.path")),
 		yp("tenant_ref", ys(fixedTenantRef)),
 		yp("subject_ref", ys("jwt.sub")),
 	}

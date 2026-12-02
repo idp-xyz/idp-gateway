@@ -15,8 +15,8 @@
 | `site.env.example` | `install.sh` 的输入，每项一行说明；例子是万邦速达的池，顺丰国际的池要改哪几项、入口池要加哪几项写在它的注释里 |
 | `nginx-site.example.http`、`nginx-site.example.https` | 宿主机 nginx 的站点：先只有 80 口（certbot 的 webroot 验证和跳转），证书有了之后再接上 443 的那一段；443 这一段一个公网名字，按路径前缀 `/providers/wanbexpress/`、`/providers/sfintl/` 分给两个池的 front |
 | `install/install.sh` | `layout`、`config`、`start`、`status` 四步；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME`、`KIND` 和（出站池的）`CARRIER` 定是哪一个 |
-| `install/ingresscheck.py` | 入口池装之前核对入口编译规格和桥的 `bridge.json`：端口、目录、发布器身份、桥的名字、SNI 和端口都对得上才往下走；写了 `LIMITS_FILE` 时核对规格的 `pool.limiter`，没写时规格不许有它；另给桥的证书取 `server_name` 的列表 |
-| `install/mkfront.py`、`mkbridge.py` | 入口池的 front 和同机明文后端前面的桥：从规格和 `bridge.json` 生成 nginx 配置和 compose 叠加文件（两个脚本的说明在各自开头） |
+| `install/ingresscheck.py` | 入口池装之前核对入口编译规格和桥的 `bridge.json`：端口、目录、发布器身份、桥的名字、SNI 和端口都对得上才往下走；写了 `LIMITS_FILE` 时核对规格的 `pool.limiter`，没写时规格不许有它；每个后端要有 `max_request_body`，核对通过时打印其中最大的；另给桥的证书取 `server_name` 的列表 |
+| `install/mkfront.py`、`mkbridge.py` | 入口池的 front 和同机明文后端前面的桥：从规格和 `bridge.json` 生成 nginx 配置和 compose 叠加文件（两个脚本的说明在各自开头）；front 的请求体上限按后端取自规格的 `max_request_body` |
 | `nginx-site.ingress.example.https`、`bridge.example.json` | 入口池的宿主机 nginx 站点（一个公网名字，整个转给 front）和 `bridge.json` 的样子；入口编译规格的样子见 `contracts/gateway/ingress-compile-spec.example.json` |
 | `install/mkpki.sh` | 这个池自己的 CA 和各跳的证书（openssl）；入口池带限流服务时 `--ingress --limiter` 另做它的证书 |
 | `compose/gateway-limiter.yml`、`limits.example.json` | 入口池的限流服务的叠加文件，和写着起始数字的限额文件示例（下面「入口池」的「限流服务」） |
@@ -85,6 +85,13 @@
 - 对外一个公网名字，调用方请求 `/<后端 key>/<后端自己的路径>`。front 按第一段路径选后端，原样去掉前缀交给网关，Host 换成规格里那个后端的 `hostname`；没有登记的前缀、没有末尾斜杠的 `/<key>`、`/` 都是 404，不到网关。宿主机 nginx 只有一个站点，整个转给 front，不拆路径（`nginx-site.ingress.example.https`）。
 
 规格里有几处要对得上这套文件，`layout` 和 `config` 都会核对，不对就退出码 2 并写明哪一条（`install/ingresscheck.py`）：`pool.listen_port` 是 8081、`pool.readback_port` 是 8443（`compose.yml` 的出口规则和端口映射、front 的转发写死了它们）、`pool.admin_addr` 是 `127.0.0.1:15000`（compose 文件里没有谁读它，这是规格示例和入口套件用的值）、`pool.tls_dir` 是 `tls`、`pool.jwks_file` 是 `tls/jwks.json`、`pool.publisher_identity` 是 `spiffe://idp.test/gateway-control/publisher`（`mkpki.sh` 给发布器证书的身份）。`pool.name` 要写成 `ingress-<环境>`（环境写 `TEST` 就是 `ingress-test`），否则 `compile` 拒绝。后端的 `upstream_host` 是桥的 `gateway_name`（缺省 `backend-bridge.idp.test`，编译器不收没有点的名字）时，`upstream_sni` 要是桥的某个 `server_name`，`upstream_port` 要是桥的 `listen_port`；规格点名了桥而 `site.env` 没有 `BRIDGE_SPEC`，也拒绝。
+
+**请求体上限（`max_request_body`）。** 规格里每个后端必填 `max_request_body`：nginx 的大小写法，`1k` 到 `999k` 或 `1m` 到 `64m`；不写、写 `0`、写 `g` 或超过 `64m` 都拒绝，没有默认值（不同应用要的上限不同，上传类的要大得多）。`mkfront.py` 把它写成这个后端自己的 `client_max_body_size`：front 按请求行原文的第一段路径选后端，上限用的就是那一个后端的；超了 front 答 413，请求没有到网关。网关自己没有请求体上限（2026-12-03 在锁定的 1.7.0 上量过：1、5、20、64 MiB 和 256 MiB 都原样转到后端，内存不涨），所以编译器不为它写任何东西，64m 这个上界也不来自网关：front 把请求体先收进 `/tmp`（tmpfs，占内存）再转，几个并发的大请求就是几倍的内存。两处要部署的人自己保证，脚本看不到：
+
+- **宿主机 nginx 站点的 `client_max_body_size` 要不小于所有后端里最大的 `max_request_body`**，否则大请求先在站点那一层被拒。`ingresscheck.py` 看不到站点文件，只能在 `layout` 和 `config` 通过时把最大的那个值和它的后端打印出来，由你对着站点文件改（`nginx-site.ingress.example.https` 里的 2m 只是例子）。
+- **桥不压低它。** 上限只在规格里定一处，由 front 按后端执行，到桥的请求已经过了那一关；`mkbridge.py` 在桥的每个 server 里写 `client_max_body_size 64m;`（就是这个字段的上界，不是另一个选择），不让桥按 nginx 的默认 1m 再拦一次。`bridge.json` 没有这一项。字段的上界改了，`mkfront.py` 的 `BODY_PATTERN` 和 `mkbridge.py` 那一行要一起改。
+
+访问日志（`http.path`）里入口只记路径，不记查询串：调用方把令牌、签名、手机号放在查询串里。这只管网关的日志；宿主机 nginx 的 `access.log` 仍记完整的请求行（含查询串），front 在答 413 时 nginx 的错误日志也写请求行；网关若被调到 debug 或 trace 级别，它自己会把完整的 URI 写进日志，别调。
 
 `site.env` 写 `KIND=ingress`，不写 `CARRIER`（写了拒绝），再写 `INGRESS_SPEC=<规格的绝对路径>`，有桥再写 `BRIDGE_SPEC=<bridge.json 的绝对路径>`，要限流再写 `LIMITS_FILE=<限额文件的绝对路径>`；其余项与出站池一样（`ROOT`、`RUN_USER`、`POOL_NAME`、四个本机端口、`JWKS_URL`、镜像、`EXTRA_COMPOSE`）。样子见 `site.env.example` 末尾。compose 文件的顺序是 `compose.yml`、`jwks.yml`（有 `JWKS_URL` 时）、`ingress-front.yml`、`backend-bridge.yml`（有桥时）、`gateway-limiter.yml`（有 `LIMITS_FILE` 时）、`EXTRA_COMPOSE`。
 

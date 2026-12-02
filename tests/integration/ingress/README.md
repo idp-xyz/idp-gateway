@@ -4,6 +4,8 @@
 
 `pool.py` 用 `gateway-control compile` 编一份入口规格，再用 `gateway-control publish` 发到 `deploy/compose/compose.yml`。那份 compose 文件不改。池里有两个应用后端：
 
+每个后端写着 `max_request_body`（`bridged` 是 `4m`，`direct` 是 `1m`，见 IN-48）。桥（`mkbridge.py`）在每个 server 里写 `client_max_body_size 64m;`，不压低 front 按规格放行的值。`direct` 另有一条只收 `POST` 的登记路径 `/v1/uploads`，给 IN-48 用。
+
 - `direct`：`caller_token: STRIP`，替身是要网关客户端证书的 TLS 服务（`standin.py`），自己的证书。
 - `bridged`：`caller_token: PRESERVE`，`forward_request_headers: ["idempotency-key"]`，替身是明文 HTTP（`standin.py --plain`），在套件自己建的一个 docker 网络里（`idp-gateway-ingress-test-app`，代表应用的网络），不在池的默认网络上。只有 `backend-bridge` 够得着它：桥由 [`deploy/install/install/mkbridge.py`](../../../deploy/install/install/mkbridge.py) 生成，叠加文件和 nginx 配置都在本次运行的临时目录里。桥的服务端证书由套件自己的 CA 签（套件已有签发的办法，CA 在内存里，不走 `mkpki.sh --server-leaf`），带桥的每个 `server_name` 作 DNS 名。桥有 `host_header`，应用看到的 Host 就是它。
 
@@ -23,6 +25,8 @@
 .venv/bin/python tests/integration/ingress/pool.py --control front-normalising
 .venv/bin/python tests/integration/ingress/pool.py --control no-limiter-hop
 .venv/bin/python tests/integration/ingress/pool.py --control limiter-fail-open
+.venv/bin/python tests/integration/ingress/pool.py --control front-default-body
+.venv/bin/python tests/integration/ingress/pool.py --control log-full-query
 ```
 
 要 docker、`/usr/local/go/bin/go`、锁定的 agentgateway 1.7.0 二进制，以及仓库的 `.venv`（PyJWT、cryptography、PyYAML）。`--evidence` 把这一次运行记到 `evidence/pool-standin.json`，与万邦、顺丰的池套件同一个做法：先提交代码，从干净的工作区跑，证据单独提交，文件里的 `commit` 指向被测的那份代码。它不能和 `--control` 一起用：对照不是这份配置的证据。
@@ -83,7 +87,7 @@
 | IN-27 | 用网关的证书直连桥：按名字选 server，应用看到各自的 `host_header`；SNI 与 Host 是两个 server 的名字时的结果；不认识的名字 404；网关自己的请求（按源地址认）在桥的日志里 SNI 和 server 名都是 `bridged` 的那个名字 |
 | IN-28 | 应用的名字在池网络上解析不了，它在自己网络上的地址从池网络连不上，桥只听自己的端口 |
 | IN-29 | 应用容器停掉、另一个容器占了它的地址、再起它（地址变了）。桥没有重启，请求又被送到。记下状态序列和用了多久 |
-| IN-30 | 前缀之后的路径逐字节到网关：读网关访问日志的 `http.path`。`%41`、查询串里的 `%20`、查询串里的 `%2F` 与 `../..`、末尾斜杠，日志里都是调用方写的原文，能被路由匹配的 200 且替身看到同一个路径；`a%2Fb`、`..`、`%2e%2e`、`//`、`%252f` 日志里是原文的余下部分，答 IN-18 要求的状态，替身收到 0 次 |
+| IN-30 | 前缀之后的路径逐字节到网关：读网关访问日志的 `http.path`（不带查询串，见 IN-49；带查询串的那几项，日志里是原文去掉 `?` 起的部分，查询串原样到没到由替身看到的路径核对）。`%41`、查询串前的路径、末尾斜杠，日志里都是调用方写的原文，能被路由匹配的 200 且替身看到同一个路径；`a%2Fb`、`..`、`%2e%2e`、`//`、`%252f` 日志里是原文的余下部分，答 IN-18 要求的状态，替身收到 0 次 |
 | IN-31 | `/<keyA>/../<keyB>/<B 的路径>`：按原文的第一段归 A，网关日志里 Host 是 A 的 hostname、路径是 `/../<keyB>/…`；不论带 B 的令牌还是 A 的令牌都不被送出，替身收到 0 次。两个方向都做，记状态和日志里的路由与 Host |
 | IN-32 | `/x/../<key>/…`、`//<key>/…`、`/./<key>/…`、没有末尾斜杠的 `/<key>`（带和不带查询串）、没有登记的 key、大写与混合大小写的 key、只在字符串上多出一截的 key、`/`：由 `front` 自己答 404（nginx 的错误页），网关访问日志里没有新的行，替身收到 0 次 |
 | IN-33 | 调用方送一个后端的内部 hostname 当 Host、配另一个后端的前缀：按前缀送到前缀那个后端（替身看到那个后端的 authority 或 `host_header`，网关日志里的 Host 是 `front` 换的那个）；另一个后端自己的路径放在这个前缀下仍不被送出 |
@@ -101,6 +105,8 @@
 | IN-45 | 在池网络上的一次性容器里直连限流服务：不带客户端证书被拒（TLS 1.3 的 `certificate required`）；用发布器的证书（同一个 CA，别的身份）握手成功，限流服务答 401 并记下发布器的身份；用网关的证书是被服务的（没有主体头，403 `UNAUTHENTICATED`，没有扣）；三者都没有「放行」的判定 |
 | IN-46 | `docker stop` 限流服务：带有效令牌的请求两个后端都是 503（记毫秒；约一秒是这一跳的超时），替身收到 0 次，没有令牌的仍是 401；`docker start` 之后记多久又是 200、地址变没变、钉住的地址是什么；若一直 503，就按文档做 `egress forget` 和看守的重启，把每一步记下来 |
 | IN-47 | 限流服务换了地址：停下它，另一个容器占了它的旧地址，再起它（新地址）。钉住的还是旧地址，带有效令牌的请求一直 503，替身收到 0 次；`egress forget` 之后记还要不要停下 `front` 和网关再 `up -d`（看守的做法），以及多久恢复；钉住的地址变成新的 |
+| IN-48 | 请求体上限按后端（`max_request_body`）：`direct`（1m）收 0.9 MiB，替身那边的长度与 SHA-256 与发出的相同，1.5 MiB 是 413（front 自己的页），替身收到 0 次；`bridged`（4m，经桥）收 3 MiB 原样，5 MiB 是 413。每个大小各发一次 `Content-Length` 的、一次分块的。上限看请求行原文的第一段：`/direct/../bridged/…` 带 2 MiB 用 `direct` 的 1m，是 413；`/bridged/../direct/…` 带 2 MiB 过了 front（`bridged` 的 4m），网关不认那个剩余路径，没有到替身；没登记的 key 带 5 MiB 是 404，不是 413 |
+| IN-49 | 访问日志不带查询串：一个查询串里放着唯一标记（还有冒充令牌的 `access_token=<标记>.<标记>.<标记>`、`sign`、`phone`）的请求，200、401（没带令牌）、404（登记前缀下没登记的路径）和 429（同一个主体连发五个）各一行访问日志，每一行 `http.path` 是不带查询串的路径、状态对；替身仍看到带查询串的路径（那是应用的东西）。标记在网关日志里出现 0 次，在限流服务、front、桥的日志里也是 0 次。另外只记不判：一个带标记的 413 请求之后，front 的日志里标记出现几次（nginx 答 413 时在错误日志里写请求行） |
 
 ## 对照
 
@@ -116,6 +122,9 @@
 | `bridge-no-client-check` | 桥的配置去掉 CN 核对 | IN-26 的发布器证书那一项：200，替身收到请求 |
 | `no-limiter-hop` | 编出来的业务路由去掉 `extAuthz`（限流那一跳），再发布 | 限流用例：IN-36 到 IN-44（请求不受限、限流服务一行判定也没有记、访问日志没有决定 id）、IN-46、IN-47（停掉限流服务请求照样 200），以及 IN-13（出口规则没有钉它，因为配置里不再有它）。IN-45（直连限流服务）不受影响 |
 | `limiter-fail-open` | 每条业务路由的 `failureMode` 由 `denyWithStatus: 503` 换成 `allow`（锁定的二进制用 `--validate-only` 接受的另一个值；它列出的是 `allow`、`deny`、`denyWithStatus`）：问不到限流服务，请求照样过去 | IN-46 的「503，替身没有收到」一项和 IN-47 的「钉着旧地址时 503」一项（请求被放行） |
+| `front-default-body` | 生成的 `front` 去掉每个后端自己的 `client_max_body_size`，回到 nginx 的默认 1m（「上限没人选过」的原状） | IN-48 里三项：`bridged` 收 3 MiB 的两项（413），和 `/bridged/../direct/…` 带 2 MiB 那一项（默认 1m 把它拦在 front，网关的 404 看不到） |
+| `bridge-default-body` | 生成的桥配置去掉每个 server 里的 `client_max_body_size 64m;`，回到 nginx 的默认 1m（桥压低 front 放行的上限） | IN-48 里 `bridged` 收 3 MiB 的两项（413，由桥答，不是 front 的页，替身收到 0 次） |
+| `log-full-query` | 编出来的访问日志去掉 `remove: [http.path]` 和 `add` 里的 `http.path`，回到网关内置的、带完整查询串的字段 | IN-30 里带查询串的两项和 IN-49（标记在网关日志里出现，访问日志行的 `http.path` 带查询串） |
 | `front-normalising` | 生成的 `front` 换成 `rewrite … break` 加不带 URI 的 `proxy_pass`、每个后端一个 `location /<key>/`（ADR-0027 否掉的那种去前缀写法）。只改本次运行生成的文件 | IN-30：编码的斜杠、`..`、`//` 到网关时已被 nginx 规范化，日志里的 `http.path` 不是原文 |
 
 ## 结果（2026-12-02，未提交的工作树）
@@ -134,6 +143,12 @@
 
 - **限流（同日，未提交的工作树，不是验收）。** 完整运行三次（第三次在对照的最后一处改动之后），每次 47/47 个用例、298/298 项检查，墙钟 90.2、87.7、82.8 秒，之后没有剩下容器、网络和端口（老的 35 个用例一个没动，只有 IN-13 的钉住集合多了限流服务那一个名字、IN-14 多查了限流服务的日志）。IN-36 到 IN-47 记下的东西：429 的 `Retry-After` 在按调用方的限额上是 1（每秒补一个），在每个后端的总量上是 10；限流服务的日志里每个判定一行（状态、原因、`refused_by`、后端、路由 id、主体、租户），没有令牌；访问日志行里的 `limit_decision_id` 与限流服务那一行的决定 id 一致，被限流的请求也是；IN-45：不带客户端证书是 TLS 1.3 的 `certificate required`，发布器的证书握手成功、限流服务答 401 并记下发布器的身份，网关的证书被服务（没有主体头，403，没有扣）。IN-46：`docker stop` 之后带有效令牌的请求两个后端都是 503，各约 1003 毫秒（这一跳的超时是 1 秒），替身收到 0 次，没有令牌的仍是 401；`docker start` 之后约 1.1 秒又是 200，地址没变，钉住的地址没变（两次运行都是）。IN-47：另一个容器占了它的旧地址、它换了新地址之后，请求一直 503（钉住的还是旧地址）；只做 `egress forget`，20 秒之后仍是 503；再停下 `front` 和网关、`up -d`（看守的做法）之后又是 200，从 `forget` 算起约 23 秒（两次运行 23.3、23.2 秒），钉住的地址变成新的。这是 `--tend-pinned gateway-limiter` 存在的理由。
 - 对照各跑一次（限流之后的 47 个用例）：`no-readback-route` 5/47（IN-14、26、28、34、45 通过，墙钟约 556 秒）；`backend-untrusted-ca` 31/47（IN-03、04、05、09、10、12、21、22、23、24、33、35、36、37、41、46，都涉及 `direct`）；`loose-segment-class` 45/47（IN-18、IN-30）；`shared-audience` 45/47（IN-19、IN-39）；`no-subject-rule` 34/47（IN-20 六项全不通过，另有因为没有限流那一跳而不通过的 IN-13、36 到 44、46、47）；`bridge-no-client-check` 46/47（IN-26）；`front-normalising` 42/47（IN-17、18、30、31、32）；`no-limiter-hop` 35/47（IN-13、36 到 44、46、47）；`limiter-fail-open` 45/47（IN-46、IN-47）。上面没有提到的用例，每个对照下都通过。
+
+- **请求体上限与日志里的查询串（2026-12-03，未提交的工作树，不是验收）。** 规格多了每个后端的必填 `max_request_body`，front 多了每个后端一个内部 location，桥的每个 server 写 `client_max_body_size 64m;`（不压低 front 放行的值），入口的访问日志去掉内置的 `http.path` 换成 `request.path`。完整运行三次，每次 49/49 个用例、320/320 项检查，墙钟 86.9、89.0、86.8 秒，之后没有剩下容器、网络和端口（改了 IN-49 里只记不判的那一项之后又跑一次，同样 49/49、320/320）。IN-30 只改了一处：带查询串的两项，日志里的 `http.path` 现在是去掉查询串的路径（查询串到没到后端仍由替身看到的路径核对）；`route_of` 改按解析后的字段比，因为日志里这个字段现在带引号。别的用例原样通过；`standin.py` 多记整个请求体的长度与 SHA-256，`body_b64` 只留前 64 KiB。
+  - IN-48 记下：front 的 413 在 `Content-Length` 和分块两种写法下都在上限之内放行、之外拒绝，`bridged`（经桥）的 3 MiB 与 `direct` 的 0.9 MiB 到替身时长度与 SHA-256 相同；`/bridged/../direct/…` 带 2 MiB 过了 front，答 502（网关不匹配那个路径、不读请求体就答了，front 还在送请求体时上游已经关了连接），替身没有收到。
+  - IN-49 记下：200、401、404、429 的访问日志行 `http.path` 都不带查询串，标记在网关、限流服务、front、桥的日志里 0 次；另记的那一项：一个 1.5 MiB 的 413 请求带着标记，之后 front 的日志里标记出现 1 次（nginx 答 413 时把请求行写进错误日志）。这一处没有改，也不在「网关日志」之内。
+  - 对照各跑一次：`bridge-default-body` 48/49（IN-48 的 2 项：`bridged` 的 3 MiB，桥答 413）；`front-default-body` 48/49（IN-48 的 3 项）；`log-full-query` 47/49（IN-30 的 2 项，IN-49 的 5 项）；`bridge-no-client-check` 48/49（IN-26 的发布器证书那一项）；`front-normalising` 43/49（IN-17、18、30、31、32，另有 IN-48：没有按后端的上限，`bridged` 的 3 MiB 被默认的 1m 拒绝）。更早在 `direct` 4m、`bridged` 1m 的取值下跑过的 `no-limiter-hop` 是 36/49（原来的 IN-13、36 到 44、46、47，另有 IN-49 里没有限流就没有 429 的那两项），这一轮没有重跑。
+  - 另一个范围：用锁定的 1.7.0 在回环上量的（不在套件里，一次性的程序，不是验收）：网关不限请求体也不缓冲（1、5、20、64 MiB、256 MiB 的 `Content-Length` 和分块都原样到后端，内存不涨），`accessLog.remove` 能去掉内置字段，`request.path` 是请求行里的路径原文、不含查询串；`debug` 和 `trace` 级别下网关自己把完整的 URI 写进日志（`request before normalization: Request { ... uri: ... }`），这一条配置去不掉。
 
 ## 不覆盖
 

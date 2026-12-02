@@ -24,6 +24,9 @@ suite writes and a certificate from the suite's CA.
     .venv/bin/python tests/integration/ingress/pool.py --control front-normalising
     .venv/bin/python tests/integration/ingress/pool.py --control no-limiter-hop
     .venv/bin/python tests/integration/ingress/pool.py --control limiter-fail-open
+    .venv/bin/python tests/integration/ingress/pool.py --control front-default-body
+    .venv/bin/python tests/integration/ingress/pool.py --control log-full-query
+    .venv/bin/python tests/integration/ingress/pool.py --control bridge-default-body
 
 Host ports are 27651 (front), 27652 (read-back) and 27653 (the publisher's scratch
 gateway). 27654 is left unused. The project is idp-gateway-ingress-test. Containers,
@@ -98,6 +101,10 @@ PUBLIC_HOST = 'api.unified.example'              # the one Host every caller sen
 AUD = {'direct': 'aud-direct', 'bridged': 'aud-bridged'}
 PATH = {'direct': '/v1/shipments', 'bridged': '/v1/items'}
 ONLY = {'direct': '/v1/only-direct', 'bridged': '/v1/only-bridged'}
+UPLOAD = {'direct': '/v1/uploads', 'bridged': '/v1/items'}   # 各后端上收 POST 的登记路径（IN-48）
+# 请求体上限（max_request_body）：bridged 取 4m（真实里典型的是桥后面的同机应用），direct 取 1m。
+# 上限由 front 按规格定；桥只要不压低它（mkbridge.py 写 64m，对照 bridge-default-body 去掉那一行）。
+BODY_LIMIT = {'direct': '1m', 'bridged': '4m'}
 READBACK_NAME = 'ingress-readback.test'
 ISSUER = 'https://issuer.example/ingress-pool'
 KID_SPARE = ('ingress-pool-spare-a', 'ingress-pool-spare-b')   # JWKS 里不签令牌的另两把
@@ -113,7 +120,8 @@ IDENTITY_HEADERS = ('x-idp-verified-subject', 'x-idp-verified-tenant')
 ALLOWED_HEADERS = {'host', 'accept', 'content-type', 'traceparent', *IDENTITY_HEADERS}
 FORBIDDEN_HEADERS = {'authorization', 'cookie', 'x-forwarded-for', 'x-not-registered', 'idempotency-key'}
 CONTROLS = ['no-readback-route', 'backend-untrusted-ca', 'loose-segment-class', 'shared-audience',
-            'no-subject-rule', 'bridge-no-client-check', 'front-normalising', 'no-limiter-hop', 'limiter-fail-open']
+            'no-subject-rule', 'bridge-no-client-check', 'front-normalising', 'no-limiter-hop', 'limiter-fail-open',
+            'front-default-body', 'log-full-query', 'bridge-default-body']
 
 # 限额。前两条是整套套件的底：高到 35 个老用例（同一个主体、两个后端、几百个请求）碰不到。
 # 后四条只管专用的租户（match.tenant），所以只有专用主体的请求会碰到低限额，用例才是确定的：
@@ -533,6 +541,7 @@ def spec_document() -> dict:
                 'upstream_tls': 'VERIFY_REQUIRED',
                 'upstream_sni': UPSTREAM_HOST,
                 'route_timeout': '5s',
+                'max_request_body': BODY_LIMIT['direct'],
             },
             {
                 'key': 'bridged',
@@ -546,11 +555,13 @@ def spec_document() -> dict:
                 'upstream_tls': 'VERIFY_REQUIRED',
                 'upstream_sni': BRIDGE_SNI,
                 'route_timeout': '5s',
+                'max_request_body': BODY_LIMIT['bridged'],
             },
         ],
         'routes': [
             route('direct-shipments', 'direct', PATH['direct'], ['GET', 'HEAD']),
             route('direct-only', 'direct', ONLY['direct'], ['GET']),
+            route('direct-upload', 'direct', UPLOAD['direct'], ['POST']),
             route('bridged-items', 'bridged', PATH['bridged'], ['GET', 'HEAD', 'POST']),
             route('bridged-item', 'bridged', '/v1/items/{id}', ['GET', 'PUT']),
             route('bridged-parts', 'bridged', '/v1/items/{id}/parts', ['GET']),
@@ -597,6 +608,12 @@ def build_bridge(control: str | None) -> None:
         put(conf, text.replace(CN_CHECK, ''), 0o644)
         if 'bridge_gateway = 0' in conf.read_text(encoding='utf-8'):
             die('bridge-no-client-check left the CN check in')
+    if control == 'bridge-default-body':
+        # 去掉桥每个 server 里的 64m，回到 nginx 的默认 1m：桥压低了 front 按规格放行的上限。
+        stripped, removed = re.subn(r'\n +client_max_body_size 64m;', '', text)
+        if removed != len(bridge_document()['backends']) or 'client_max_body_size' in stripped:
+            die('bridge-default-body did not remove the bridge size lines')
+        put(conf, stripped, 0o644)
     nginx = docker('run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{conf}:/c.conf:ro',
                    '-v', f"{WORK / 'bridge-tls'}:/bridge-tls:ro", '--entrypoint', 'nginx', FRONT_IMAGE, '-t', '-c', '/c.conf', timeout=60)
     if nginx.returncode != 0:
@@ -634,6 +651,13 @@ def build_front(control: str | None) -> None:
         rewritten = conf.read_text(encoding='utf-8')
         if 'rewrite ^/direct(/.*)$ $1 break;' not in rewritten or 'location / {' in rewritten or 'proxy_pass http://127.0.0.1:8081$' in rewritten:
             die('front-normalising did not leave the rewrite form')
+    if control == 'front-default-body':
+        # 去掉每个后端自己的 client_max_body_size，回到 nginx 的默认 1m（缺陷：上限没人选过）。
+        text = conf.read_text(encoding='utf-8')
+        stripped, removed = re.subn(r'\n +client_max_body_size [1-9][0-9]*[km];', '', text)
+        if removed != len(spec_document()['backends']) or re.search(r'client_max_body_size (?!0;)', stripped):
+            die('front-default-body did not leave only the default size')
+        put(conf, stripped, 0o644)
     nginx = docker('run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{conf}:/c.conf:ro',
                    '--entrypoint', 'nginx', FRONT_IMAGE, '-t', '-c', '/c.conf', timeout=60)
     if nginx.returncode != 0:
@@ -683,7 +707,7 @@ CLASS_LOOSE = '[A-Za-z0-9._~-][A-Za-z0-9._~-]{0,127}'
 
 def mutate(original: bytes, control: str | None) -> bytes:
     if control not in ('no-readback-route', 'loose-segment-class', 'shared-audience', 'no-subject-rule',
-                       'no-limiter-hop', 'limiter-fail-open'):
+                       'no-limiter-hop', 'limiter-fail-open', 'log-full-query'):
         return original
     document = yaml.safe_load(original)
     business = [route for route in document['routes'] if route.get('name') != 'read-back']
@@ -701,6 +725,11 @@ def mutate(original: bytes, control: str | None) -> bytes:
     elif control == 'no-limiter-hop':
         for route in business:
             route['policies'].pop('extAuthz')
+    elif control == 'log-full-query':
+        # 回到旧的日志字段：网关内置的 http.path 带完整查询串。
+        log = document['frontendPolicies']['accessLog']
+        log.pop('remove', None)
+        log['add'].pop('http.path', None)
     elif control == 'limiter-fail-open':
         # `allow` is what the pinned binary accepts instead of `denyWithStatus` (--validate-only lists allow, deny and
         # denyWithStatus): the request goes on when the limiter cannot be asked.
@@ -734,6 +763,10 @@ def mutate(original: bytes, control: str | None) -> bytes:
         if control == 'limiter-fail-open' and (not business or any(
                 (route['policies'].get('extAuthz') or {}).get('failureMode') != 'allow' for route in business)):
             die('limiter-fail-open did not change the failure mode')
+        if control == 'log-full-query':
+            log = check['frontendPolicies']['accessLog']
+            if 'remove' in log or 'http.path' in log['add']:
+                die('log-full-query did not restore the built-in http.path')
         if control == 'shared-audience' and any(route['policies']['jwtAuth']['audiences'] != [AUD['direct'], AUD['bridged']] for route in business):
             die('shared-audience did not give every route both audiences')
         if control == 'loose-segment-class' and not any(CLASS_LOOSE in (route['matches'][0]['path'].get('regex') or '') for route in business):
@@ -974,7 +1007,7 @@ def public_view(record: dict) -> dict:
 
 
 def call(method: str, path: str, token: str | None = None, host: str | None = None,
-         extra=None, body: bytes | None = None, backend: str | None = 'direct') -> dict:
+         extra=None, body: bytes | None = None, backend: str | None = 'direct', chunked: bool = False) -> dict:
     """Sends `path` to front as /<backend key><path> with the one public Host. With backend=None the
     path goes out exactly as given (it already holds the prefix or none). extra is a dict or a list of
     (name, value) pairs; a list lets one name go twice."""
@@ -986,14 +1019,21 @@ def call(method: str, path: str, token: str | None = None, host: str | None = No
     if extra:
         pairs.extend(extra.items() if isinstance(extra, dict) else extra)
     if body is not None:
-        pairs.append(('Content-Length', str(len(body))))
+        pairs.append(('Transfer-Encoding', 'chunked') if chunked else ('Content-Length', str(len(body))))
     started = time.monotonic()
     try:
         conn = http.client.HTTPConnection('127.0.0.1', PORT['front'], timeout=12)
         conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
         for name, value in pairs:
             conn.putheader(name, value)
-        conn.endheaders(body)
+        if chunked and body is not None:
+            conn.endheaders()
+            for start in range(0, len(body), 65536):
+                piece = body[start:start + 65536]
+                conn.send(b'%x\r\n' % len(piece) + piece + b'\r\n')
+            conn.send(b'0\r\n\r\n')
+        else:
+            conn.endheaders(body)
         response = conn.getresponse()
         payload = response.read(65536)
         names = [key.lower() for key, _value in response.getheaders()]
@@ -1008,12 +1048,12 @@ def call(method: str, path: str, token: str | None = None, host: str | None = No
 
 
 def exchange(backend: str | None, method: str, path: str, token: str | None = None, host: str | None = None,
-             extra=None, body: bytes | None = None) -> tuple[dict, list]:
+             extra=None, body: bytes | None = None, chunked: bool = False) -> tuple[dict, list]:
     """Sends through front under the prefix of `backend` (None: path as given) with the public Host unless
     host says otherwise. Returns the answer and
     every request either stand-in completed meanwhile, each marked with the stand-in it came from."""
     before = read_records()
-    answer = call(method, path, token, host, extra, body, backend)
+    answer = call(method, path, token, host, extra, body, backend, chunked)
     after = read_records()
     seen = after['direct'][len(before['direct']):] + after['bridged'][len(before['bridged']):]
     return answer, seen
@@ -1174,7 +1214,7 @@ def route_of(path: str, wait: float = 6.0) -> str | None:
     while True:
         found = None
         for line in log_text('agentgateway').splitlines():
-            if f'http.path={path} ' in line + ' ' or f'http.path={path}"' in line:
+            if access_fields(line).get('http.path') == path:
                 match = re.search(r'route=(\S+)', line)
                 found = match.group(1) if match else found
         if found or time.monotonic() > end:
@@ -1794,8 +1834,9 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
         results.note(f'{label} ({path}): status', answer['status'])
         results.note(f'{label}: gateway access log', new)
         results.note(f'{label}: stand-in', [public_view(item) for item in seen])
-        results.check(f'{label}: the gateway logged one request with http.path exactly {path}',
-                      len(new) == 1 and new[0].get('http.path') == path)
+        # 访问日志的 http.path 不带查询串（IN-49）；查询串到没到后端由下面「替身看到同一个路径」核对。
+        results.check(f'{label}: the gateway logged one request with http.path exactly the path of {path}, query string left out',
+                      len(new) == 1 and new[0].get('http.path') == path.split('?', 1)[0])
         if served:
             results.check(f'{label}: 200 and the stand-in saw the same path',
                           answer['status'] == 200 and len(seen) == 1 and seen[0].get('path') == path)
@@ -1926,6 +1967,7 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     results.check('a valid token is still served after the restarts', after == 200)
 
     run_limit_cases(results)
+    run_body_and_log_cases(results)
 
 
 def served_now_for(token: str):
@@ -2240,6 +2282,105 @@ def run_limit_cases(results: Results) -> None:
     docker('rm', '-f', HOG, timeout=60)
     results.check('egress forget (and, if the notes say so, the keeper\'s restart of front and gateway) brings the service back',
                   bool(recovered) and pinned().get(name) == [new_ip])
+
+
+MIB = 1 << 20
+
+
+def run_body_and_log_cases(results: Results) -> None:
+    """请求体上限按后端（max_request_body）和访问日志不带查询串。放在限流用例之后：它们用自己的主体，不碰限流的桶。"""
+    direct, bridged = TOKENS['direct'], TOKENS['bridged']
+    fronts = ('<center>nginx</center>',)
+
+    def refused_by_front(answer: dict, seen: list) -> bool:
+        return answer['status'] == 413 and fronts[0].encode() in answer['body'] and seen == []
+
+    def intact(answer: dict, seen: list, backend: str, body: bytes) -> bool:
+        row = seen[0] if len(seen) == 1 else {}
+        return (answer['status'] == 200 and row.get('backend') == backend and row.get('body_len') == len(body)
+                and row.get('body_sha256') == hashlib.sha256(body).hexdigest())
+
+    results.case('IN-48', 'the request body limit is per backend (max_request_body): below it the body arrives byte for byte, above it front answers 413')
+    for backend, tests in (('direct', ((int(0.9 * MIB), True), (int(1.5 * MIB), False))),
+                           ('bridged', ((3 * MIB, True), (5 * MIB, False)))):
+        token = TOKENS[backend]
+        for size, served in tests:
+            for chunked in (False, True):
+                label = f'{backend} ({BODY_LIMIT[backend]}), {size} bytes, {"chunked" if chunked else "Content-Length"}'
+                body = os.urandom(size)
+                answer, seen = exchange(backend, 'POST', UPLOAD[backend], token, body=body, chunked=chunked)
+                results.note(label, {'status': answer['status'], 'stand-in': [{key: row.get(key) for key in ('backend', 'method', 'path', 'body_len')} for row in seen]})
+                if served:
+                    results.check(f'{label}: 200 and the stand-in has the body byte for byte (length and SHA-256)', intact(answer, seen, backend, body))
+                else:
+                    results.check(f'{label}: 413 from front\'s own page and the stand-in received nothing', refused_by_front(answer, seen))
+    # 上限看的是请求行原文的第一段：/<A>/../<B>/… 归 A，用 A 的上限，不用规范化之后落到的那个 B 的。
+    body = os.urandom(2 * MIB)
+    answer, seen = exchange(None, 'POST', f"/direct/..{'/bridged' + UPLOAD['bridged']}", bridged, body=body)
+    results.note('/direct/../bridged/… with 2 MiB (direct allows 1m, bridged 4m)', answer['status'])
+    results.check('/direct/../bridged/… with 2 MiB: 413 (the prefix in the raw request line, direct, decides the limit) and nothing at a stand-in',
+                  refused_by_front(answer, seen))
+    answer, seen = exchange(None, 'POST', f"/bridged/..{'/direct' + UPLOAD['direct']}", direct, body=body)
+    results.note('/bridged/../direct/… with 2 MiB (bridged allows 4m): status', answer['status'])
+    # 502 也算：网关不匹配这个路径，不读请求体就答了，front 还在送 2 MiB 时上游已经关了连接。
+    results.check('/bridged/../direct/… with 2 MiB: not served (bridged\'s 4m let it past front; the gateway rejects the remainder /../direct/…) and nothing at a stand-in',
+                  answer['status'] in (400, 401, 403, 404, 502) and seen == [])
+    # 没登记的 key：第一个 location 不读请求体，答 404，不是 413。
+    answer, seen = exchange(None, 'POST', '/unregistered' + UPLOAD['direct'], direct, body=os.urandom(5 * MIB))
+    results.note('unregistered key with 5 MiB', answer['status'])
+    results.check('an unregistered key with 5 MiB is 404, not 413, and nothing reached a stand-in',
+                  answer['status'] == 404 and seen == [])
+
+    results.case('IN-49', 'the gateway\'s access log has the path without the query string, and a marker put in the query appears in no gateway log')
+    marker = 'qm' + os.urandom(8).hex()
+    # access_token 里放一个冒充令牌的串：它也是标记的一部分，日志里不许出现。
+    query = f'?access_token={marker}.{marker}.{marker}&sign={marker}&phone=1{marker}'
+    tenant_caller = LIMIT_TENANT['caller']
+    limit_sub = 'lim-caller-query-s'
+    limited = limit_token('bridged', limit_sub, tenant_caller)
+    attempts = [
+        ('200', 'bridged', PATH['bridged'], bridged, 200),
+        ('401 without a token', 'bridged', PATH['bridged'], None, 401),
+        ('404 (a path nobody registered, behind a registered prefix)', 'bridged', '/v1/nosuch-' + marker[:6], bridged, 404),
+    ]
+    for label, backend, path, token, want in attempts:
+        before = len(access_lines())
+        answer, seen = exchange(backend, 'GET', path + query, token)
+        new = logged_since(before)
+        results.note(f'{label}: status', answer['status'])
+        results.note(f'{label}: the access line', new)
+        results.check(f'{label}: status {want}', answer['status'] == want)
+        results.check(f'{label}: one access line, status {want}, http.path is {path} and has no query string',
+                      len(new) == 1 and new[0].get('http.status') == str(want) and new[0].get('http.path') == path)
+        if want == 200:
+            results.check(f'{label}: the stand-in still got the query string (it is the application\'s)',
+                          len(seen) == 1 and seen[0].get('path') == path + query)
+    # 限流的桶一个窗口里只补一个：五个请求要连着发，中间不读日志。
+    before = len(access_lines())
+    statuses = [call('GET', PATH['bridged'] + query, limited, backend='bridged')['status'] for _ in range(5)]
+    new = logged_since(before, want=5)
+    results.note('429: statuses of five requests from one subject', statuses)
+    results.note('429: the access lines', new)
+    results.check('429: the statuses are 200, 200, 200, 429, 429', statuses == [200, 200, 200, 429, 429])
+    results.check('429: five access lines, the two limited ones among them, every http.path without the query string',
+                  len(new) == 5 and [line.get('http.status') for line in new].count('429') == 2
+                  and all(line.get('http.path') == PATH['bridged'] for line in new))
+    time.sleep(1.0)
+    texts = {'agentgateway log': log_text('agentgateway'), 'gateway-limiter log': log_text('gateway-limiter'),
+             'front log': log_text('front'), 'bridge log': log_text('backend-bridge')}
+    counts = {where: text.count(marker) for where, text in texts.items()}
+    results.note('occurrences of the marker per log', counts)
+    results.check('the marker (query string, forged access_token, sign, phone) appears 0 times in the gateway\'s logs at any level',
+                  counts['agentgateway log'] == 0)
+    results.check('and 0 times in the limiter\'s, front\'s and the bridge\'s logs for these requests',
+                  counts['gateway-limiter log'] == 0 and counts['front log'] == 0 and counts['bridge log'] == 0)
+    # 只记不判：front 的 error_log 在 413 时会写请求行（含查询串）。
+    over = os.urandom(int(1.5 * MIB))
+    marker_413 = 'qm' + os.urandom(8).hex()
+    exchange('direct', 'POST', UPLOAD['direct'] + f'?sign={marker_413}', direct, body=over)
+    time.sleep(1.0)
+    results.note('NOTE: occurrences of a marker put in the query of a 413 request, in front\'s log (nginx writes the request line to its error log on 413)',
+                 log_text('front').count(marker_413))
 
 
 def evidence_document(args, reported: dict, binary: Path, published: dict, snapshot: bytes,

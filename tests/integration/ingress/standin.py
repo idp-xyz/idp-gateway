@@ -28,6 +28,7 @@ RECORDS = ''
 PLAIN = False
 LOCATION = 'https://stand-in.ingress.example/moved'
 COOKIE = 'standin=1; Path=/'
+KEEP = 1 << 16     # 记录里原样留下的请求体前缀
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -36,7 +37,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
 
-    def _record(self, body):
+    def _record(self, body, total=None, digest=None):
         cert = (self.connection.getpeercert() if not PLAIN else None) or {}
         subject = [f'{key}={value}' for rdn in cert.get('subject', ()) for key, value in rdn]
         sans = [{'kind': kind, 'value': value} for kind, value in cert.get('subjectAltName', ())]
@@ -52,6 +53,9 @@ class Handler(BaseHTTPRequestHandler):
             'path': self.path,
             'headers': headers,
             'body_b64': base64.b64encode(body).decode(),
+            # body_b64 只留前 64 KiB（套件每次都重读整个记录文件，MiB 级的请求体不能整个放进去）；整个请求体的长度与 SHA-256 另记，大请求体的「原样到达」靠它们比。
+            'body_len': len(body) if total is None else total,
+            'body_sha256': hashlib.sha256(body).hexdigest() if digest is None else digest,
             'tls': PLAIN is False,
             'client_subject': subject,
             'client_sans': sans,
@@ -66,8 +70,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve(self):
         length = int(self.headers.get('Content-Length', '0') or '0')
-        body = self.rfile.read(min(length, 1 << 20)) if length else b''
-        self._record(body)
+        body, hasher, seen = b'', hashlib.sha256(), 0
+        while seen < length:
+            chunk = self.rfile.read(min(length - seen, 1 << 16))
+            if not chunk:
+                break
+            if seen < KEEP:
+                body += chunk[:KEEP - seen]
+            hasher.update(chunk)
+            seen += len(chunk)
+        self._record(body, seen, hasher.hexdigest())
         payload = b'' if self.command == 'HEAD' else BODY
         self.send_response(200)
         self.send_header('Content-Type', 'text/plain')

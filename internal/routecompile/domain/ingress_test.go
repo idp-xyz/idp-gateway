@@ -77,10 +77,14 @@ func TestCompileIngressExample(t *testing.T) {
 			t.Fatalf("yaml contains %s\n%s", banned, text)
 		}
 	}
-	for _, banned := range []string{"prefix:", "pathPrefix", "request.path"} {
+	for _, banned := range []string{"prefix:", "pathPrefix"} {
 		if strings.Contains(text, banned) {
 			t.Fatalf("%s leaked\n%s", banned, text)
 		}
+	}
+	// request.path 原先不许出现（路径靠匹配，不靠表达式）；现在只许出现在访问日志的 http.path 一处。
+	if strings.Count(text, "request.path") != 1 || !strings.Contains(text, "http.path: 'request.path'") {
+		t.Fatalf("request.path is used outside the access log's http.path\n%s", text)
 	}
 	var policy struct {
 		Version              string `json:"version"`
@@ -383,7 +387,7 @@ func TestIngressRefusals(t *testing.T) {
 			s.Backends = append(s.Backends, IngressBackend{
 				Key: "spare", BackendServiceRef: "service:cargopai/spare", Hostname: "spare.cargopai.example",
 				Audiences: []string{"spare"}, UpstreamHost: "spare.example", UpstreamPort: 443,
-				UpstreamTLS: TLSVerifyRequired, RouteTimeout: "5s",
+				UpstreamTLS: TLSVerifyRequired, RouteTimeout: "5s", MaxRequestBody: "1m",
 			})
 		}, "UNUSED_BACKEND"},
 		{"unknown backend", func(s *IngressSpec) { s.Routes[0].Backend = "nowhere" }, "UNKNOWN_BACKEND"},
@@ -422,6 +426,7 @@ func TestIngressRefusals(t *testing.T) {
 		{"upstream is an IP literal", func(s *IngressSpec) { s.Backends[0].UpstreamHost = "127.0.0.1" }, "UPSTREAM_HOST"},
 		{"upstream tls", func(s *IngressSpec) { s.Backends[0].UpstreamTLS = "PLAIN" }, "UPSTREAM_TLS"},
 		{"route timeout", func(s *IngressSpec) { s.Backends[0].RouteTimeout = "0s" }, "ROUTE_TIMEOUT"},
+		{"max_request_body missing", func(s *IngressSpec) { s.Backends[1].MaxRequestBody = "" }, "MAX_REQUEST_BODY"},
 		{"limiter host is not DNS", func(s *IngressSpec) { s.Pool.Limiter.Host = "limiter" }, "LIMITER_HOST"},
 		{"limiter host is an IP literal", func(s *IngressSpec) { s.Pool.Limiter.Host = "127.0.0.1" }, "LIMITER_HOST"},
 		{"limiter port 0", func(s *IngressSpec) { s.Pool.Limiter.Port = 0 }, "LIMITER_PORT"},
@@ -651,6 +656,61 @@ func TestIngressWithoutLimiterEmitsNoExtAuthz(t *testing.T) {
 	for _, needle := range []string{"tenant_ref: 'jwt.tenant_id'", "subject_ref: 'jwt.sub'"} {
 		if !strings.Contains(text, needle) {
 			t.Fatalf("missing %s\n%s", needle, text)
+		}
+	}
+}
+
+// max_request_body 必填、没有默认值，上限 64m；编译器不把它写进网关配置（网关没有请求体上限），所以输出不随它变。
+func TestIngressMaxRequestBody(t *testing.T) {
+	for _, good := range []string{"1k", "512k", "999k", "1m", "4m", "10m", "64m"} {
+		spec := loadIngressExample(t)
+		spec.Backends[0].MaxRequestBody = good
+		if _, err := CompileIngress(spec); err != nil {
+			t.Errorf("%q refused: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"", "0", "0m", "0k", "1", "1g", "65m", "100m", "1000k", "1.5m", "1M", "1 m", " 1m", "-1m", "01m", "m", "1mb"} {
+		spec := loadIngressExample(t)
+		spec.Backends[0].MaxRequestBody = bad
+		if _, err := CompileIngress(spec); !refusalHas(err, "MAX_REQUEST_BODY") {
+			t.Errorf("%q was not refused with MAX_REQUEST_BODY: %v", bad, err)
+		}
+	}
+	a := compileIngressText(t, func(s *IngressSpec) { s.Backends[0].MaxRequestBody = "1m" })
+	b := compileIngressText(t, func(s *IngressSpec) { s.Backends[0].MaxRequestBody = "64m" })
+	if a != b {
+		t.Fatal("the gateway config changed with max_request_body: the compiler is not supposed to write it")
+	}
+}
+
+// 字段缺在 JSON 里（不是空串）也拒绝：解码不给默认值。
+func TestParseIngressSpecWithoutMaxRequestBodyIsRefused(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(readBytes(t, filepath.Join(repoRoot(t), "contracts/gateway/ingress-compile-spec.example.json")), &doc); err != nil {
+		t.Fatal(err)
+	}
+	delete(doc["backends"].([]any)[0].(map[string]any), "max_request_body")
+	data, _ := json.Marshal(doc)
+	spec, err := ParseIngressSpec(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CompileIngress(spec); !refusalHas(err, "MAX_REQUEST_BODY") {
+		t.Fatalf("a backend without max_request_body was not refused: %v", err)
+	}
+}
+
+// 入口的访问日志去掉内置的 http.path（带完整查询串）、写回 request.path；出站与 AI 的日志不动，那一边由 cmd/gateway-control 的字节比对守着。
+func TestIngressAccessLogHasPathWithoutQuery(t *testing.T) {
+	text := compileIngressText(t, nil)
+	for _, needle := range []string{"    remove:\n    - 'http.path'\n", "      http.path: 'request.path'\n"} {
+		if !strings.Contains(text, needle) {
+			t.Fatalf("missing %q\n%s", needle, text)
+		}
+	}
+	for _, banned := range []string{"request.uri", "request.query"} {
+		if strings.Contains(text, banned) {
+			t.Fatalf("the access log would carry %s", banned)
 		}
 	}
 }

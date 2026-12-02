@@ -38,7 +38,8 @@
       "upstream_port": 443,
       "upstream_tls": "VERIFY_REQUIRED",
       "upstream_sni": "shipment-api.example",
-      "route_timeout": "9s"
+      "route_timeout": "9s",
+      "max_request_body": "1m"
     },
     {
       "key": "orders",
@@ -54,7 +55,8 @@
       "upstream_host": "orders-api.example",
       "upstream_port": 443,
       "upstream_tls": "VERIFY_REQUIRED",
-      "route_timeout": "15s"
+      "route_timeout": "15s",
+      "max_request_body": "1m"
     }
   ],
   "routes": [
