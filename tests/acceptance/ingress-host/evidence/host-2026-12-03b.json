@@ -1,0 +1,2308 @@
+{
+  "tool": "deploy/install/install/check_ingress.py",
+  "version": 1,
+  "run_id": "d0bc1f",
+  "started": "2026-12-02T18:56:52+00:00",
+  "finished": "2026-12-02T18:57:31+00:00",
+  "mode": "host",
+  "note": "Not an acceptance pass. No token, secret or credential is written here; tokens are named by the first 12 hex of their sha256. Before committing, the production Gatekeeper client id and tenant id were replaced by <caller-client-id> and <tenant-id> everywhere.",
+  "arguments": {
+    "url": "https://api.idp.xyz",
+    "front": "http://127.0.0.1:28380",
+    "credentials": "secrets/gk-client-ingress-standin.json",
+    "token_url": "https://gk.idp.xyz/oauth2/token",
+    "audience": "ingress-standin",
+    "other_credentials": "secrets/gk-client.json",
+    "other_audience": "idp-egress-gateway",
+    "jwks_file": "pools/ingress/pool/tls/jwks.json",
+    "backend": "standin",
+    "echo_path": "/v1/echo",
+    "item_path": "/v1/items/42",
+    "collection_path": "/v1/items/",
+    "echo_route_id": "standin-echo",
+    "host_mode": true,
+    "project": "idp-gateway-pool-ingress",
+    "standin_container": "idp-gateway-ingress-standin",
+    "standin_records": "/state/records.jsonl",
+    "bundle_dir": "bundle",
+    "burst": 30,
+    "cooldown": 5.0,
+    "query_token_probe": false,
+    "evidence": "/root/ingress-check-host-2026-12-03b.json"
+  },
+  "python": "3.14.4",
+  "tools": {
+    "openssl": "OpenSSL 3.5.5 27 Jan 2026 (Library: OpenSSL 3.5.5 27 Jan 2026)",
+    "curl": "curl 8.18.0 (x86_64-pc-linux-gnu) libcurl/8.18.0 OpenSSL/3.5.5 zlib/1.3.1 brotli/1.2.0 zstd/1.5.7 libidn2/2.3.8 libpsl/0.21.2 libssh2/1.11.1 nghttp2/1.68.0 librtmp/2.3 mit-krb5/1.22.1 OpenLDAP/2.6.10"
+  },
+  "caller_token": {
+    "sha256_12": "d8d8ba723aa7",
+    "claims": {
+      "iss": "https://gk.idp.xyz",
+      "aud": [
+        "ingress-standin"
+      ],
+      "sub": "<caller-client-id>",
+      "tenant_id": "<tenant-id>",
+      "exp": 1796238412
+    }
+  },
+  "tokens_used": [
+    {
+      "label": "caller token",
+      "sha256_12": "d8d8ba723aa7"
+    },
+    {
+      "label": "other-audience token",
+      "sha256_12": "1ebd63934755"
+    }
+  ],
+  "pace_seconds": 0.15,
+  "checks": [
+    {
+      "id": "C1",
+      "title": "routing refusals with a valid token: unregistered prefix and paths, unregistered methods, admin-like paths",
+      "rows": [
+        "GW-AT-001",
+        "GW-AT-005",
+        "GW-AT-029",
+        "GW-AT-046",
+        "GW-AT-048"
+      ],
+      "status": "pass",
+      "summary": "pass=39",
+      "items": [
+        {
+          "name": "GET /nosuch/v1/echo",
+          "sent": "GET /nosuch/v1/echo?idpcheck=d0bc1f-20",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 23.2,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /STANDIN/v1/echo",
+          "sent": "GET /STANDIN/v1/echo?idpcheck=d0bc1f-21",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 18.5,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standinx/v1/echo",
+          "sent": "GET /standinx/v1/echo?idpcheck=d0bc1f-22",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 27.2,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin",
+          "sent": "GET /standin?idpcheck=d0bc1f-23",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 22.1,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin?x=1",
+          "sent": "GET /standin?x=1&idpcheck=d0bc1f-24",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 23.5,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /",
+          "sent": "GET /?idpcheck=d0bc1f-25",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 30.3,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/nope",
+          "sent": "GET /standin/v1/nope?idpcheck=d0bc1f-26",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 25.8,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/echo/extra",
+          "sent": "GET /standin/v1/echo/extra?idpcheck=d0bc1f-27",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 31.7,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/items",
+          "sent": "GET /standin/v1/items?idpcheck=d0bc1f-28",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 34.7,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/items/42/extra",
+          "sent": "GET /standin/v1/items/42/extra?idpcheck=d0bc1f-29",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 25.1,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "DELETE /standin/v1/echo",
+          "sent": "DELETE /standin/v1/echo?idpcheck=d0bc1f-30",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 28.0,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "PUT /standin/v1/echo",
+          "sent": "PUT /standin/v1/echo?idpcheck=d0bc1f-31",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 23.7,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "PATCH /standin/v1/echo",
+          "sent": "PATCH /standin/v1/echo?idpcheck=d0bc1f-32",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 22.1,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "TRACE /standin/v1/echo",
+          "sent": "TRACE /standin/v1/echo?idpcheck=d0bc1f-33",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 405,
+            "layer": "nginx (public or front)",
+            "ms": 22.3,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>405 Not Allowed</title></head> <body> <center><h1>405 Not",
+            "front_status": 405,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "OPTIONS /standin/v1/echo",
+          "sent": "OPTIONS /standin/v1/echo?idpcheck=d0bc1f-34",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 32.6,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "POST /standin/v1/echo",
+          "sent": "POST /standin/v1/echo?idpcheck=d0bc1f-35",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 34.8,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "DELETE /standin/v1/items/42",
+          "sent": "DELETE /standin/v1/items/42?idpcheck=d0bc1f-36",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 21.8,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "PUT /standin/v1/items/42",
+          "sent": "PUT /standin/v1/items/42?idpcheck=d0bc1f-37",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 23.7,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "PATCH /standin/v1/items/42",
+          "sent": "PATCH /standin/v1/items/42?idpcheck=d0bc1f-38",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 24.1,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "TRACE /standin/v1/items/42",
+          "sent": "TRACE /standin/v1/items/42?idpcheck=d0bc1f-39",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 405,
+            "layer": "nginx (public or front)",
+            "ms": 24.2,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>405 Not Allowed</title></head> <body> <center><h1>405 Not",
+            "front_status": 405,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "OPTIONS /standin/v1/items/42",
+          "sent": "OPTIONS /standin/v1/items/42?idpcheck=d0bc1f-40",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 24.0,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "HEAD /standin/v1/items/42",
+          "sent": "HEAD /standin/v1/items/42?idpcheck=d0bc1f-41",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 29.3,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "POST /standin/v1/items/42",
+          "sent": "POST /standin/v1/items/42?idpcheck=d0bc1f-42",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 31.7,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "DELETE /standin/v1/items/",
+          "sent": "DELETE /standin/v1/items/?idpcheck=d0bc1f-43",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 29.6,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "PUT /standin/v1/items/",
+          "sent": "PUT /standin/v1/items/?idpcheck=d0bc1f-44",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 28.6,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "PATCH /standin/v1/items/",
+          "sent": "PATCH /standin/v1/items/?idpcheck=d0bc1f-45",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 29.6,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "TRACE /standin/v1/items/",
+          "sent": "TRACE /standin/v1/items/?idpcheck=d0bc1f-46",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 405,
+            "layer": "nginx (public or front)",
+            "ms": 23.5,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>405 Not Allowed</title></head> <body> <center><h1>405 Not",
+            "front_status": 405,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "OPTIONS /standin/v1/items/",
+          "sent": "OPTIONS /standin/v1/items/?idpcheck=d0bc1f-47",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 23.5,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/items/",
+          "sent": "GET /standin/v1/items/?idpcheck=d0bc1f-48",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 23.8,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "HEAD /standin/v1/items/",
+          "sent": "HEAD /standin/v1/items/?idpcheck=d0bc1f-49",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 19.6,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /config_dump",
+          "sent": "GET /config_dump?idpcheck=d0bc1f-50",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 27.4,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/config_dump",
+          "sent": "GET /standin/config_dump?idpcheck=d0bc1f-51",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 25.7,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /admin",
+          "sent": "GET /admin?idpcheck=d0bc1f-52",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 22.7,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /ready",
+          "sent": "GET /ready?idpcheck=d0bc1f-53",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 21.1,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /metrics",
+          "sent": "GET /metrics?idpcheck=d0bc1f-54",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 20.3,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /stats/prometheus",
+          "sent": "GET /stats/prometheus?idpcheck=d0bc1f-55",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 18.7,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/../config_dump",
+          "sent": "GET /standin/../config_dump?idpcheck=d0bc1f-56",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 26.2,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /healthz",
+          "sent": "GET /healthz?idpcheck=d0bc1f-57",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 23.3,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/ready",
+          "sent": "GET /standin/ready?idpcheck=d0bc1f-58",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 24.2,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        }
+      ]
+    },
+    {
+      "id": "C2",
+      "title": "path forms sent as written: %2F, %2e%2e, //, %252f, /./, %00, absolute-form, two Host headers",
+      "rows": [
+        "GW-ST-017",
+        "GW-AT-048",
+        "protocol-compatibility.csv:Path normalization"
+      ],
+      "status": "pass",
+      "summary": "pass=30 recorded=2",
+      "items": [
+        {
+          "name": "GET /standin/v1/items/a%2Fb",
+          "sent": "GET /standin/v1/items/a%2Fb?idpcheck=d0bc1f-59 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 24.1,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/items/a%2fb",
+          "sent": "GET /standin/v1/items/a%2fb?idpcheck=d0bc1f-60 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 22.4,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/items/%2e%2e",
+          "sent": "GET /standin/v1/items/%2e%2e?idpcheck=d0bc1f-61 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 26.1,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/items/%2E%2E",
+          "sent": "GET /standin/v1/items/%2E%2E?idpcheck=d0bc1f-62 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 23.1,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/%2e%2e/v1/echo",
+          "sent": "GET /standin/%2e%2e/v1/echo?idpcheck=d0bc1f-63 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 30.5,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/%2e%2e/%2e%2e/config_dump",
+          "sent": "GET /standin/v1/%2e%2e/%2e%2e/config_dump?idpcheck=d0bc1f-64 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 21.7,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/items/..",
+          "sent": "GET /standin/v1/items/..?idpcheck=d0bc1f-65 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 24.8,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/items/.",
+          "sent": "GET /standin/v1/items/.?idpcheck=d0bc1f-66 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 19.4,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/echo/..",
+          "sent": "GET /standin/v1/echo/..?idpcheck=d0bc1f-67 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 22.1,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET //standin/v1/echo",
+          "sent": "GET //standin/v1/echo?idpcheck=d0bc1f-68 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 23.2,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin//v1/echo",
+          "sent": "GET /standin//v1/echo?idpcheck=d0bc1f-69 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 24.5,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1//echo",
+          "sent": "GET /standin/v1//echo?idpcheck=d0bc1f-70 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 23.6,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/items//42",
+          "sent": "GET /standin/v1/items//42?idpcheck=d0bc1f-71 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 23.8,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/items/a%252fb",
+          "sent": "GET /standin/v1/items/a%252fb?idpcheck=d0bc1f-72 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 25.8,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1%252fecho",
+          "sent": "GET /standin/v1%252fecho?idpcheck=d0bc1f-73 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 20.8,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/%252e%252e/echo",
+          "sent": "GET /standin/v1/%252e%252e/echo?idpcheck=d0bc1f-74 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 28.5,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /./standin/v1/echo",
+          "sent": "GET /./standin/v1/echo?idpcheck=d0bc1f-75 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 19.8,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/./v1/echo",
+          "sent": "GET /standin/./v1/echo?idpcheck=d0bc1f-76 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 33.2,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/echo%00",
+          "sent": "GET /standin/v1/echo%00?idpcheck=d0bc1f-77 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 400,
+            "layer": "nginx (public or front)",
+            "ms": 22.9,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>400 Bad Request</title></head> <body> <center><h1>400 Bad",
+            "front_status": 400,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/items/42%00",
+          "sent": "GET /standin/v1/items/42%00?idpcheck=d0bc1f-78 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 400,
+            "layer": "nginx (public or front)",
+            "ms": 20.4,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>400 Bad Request</title></head> <body> <center><h1>400 Bad",
+            "front_status": 400,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "GET /standin/v1/items/%00",
+          "sent": "GET /standin/v1/items/%00?idpcheck=d0bc1f-79 (http.client, path as written)",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 400,
+            "layer": "nginx (public or front)",
+            "ms": 30.3,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>400 Bad Request</title></head> <body> <center><h1>400 Bad",
+            "front_status": 400,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "raw NUL byte in the path",
+          "sent": "'GET /standin/v1/echo\\x00x?idpcheck=d0bc1f-80 HTTP/1.1'",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 400,
+            "layer": "nginx (public or front)",
+            "ms": 27.8,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>400 Bad Request</title></head> <body> <center><h1>400 Bad",
+            "front_status": 400,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "raw space in the path",
+          "sent": "'GET /standin/v1/echo x?idpcheck=d0bc1f-81 HTTP/1.1'",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 400,
+            "layer": "nginx (public or front)",
+            "ms": 27.6,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>400 Bad Request</title></head> <body> <center><h1>400 Bad",
+            "front_status": 400,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "raw tab in the path",
+          "sent": "'GET /standin/v1/echo\\tx?idpcheck=d0bc1f-82 HTTP/1.1'",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 400,
+            "layer": "nginx (public or front)",
+            "ms": 24.9,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>400 Bad Request</title></head> <body> <center><h1>400 Bad",
+            "front_status": 400,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "backslashes for slashes",
+          "sent": "'GET /standin\\\\v1\\\\echo?idpcheck=d0bc1f-83 HTTP/1.1'",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 20.4,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "lone percent sign",
+          "sent": "'GET /standin/v1/echo%?idpcheck=d0bc1f-84 HTTP/1.1'",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 400,
+            "layer": "nginx (public or front)",
+            "ms": 25.7,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>400 Bad Request</title></head> <body> <center><h1>400 Bad",
+            "front_status": 400,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "raw non-ASCII bytes in a segment",
+          "sent": "'GET /standin/v1/items/Ã©?idpcheck=d0bc1f-85 HTTP/1.1'",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "gateway",
+            "ms": 24.8,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "route not found",
+            "front_status": 404,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "absolute-form, unregistered prefix",
+          "sent": "'GET http://other.invalid/nosuch/v1/echo?idpcheck=d0bc1f-86 HTTP/1.1'",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 19.8,
+            "content-type": "text/html",
+            "server": "nginx/1.28.3 (Ubuntu)",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "front_status": 404,
+            "same_as_front": false,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "two Host headers",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-87 with Host twice",
+          "expected": "4xx, not reached the stand-in",
+          "seen": {
+            "status": 400,
+            "layer": "nginx (public or front)",
+            "ms": 23.9,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>400 Bad Request</title></head> <body> <center><h1>400 Bad",
+            "front_status": 400,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "fragment in the request line",
+          "sent": "GET /standin/v1/echo#x HTTP/1.1",
+          "expected": "not fixed: recorded (the part after # is not sent on)",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 21.5,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "stand-in-ok"
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "absolute-form with a foreign authority and a registered path",
+          "sent": "GET http://other.invalid/standin/v1/echo?idpcheck=d0bc1f-88 HTTP/1.1",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "status": 404,
+            "layer": "nginx (public or front)",
+            "ms": 22.6,
+            "content-type": "text/html",
+            "server": "nginx/1.28.3 (Ubuntu)",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "reached_standin": false
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "query string verbatim (duplicate parameter, %2F)",
+          "sent": "GET /standin/v1/echo?a=1&a=2&b=%2F&idpcheck=d0bc1f-89",
+          "expected": "200, and the stand-in sees /v1/echo?a=1&a=2&b=%2F&idpcheck=d0bc1f-89",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 23.4,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "stand-in-ok",
+            "standin_path": "/v1/echo?a=1&a=2&b=%2F&idpcheck=d0bc1f-89"
+          },
+          "verdict": "pass"
+        }
+      ]
+    },
+    {
+      "id": "C3",
+      "title": "tokens: the real token on each route; forged, wrong and misplaced tokens",
+      "rows": [
+        "GW-AT-003",
+        "GW-AT-004",
+        "GW-AT-028",
+        "GW-AT-029"
+      ],
+      "status": "pass",
+      "summary": "pass=16 skipped=1 recorded=3",
+      "items": [
+        {
+          "name": "real token, GET echo",
+          "sent": "GET echo /standin/v1/echo?idpcheck=d0bc1f-1 with Authorization: Bearer <real:d8d8ba723aa7>",
+          "expected": "200 and recorded by the stand-in",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 88.2,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "stand-in-ok",
+            "reached_standin": true
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "real token, HEAD echo",
+          "sent": "HEAD echo /standin/v1/echo?idpcheck=d0bc1f-2 with Authorization: Bearer <real:d8d8ba723aa7>",
+          "expected": "200 and recorded by the stand-in",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 95.9,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "reached_standin": true
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "real token, GET item",
+          "sent": "GET item /standin/v1/items/42?idpcheck=d0bc1f-3 with Authorization: Bearer <real:d8d8ba723aa7>",
+          "expected": "200 and recorded by the stand-in",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 98.2,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "stand-in-ok",
+            "reached_standin": true
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "real token, POST collection",
+          "sent": "POST collection /standin/v1/items/?idpcheck=d0bc1f-4 with Authorization: Bearer <real:d8d8ba723aa7>",
+          "expected": "200 and recorded by the stand-in",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 51.9,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "stand-in-ok",
+            "reached_standin": true
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "no token",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-5 (no Authorization header)",
+          "expected": "status 401, not reached the stand-in",
+          "seen": {
+            "status": 401,
+            "layer": "gateway",
+            "ms": 90.8,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "authentication failed",
+            "front_status": 401,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "garbage token \"abc\"",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-6 (Authorization: Bearer abc) token <ba7816bf8f01>",
+          "expected": "status 401, not reached the stand-in",
+          "seen": {
+            "status": 401,
+            "layer": "gateway",
+            "ms": 35.8,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "authentication failed",
+            "front_status": 401,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "garbage three segments",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-7 (Authorization: Bearer aaaa.bbbb.cccc) token <bab057d0f442>",
+          "expected": "status 401, not reached the stand-in",
+          "seen": {
+            "status": 401,
+            "layer": "gateway",
+            "ms": 85.4,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "authentication failed",
+            "front_status": 401,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "alg none with the real kid/iss/aud",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-8 (alg none, real claims, empty signature) token <2b7f17e9001d>",
+          "expected": "status 401, not reached the stand-in",
+          "seen": {
+            "status": 401,
+            "layer": "gateway",
+            "ms": 38.1,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "authentication failed",
+            "front_status": 401,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "HS256 keyed with the JWKS public key (spki pem)",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-9 (HS256, HMAC key = the issuer public key in this form) token <9ddc1fe0862e>",
+          "expected": "status 401, not reached the stand-in",
+          "seen": {
+            "status": 401,
+            "layer": "gateway",
+            "ms": 224.1,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "authentication failed",
+            "front_status": 401,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "HS256 keyed with the JWKS public key (spki pem without final newline)",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-10 (HS256, HMAC key = the issuer public key in this form) token <4b3d5c298af8>",
+          "expected": "status 401, not reached the stand-in",
+          "seen": {
+            "status": 401,
+            "layer": "gateway",
+            "ms": 25.6,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "authentication failed",
+            "front_status": 401,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "HS256 keyed with the JWKS public key (pkcs1 pem)",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-11 (HS256, HMAC key = the issuer public key in this form) token <2c1ba59e1c47>",
+          "expected": "status 401, not reached the stand-in",
+          "seen": {
+            "status": 401,
+            "layer": "gateway",
+            "ms": 88.7,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "authentication failed",
+            "front_status": 401,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "HS256 keyed with the JWKS public key (spki der)",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-12 (HS256, HMAC key = the issuer public key in this form) token <c3216060c565>",
+          "expected": "status 401, not reached the stand-in",
+          "seen": {
+            "status": 401,
+            "layer": "gateway",
+            "ms": 27.8,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "authentication failed",
+            "front_status": 401,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "RS256 throwaway key, the real kid",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-13 (RS256 signed by a throwaway key, kid copied from the real token) token <ae57a87ce94a>",
+          "expected": "status 401, not reached the stand-in",
+          "seen": {
+            "status": 401,
+            "layer": "gateway",
+            "ms": 82.4,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "authentication failed",
+            "front_status": 401,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "RS256 throwaway key, unknown kid",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-14 (RS256 signed by a throwaway key, kid not in the JWKS) token <ffb11d5e091f>",
+          "expected": "status 401, not reached the stand-in",
+          "seen": {
+            "status": 401,
+            "layer": "gateway",
+            "ms": 19.5,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "authentication failed",
+            "front_status": 401,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "real token, one payload character changed",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-15 (the real token with one character of the payload replaced) token <2456790a95c8>",
+          "expected": "status 401, not reached the stand-in",
+          "seen": {
+            "status": 401,
+            "layer": "gateway",
+            "ms": 23.9,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "authentication failed",
+            "front_status": 401,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "token for another audience",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-16 (a real token of another client, audience idp-egress-gateway) token <1ebd63934755>",
+          "expected": "status 401, not reached the stand-in",
+          "seen": {
+            "status": 401,
+            "layer": "gateway",
+            "ms": 83.0,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "authentication failed",
+            "front_status": 401,
+            "same_as_front": true,
+            "reached_standin": false
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "the real token in ?access_token=",
+          "sent": "n/a",
+          "expected": "401",
+          "seen": {
+            "reason": "not asked for (--query-token-probe)"
+          },
+          "verdict": "skipped"
+        },
+        {
+          "name": "two Authorization headers, valid then garbage",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-17",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "status": 400,
+            "layer": "nginx (public or front)",
+            "ms": 29.7,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>400 Bad Request</title></head> <body> <center><h1>400 Bad",
+            "reached_standin": false
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "two Authorization headers, garbage then valid",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-18",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "status": 400,
+            "layer": "nginx (public or front)",
+            "ms": 37.9,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>400 Bad Request</title></head> <body> <center><h1>400 Bad",
+            "reached_standin": false
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "lower-case scheme \"bearer\" with the real token",
+          "sent": "GET /standin/v1/echo?idpcheck=d0bc1f-19",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 25.2,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "stand-in-ok",
+            "reached_standin": true
+          },
+          "verdict": "recorded"
+        }
+      ]
+    },
+    {
+      "id": "C4",
+      "title": "error shapes (nginx 404, gateway 404, 401, 429) and a burst of parallel requests against the per-caller limit",
+      "rows": [
+        "GW-AT-025",
+        "GW-AT-043",
+        "GW-AT-019",
+        "GW-AT-035",
+        "GW-NAT-013"
+      ],
+      "status": "pass",
+      "summary": "recorded=4 pass=1",
+      "items": [
+        {
+          "name": "shape: front or public nginx 404",
+          "sent": "unregistered prefix (seen in GET /nosuch/v1/echo)",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "status": 404,
+            "content-type": "text/html",
+            "body": "<html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not F",
+            "layer": "nginx (public or front)",
+            "retry-after": null,
+            "x-idp-reason": null,
+            "x-idp-decision-id": null,
+            "server": "nginx"
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "shape: gateway 404",
+          "sent": "registered prefix, unregistered path (seen in GET /standin/v1/nope)",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "status": 404,
+            "content-type": "text/plain",
+            "body": "route not found",
+            "layer": "gateway",
+            "retry-after": null,
+            "x-idp-reason": null,
+            "x-idp-decision-id": null,
+            "server": "nginx"
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "shape: 401",
+          "sent": "no token (seen in no token)",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "status": 401,
+            "content-type": "text/plain",
+            "body": "authentication failed",
+            "layer": "gateway",
+            "retry-after": null,
+            "x-idp-reason": null,
+            "x-idp-decision-id": null,
+            "server": "nginx"
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "burst of 30 parallel GET /v1/echo",
+          "sent": "30 parallel requests with the real token",
+          "expected": "429 on some, with Retry-After >= 1 and X-Idp-Reason: RATE_LIMITED; the stand-in saw exactly the 200s",
+          "seen": {
+            "statuses": {
+              "200": 21,
+              "429": 9
+            },
+            "sample_429": {
+              "status": 429,
+              "content-type": "application/json",
+              "body": "{\"decision_id\":\"dec-6d45b77f6356\",\"result\":\"DENY\",\"reason_code\":\"RATE_LIMITED\"}",
+              "layer": "limiter through the gateway",
+              "retry-after": "1",
+              "x-idp-reason": "RATE_LIMITED",
+              "x-idp-decision-id": "dec-6d45b77f6356",
+              "server": "nginx"
+            },
+            "standin_saw": 21,
+            "answered_200": 21
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "shape: 429",
+          "sent": "from the burst",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "status": 429,
+            "content-type": "application/json",
+            "body": "{\"decision_id\":\"dec-6d45b77f6356\",\"result\":\"DENY\",\"reason_code\":\"RATE_LIMITED\"}",
+            "layer": "limiter through the gateway",
+            "retry-after": "1",
+            "x-idp-reason": "RATE_LIMITED",
+            "x-idp-decision-id": "dec-6d45b77f6356",
+            "server": "nginx"
+          },
+          "verdict": "recorded"
+        }
+      ]
+    },
+    {
+      "id": "C5",
+      "title": "body sizes: 64 KiB arrives byte for byte; 0.9, 1.5 and 3 MiB record which layer answers",
+      "rows": [
+        "GW-AT-009",
+        "GW-AT-011",
+        "GW-AT-038",
+        "protocol-compatibility.csv:Large JSON",
+        "protocol-compatibility.csv:Binary/PDF"
+      ],
+      "status": "pass",
+      "summary": "pass=1 recorded=3",
+      "items": [
+        {
+          "name": "POST 64 KiB random bytes",
+          "sent": "POST /v1/items/ 65536 bytes application/octet-stream",
+          "expected": "200 and byte-identical",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 30.4,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "stand-in-ok",
+            "reached_standin": true,
+            "standin_body_bytes": 65536,
+            "byte_identical": true,
+            "sent_sha256_12": "0bd15677b17f"
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "POST 0.9 MiB random bytes",
+          "sent": "POST /v1/items/ 943718 bytes application/octet-stream",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 296.4,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "stand-in-ok",
+            "reached_standin": true,
+            "standin_body_bytes": 943718,
+            "byte_identical": true,
+            "sent_sha256_12": "d0f28e4f7e45"
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "POST 1.5 MiB random bytes",
+          "sent": "POST /v1/items/ 1572864 bytes application/octet-stream",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "status": 413,
+            "layer": "nginx (public or front)",
+            "ms": 2240.7,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>413 Request Entity Too Large</title></head> <body> <cente",
+            "front_status": 413,
+            "same_as_front": true,
+            "413_answered_by": "front nginx",
+            "reached_standin": false
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "POST 3 MiB random bytes",
+          "sent": "POST /v1/items/ 3145728 bytes application/octet-stream",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "status": 413,
+            "layer": "nginx (public or front)",
+            "ms": 1050.2,
+            "content-type": "text/html",
+            "server": "nginx",
+            "body": "<html> <head><title>413 Request Entity Too Large</title></head> <body> <cente",
+            "front_status": 413,
+            "same_as_front": true,
+            "413_answered_by": "public nginx (front logged nothing)",
+            "reached_standin": false
+          },
+          "verdict": "recorded"
+        }
+      ]
+    },
+    {
+      "id": "C6",
+      "title": "protocols: HTTP/1.1 (GET, HEAD, chunked POST), HTTP/2, TLS (right and wrong SNI, TLS 1.1)",
+      "rows": [
+        "protocol-compatibility.csv:HTTP/1.1",
+        "protocol-compatibility.csv:HTTP/2",
+        "protocol-compatibility.csv:TLS/mTLS",
+        "GW-AT-038",
+        "GW-NAT-019"
+      ],
+      "status": "pass",
+      "summary": "pass=7 recorded=3",
+      "items": [
+        {
+          "name": "HTTP/1.1 GET",
+          "sent": "HTTP/1.1 GET through https://api.idp.xyz",
+          "expected": "200",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 25.4,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "stand-in-ok",
+            "reached_standin": true
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "HTTP/1.1 HEAD",
+          "sent": "HTTP/1.1 HEAD through https://api.idp.xyz",
+          "expected": "200",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 28.1,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "reached_standin": true
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "HTTP/1.1 chunked POST",
+          "sent": "HTTP/1.1 chunked POST through https://api.idp.xyz",
+          "expected": "200",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 28.6,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "stand-in-ok",
+            "reached_standin": true,
+            "standin_body_bytes": 231,
+            "standin_headers": [
+              "content-length",
+              "content-type"
+            ],
+            "sent_body_bytes": 231
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "HTTP/2 GET",
+          "sent": "curl --http2 GET /standin/v1/echo?idpcheck=d0bc1f-97 (token from a 0600 header file)",
+          "expected": "2 200 (anything else is recorded)",
+          "seen": {
+            "result": "2 200",
+            "rc": 0,
+            "stderr": ""
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "HTTP/2 POST",
+          "sent": "curl --http2 POST /standin/v1/items/?idpcheck=d0bc1f-98 (token from a 0600 header file)",
+          "expected": "2 200 (anything else is recorded)",
+          "seen": {
+            "result": "2 200",
+            "rc": 0,
+            "stderr": ""
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "TLS handshake, right SNI",
+          "sent": "api.idp.xyz:443, certificate verified",
+          "expected": "verified chain, TLS 1.2 or 1.3, not expired",
+          "seen": {
+            "handshake": "ok",
+            "protocol": "TLSv1.3",
+            "cipher": "TLS_AES_256_GCM_SHA384",
+            "alpn": "h2",
+            "verified": true,
+            "subject": "CN=api.idp.xyz",
+            "issuer": "C=US, O=Let's Encrypt, CN=YE2",
+            "notAfter": "Mar  2 14:05:55 2027 GMT",
+            "san": "DNS:api.idp.xyz",
+            "days_until_expiry": 89.8
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "TLS handshake, wrong SNI",
+          "sent": "server_hostname wrong-sni.invalid, certificate not verified",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "handshake": "failed",
+            "error": "SSLError: TLSV1_UNRECOGNIZED_NAME",
+            "library_code": "TLSV1_UNRECOGNIZED_NAME"
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "TLS 1.2 only",
+          "sent": "TLS 1.2 only offered, certificate not verified",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "handshake": "ok",
+            "protocol": "TLSv1.2",
+            "cipher": "ECDHE-ECDSA-AES256-GCM-SHA384",
+            "alpn": "h2",
+            "verified": false,
+            "subject": "CN=api.idp.xyz",
+            "issuer": "C=US, O=Let's Encrypt, CN=YE2",
+            "notAfter": "Mar  2 14:05:55 2027 GMT",
+            "san": "DNS:api.idp.xyz"
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "TLS 1.3 only",
+          "sent": "TLS 1.3 only offered, certificate not verified",
+          "expected": "not fixed: recorded",
+          "seen": {
+            "handshake": "ok",
+            "protocol": "TLSv1.3",
+            "cipher": "TLS_AES_256_GCM_SHA384",
+            "alpn": "h2",
+            "verified": false,
+            "subject": "CN=api.idp.xyz",
+            "issuer": "C=US, O=Let's Encrypt, CN=YE2",
+            "notAfter": "Mar  2 14:05:55 2027 GMT",
+            "san": "DNS:api.idp.xyz"
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "TLS 1.1 only",
+          "sent": "TLS 1.1 offered, certificate not verified",
+          "expected": "refused (the server answers with a protocol_version alert)",
+          "seen": {
+            "handshake": "failed",
+            "error": "SSLError: TLSV1_ALERT_PROTOCOL_VERSION",
+            "library_code": "TLSV1_ALERT_PROTOCOL_VERSION"
+          },
+          "verdict": "pass"
+        }
+      ]
+    },
+    {
+      "id": "C7",
+      "title": "identity and stripping seen by the stand-in: verified subject/tenant from the token, spoofed headers gone, no Authorization (STRIP)",
+      "rows": [
+        "GW-AT-022",
+        "GW-ST-020",
+        "GW-AT-032",
+        "GW-AT-008",
+        "GW-ST-001"
+      ],
+      "status": "pass",
+      "summary": "pass=9",
+      "items": [
+        {
+          "name": "the request",
+          "sent": "GET /v1/echo with the real token and spoofed X-Idp-Verified-Subject/-Tenant, X-Idp-Backend, X-Idp-Route-Id, Cookie, X-Api-Key",
+          "expected": "200 and recorded by the stand-in",
+          "seen": {
+            "status": 200,
+            "layer": "backend through the pool",
+            "ms": 24.6,
+            "content-type": "text/plain",
+            "server": "nginx",
+            "body": "stand-in-ok"
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "subject header is the token's sub",
+          "sent": "x-idp-verified-subject at the stand-in",
+          "expected": "equals the sub claim (<caller-client-id>)",
+          "seen": {
+            "seen": "<caller-client-id>"
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "tenant header is the token's tenant_id",
+          "sent": "x-idp-verified-tenant at the stand-in",
+          "expected": "equals the tenant_id claim (<tenant-id>)",
+          "seen": {
+            "seen": "<tenant-id>"
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "no Authorization at the stand-in (STRIP)",
+          "sent": "authorization at the stand-in",
+          "expected": "absent",
+          "seen": {
+            "authorization": null
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "no Cookie at the stand-in",
+          "sent": "cookie at the stand-in",
+          "expected": "absent",
+          "seen": {
+            "cookie": null
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "no spoofed value anywhere in the stand-in's headers",
+          "sent": "every header value",
+          "expected": "none contains \"idpcheck-spoof\"",
+          "seen": {
+            "headers": {
+              "host": "standin.app.idp.test",
+              "traceparent": "00-9e890c2d483b29446223a45390fbc79a-becf805a5b1ac741-01",
+              "x-idp-verified-subject": "<caller-client-id>",
+              "x-idp-verified-tenant": "<tenant-id>"
+            }
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "X-Api-Key does not reach the stand-in",
+          "sent": "x-api-key at the stand-in",
+          "expected": "absent",
+          "seen": {
+            "x-api-key": null
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "a whitelisted header does reach it (positive control)",
+          "sent": "traceparent at the stand-in",
+          "expected": "present, with our trace id",
+          "seen": {
+            "seen": "00-9e890c2d483b29446223a45390fbc79a-becf805a5b1ac741-01"
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "the limiter's log line for this request",
+          "sent": "docker logs of gateway-limiter",
+          "expected": "backend standin, route standin-echo, subject and tenant from the token",
+          "seen": {
+            "decision_id": "dec-b97d2232947a",
+            "status": 200,
+            "result": "ALLOW",
+            "backend": "standin",
+            "route_id": "standin-echo",
+            "subject": "<caller-client-id>",
+            "tenant": "<tenant-id>"
+          },
+          "verdict": "pass"
+        }
+      ]
+    },
+    {
+      "id": "C8",
+      "title": "logs: no token, key or secret in the pool's logs; the access-log line carries the subject and the limiter's decision id",
+      "rows": [
+        "GW-AT-007",
+        "GW-ST-015",
+        "GW-AT-017",
+        "GW-NAT-007"
+      ],
+      "status": "pass",
+      "summary": "pass=6",
+      "items": [
+        {
+          "name": "front: no secret in its log",
+          "sent": "docker logs front since 2026-12-02T18:55:52Z",
+          "expected": "0 hits outside the ?access_token= probe line",
+          "seen": {
+            "lines_in_window": 5,
+            "strings_checked": 14,
+            "token_or_secret_hits": {},
+            "BEGIN_hits": 0
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "agentgateway: no secret in its log",
+          "sent": "docker logs agentgateway since 2026-12-02T18:55:52Z",
+          "expected": "0 hits outside the ?access_token= probe line",
+          "seen": {
+            "lines_in_window": 322,
+            "strings_checked": 14,
+            "token_or_secret_hits": {},
+            "BEGIN_hits": 0
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "gateway-limiter: no secret in its log",
+          "sent": "docker logs gateway-limiter since 2026-12-02T18:55:52Z",
+          "expected": "0 hits outside the ?access_token= probe line",
+          "seen": {
+            "lines_in_window": 214,
+            "strings_checked": 14,
+            "token_or_secret_hits": {},
+            "BEGIN_hits": 0
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "backend-bridge: no secret in its log",
+          "sent": "docker logs backend-bridge since 2026-12-02T18:55:52Z",
+          "expected": "0 hits outside the ?access_token= probe line",
+          "seen": {
+            "lines_in_window": 207,
+            "strings_checked": 14,
+            "token_or_secret_hits": {},
+            "BEGIN_hits": 0
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "stand-in: no secret in its log",
+          "sent": "docker logs stand-in since 2026-12-02T18:55:52Z",
+          "expected": "0 hits outside the ?access_token= probe line",
+          "seen": {
+            "lines_in_window": 0,
+            "strings_checked": 14,
+            "token_or_secret_hits": {},
+            "BEGIN_hits": 0
+          },
+          "verdict": "pass"
+        },
+        {
+          "name": "the access-log line of the C7 request",
+          "sent": "docker logs agentgateway: the line whose limit_decision_id is the limiter's decision id",
+          "expected": "found; subject_ref equals the token's sub",
+          "seen": {
+            "http.status": "200",
+            "route": "default/standin-echo-get",
+            "subject_ref": "<caller-client-id>",
+            "tenant_ref": "<tenant-id>",
+            "limit_decision_id": "dec-b97d2232947a",
+            "limiter_decision_id": "dec-b97d2232947a"
+          },
+          "verdict": "pass"
+        }
+      ]
+    },
+    {
+      "id": "C9",
+      "title": "what runs: image ids and digests, networks, flags (recorded, nothing judged)",
+      "rows": [
+        "GW-AT-045",
+        "GW-NAT-010",
+        "GW-NAT-011"
+      ],
+      "status": "recorded",
+      "summary": "recorded=5",
+      "items": [
+        {
+          "name": "front",
+          "sent": "docker inspect idp-gateway-pool-ingress-front-1",
+          "expected": "recorded",
+          "seen": {
+            "container": "idp-gateway-pool-ingress-front-1",
+            "image_name": "public.ecr.aws/nginx/nginx-unprivileged:stable-alpine@sha256:c3fc8fa482be50ef709c6438eb1bc98d50dbfe5a9b48be90711b8814f4dfd701",
+            "image_id": "sha256:c3fc8fa482be50ef709c6438eb1bc98d50dbfe5a9b48be90711b8814f4dfd701",
+            "repo_digests": [
+              "public.ecr.aws/nginx/nginx-unprivileged@sha256:c3fc8fa482be50ef709c6438eb1bc98d50dbfe5a9b48be90711b8814f4dfd701"
+            ],
+            "created": "2026-12-02T18:55:32.643973154Z",
+            "started": "2026-12-02T18:55:32.879345454Z",
+            "status": "running",
+            "user": "101",
+            "read_only_rootfs": true,
+            "cap_drop": [
+              "ALL"
+            ],
+            "privileged": false,
+            "network_mode": "container:2db3540ca6e5f274314d9263a9afb274e06b2c07561ba7098fcd4419dfc722f4",
+            "networks": [],
+            "published_ports": {}
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "agentgateway",
+          "sent": "docker inspect idp-gateway-pool-ingress-agentgateway-1",
+          "expected": "recorded",
+          "seen": {
+            "container": "idp-gateway-pool-ingress-agentgateway-1",
+            "image_name": "cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b",
+            "image_id": "sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b",
+            "repo_digests": [
+              "cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b"
+            ],
+            "created": "2026-12-02T13:55:12.003270278Z",
+            "started": "2026-12-02T15:02:52.841393667Z",
+            "status": "running",
+            "user": "995:983",
+            "read_only_rootfs": true,
+            "cap_drop": [
+              "ALL"
+            ],
+            "privileged": false,
+            "network_mode": "container:2db3540ca6e5f274314d9263a9afb274e06b2c07561ba7098fcd4419dfc722f4",
+            "networks": [],
+            "published_ports": {}
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "gateway-limiter",
+          "sent": "docker inspect idp-gateway-pool-ingress-gateway-limiter-1",
+          "expected": "recorded",
+          "seen": {
+            "container": "idp-gateway-pool-ingress-gateway-limiter-1",
+            "image_name": "public.ecr.aws/nginx/nginx-unprivileged:stable-alpine@sha256:c3fc8fa482be50ef709c6438eb1bc98d50dbfe5a9b48be90711b8814f4dfd701",
+            "image_id": "sha256:c3fc8fa482be50ef709c6438eb1bc98d50dbfe5a9b48be90711b8814f4dfd701",
+            "repo_digests": [
+              "public.ecr.aws/nginx/nginx-unprivileged@sha256:c3fc8fa482be50ef709c6438eb1bc98d50dbfe5a9b48be90711b8814f4dfd701"
+            ],
+            "created": "2026-12-02T16:51:13.33342046Z",
+            "started": "2026-12-02T16:52:16.476142001Z",
+            "status": "running",
+            "user": "995:983",
+            "read_only_rootfs": true,
+            "cap_drop": [
+              "ALL"
+            ],
+            "privileged": false,
+            "network_mode": "idp-gateway-pool-ingress_default",
+            "networks": [
+              "idp-gateway-pool-ingress_default"
+            ],
+            "published_ports": {}
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "backend-bridge",
+          "sent": "docker inspect idp-gateway-pool-ingress-backend-bridge-1",
+          "expected": "recorded",
+          "seen": {
+            "container": "idp-gateway-pool-ingress-backend-bridge-1",
+            "image_name": "public.ecr.aws/nginx/nginx-unprivileged:stable-alpine@sha256:c3fc8fa482be50ef709c6438eb1bc98d50dbfe5a9b48be90711b8814f4dfd701",
+            "image_id": "sha256:c3fc8fa482be50ef709c6438eb1bc98d50dbfe5a9b48be90711b8814f4dfd701",
+            "repo_digests": [
+              "public.ecr.aws/nginx/nginx-unprivileged@sha256:c3fc8fa482be50ef709c6438eb1bc98d50dbfe5a9b48be90711b8814f4dfd701"
+            ],
+            "created": "2026-12-02T18:55:25.868836825Z",
+            "started": "2026-12-02T18:55:26.180164816Z",
+            "status": "running",
+            "user": "995:983",
+            "read_only_rootfs": true,
+            "cap_drop": [
+              "ALL"
+            ],
+            "privileged": false,
+            "network_mode": "idp-gateway-pool-ingress_default",
+            "networks": [
+              "idp-gateway-ingress-standin-net",
+              "idp-gateway-pool-ingress_default"
+            ],
+            "published_ports": {}
+          },
+          "verdict": "recorded"
+        },
+        {
+          "name": "bundle SOURCE",
+          "sent": "bundle/SOURCE",
+          "expected": "recorded",
+          "seen": {
+            "first_line": "built from idp-gateway d74c6d1 (git archive), 2026-12-02T18:54:57Z"
+          },
+          "verdict": "recorded"
+        }
+      ]
+    }
+  ],
+  "check_totals": {
+    "pass": 8,
+    "fail": 0,
+    "recorded": 1,
+    "skipped": 0
+  }
+}

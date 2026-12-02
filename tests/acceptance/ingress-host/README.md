@@ -56,6 +56,8 @@ python3 check_ingress.py https://api.idp.xyz \
 - 请求体：0.9 MiB 原样到了替身；1.5 MiB 和 3 MiB 都是 413，都由池的 `front` 答（它没有设 `client_max_body_size`，用的是 nginx 默认的 1m；宿主机 nginx 是 2m）。也就是说入口现在的请求体上限是 1 MiB，不是谁定的。
 - 查询串进日志：另发了一个查询串里只有一个无害标记的请求（`?access_token=<标记>&sign=<标记>`，401）。网关的访问日志（`http.path`）和宿主机 nginx 的 `/var/log/nginx/access.log` 各记下了一行带完整查询串的；池的 `front` 不记访问日志。调用方放在查询串里的东西（令牌、签名、手机号）会这样留在两处日志里。
 
+修了这两处之后（[ADR-0029](../../../docs/adr/ADR-0029.md)，池换到 `d74c6d1` 的包）同日又跑了一次：`evidence/host-2026-12-03b.json`，没有失败项；1.5 MiB 仍由 `front` 答 413，因为替身的 `max_request_body` 写的就是 `1m`。查询串里的标记不再进网关的日志，宿主机 nginx 的 `access.log` 里仍有。
+
 ## 验收行与检查的对应
 
 行 id 是 `acceptance_matrix.csv` 的；别的两张表的行写成 `文件名:id`。"部分"指只覆盖这一行里与入口有关的那一半。
