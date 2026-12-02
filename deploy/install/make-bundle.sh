@@ -38,6 +38,8 @@ done
 
 D="$SRC/deploy"
 for f in compose.yml gateway-authz.yml jwks.yml provider-signer.yml front.nginx.conf pin-egress.sh; do cp -p "$D/compose/$f" "$B/compose/"; done
+# 两个单元的原件也带上：mkunits.py 要读它们，带上了在机器上就能直接生成，不必另拷。
+for f in idp-gateway-pool.service idp-gateway-pool-keep.service; do cp -p "$D/compose/$f" "$B/compose/"; done
 for f in pdp-mtls.yml pdp-mtls.nginx.conf.in; do cp -p "$D/install/compose/$f" "$B/compose/"; done
 [ "$LOCAL" = 1 ] && cp -p "$D/install/compose/pdp-mtls.local.yml" "$B/compose/"
 cp -p "$D"/install/install/* "$B/install/"
