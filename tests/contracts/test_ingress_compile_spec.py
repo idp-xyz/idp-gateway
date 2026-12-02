@@ -122,6 +122,45 @@ class IngressCompileSpec(unittest.TestCase):
         self.assertTrue(self.mutated(lambda d: d["routes"][0].pop("backend")))
         self.assertTrue(self.mutated(lambda d: d.update(backends=[])))
 
+    def test_example_has_the_limiter_and_frontend_limits(self):
+        pool = EXAMPLE["pool"]
+        self.assertEqual(set(pool["limiter"]), {"host", "port", "tls_hostname", "timeout"})
+        self.assertEqual(set(pool["frontend_limits"]), {"max_concurrent_requests", "max_connections"})
+        self.assertIn("examples", pool["notes"])
+        # 没有 limiter、没有 frontend_limits 也是合法的规格：这两项可选。
+        doc = copy.deepcopy(EXAMPLE)
+        del doc["pool"]["limiter"], doc["pool"]["frontend_limits"]
+        self.assertEqual(errors(doc), [])
+
+    def test_limiter_rules(self):
+        def limiter(**kw):
+            return lambda d: d["pool"]["limiter"].update(**kw)
+
+        self.assertEqual(self.mutated(limiter(timeout="2s")), [])
+        self.assertTrue(self.mutated(limiter(timeout="500ms")))
+        self.assertTrue(self.mutated(limiter(timeout="0s")))
+        self.assertTrue(self.mutated(limiter(timeout=1)))
+        self.assertTrue(self.mutated(limiter(host="limiter")))
+        self.assertTrue(self.mutated(limiter(host="127.0.0.1")))
+        self.assertTrue(self.mutated(limiter(tls_hostname="Not_DNS")))
+        self.assertTrue(self.mutated(limiter(port=0)))
+        self.assertTrue(self.mutated(limiter(port=65536)))
+        self.assertTrue(self.mutated(limiter(unknown=1)))
+        for name in ("host", "port", "tls_hostname", "timeout"):
+            self.assertTrue(self.mutated(lambda d, n=name: d["pool"]["limiter"].pop(n)), name)
+
+    def test_frontend_limits_rules(self):
+        def limits(value):
+            return lambda d: d["pool"].update(frontend_limits=value)
+
+        self.assertEqual(self.mutated(limits({"max_connections": 1})), [])
+        self.assertEqual(self.mutated(limits({"max_concurrent_requests": 1000000})), [])
+        self.assertTrue(self.mutated(limits({})))
+        self.assertTrue(self.mutated(limits({"max_connections": 0})))
+        self.assertTrue(self.mutated(limits({"max_concurrent_requests": 1000001})))
+        self.assertTrue(self.mutated(limits({"max_connections": 1.5})))
+        self.assertTrue(self.mutated(limits({"max_connections": 5, "unknown": 1})))
+
     def test_forward_request_headers(self):
         def headers(*names):
             return lambda d: d["backends"][1].update(forward_request_headers=list(names))

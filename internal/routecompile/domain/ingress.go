@@ -9,10 +9,18 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // 入口规格的 route_timeout 与契约的 pattern 相同：至少 1 秒，单位只有秒。
 var reIngressRouteTimeout = regexp.MustCompile(`^[1-9][0-9]*s$`)
+
+// 限流服务那一跳的超时：写法与 route_timeout 相同，上限 2 秒。ADR-0028 量到这一跳通常 2 毫秒；
+// 它在每个入口请求的路径上，慢下来就是整个入口慢，所以不许写得比 2 秒大。
+const ingressLimiterTimeoutMax = 2 * time.Second
+
+// 限流服务的路径与 cmd/gateway-limiter 里 httpapi.PathLimit 是同一个，两边靠常量对不上就由部署套件发现。
+const ingressLimiterPath = "/v1/limit"
 
 // 入口路由名与契约的 route_id 相同。多个方法时再加小写方法，那个名字可以更长。
 var reIngressRouteID = regexp.MustCompile(`^[a-z][a-z0-9-]{2,63}$`)
@@ -87,6 +95,19 @@ type IngressPool struct {
 	JWKSFile          string       `json:"jwks_file"`
 	Notes             string       `json:"notes,omitempty"`
 	Tracing           *TracingSpec `json:"tracing,omitempty"`
+	// Limiter 给了，每条业务路由在令牌验过之后多一个 extAuthz，问池里的限流服务（ADR-0028 决定 2）。
+	Limiter *IngressLimiter `json:"limiter,omitempty"`
+	// FrontendLimits 与出站同一个对象：不依赖限流服务的粗底线（ADR-0028 决定 3）。
+	FrontendLimits *FrontendLimit `json:"frontend_limits,omitempty"`
+}
+
+// IngressLimiter 是到 gateway-limiter 的那一跳。这一跳是双向 TLS，证书用池的 tls_dir；
+// 失败即拒绝（503），不在规格里让人选。
+type IngressLimiter struct {
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	TLSHostname string `json:"tls_hostname"`
+	Timeout     string `json:"timeout"`
 }
 
 // IngressBackend 是入口后面的一个服务。upstream_tls 只能是 VERIFY_REQUIRED。
@@ -235,6 +256,8 @@ func ingressIssues(spec IngressSpec) []Issue {
 		add("TLS_PATH", "tls_dir and jwks_file must be relative paths")
 	}
 	issues = append(issues, tracingIssues(spec.Pool.Tracing, spec.Pool.Environment)...)
+	issues = append(issues, ingressLimiterIssues(spec.Pool.Limiter)...)
+	issues = append(issues, frontendLimitIssues(spec.Pool.FrontendLimits)...)
 
 	if len(spec.Backends) == 0 {
 		add("NO_BACKENDS", "at least one backend is required")
@@ -297,6 +320,27 @@ func ingressIssues(spec IngressSpec) []Issue {
 		if _, ok := used[backend.Key]; !ok {
 			add("UNUSED_BACKEND", "backend "+backend.Key+" is named by no route")
 		}
+	}
+	return issues
+}
+
+func ingressLimiterIssues(l *IngressLimiter) []Issue {
+	if l == nil {
+		return nil
+	}
+	var issues []Issue
+	add := func(code, reason string) { issues = append(issues, Issue{Code: code, Reason: "limiter: " + reason}) }
+	if !reHostname.MatchString(l.Host) {
+		add("LIMITER_HOST", "host is not a DNS name")
+	}
+	if l.Port < 1 || l.Port > 65535 {
+		add("LIMITER_PORT", "port is out of range")
+	}
+	if !reHostname.MatchString(l.TLSHostname) {
+		add("LIMITER_TLS_HOSTNAME", "tls_hostname is not a DNS name")
+	}
+	if d, err := time.ParseDuration(l.Timeout); !reIngressRouteTimeout.MatchString(l.Timeout) || err != nil || d > ingressLimiterTimeoutMax {
+		add("LIMITER_TIMEOUT", "timeout must match ^[1-9][0-9]*s$ and be at most 2s")
 	}
 	return issues
 }
@@ -614,16 +658,54 @@ func ingressFrontend(spec IngressSpec) *ynode {
 				ym(yp("allow", ys("destination.port == "+strconv.Itoa(spec.Pool.ReadbackPort)+" && source.spiffeId == "+strconv.Quote(spec.Pool.PublisherIdentity)))),
 			)),
 		)),
-		yp("accessLog", ym(
-			yp("add", ym(
-				yp("tenant_ref", ys(fixedTenantRef)),
-			)),
-		)),
+		yp("accessLog", ym(yp("add", ym(ingressAccessLogFields(spec)...)))),
 	}
+	pairs = append(pairs, frontendLimitPairs(spec.Pool.FrontendLimits)...)
 	if spec.Pool.Tracing != nil {
 		pairs = append(pairs, yp("tracing", tracingPolicy(spec.Pool.Tracing, false)))
 	}
 	return ym(pairs...)
+}
+
+// ingressAccessLogFields 是访问日志里入口加的字段（ADR-0028 决定 7）：验过的租户与主体，
+// 有限流那一跳时再加它的判定编号。不记请求头的值，不记令牌；没有令牌的请求取不到 jwt 字段，这些行就没有调用方。
+// 后端不作为字段记：日志行本来就带路由名（含被拒绝的请求），路由经规格对应到后端；
+// 而 request.host 会随 urlRewrite 的 authority 改写变化（2026-12-02 量到：转发的请求是上游主机，
+// 改写之前被拒的请求是调用方的主机），同一个字段两种含义，会误导。
+func ingressAccessLogFields(spec IngressSpec) []ypair {
+	fields := []ypair{
+		yp("tenant_ref", ys(fixedTenantRef)),
+		yp("subject_ref", ys("jwt.sub")),
+	}
+	if spec.Pool.Limiter != nil {
+		fields = append(fields, yp("limit_decision_id", ys(fixedAuthzDecision)))
+	}
+	return fields
+}
+
+// ingressExtAuthz 是路由上问限流服务的那一步，形状与出站对 gateway-authz 的一样：失败即拒绝（503）、
+// 双向 TLS 钉住名字、决定编号映射进 extauthz.decision_id。令牌不交给它，只交验过的主体与租户、
+// 后端 key 和路由 id；后端与路由是编译时的常量，调用方改不了。
+func ingressExtAuthz(spec IngressSpec, backend IngressBackend, route IngressRoute) *ynode {
+	limiter := spec.Pool.Limiter
+	return ym(
+		yp("host", ys(limiter.Host+":"+strconv.Itoa(limiter.Port))),
+		yp("failureMode", ym(yp("denyWithStatus", yi(503)))),
+		yp("policies", ym(
+			yp("backendTLS", certBundle(spec.Pool.TLSDir, limiter.TLSHostname)),
+			yp("http", ym(yp("requestTimeout", ys(limiter.Timeout)))),
+		)),
+		yp("protocol", ym(yp("http", ym(
+			yp("path", ys(strconv.Quote(ingressLimiterPath))),
+			yp("addRequestHeaders", ym(
+				yp("x-idp-verified-subject", ys("jwt.sub")),
+				yp("x-idp-verified-tenant", ys("jwt.tenant_id")),
+				yp("x-idp-backend", ys(strconv.Quote(backend.Key))),
+				yp("x-idp-route-id", ys(strconv.Quote(route.RouteID))),
+			)),
+			yp("metadata", ym(yp("decision_id", ys(`response.headers["x-idp-decision-id"]`)))),
+		)))),
+	)
 }
 
 func ingressBusinessRoute(spec IngressSpec, backend IngressBackend, name, method string, route IngressRoute) *ynode {
@@ -638,6 +720,22 @@ func ingressBusinessRoute(spec IngressSpec, backend IngressBackend, name, method
 	if backend.CallerToken == callerTokenPreserve {
 		jwt = append(jwt, yp("preserveToken", yb(true)))
 	}
+	// extAuthz 排在 jwtAuth 之后：被 jwtAuth 拒掉的请求到不了限流服务（ADR-0028 量到的第 1 条）；
+	// 它排在主体规则之前执行，所以限流服务自己拒绝没有主体的请求（第 2 条）。
+	policies := []ypair{
+		yp("jwtAuth", ym(jwt...)),
+		yp("authorization", ym(yp("rules", yq(ym(yp("allow", ys(ingressSubjectRule))))))),
+	}
+	if spec.Pool.Limiter != nil {
+		policies = append(policies, yp("extAuthz", ingressExtAuthz(spec, backend, route)))
+	}
+	policies = append(policies,
+		yp("urlRewrite", ym(
+			yp("authority", ym(yp("full", ys(authority)))),
+		)),
+		yp("responseHeaderModifier", ym(yp("remove", stringSeq(ingressRemovedResponseHeaders)))),
+		yp("timeout", ym(yp("requestTimeout", ys(backend.RouteTimeout)))),
+	)
 	return ym(
 		yp("name", ys(name)),
 		yp("gateways", stringSeq([]string{spec.Pool.Name})),
@@ -646,15 +744,7 @@ func ingressBusinessRoute(spec IngressSpec, backend IngressBackend, name, method
 			yp("path", ym(yp(matchKind, ys(matchValue)))),
 			yp("method", ys(method)),
 		))),
-		yp("policies", ym(
-			yp("jwtAuth", ym(jwt...)),
-			yp("authorization", ym(yp("rules", yq(ym(yp("allow", ys(ingressSubjectRule))))))),
-			yp("urlRewrite", ym(
-				yp("authority", ym(yp("full", ys(authority)))),
-			)),
-			yp("responseHeaderModifier", ym(yp("remove", stringSeq(ingressRemovedResponseHeaders)))),
-			yp("timeout", ym(yp("requestTimeout", ys(backend.RouteTimeout)))),
-		)),
+		yp("policies", ym(policies...)),
 		yp("backends", yq(ym(
 			yp("host", ys(backend.UpstreamHost+":"+strconv.Itoa(backend.UpstreamPort))),
 			yp("policies", ym(

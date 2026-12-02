@@ -324,9 +324,7 @@ func TestQuotaTableDropsBucketsPastTheCap(t *testing.T) {
 	for i := 0; i < quotaBucketCap+1000; i++ {
 		table.Allow(now, subject(strconv.Itoa(i)))
 	}
-	table.mu.Lock()
-	n := len(table.buckets)
-	table.mu.Unlock()
+	n := table.bucketCount()
 	if n > quotaBucketCap+1 {
 		t.Fatalf("桶有 %d 只，上限是 %d", n, quotaBucketCap)
 	}

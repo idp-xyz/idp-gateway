@@ -104,18 +104,26 @@ func frontend(spec CompileSpec) *ynode {
 			)),
 		)),
 	}
-	if lim := spec.Pool.FrontendLimits; lim != nil {
-		if lim.MaxConcurrentRequests != nil {
-			pairs = append(pairs, yp("http", ym(yp("maxConcurrentRequests", yi(*lim.MaxConcurrentRequests)))))
-		}
-		if lim.MaxConnections != nil {
-			pairs = append(pairs, yp("tcp", ym(yp("maxConnections", yi(*lim.MaxConnections)))))
-		}
-	}
+	pairs = append(pairs, frontendLimitPairs(spec.Pool.FrontendLimits)...)
 	if spec.Pool.Tracing != nil {
 		pairs = append(pairs, yp("tracing", tracingPolicy(spec.Pool.Tracing, true)))
 	}
 	return ym(pairs...)
+}
+
+// frontendLimitPairs 写成 frontendPolicies 下的 http 与 tcp 两项。出站和入口共用这一处，输出不变。
+func frontendLimitPairs(lim *FrontendLimit) []ypair {
+	if lim == nil {
+		return nil
+	}
+	var pairs []ypair
+	if lim.MaxConcurrentRequests != nil {
+		pairs = append(pairs, yp("http", ym(yp("maxConcurrentRequests", yi(*lim.MaxConcurrentRequests)))))
+	}
+	if lim.MaxConnections != nil {
+		pairs = append(pairs, yp("tcp", ym(yp("maxConnections", yi(*lim.MaxConnections)))))
+	}
+	return pairs
 }
 
 func businessRoute(spec CompileSpec, route RouteSpec) *ynode {

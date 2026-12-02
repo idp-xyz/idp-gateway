@@ -93,19 +93,27 @@ func poolIssues(pool PoolSpec) []Issue {
 		strings.ContainsAny(pool.AccessLog.ProviderReferenceExpr, "\n\r") || strings.ContainsAny(pool.AccessLog.ProviderRequestExpr, "\n\r") {
 		add("ACCESS_LOG", "access log expressions must be single-line and non-empty")
 	}
-	if pool.FrontendLimits != nil {
-		lim := pool.FrontendLimits
-		if lim.MaxConcurrentRequests == nil && lim.MaxConnections == nil {
-			add("FRONTEND_LIMITS", "frontend_limits is empty")
-		}
-		if lim.MaxConcurrentRequests != nil && (*lim.MaxConcurrentRequests < 1 || *lim.MaxConcurrentRequests > 1_000_000) {
-			add("FRONTEND_LIMITS", "max_concurrent_requests must be from 1 to 1000000")
-		}
-		if lim.MaxConnections != nil && (*lim.MaxConnections < 1 || *lim.MaxConnections > 1_000_000) {
-			add("FRONTEND_LIMITS", "max_connections must be from 1 to 1000000")
-		}
-	}
+	issues = append(issues, frontendLimitIssues(pool.FrontendLimits)...)
 	issues = append(issues, tracingIssues(pool.Tracing, pool.Environment)...)
+	return issues
+}
+
+// frontendLimitIssues 是池一级并发上限的校验。出站和入口共用，对象、字段名和范围只有这一处定义（ADR-0017 决定 5）。
+func frontendLimitIssues(lim *FrontendLimit) []Issue {
+	if lim == nil {
+		return nil
+	}
+	var issues []Issue
+	add := func(reason string) { issues = append(issues, Issue{Code: "FRONTEND_LIMITS", Reason: reason}) }
+	if lim.MaxConcurrentRequests == nil && lim.MaxConnections == nil {
+		add("frontend_limits is empty")
+	}
+	if lim.MaxConcurrentRequests != nil && (*lim.MaxConcurrentRequests < 1 || *lim.MaxConcurrentRequests > 1_000_000) {
+		add("max_concurrent_requests must be from 1 to 1000000")
+	}
+	if lim.MaxConnections != nil && (*lim.MaxConnections < 1 || *lim.MaxConnections > 1_000_000) {
+		add("max_connections must be from 1 to 1000000")
+	}
 	return issues
 }
 

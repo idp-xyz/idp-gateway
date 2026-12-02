@@ -13,7 +13,17 @@
     "tls_dir": "tls",
     "jwt_issuer": "https://issuer.example/ingress",
     "jwks_file": "tls/jwks.json",
-    "notes": "Example only. A deployment replaces every hostname, jwt_issuer, audience, jwks_file, header name, and backend upstream. None of these values is a product constant. This pool is not the carrier egress pool."
+    "limiter": {
+      "host": "limiter.ingress.test",
+      "port": 8445,
+      "tls_hostname": "limiter.ingress.test",
+      "timeout": "1s"
+    },
+    "frontend_limits": {
+      "max_concurrent_requests": 500,
+      "max_connections": 2000
+    },
+    "notes": "Example only. The limiter host and the frontend_limits numbers are examples with .test names, not measured or recommended values; the starting limit numbers live in the limit file the limiter reads, not here. A deployment replaces every hostname, limiter address, jwt_issuer, audience, jwks_file, header name, and backend upstream. None of these values is a product constant. This pool is not the carrier egress pool."
   },
   "backends": [
     {

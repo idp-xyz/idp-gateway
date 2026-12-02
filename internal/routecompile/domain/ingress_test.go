@@ -70,7 +70,9 @@ func TestCompileIngressExample(t *testing.T) {
 		}
 	}
 	lower := strings.ToLower(text)
-	for _, banned := range []string{"extauthz", "hc-owedeveloper", "credential_binding"} {
+	// 示例带 pool.limiter，所以 extAuthz 在；出站的凭证相关字样仍然不许出现。没有 limiter 时的输出见
+	// TestIngressWithoutLimiterEmitsNoExtAuthz。
+	for _, banned := range []string{"hc-owedeveloper", "credential_binding", "x-provider-account", "includeResponseHeaders"} {
 		if strings.Contains(lower, banned) {
 			t.Fatalf("yaml contains %s\n%s", banned, text)
 		}
@@ -420,6 +422,21 @@ func TestIngressRefusals(t *testing.T) {
 		{"upstream is an IP literal", func(s *IngressSpec) { s.Backends[0].UpstreamHost = "127.0.0.1" }, "UPSTREAM_HOST"},
 		{"upstream tls", func(s *IngressSpec) { s.Backends[0].UpstreamTLS = "PLAIN" }, "UPSTREAM_TLS"},
 		{"route timeout", func(s *IngressSpec) { s.Backends[0].RouteTimeout = "0s" }, "ROUTE_TIMEOUT"},
+		{"limiter host is not DNS", func(s *IngressSpec) { s.Pool.Limiter.Host = "limiter" }, "LIMITER_HOST"},
+		{"limiter host is an IP literal", func(s *IngressSpec) { s.Pool.Limiter.Host = "127.0.0.1" }, "LIMITER_HOST"},
+		{"limiter port 0", func(s *IngressSpec) { s.Pool.Limiter.Port = 0 }, "LIMITER_PORT"},
+		{"limiter port too large", func(s *IngressSpec) { s.Pool.Limiter.Port = 65536 }, "LIMITER_PORT"},
+		{"limiter tls_hostname is not DNS", func(s *IngressSpec) { s.Pool.Limiter.TLSHostname = "" }, "LIMITER_TLS_HOSTNAME"},
+		{"limiter timeout over 2s", func(s *IngressSpec) { s.Pool.Limiter.Timeout = "3s" }, "LIMITER_TIMEOUT"},
+		{"limiter timeout in milliseconds", func(s *IngressSpec) { s.Pool.Limiter.Timeout = "500ms" }, "LIMITER_TIMEOUT"},
+		{"limiter timeout zero", func(s *IngressSpec) { s.Pool.Limiter.Timeout = "0s" }, "LIMITER_TIMEOUT"},
+		{"limiter timeout empty", func(s *IngressSpec) { s.Pool.Limiter.Timeout = "" }, "LIMITER_TIMEOUT"},
+		{"frontend_limits empty", func(s *IngressSpec) { s.Pool.FrontendLimits = &FrontendLimit{} }, "FRONTEND_LIMITS"},
+		{"frontend_limits concurrent 0", func(s *IngressSpec) { zero := 0; s.Pool.FrontendLimits = &FrontendLimit{MaxConcurrentRequests: &zero} }, "FRONTEND_LIMITS"},
+		{"frontend_limits connections too many", func(s *IngressSpec) {
+			big := 1_000_001
+			s.Pool.FrontendLimits = &FrontendLimit{MaxConnections: &big}
+		}, "FRONTEND_LIMITS"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -568,4 +585,126 @@ func readBytes(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// 限流那一跳的形状与出站对 gateway-authz 的一样：失败即拒绝、钉名字的双向 TLS、超时、决定编号的映射。
+func TestIngressLimiterOnEveryBusinessRoute(t *testing.T) {
+	text := compileIngressText(t, nil)
+	if got, want := strings.Count(text, "extAuthz:"), 9; got != want {
+		t.Fatalf("extAuthz on %d routes, want %d (every business route, not the read-back route)\n%s", got, want, text)
+	}
+	if strings.Contains(routeBlock(t, text, "read-back"), "extAuthz") {
+		t.Fatal("the read-back route asks the limiter")
+	}
+	block := routeBlock(t, text, "orders-item-put")
+	for _, needle := range []string{
+		"extAuthz:\n      host: 'limiter.ingress.test:8445'",
+		"denyWithStatus: 503",
+		"cert: 'tls/gateway.crt'",
+		"key: 'tls/gateway.key'",
+		"root: 'tls/ca.crt'",
+		"hostname: 'limiter.ingress.test'",
+		"requestTimeout: '1s'",
+		`path: '"/v1/limit"'`,
+		"x-idp-verified-subject: 'jwt.sub'",
+		"x-idp-verified-tenant: 'jwt.tenant_id'",
+		`x-idp-backend: '"orders"'`,
+		`x-idp-route-id: '"orders-item"'`,
+		`decision_id: 'response.headers["x-idp-decision-id"]'`,
+	} {
+		if !strings.Contains(block, needle) {
+			t.Fatalf("missing %s\n%s", needle, block)
+		}
+	}
+	// 路由 id 是规格里的 route_id，不是带方法后缀的路由名：同一条路由的几个方法共用一个路由维度。
+	if !strings.Contains(routeBlock(t, text, "orders-item-get"), `x-idp-route-id: '"orders-item"'`) {
+		t.Fatal("a multi-method route sends its emitted name instead of its route_id")
+	}
+	// 令牌不交给限流服务；也没有出站专用的东西。
+	for _, banned := range []string{"authorization: ", "includeRequestHeaders", "includeResponseHeaders", "traceparent: "} {
+		at := strings.Index(block, "extAuthz:")
+		end := strings.Index(block[at:], "urlRewrite:")
+		if strings.Contains(block[at:at+end], banned) {
+			t.Fatalf("the limiter hop carries %q\n%s", banned, block)
+		}
+	}
+	// 顺序：jwtAuth、主体规则、extAuthz、其余。
+	order := []string{"jwtAuth:", "authorization:", "extAuthz:", "urlRewrite:"}
+	last := -1
+	for _, name := range order {
+		at := strings.Index(block, name)
+		if at < 0 || at < last {
+			t.Fatalf("policy %s missing or out of order\n%s", name, block)
+		}
+		last = at
+	}
+}
+
+func TestIngressWithoutLimiterEmitsNoExtAuthz(t *testing.T) {
+	text := compileIngressText(t, func(s *IngressSpec) { s.Pool.Limiter, s.Pool.FrontendLimits = nil, nil })
+	lower := strings.ToLower(text)
+	for _, banned := range []string{"extauthz", "limit_decision_id", "decision_id", "backend_ref", "maxconcurrentrequests", "maxconnections"} {
+		if strings.Contains(lower, banned) {
+			t.Fatalf("a spec without limiter and frontend_limits emits %s\n%s", banned, text)
+		}
+	}
+	for _, needle := range []string{"tenant_ref: 'jwt.tenant_id'", "subject_ref: 'jwt.sub'"} {
+		if !strings.Contains(text, needle) {
+			t.Fatalf("missing %s\n%s", needle, text)
+		}
+	}
+}
+
+func TestIngressAccessLogFields(t *testing.T) {
+	with := compileIngressText(t, nil)
+	without := compileIngressText(t, func(s *IngressSpec) { s.Pool.Limiter = nil })
+	decision := `limit_decision_id: 'has(extauthz.decision_id) ? extauthz.decision_id : response.headers["x-idp-decision-id"]'`
+	if !strings.Contains(with, decision) {
+		t.Fatalf("the limit decision id is not in the access log\n%s", with)
+	}
+	if strings.Contains(without, "limit_decision_id") {
+		t.Fatal("limit_decision_id without a limiter: the expression would read a header the backend can set")
+	}
+	// 与出站的 authz_decision_id 同一个表达式，不另写一份。
+	if !strings.Contains(decision, fixedAuthzDecision) {
+		t.Fatal("the ingress decision id expression differs from the egress one")
+	}
+	for _, text := range []string{with, without} {
+		for _, needle := range []string{"tenant_ref: 'jwt.tenant_id'", "subject_ref: 'jwt.sub'"} {
+			if !strings.Contains(text, needle) {
+				t.Fatalf("missing %s\n%s", needle, text)
+			}
+		}
+	}
+}
+
+// frontend_limits 与出站是同一个对象，由同一个发射器写（frontendLimitPairs），出站一侧的输出由 compile_test 与字节比对守着。
+func TestIngressFrontendLimitsEmitLikeEgress(t *testing.T) {
+	text := compileIngressText(t, nil)
+	for _, needle := range []string{"  http:\n    maxConcurrentRequests: 500", "  tcp:\n    maxConnections: 2000"} {
+		if !strings.Contains(text, needle) {
+			t.Fatalf("missing %q\n%s", needle, text)
+		}
+	}
+	only := 7
+	one := compileIngressText(t, func(s *IngressSpec) { s.Pool.FrontendLimits = &FrontendLimit{MaxConcurrentRequests: &only} })
+	if !strings.Contains(one, "maxConcurrentRequests: 7") || strings.Contains(one, "maxConnections") {
+		t.Fatalf("one limit only\n%s", one)
+	}
+}
+
+func TestParseIngressSpecRefusesUnknownLimiterFields(t *testing.T) {
+	raw := string(readBytes(t, "../../../contracts/gateway/ingress-compile-spec.example.json"))
+	for name, from := range map[string]string{
+		"limiter":         `"timeout": "1s"`,
+		"frontend_limits": `"max_connections": 2000`,
+	} {
+		changed := strings.Replace(raw, from, from+`, "unknown_field": 1`, 1)
+		if changed == raw {
+			t.Fatalf("%s: the example does not contain %s", name, from)
+		}
+		if _, err := ParseIngressSpec([]byte(changed)); !refusalHas(err, "UNKNOWN_FIELD") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }

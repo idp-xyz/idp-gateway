@@ -52,7 +52,39 @@
         "jwt_issuer": { "type": "string", "format": "uri" },
         "jwks_file": { "type": "string", "minLength": 1 },
         "notes": { "type": "string" },
-        "tracing": { "$ref": "#/$defs/tracing" }
+        "tracing": { "$ref": "#/$defs/tracing" },
+        "limiter": { "$ref": "#/$defs/limiter" },
+        "frontend_limits": { "$ref": "#/$defs/frontend_limits" }
+      }
+    },
+    "limiter": {
+      "description": "The pool's own limit service (gateway-limiter, ADR-0028). When present, every business route asks it after the token is verified, over mutual TLS with the pool's tls_dir certificates; if it cannot be asked the request is refused with 503. Without it no ExtAuthZ is emitted.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host", "port", "tls_hostname", "timeout"],
+      "properties": {
+        "host": { "type": "string", "pattern": "^(?:[a-z0-9-]+\\.)+[a-z]{2,}$" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "tls_hostname": {
+          "description": "The name the limiter's certificate is verified for.",
+          "type": "string",
+          "pattern": "^(?:[a-z0-9-]+\\.)+[a-z]{2,}$"
+        },
+        "timeout": {
+          "description": "Same form as route_timeout. The compiler also refuses more than 2s.",
+          "type": "string",
+          "pattern": "^[1-9][0-9]*s$"
+        }
+      }
+    },
+    "frontend_limits": {
+      "description": "Pool-level ceilings that do not depend on the limit service (ADR-0017 decision 5, ADR-0028 decision 3). The same object the egress compile spec takes. At least one field.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "max_concurrent_requests": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+        "max_connections": { "type": "integer", "minimum": 1, "maximum": 1000000 }
       }
     },
     "tracing": {
