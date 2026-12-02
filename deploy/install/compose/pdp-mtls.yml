@@ -1,0 +1,23 @@
+# gateway-authz 到 Gatekeeper PDP 那一跳的工作负载 mTLS 终结。叠加文件，与 compose.yml 一起用。
+# 照 idp-gateway 仓库 tests/integration/gatekeeper/compose.local.yml 的 pdp-mtls 写的，只差三处：
+# 上游写在同目录的 pdp-mtls.nginx.conf 里（安装时由 .in 填出，compose 的内联 config 不能用在只读根文件系统的服务上）；证书目录是 ${PDP_TLS_DIR}（启动之前就放好，不等 ready 文件）；不在本机发布端口，
+# 只有同一个项目网络里的 gateway-authz 按名字 pdp-mtls:8443 够得着它。
+#   - 只转 POST /authz/check，别的路径 404；
+#   - 客户端证书必须由 ${PDP_TLS_DIR}/ca.crt 签发，并且 subject 的 CN 是 gateway-authz。认的是 CN，不是 SAN 里的 URI。
+services:
+  pdp-mtls:
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    image: ${FRONT_IMAGE:-public.ecr.aws/nginx/nginx-unprivileged:stable-alpine@sha256:c3fc8fa482be50ef709c6438eb1bc98d50dbfe5a9b48be90711b8814f4dfd701}
+    user: "${CONTROL_USER:?see .env}"
+    entrypoint: ["nginx", "-c", "/etc/pdp-mtls/nginx.conf", "-g", "daemon off;"]
+    extra_hosts:
+      - "gatekeeper-host:host-gateway"
+    volumes:
+      - "${PDP_TLS_DIR:?see .env}:/pdp-tls:ro"
+      - "./pdp-mtls.nginx.conf:/etc/pdp-mtls/nginx.conf:ro"
+    tmpfs:
+      - /tmp
+    stop_grace_period: 5s

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# 装机包：从一个提交的干净导出里编出三个二进制，连同安装脚本、compose 文件和承运商配置放进一个目录，拷到机器上用。
+#   make-bundle.sh <目标目录> [<提交，默认 HEAD>] [--with-local-overlay]
+# 整包只来自这一个提交（含 deploy/install 自己），不取工作区：包里的二进制和文件对得上 SOURCE 写的那个提交。
+# --with-local-overlay：把只供本机演练的 pdp-mtls.local.yml 也放进去；装真机不要。
+# 测试用（第一次提交之前）：BUNDLE_FROM_WORKTREE_PATHS="deploy/install"（空格分隔）把这些路径从工作区盖到导出上。
+#   这样出的包不再只来自那个提交，SOURCE 的写法没有变，只用于试这个脚本本身。
+set -euo pipefail
+OUT=""; REV=HEAD; LOCAL=0; n=0
+for a in "$@"; do
+  case "$a" in
+    --with-local-overlay) LOCAL=1;;
+    *) n=$((n+1)); case $n in 1) OUT="$a";; 2) REV="$a";; *) echo "多余的参数 $a" >&2; exit 2;; esac;;
+  esac
+done
+[ -n "$OUT" ] || { echo "用法：$0 <目标目录> [<提交>] [--with-local-overlay]" >&2; exit 2; }
+if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then echo "$OUT 已存在且不空" >&2; exit 1; fi
+
+GO="${GO:-go}"
+command -v "$GO" >/dev/null 2>&1 || { [ -x /usr/local/go/bin/go ] && GO=/usr/local/go/bin/go; }
+command -v "$GO" >/dev/null 2>&1 || [ -x "$GO" ] || { echo "找不到 go（可用 GO=... 指定）" >&2; exit 1; }
+
+REPO="$(git -C "$(dirname "$(readlink -f "$0")")" rev-parse --show-toplevel)"
+SHORT="$(git -C "$REPO" rev-parse --short "$REV")"
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+SRC="$TMP/src"; mkdir -p "$SRC"
+git -C "$REPO" archive "$REV" | tar -x -C "$SRC"
+for p in ${BUNDLE_FROM_WORKTREE_PATHS:-}; do
+  rm -rf "${SRC:?}/$p"; mkdir -p "$(dirname "$SRC/$p")"; cp -a "$REPO/$p" "$SRC/$p"
+done
+
+B="$(mkdir -p "$OUT" && cd "$OUT" && pwd)"
+mkdir -p "$B"/{bin,compose,install,gk,providers}
+# 静态链接、去掉构建路径：同一个提交在哪台机器上编出来都一样。
+for c in gateway-control gateway-authz provider-signer; do
+  ( cd "$SRC" && CGO_ENABLED=0 "$GO" build -trimpath -o "$B/bin/$c" "./cmd/$c" )
+done
+
+D="$SRC/deploy"
+for f in compose.yml gateway-authz.yml jwks.yml provider-signer.yml front.nginx.conf pin-egress.sh; do cp -p "$D/compose/$f" "$B/compose/"; done
+for f in pdp-mtls.yml pdp-mtls.nginx.conf.in; do cp -p "$D/install/compose/$f" "$B/compose/"; done
+[ "$LOCAL" = 1 ] && cp -p "$D/install/compose/pdp-mtls.local.yml" "$B/compose/"
+cp -p "$D"/install/install/* "$B/install/"
+cp -p "$D/install/mkunits.py" "$B/install/"
+cp -p "$D"/install/gk/* "$B/gk/"
+cp -p "$SRC/tests/integration/gatekeeper/provider-account.types.json" "$B/gk/"
+cp -p "$D/providers/wanbexpress/agentgateway.yaml" "$B/providers/agentgateway.yaml"
+cp -p "$D/providers/wanbexpress/policy.example.json" "$B/providers/policy.example.json"
+cp -p "$D/providers/sfintl/agentgateway.yaml" "$B/providers/sfintl.agentgateway.yaml"
+cp -p "$D/providers/sfintl/policy.example.json" "$B/providers/sfintl.policy.example.json"
+
+echo "built from idp-gateway $SHORT (git archive), $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$B/SOURCE"
+# SHA256SUMS 不含它自己；排序固定，拷到机器上后 sha256sum -c 对得上。
+( cd "$B" && find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS )
+echo "包：$B，$(find "$B" -type f | wc -l) 个文件"

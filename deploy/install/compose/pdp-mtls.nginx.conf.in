@@ -1,0 +1,34 @@
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log /dev/stderr warn;
+events { worker_connections 64; }
+http {
+  log_format pdp '$remote_addr verify=$ssl_client_verify dn="$ssl_client_s_dn" $request_method $uri -> $status';
+  access_log /dev/stdout pdp;
+  server_tokens off;
+  client_body_temp_path /tmp/client_temp;
+  proxy_temp_path /tmp/proxy_temp;
+  fastcgi_temp_path /tmp/fastcgi_temp;
+  uwsgi_temp_path /tmp/uwsgi_temp;
+  scgi_temp_path /tmp/scgi_temp;
+  map $ssl_client_s_dn $gateway_authz {
+    default 0;
+    "CN=gateway-authz" 1;
+  }
+  server {
+    listen 8443 ssl;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_certificate /pdp-tls/server.crt;
+    ssl_certificate_key /pdp-tls/server.key;
+    ssl_client_certificate /pdp-tls/ca.crt;
+    ssl_verify_client on;
+    location = /authz/check {
+      if ($gateway_authz = 0) { return 403; }
+      limit_except POST { deny all; }
+      proxy_pass http://@PDP_UPSTREAM@;
+      proxy_connect_timeout 1s;
+      proxy_read_timeout 5s;
+    }
+    location / { return 404; }
+  }
+}

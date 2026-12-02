@@ -3,7 +3,7 @@
 运行平台的第一期是单机上的 docker compose（[ADR-0010](../../docs/adr/ADR-0010.md) 第 10 条；2026-11-21 仓库所有者把这篇定为 Accepted）。这个目录是它的部署文件：一台机器上的一个池，池里一个网关实例。
 
 > **单点。** 这台机器或它的 docker 停了，经它出去的调用全部中断。作为第一期可以接受；G01 要的分池和高可用，要到多机或 Kubernetes 才谈得上。  
-> **验证到哪一步。** [`tests/integration/compose`](../../tests/integration/compose/README.md) 跑的就是这里的 `compose.yml`，看守也是对着它跑的。其中"断电"是把容器强行杀掉来模拟的：真的重启一台机器没有做过。两个 systemd 单元没有装到哪台机器上跑过：它们之间的关系在用户级的 systemd 里用替身跑过，它们里面写的命令不经 systemd 原样跑过。见文末"没有验证的"。
+> **验证到哪一步。** [`tests/integration/compose`](../../tests/integration/compose/README.md) 跑的就是这里的 `compose.yml`，看守也是对着它跑的。其中"断电"是把容器强行杀掉来模拟的：真的重启一台机器没有做过。两个 systemd 单元在这里的套件里没有装到哪台机器上跑过：它们之间的关系在用户级的 systemd 里用替身跑过，它们里面写的命令不经 systemd 原样跑过。2026-12-02 它们带着叠加文件在一台真机上装过一次，见 [`deploy/install/README.md`](../install/README.md)。见文末"没有验证的"。
 
 ## 这里有什么
 
@@ -234,7 +234,7 @@ gateway-control keep … --compose-file compose.yml --compose-file gateway-authz
 
 **它启动时核对 `.env`。** 它跑 docker compose 时，环境里带着 systemd 从 `.env` 读出来交给它的那些变量，而 docker compose 先用环境里的变量，没有的才去读文件。两边读法不同的行（值后面跟着注释的，带引号的，带 `$` 的）会让它跑的启动命令拿到的设置与开机时的不同：容器被重建，或者起不来。所以它只接受"准备"第 6 点的那种写法；环境里另有同名而值不同的变量时它也不启动。它指出是哪个文件的哪一行、哪个变量，值不写出来（`SH-18`）。
 
-**验证到哪一步。** 真的看守对着真的网关和这份部署文件跑过，由测试脚本直接起，不经 systemd（`SH-16` 到 `SH-18`）。两个单元里写的命令原样跑过，也不经 systemd：在一个放着 `compose.yml` 和 `.env` 的目录里，不另给 docker compose 项目名和文件（`SH-19`）。两个单元之间的关系，也就是上面这张表，在用户级的 systemd 里用替身命令跑过（[`units.py`](../../tests/integration/compose/units.py)）。两个单元没有装到哪台机器上跑过，见"没有验证的"。
+**验证到哪一步。** 真的看守对着真的网关和这份部署文件跑过，由测试脚本直接起，不经 systemd（`SH-16` 到 `SH-18`）。两个单元里写的命令原样跑过，也不经 systemd：在一个放着 `compose.yml` 和 `.env` 的目录里，不另给 docker compose 项目名和文件（`SH-19`）。两个单元之间的关系，也就是上面这张表，在用户级的 systemd 里用替身命令跑过（[`units.py`](../../tests/integration/compose/units.py)）。两个单元在套件里没有装到哪台机器上跑过，见"没有验证的"。
 
 ## 发布历史
 
@@ -466,7 +466,7 @@ compose 合并时 `command` 整份换掉，不会在末尾加参数。这个文�
 ## 没有验证的
 
 - **真的重启一台机器。** 测试里的"断电"是把三个常驻容器同时强行杀掉，再跑 `docker compose up -d`，或者让看守去跑。docker 守护进程重启之后各容器是什么状态、两个单元在开机过程中跑得是不是时候，都没有看过。
-- **两个 systemd 单元装在一台机器上的样子。** 没有装过。做过的是三样：用 `systemd-analyze verify` 查写法（systemd 255）；两个单元之间的关系，在用户级的 systemd 里用替身命令跑（`units.py`，那里去掉了 `User=`、`Group=` 和对 `docker.service` 的依赖）；两个单元里写的命令原样跑，不经 systemd（`SH-19`）。没有看过的：系统级的 systemd，`User=` 换了账号之后用不用得了 docker，与 `docker.service` 的先后，开机和关机。
+- **两个 systemd 单元装在一台机器上的样子。** 套件里没有装过；2026-12-02 带着叠加文件在一台真机上装过一次，那台机器没有重启过（[`deploy/install/README.md`](../install/README.md)）。套件里做过的是三样：用 `systemd-analyze verify` 查写法（systemd 255）；两个单元之间的关系，在用户级的 systemd 里用替身命令跑（`units.py`，那里去掉了 `User=`、`Group=` 和对 `docker.service` 的依赖）；两个单元里写的命令原样跑，不经 systemd（`SH-19`）。没有看过的：系统级的 systemd，`User=` 换了账号之后用不用得了 docker，与 `docker.service` 的先后，开机和关机。
 - **docker 守护进程重启或者崩溃时**，看守和池的单元各会怎样。看守问不到 docker 时只把错误写出来、不动手，这一条只有单元测试。
 - **看守正跑着启动命令时被强行杀掉。** 被叫停（SIGTERM）时它把这条命令跑完才退出（`SH-18`）。被强行杀掉时那条命令会不会留下一个起了一半的池，没有看过；照它的做法，重新起来之后它会看到没在跑的容器，再跑一次启动命令。
 - **看守在跑时有人手工动容器**：`docker restart` 网关，或者手工跑的 `docker compose up -d` 与看守跑的那一条同时进行。

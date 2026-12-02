@@ -1,0 +1,8 @@
+# 只供本机演练：本机 Gatekeeper 的 login-consent 只发布在回环上，从容器里够不着，所以把 pdp-mtls 另接进它的网络。
+services:
+  pdp-mtls:
+    networks: [default, gk]
+networks:
+  gk:
+    name: idp-gateway-gk_default
+    external: true
