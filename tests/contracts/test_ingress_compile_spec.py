@@ -1,10 +1,14 @@
 """The ingress compile spec is an input document.
 
-The example is a legal ingress spec, and each route plus the pool and backend
-is a legal INGRESS RouteIntent. This test checks that contract. It does not
-run the compiler.
+The example is a legal ingress spec, and each route plus the pool and its
+backend is a legal INGRESS RouteIntent. This test checks that contract and the
+rules the schema can state. It does not run the compiler; the rules a schema
+cannot state (unique keys, shapes) are checked on the example here and refused
+by the compiler's own tests.
 """
+import copy
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -18,33 +22,44 @@ FORBIDDEN = {
     "provider_id", "operation_id", "credential_binding_ref", "credential_scheme",
     "provider_account_strategy", "upstream_hostname", "accounts_by_tenant",
 }
+TEMPLATE = re.compile(r"\{[a-z][a-z0-9_]{0,31}\}")
+
+
+def errors(doc):
+    return list(Draft202012Validator(SCHEMA, format_checker=FormatChecker()).iter_errors(doc))
+
+
+def shape(path):
+    return TEMPLATE.sub("{}", path)
 
 
 class IngressCompileSpec(unittest.TestCase):
     def test_example_matches_the_schema(self):
-        errors = list(Draft202012Validator(SCHEMA, format_checker=FormatChecker()).iter_errors(EXAMPLE))
-        self.assertEqual(errors, [])
+        self.assertEqual(errors(EXAMPLE), [])
 
     def test_example_carries_no_egress_credential_fields(self):
         self.assertFalse(FORBIDDEN & set(EXAMPLE))
         self.assertFalse(FORBIDDEN & set(EXAMPLE["pool"]))
-        self.assertFalse(FORBIDDEN & set(EXAMPLE["backend"]))
+        for backend in EXAMPLE["backends"]:
+            self.assertFalse(FORBIDDEN & set(backend))
         for route in EXAMPLE["routes"]:
             self.assertFalse(FORBIDDEN & set(route))
 
     def test_each_route_is_an_ingress_intent(self):
         pool = EXAMPLE["pool"]
-        backend = EXAMPLE["backend"]
+        backends = {b["key"]: b for b in EXAMPLE["backends"]}
         validator = Draft202012Validator(INTENT, format_checker=FormatChecker())
         for route in EXAMPLE["routes"]:
+            backend = backends[route["backend"]]
             intent = {
                 "intent_id": route["intent_id"],
                 "gateway_pool": pool["name"],
                 "traffic_class": "INGRESS",
                 "environment": pool["environment"],
-                "logical_path": route["logical_path"],
+                # RouteIntent 的路径 pattern 不许花括号（这一期不改它），模板段换成字面段再核。
+                "logical_path": TEMPLATE.sub("x", route["logical_path"]),
                 "allowed_methods": route["allowed_methods"],
-                "public_hostname": pool["public_hostname"],
+                "public_hostname": backend["public_hostname"],
                 "backend_service_ref": backend["backend_service_ref"],
                 "api_asset_ref": route["api_asset_ref"],
                 "authz_profile": route["authz_profile"],
@@ -54,3 +69,79 @@ class IngressCompileSpec(unittest.TestCase):
                 "policy_bundle_ref": route["policy_bundle_ref"],
             }
             self.assertEqual(list(validator.iter_errors(intent)), [])
+
+    def test_example_backends_and_routes_are_consistent(self):
+        keys = [b["key"] for b in EXAMPLE["backends"]]
+        hosts = [b["public_hostname"] for b in EXAMPLE["backends"]]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertEqual(len(hosts), len(set(hosts)))
+        named = {r["backend"] for r in EXAMPLE["routes"]}
+        self.assertEqual(named, set(keys))
+        seen = set()
+        for route in EXAMPLE["routes"]:
+            for method in route["allowed_methods"]:
+                key = (route["backend"], method, shape(route["logical_path"]))
+                self.assertNotIn(key, seen)
+                seen.add(key)
+            slots = TEMPLATE.findall(route["logical_path"])
+            self.assertEqual(len(slots), len(set(slots)))
+
+    def test_example_covers_both_caller_token_modes_and_an_overlap(self):
+        modes = {b.get("caller_token", "STRIP") for b in EXAMPLE["backends"]}
+        self.assertEqual(modes, {"STRIP", "PRESERVE"})
+        paths = {r["logical_path"] for r in EXAMPLE["routes"]}
+        self.assertIn("/v1/orders/{order_id}", paths)
+        self.assertIn("/v1/orders/{order_id}/items", paths)
+
+    def mutated(self, change):
+        doc = copy.deepcopy(EXAMPLE)
+        change(doc)
+        return errors(doc)
+
+    def test_old_shape_is_refused(self):
+        self.assertTrue(self.mutated(lambda d: d["pool"].update(public_hostname="api.cargopai.example")))
+        self.assertTrue(self.mutated(lambda d: d["pool"].update(jwt_audiences=["a"])))
+        self.assertTrue(self.mutated(lambda d: d.update(backend=d["backends"][0])))
+        self.assertTrue(self.mutated(lambda d: d.pop("backends")))
+
+    def test_backend_rules(self):
+        def first(**kw):
+            return lambda d: d["backends"][0].update(**kw)
+
+        self.assertTrue(self.mutated(first(audiences=[])))
+        self.assertTrue(self.mutated(first(audiences=["a", "a"])))
+        self.assertTrue(self.mutated(first(audiences=["has space"])))
+        self.assertTrue(self.mutated(first(caller_token="KEEP")))
+        self.assertTrue(self.mutated(first(key="A")))
+        self.assertTrue(self.mutated(first(public_hostname="not_a_dns_name")))
+        self.assertEqual(self.mutated(first(caller_token="STRIP")), [])
+        self.assertTrue(self.mutated(lambda d: d["backends"][0].pop("audiences")))
+        self.assertTrue(self.mutated(lambda d: d["routes"][0].pop("backend")))
+        self.assertTrue(self.mutated(lambda d: d.update(backends=[])))
+
+    def test_forward_request_headers(self):
+        def headers(*names):
+            return lambda d: d["backends"][1].update(forward_request_headers=list(names))
+
+        self.assertEqual(self.mutated(headers("idempotency-key", "x-request-source")), [])
+        for refused in (
+            "authorization", "cookie", "set-cookie", "host", "connection", "keep-alive",
+            "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer",
+            "transfer-encoding", "upgrade", "content-length", "forwarded",
+            "x-forwarded-for", "x-idp-verified-subject", "x-idp-anything",
+            "accept", "content-type", "traceparent", "Upper-Case", "9lives",
+        ):
+            self.assertTrue(self.mutated(headers(refused)), refused)
+        self.assertTrue(self.mutated(headers("idempotency-key", "idempotency-key")))
+
+    def test_logical_path_syntax(self):
+        def path(value):
+            return lambda d: d["routes"][0].update(logical_path=value)
+
+        for ok in ("/v1/x", "/v1/{id}", "/v1/ship.ments/{id}/items", "/a/{a_1}/{b}", "/api/v1/categories/", "/v1/{id}/"):
+            self.assertEqual(self.mutated(path(ok)), [], ok)
+        for bad in (
+            "/", "v1/x", "/v1/x//", "//v1/x", "/v1//x", "/v1/..", "/v1/.hidden", "/v1/{Id}", "/v1/{1id}",
+            "/v1/{}", "/v1/{id", "/v1/a{id}", "/v1/{id}b", "/v1/{" + "a" * 33 + "}", "/v1/a%2Fb", "/v1/a b",
+        ):
+            self.assertTrue(self.mutated(path(bad)), bad)

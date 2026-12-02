@@ -17,6 +17,7 @@ const (
 	yStr
 	yInt
 	yFloat
+	yBool
 )
 
 type ynode struct {
@@ -24,6 +25,7 @@ type ynode struct {
 	str   string
 	n     int
 	f     float64
+	b     bool
 	pairs []ypair
 	items []*ynode
 }
@@ -36,6 +38,7 @@ type ypair struct {
 func ys(s string) *ynode  { return &ynode{kind: yStr, str: s} }
 func yi(n int) *ynode     { return &ynode{kind: yInt, n: n} }
 func yf(n float64) *ynode { return &ynode{kind: yFloat, f: n} }
+func yb(v bool) *ynode    { return &ynode{kind: yBool, b: v} }
 func ym(pairs ...ypair) *ynode {
 	return &ynode{kind: yMap, pairs: pairs}
 }
@@ -393,6 +396,8 @@ func (n *ynode) writeScalar(b *bytes.Buffer) {
 		b.WriteString(strconv.Itoa(n.n))
 	case yFloat:
 		b.WriteString(formatSampling(n.f))
+	case yBool:
+		b.WriteString(strconv.FormatBool(n.b))
 	default:
 		b.WriteByte('\'')
 		b.WriteString(strings.ReplaceAll(n.str, "'", "''"))

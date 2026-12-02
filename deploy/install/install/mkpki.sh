@@ -2,20 +2,30 @@
 # 这个池自己的工作负载 CA 和各跳的证书，用 openssl 现做。照 idp-gateway 仓库 tests/acceptance/blackbox/pki.py
 # 的样子：P-256，身份是 subjectAltName 里的 URI，服务端证书另带 DNS 名，CN 是文件名。
 #   mkpki.sh <目录>        CA 已在就不重做；叶子证书缺哪张补哪张（补要用 CA 私钥）
+#   mkpki.sh <目录> --server-leaf <文件名> <URI> <DNS名>[,<DNS名>...]
+#                          用已有的 CA 单独签一张带几个 DNS 名的服务端证书（桥用：每个后端一个名字）。
+#                          CA 或它的私钥不在就失败，不会新做 CA；证书已在而且 URI 和 DNS 名的集合都一样就什么都不做，
+#                          不一样就重签。上面的普通调用不受影响。
 # CA 私钥留在 <目录>/ca.key（0600）：补证书、一年后重签叶子证书要用。
 set -euo pipefail
 D="$1"; umask 077; mkdir -p "$D"; cd "$D"
-if [ ! -s ca.crt ]; then
+SERVER_LEAF=
+if [ "${2:-}" = "--server-leaf" ]; then
+  [ "$#" -eq 5 ] || { echo "用法: mkpki.sh <目录> --server-leaf <文件名> <URI> <DNS名>[,<DNS名>...]" >&2; exit 2; }
+  SERVER_LEAF=1
+  [ -s ca.crt ] && [ -s ca.key ] || { echo "pki: $D 里没有 CA 或 CA 私钥，不新做" >&2; exit 1; }
+fi
+if [ -z "$SERVER_LEAF" ] && [ ! -s ca.crt ]; then
   openssl ecparam -name prime256v1 -genkey -noout -out ca.key
   openssl req -x509 -new -key ca.key -sha256 -days 1825 -subj "/CN=IDP Gateway pool workload CA" \
     -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,digitalSignature,keyCertSign,cRLSign" -out ca.crt
   echo "pki: 新做了 CA"
 fi
-leaf() { # 文件名 URI DNS名(可空)
+leaf() { # 文件名 URI DNS名(可空，可以是逗号隔开的几个)
   local name="$1" uri="$2" dns="${3:-}" san eku
   [ -s "$name.crt" ] && return 0
   san="URI:$uri"; eku=clientAuth
-  [ -n "$dns" ] && { san="$san,DNS:$dns"; eku=serverAuth; }
+  [ -n "$dns" ] && { san="$san,DNS:${dns//,/,DNS:}"; eku=serverAuth; }
   openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "$name.key"
   openssl req -new -key "$name.key" -subj "/CN=$name" -out "$name.csr"
   printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=%s\nextendedKeyUsage=%s\n' "$san" "$eku" > "$name.ext"
@@ -23,6 +33,18 @@ leaf() { # 文件名 URI DNS名(可空)
   rm -f "$name.csr" "$name.ext"
   echo "pki: 签了 $name，到期 $(openssl x509 -in "$name.crt" -noout -enddate | cut -d= -f2)"
 }
+sans_of() { # 证书文件 -> 排好序的 URI 与 DNS 名，一行一个
+  openssl x509 -in "$1" -noout -ext subjectAltName | tail -n +2 | tr ',' '\n' | sed 's/^ *//' | LC_ALL=C sort
+}
+if [ -n "$SERVER_LEAF" ]; then
+  name="$3"; uri="$4"; dns="$5"
+  want=$(printf '%s\n' "URI:$uri" "DNS:${dns//,/$'\n'DNS:}" | LC_ALL=C sort)
+  if [ -s "$name.crt" ] && [ "$(sans_of "$name.crt")" = "$want" ]; then exit 0; fi
+  rm -f "$name.crt"
+  leaf "$name" "$uri" "$dns"
+  chmod 644 "$name.crt"; chmod 600 "$name.key"
+  exit 0
+fi
 leaf gateway          spiffe://idp.test/egress/agentgateway
 leaf gateway-readback spiffe://idp.test/egress/agentgateway egress-gateway.idp.test
 leaf publisher        spiffe://idp.test/gateway-control/publisher

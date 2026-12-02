@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
-"""TLS stand-in for the ingress pool.
+"""Stand-in application for the ingress pool.
 
-Speaks HTTPS, requires a client certificate, and appends one JSON object per
-completed HTTP request. A handshake that fails does not append anything: the
+Default: speaks HTTPS, requires a client certificate. With --plain: plain HTTP, for
+the application behind the backend bridge. Either way it appends one JSON object per
+completed HTTP request: method, path, header values, the request body (base64) and, for
+TLS, the client certificate. A handshake that fails does not append anything: the
 application never saw a request. No request line is written to stderr.
+
+The Authorization value is not written down as it came: the records are scanned for
+tokens, and a backend that preserves the caller's token must still be checked byte for
+byte, so what is recorded is the SHA-256 of the value ("sha256:<hex>").
 """
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import ssl
@@ -17,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BODY = b'stand-in-ok\n'
 LOCK = threading.Lock()
 RECORDS = ''
+PLAIN = False
 LOCATION = 'https://stand-in.ingress.example/moved'
 COOKIE = 'standin=1; Path=/'
 
@@ -27,15 +36,23 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
 
-    def _record(self):
-        cert = self.connection.getpeercert() or {}
+    def _record(self, body):
+        cert = (self.connection.getpeercert() if not PLAIN else None) or {}
         subject = [f'{key}={value}' for rdn in cert.get('subject', ()) for key, value in rdn]
         sans = [{'kind': kind, 'value': value} for kind, value in cert.get('subjectAltName', ())]
-        headers = {key.lower(): value for key, value in self.headers.items()}
+        headers = {}
+        for key, value in self.headers.items():
+            key = key.lower()
+            if key == 'authorization':
+                value = 'sha256:' + hashlib.sha256(value.encode('latin1')).hexdigest()
+            # 同名头出现两次时两次都留下，用 \n 连起来
+            headers[key] = headers[key] + '\n' + value if key in headers else value
         row = {
             'method': self.command,
             'path': self.path,
             'headers': headers,
+            'body_b64': base64.b64encode(body).decode(),
+            'tls': PLAIN is False,
             'client_subject': subject,
             'client_sans': sans,
             'sent_headers': ['location', 'set-cookie'],
@@ -49,9 +66,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve(self):
         length = int(self.headers.get('Content-Length', '0') or '0')
-        if length:
-            self.rfile.read(min(length, 1 << 20))
-        self._record()
+        body = self.rfile.read(min(length, 1 << 20)) if length else b''
+        self._record(body)
         payload = b'' if self.command == 'HEAD' else BODY
         self.send_response(200)
         self.send_header('Content-Type', 'text/plain')
@@ -95,11 +111,12 @@ class Server(ThreadingHTTPServer):
 
 
 def main() -> None:
-    global RECORDS, LOCATION
+    global RECORDS, LOCATION, PLAIN
     parser = argparse.ArgumentParser()
-    parser.add_argument('--cert', required=True)
-    parser.add_argument('--key', required=True)
-    parser.add_argument('--client-ca', required=True)
+    parser.add_argument('--plain', action='store_true')
+    parser.add_argument('--cert')
+    parser.add_argument('--key')
+    parser.add_argument('--client-ca')
     parser.add_argument('--bind', default='0.0.0.0')
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--records', required=True)
@@ -109,13 +126,17 @@ def main() -> None:
     LOCATION = args.location
     with open(RECORDS, 'a', encoding='utf-8'):
         pass
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.load_cert_chain(args.cert, args.key)
-    context.load_verify_locations(args.client_ca)
-    context.verify_mode = ssl.CERT_REQUIRED
+    PLAIN = args.plain
     server = Server((args.bind, args.port), Handler)
-    server.socket = context.wrap_socket(server.socket, server_side=True)
+    if not PLAIN:
+        if not (args.cert and args.key and args.client_ca):
+            parser.error('--cert, --key and --client-ca are required unless --plain')
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(args.cert, args.key)
+        context.load_verify_locations(args.client_ca)
+        context.verify_mode = ssl.CERT_REQUIRED
+        server.socket = context.wrap_socket(server.socket, server_side=True)
     server.serve_forever()
 
 

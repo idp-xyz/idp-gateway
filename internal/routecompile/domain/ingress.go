@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -16,25 +17,64 @@ var reIngressRouteTimeout = regexp.MustCompile(`^[1-9][0-9]*s$`)
 // 入口路由名与契约的 route_id 相同。多个方法时再加小写方法，那个名字可以更长。
 var reIngressRouteID = regexp.MustCompile(`^[a-z][a-z0-9-]{2,63}$`)
 
-// 转到后端的请求头只有这三项。调用方的 JWT 留在网关，不进这个名单。
-const ingressHeaderFilter = `request.headers.filterKeys(k, k in ["accept", "content-type", "traceparent"])`
+// 转到后端的请求头的默认名单。每个后端可以再列名字（forward_request_headers），
+// 调用方的 JWT 只有 caller_token 为 PRESERVE 时才加进名单。
+var ingressDefaultForwardHeaders = []string{"accept", "content-type", "traceparent"}
+
+// 只有默认三项的白名单表达式。AI 路由也用它（ai.go），所以名字和输出都不能变。
+var ingressHeaderFilter = ingressFilterExpr(ingressDefaultForwardHeaders)
+
+// 路径模板 {name} 在正则里的那一段。整个入口只有这一处定义：首字符不是点，
+// 是为了挡住一段全是点的 `..`（ADR-0027 量到的第 2、4 条）。
+const ingressTemplateSegmentClass = `[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,127}`
+
+// 验过的令牌必须带 sub，并且与 gateway-authz 对主体标识的要求同一个字符集。
+// 没有 sub 的令牌若只靠 jwtAuth 会 200 到后端（ADR-0027 量到的第 3、7 条）。
+const ingressSubjectRule = `jwt.sub.matches("^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$")`
+
+// 入口给后端的调用方身份：设在白名单之后，调用方自己送的同名头进不去（量到的第 7 条，含大小写变体）。
+const (
+	ingressSubjectHeader = "x-idp-verified-subject"
+	ingressTenantHeader  = "x-idp-verified-tenant"
+)
+
+// caller_token 的两个取值。缺省按 STRIP：令牌留在网关，不到后端。
+const (
+	callerTokenStrip    = "STRIP"
+	callerTokenPreserve = "PRESERVE"
+)
+
+var (
+	reIngressBackendKey    = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
+	reIngressForwardHeader = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+	reIngressLiteralSeg    = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+	reIngressTemplateSeg   = regexp.MustCompile(`^\{([a-z][a-z0-9_]{0,31})\}$`)
+)
+
+// 不许放进 forward_request_headers 的名字：凭证、逐跳头、网关自己要定的头。
+// 前缀类（x-forwarded-、x-idp-）见 ingressForwardHeaderRefused。
+var ingressRefusedForwardHeaders = map[string]struct{}{
+	"authorization": {}, "cookie": {}, "set-cookie": {}, "host": {}, "connection": {}, "keep-alive": {},
+	"proxy-authenticate": {}, "proxy-authorization": {}, "proxy-connection": {}, "te": {}, "trailer": {},
+	"transfer-encoding": {}, "upgrade": {}, "content-length": {}, "forwarded": {},
+}
 
 // 应答里去掉的头。入口没有判定编号可删。location 防止把调用方带去上游，set-cookie 不透传。
 var ingressRemovedResponseHeaders = []string{"location", "set-cookie"}
 
 // IngressSpec 是入口编译的输入。主机名、签发者、受众和后端都在这份文档里，编译器不写死。
 type IngressSpec struct {
-	TrafficClass string         `json:"traffic_class"`
-	Pool         IngressPool    `json:"pool"`
-	Backend      IngressBackend `json:"backend"`
-	Routes       []IngressRoute `json:"routes"`
+	TrafficClass string           `json:"traffic_class"`
+	Pool         IngressPool      `json:"pool"`
+	Backends     []IngressBackend `json:"backends"`
+	Routes       []IngressRoute   `json:"routes"`
 }
 
-// IngressPool 是入口监听和调用方 JWT 的那一组。没有承运商，也没有凭证。
+// IngressPool 是入口监听和签发者那一组。没有承运商，也没有凭证。
+// 公开主机名与受众按后端，不在池里：一个池可以挂几个应用。
 type IngressPool struct {
 	Name              string       `json:"name"`
 	Environment       string       `json:"environment"`
-	PublicHostname    string       `json:"public_hostname"`
 	ListenPort        int          `json:"listen_port"`
 	BindAddress       string       `json:"bind_address"`
 	AdminAddr         string       `json:"admin_addr"`
@@ -44,26 +84,32 @@ type IngressPool struct {
 	PublisherIdentity string       `json:"publisher_identity"`
 	TLSDir            string       `json:"tls_dir"`
 	JWTIssuer         string       `json:"jwt_issuer"`
-	JWTAudiences      []string     `json:"jwt_audiences"`
 	JWKSFile          string       `json:"jwks_file"`
 	Notes             string       `json:"notes,omitempty"`
 	Tracing           *TracingSpec `json:"tracing,omitempty"`
 }
 
-// IngressBackend 是入口后面的那个服务。upstream_tls 只能是 VERIFY_REQUIRED。
+// IngressBackend 是入口后面的一个服务。upstream_tls 只能是 VERIFY_REQUIRED。
+// 不同后端靠公开主机名分开；公开路径就是后端自己的路径，不改写。
 type IngressBackend struct {
-	BackendServiceRef string `json:"backend_service_ref"`
-	UpstreamHost      string `json:"upstream_host"`
-	UpstreamPort      int    `json:"upstream_port"`
-	UpstreamTLS       string `json:"upstream_tls"`
-	UpstreamSNI       string `json:"upstream_sni,omitempty"`
-	RouteTimeout      string `json:"route_timeout"`
+	Key                   string   `json:"key"`
+	BackendServiceRef     string   `json:"backend_service_ref"`
+	PublicHostname        string   `json:"public_hostname"`
+	Audiences             []string `json:"audiences"`
+	CallerToken           string   `json:"caller_token,omitempty"`
+	ForwardRequestHeaders []string `json:"forward_request_headers,omitempty"`
+	UpstreamHost          string   `json:"upstream_host"`
+	UpstreamPort          int      `json:"upstream_port"`
+	UpstreamTLS           string   `json:"upstream_tls"`
+	UpstreamSNI           string   `json:"upstream_sni,omitempty"`
+	RouteTimeout          string   `json:"route_timeout"`
 }
 
-// IngressRoute 是一条入口路由。公开主机名不在这里，监听用的是池的 public_hostname。
+// IngressRoute 是一条入口路由。公开主机名不在这里，它跟着 backend 指名的那个后端。
 type IngressRoute struct {
 	IntentID           string   `json:"intent_id"`
 	RouteID            string   `json:"route_id"`
+	Backend            string   `json:"backend"`
 	LogicalPath        string   `json:"logical_path"`
 	AllowedMethods     []string `json:"allowed_methods"`
 	APIAssetRef        string   `json:"api_asset_ref"`
@@ -159,43 +205,17 @@ func ingressIssues(spec IngressSpec) []Issue {
 	if spec.TrafficClass != ClassIngress {
 		add("TRAFFIC_CLASS", "traffic_class must be INGRESS")
 	}
-	if !reHostname.MatchString(spec.Pool.PublicHostname) {
-		add("PUBLIC_HOSTNAME", "public_hostname is not a DNS name")
-	}
-	if !reHostname.MatchString(spec.Backend.UpstreamHost) {
-		add("UPSTREAM_HOST", "upstream_host is not a DNS name")
-	}
-	if spec.Backend.UpstreamSNI != "" && !reHostname.MatchString(spec.Backend.UpstreamSNI) {
-		add("UPSTREAM_SNI", "upstream_sni is not a DNS name")
-	}
-	if len(spec.Pool.JWTAudiences) == 0 {
-		add("JWT_AUDIENCE", "jwt_audiences must not be empty")
-	}
-	for _, audience := range spec.Pool.JWTAudiences {
-		if audience == "" || strings.ContainsAny(audience, " \n\r\t") {
-			add("JWT_AUDIENCE", "jwt audience is empty or contains whitespace")
-		}
-	}
 	if spec.Pool.JWTIssuer == "" || strings.ContainsAny(spec.Pool.JWTIssuer, " \n\r\t") {
 		add("JWT_ISSUER", "jwt_issuer is empty or contains whitespace")
 	}
 	if len(spec.Routes) == 0 {
 		add("NO_ROUTES", "at least one route is required")
 	}
-	if spec.Backend.UpstreamTLS != TLSVerifyRequired {
-		add("UPSTREAM_TLS", "upstream_tls must be VERIFY_REQUIRED")
-	}
-	if !reIngressRouteTimeout.MatchString(spec.Backend.RouteTimeout) {
-		add("ROUTE_TIMEOUT", "route_timeout must match ^[1-9][0-9]*s$")
-	}
 	if spec.Pool.ListenPort < 1 || spec.Pool.ListenPort > 65535 {
 		add("LISTEN_PORT", "listen_port is out of range")
 	}
 	if spec.Pool.ReadbackPort < 1 || spec.Pool.ReadbackPort > 65535 || spec.Pool.ReadbackPort == spec.Pool.ListenPort {
 		add("READBACK_PORT", "readback_port must be a distinct TCP port")
-	}
-	if spec.Backend.UpstreamPort < 1 || spec.Backend.UpstreamPort > 65535 {
-		add("UPSTREAM_PORT", "upstream_port is out of range")
 	}
 	// 示例里的回环地址不是唯一合法值。空的、带空白的、或者三个地址撞在一起的，写出来网关绑不上。
 	if spec.Pool.BindAddress == "" || strings.ContainsAny(spec.Pool.BindAddress, " \n\r\t") {
@@ -214,14 +234,44 @@ func ingressIssues(spec IngressSpec) []Issue {
 		add("TLS_PATH", "tls_dir and jwks_file must be relative paths")
 	}
 	issues = append(issues, tracingIssues(spec.Pool.Tracing, spec.Pool.Environment)...)
+
+	if len(spec.Backends) == 0 {
+		add("NO_BACKENDS", "at least one backend is required")
+	}
+	keys := map[string]struct{}{}
+	hostnames := map[string]struct{}{}
+	for _, backend := range spec.Backends {
+		issues = append(issues, ingressBackendIssues(backend)...)
+		if _, ok := keys[backend.Key]; ok {
+			add("DUPLICATE_BACKEND_KEY", "backend key "+backend.Key+" is repeated")
+		}
+		keys[backend.Key] = struct{}{}
+		// 不同后端靠主机名分开；两个后端同名，路由归谁就没有答案。
+		if _, ok := hostnames[backend.PublicHostname]; ok {
+			add("DUPLICATE_PUBLIC_HOSTNAME", "public_hostname "+backend.PublicHostname+" is used by more than one backend")
+		}
+		hostnames[backend.PublicHostname] = struct{}{}
+	}
+
+	used := map[string]struct{}{}
 	seenName := map[string]struct{}{}
-	seenMatch := map[string]struct{}{}
+	// 同一个后端、同一个方法、同一个形状：两条路由匹配同一批请求，哪条处理没有答案。
+	seenShape := map[string]struct{}{}
 	for _, route := range spec.Routes {
+		if _, ok := keys[route.Backend]; ok {
+			used[route.Backend] = struct{}{}
+		} else {
+			add("UNKNOWN_BACKEND", "route "+route.RouteID+" names backend "+strconv.Quote(route.Backend)+" which is not in backends")
+		}
 		if len(route.AllowedMethods) == 0 {
 			add("ALLOWED_METHODS", "allowed_methods must not be empty")
 		}
 		if !reIngressRouteID.MatchString(route.RouteID) {
 			add("ROUTE_ID", "route_id must match ^[a-z][a-z0-9-]{2,63}$")
+		}
+		shape, pathIssues := ingressPathShape(route.LogicalPath)
+		for _, issue := range pathIssues {
+			add(issue.Code, "route "+route.RouteID+": "+issue.Reason)
 		}
 		for i, name := range ingressEmittedNames(route) {
 			if _, ok := seenName[name]; ok {
@@ -232,34 +282,224 @@ func ingressIssues(spec IngressSpec) []Issue {
 			if i < len(route.AllowedMethods) {
 				method = route.AllowedMethods[i]
 			}
-			key := method + " " + route.LogicalPath
-			if _, ok := seenMatch[key]; ok {
-				add("DUPLICATE_METHOD_PATH", "method and path "+key+" are repeated")
+			if len(pathIssues) > 0 {
+				continue
 			}
-			seenMatch[key] = struct{}{}
+			key := route.Backend + " " + method + " " + shape
+			if _, ok := seenShape[key]; ok {
+				add("DUPLICATE_METHOD_SHAPE", "method and path shape "+method+" "+shape+" are repeated on backend "+route.Backend)
+			}
+			seenShape[key] = struct{}{}
+		}
+	}
+	for _, backend := range spec.Backends {
+		if _, ok := used[backend.Key]; !ok {
+			add("UNUSED_BACKEND", "backend "+backend.Key+" is named by no route")
 		}
 	}
 	return issues
 }
 
+func ingressBackendIssues(backend IngressBackend) []Issue {
+	var issues []Issue
+	add := func(code, reason string) {
+		issues = append(issues, Issue{Code: code, Reason: "backend " + backend.Key + ": " + reason})
+	}
+	if !reIngressBackendKey.MatchString(backend.Key) {
+		add("BACKEND_KEY", "key must match ^[a-z][a-z0-9-]{1,31}$")
+	}
+	if !reHostname.MatchString(backend.PublicHostname) {
+		add("PUBLIC_HOSTNAME", "public_hostname is not a DNS name")
+	}
+	if !reHostname.MatchString(backend.UpstreamHost) {
+		add("UPSTREAM_HOST", "upstream_host is not a DNS name")
+	}
+	if backend.UpstreamSNI != "" && !reHostname.MatchString(backend.UpstreamSNI) {
+		add("UPSTREAM_SNI", "upstream_sni is not a DNS name")
+	}
+	if len(backend.Audiences) == 0 {
+		add("JWT_AUDIENCE", "audiences must not be empty")
+	}
+	seenAudience := map[string]struct{}{}
+	for _, audience := range backend.Audiences {
+		if audience == "" || strings.ContainsAny(audience, " \n\r\t") {
+			add("JWT_AUDIENCE", "jwt audience is empty or contains whitespace")
+		}
+		if _, ok := seenAudience[audience]; ok {
+			add("DUPLICATE_AUDIENCE", "audience "+strconv.Quote(audience)+" is repeated")
+		}
+		seenAudience[audience] = struct{}{}
+	}
+	if backend.CallerToken != "" && backend.CallerToken != callerTokenStrip && backend.CallerToken != callerTokenPreserve {
+		add("CALLER_TOKEN", "caller_token must be STRIP or PRESERVE")
+	}
+	seenHeader := map[string]struct{}{}
+	for _, name := range backend.ForwardRequestHeaders {
+		if !reIngressForwardHeader.MatchString(name) {
+			add("FORWARD_HEADER", "forward_request_headers item "+strconv.Quote(name)+" must match ^[a-z][a-z0-9-]{0,63}$")
+			continue
+		}
+		if ingressForwardHeaderRefused(name) {
+			add("FORWARD_HEADER_REFUSED", "forward_request_headers item "+name+" is a credential, hop-by-hop or gateway-owned header")
+		}
+		if containsString(ingressDefaultForwardHeaders, name) {
+			add("FORWARD_HEADER_DEFAULT", "forward_request_headers item "+name+" is already forwarded by default")
+		}
+		if _, ok := seenHeader[name]; ok {
+			add("DUPLICATE_FORWARD_HEADER", "forward_request_headers item "+name+" is repeated")
+		}
+		seenHeader[name] = struct{}{}
+	}
+	if backend.UpstreamTLS != TLSVerifyRequired {
+		add("UPSTREAM_TLS", "upstream_tls must be VERIFY_REQUIRED")
+	}
+	if !reIngressRouteTimeout.MatchString(backend.RouteTimeout) {
+		add("ROUTE_TIMEOUT", "route_timeout must match ^[1-9][0-9]*s$")
+	}
+	if backend.UpstreamPort < 1 || backend.UpstreamPort > 65535 {
+		add("UPSTREAM_PORT", "upstream_port is out of range")
+	}
+	return issues
+}
+
+func containsString(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+// authorization 只能经 caller_token: PRESERVE 转发；x-forwarded-、x-idp- 是网关与后端之间的约定，调用方不能借名单送进去。
+func ingressForwardHeaderRefused(name string) bool {
+	if _, ok := ingressRefusedForwardHeaders[name]; ok {
+		return true
+	}
+	return strings.HasPrefix(name, "x-forwarded-") || strings.HasPrefix(name, "x-idp-")
+}
+
+// ingressSegment 是路径的一段：模板段只有 template（名字），字面段只有 literal。
+type ingressSegment struct {
+	literal  string
+	template string
+}
+
+// parseIngressPath 是 logical_path 的唯一语法：形状、匹配表达式和错误都从它来。
+//
+// 末尾可以有一个 /，它是路径本身的一部分：真实应用的 OpenAPI 里有 /categories/ 与 /categories/{id} 并存，
+// 网关不改写路径。带与不带的是两个形状，匹配不到同一个请求路径。
+func parseIngressPath(path string) (segments []ingressSegment, trailingSlash bool, issues []Issue) {
+	bad := func(code, reason string) {
+		issues = append(issues, Issue{Code: code, Reason: reason})
+	}
+	if !strings.HasPrefix(path, "/") || len(path) == 1 {
+		bad("LOGICAL_PATH", "logical_path must be / followed by one or more segments")
+		return nil, false, issues
+	}
+	body := path[1:]
+	if strings.HasSuffix(body, "/") {
+		trailingSlash = true
+		body = body[:len(body)-1]
+	}
+	names := map[string]struct{}{}
+	for _, part := range strings.Split(body, "/") {
+		switch {
+		case reIngressTemplateSeg.MatchString(part):
+			name := reIngressTemplateSeg.FindStringSubmatch(part)[1]
+			if _, ok := names[name]; ok {
+				bad("DUPLICATE_TEMPLATE_NAME", "template {"+name+"} appears twice in "+path)
+			}
+			names[name] = struct{}{}
+			segments = append(segments, ingressSegment{template: name})
+		case reIngressLiteralSeg.MatchString(part) && !strings.HasPrefix(part, "."):
+			segments = append(segments, ingressSegment{literal: part})
+		default:
+			bad("LOGICAL_PATH", "segment "+strconv.Quote(part)+" is neither a literal [A-Za-z0-9._~-]+ not starting with a dot nor a {name} template")
+		}
+	}
+	if len(issues) > 0 {
+		return nil, false, issues
+	}
+	return segments, trailingSlash, nil
+}
+
+// ingressPathShape 返回路径的形状：每个 {name} 换成 {}，末尾的 / 保留（带与不带是两个形状）。
+// 形状相同的两条路由匹配同一批请求。
+func ingressPathShape(path string) (string, []Issue) {
+	segments, trailingSlash, issues := parseIngressPath(path)
+	if len(issues) > 0 {
+		return "", issues
+	}
+	var b strings.Builder
+	for _, seg := range segments {
+		b.WriteByte('/')
+		if seg.template != "" {
+			b.WriteString("{}")
+		} else {
+			b.WriteString(seg.literal)
+		}
+	}
+	if trailingSlash {
+		b.WriteByte('/')
+	}
+	return b.String(), nil
+}
+
+// ingressPathMatch 是路径匹配的两种写法之一：没有模板时精确匹配，否则整段锚定的正则。
+// 入口不用 pathPrefix，也不再靠授权规则补一道路径比较。
+func ingressPathMatch(logicalPath string) (kind, value string) {
+	segments, trailingSlash, _ := parseIngressPath(logicalPath)
+	templated := false
+	var b strings.Builder
+	b.WriteByte('^')
+	for _, seg := range segments {
+		b.WriteByte('/')
+		if seg.template != "" {
+			templated = true
+			b.WriteString(ingressTemplateSegmentClass)
+		} else {
+			b.WriteString(regexEscape(seg.literal))
+		}
+	}
+	if trailingSlash {
+		b.WriteByte('/')
+	}
+	b.WriteByte('$')
+	if !templated {
+		return "exact", logicalPath
+	}
+	return "regex", b.String()
+}
+
 // intentRaws 按 tests/contracts/test_ingress_compile_spec.py 拼 RouteIntent。
-// 公开主机名来自池，不来自路由上的另一个字段。预检用现成的 Evaluate，不另写一套。
+// 公开主机名和后端引用来自路由指名的后端，不来自路由上的另一个字段。预检用现成的 Evaluate，不另写一套。
+//
+// logical_path 不交给预检：RouteIntent 的路径 pattern 不许花括号，而且预检的前缀重叠
+// 检查是 pathPrefix 时代的（/v1/a 与 /v1/a/b 同方法即拒绝），入口现在是精确或锚定匹配，
+// 那一条不再适用。路径由 ingressIssues 按入口规格自己的规则管；这里换成每条路由
+// 各一个不会互为前缀的占位（route_id 里没有斜杠），预检剩下的字段检查和同主机冲突检查照旧。
 func (s IngressSpec) intentRaws() []map[string]any {
+	backends := map[string]IngressBackend{}
+	for _, backend := range s.Backends {
+		backends[backend.Key] = backend
+	}
 	out := make([]map[string]any, len(s.Routes))
 	for i, route := range s.Routes {
 		methods := make([]any, len(route.AllowedMethods))
 		for j, method := range route.AllowedMethods {
 			methods[j] = method
 		}
+		backend := backends[route.Backend]
 		out[i] = map[string]any{
 			"intent_id":           route.IntentID,
 			"gateway_pool":        s.Pool.Name,
 			"traffic_class":       ClassIngress,
 			"environment":         s.Pool.Environment,
-			"logical_path":        route.LogicalPath,
+			"logical_path":        "/" + route.RouteID,
 			"allowed_methods":     methods,
-			"public_hostname":     s.Pool.PublicHostname,
-			"backend_service_ref": s.Backend.BackendServiceRef,
+			"public_hostname":     backend.PublicHostname,
+			"backend_service_ref": backend.BackendServiceRef,
 			"api_asset_ref":       route.APIAssetRef,
 			"authz_profile":       route.AuthzProfile,
 			"approval_ref":        route.ApprovalRef,
@@ -300,12 +540,37 @@ func ingressAuthority(backend IngressBackend) string {
 	return backend.UpstreamHost
 }
 
+// ingressForwardFilter 写出这个后端的请求头白名单。排序让输出只取决于名字的集合，
+// 不取决于规格里列的先后；只有默认三项时本来就是排序的，与旧输出一致。
+func ingressForwardFilter(backend IngressBackend) string {
+	names := append([]string(nil), ingressDefaultForwardHeaders...)
+	names = append(names, backend.ForwardRequestHeaders...)
+	if backend.CallerToken == callerTokenPreserve {
+		names = append(names, "authorization")
+	}
+	return ingressFilterExpr(names)
+}
+
+func ingressFilterExpr(names []string) string {
+	sorted := append([]string(nil), names...)
+	sort.Strings(sorted)
+	quoted := make([]string, len(sorted))
+	for i, name := range sorted {
+		quoted[i] = strconv.Quote(name)
+	}
+	return "request.headers.filterKeys(k, k in [" + strings.Join(quoted, ", ") + "])"
+}
+
 func emitIngressGateway(spec IngressSpec) []byte {
+	backends := map[string]IngressBackend{}
+	for _, backend := range spec.Backends {
+		backends[backend.Key] = backend
+	}
 	var routes []*ynode
 	for _, route := range spec.Routes {
 		names := ingressEmittedNames(route)
 		for i, method := range route.AllowedMethods {
-			routes = append(routes, ingressBusinessRoute(spec, names[i], method, route))
+			routes = append(routes, ingressBusinessRoute(spec, backends[route.Backend], names[i], method, route))
 		}
 	}
 	routes = append(routes, readBackRoute(spec.Pool.AdminAddr))
@@ -317,6 +582,7 @@ func emitIngressGateway(spec IngressSpec) []byte {
 			yp("storage", ym(yp("mode", ys("readOnly")))),
 		)),
 		yp("frontendPolicies", ingressFrontend(spec)),
+		// 监听上没有 jwtAuth：它和路由级 jwtAuth 同时在时，别的后端受众的令牌也会在这条路由上被拒（量到的第 9 条）。
 		yp("gateways", ym(
 			yp("read-back", ym(
 				yp("port", yi(spec.Pool.ReadbackPort)),
@@ -330,12 +596,6 @@ func emitIngressGateway(spec IngressSpec) []byte {
 				yp("port", yi(spec.Pool.ListenPort)),
 				yp("bindAddress", ys(spec.Pool.BindAddress)),
 				yp("protocol", ys("HTTP")),
-				yp("jwtAuth", ym(
-					yp("mode", ys("strict")),
-					yp("issuer", ys(spec.Pool.JWTIssuer)),
-					yp("audiences", stringSeq(spec.Pool.JWTAudiences)),
-					yp("jwks", ym(yp("file", ys(spec.Pool.JWKSFile)))),
-				)),
 			)),
 		)),
 		yp("routes", yq(routes...)),
@@ -365,35 +625,53 @@ func ingressFrontend(spec IngressSpec) *ynode {
 	return ym(pairs...)
 }
 
-func ingressBusinessRoute(spec IngressSpec, name, method string, route IngressRoute) *ynode {
-	authority := ingressAuthority(spec.Backend)
+func ingressBusinessRoute(spec IngressSpec, backend IngressBackend, name, method string, route IngressRoute) *ynode {
+	authority := ingressAuthority(backend)
+	matchKind, matchValue := ingressPathMatch(route.LogicalPath)
+	jwt := []ypair{
+		yp("mode", ys("strict")),
+		yp("issuer", ys(spec.Pool.JWTIssuer)),
+		yp("audiences", stringSeq(backend.Audiences)),
+		yp("jwks", ym(yp("file", ys(spec.Pool.JWKSFile)))),
+	}
+	if backend.CallerToken == callerTokenPreserve {
+		jwt = append(jwt, yp("preserveToken", yb(true)))
+	}
 	return ym(
 		yp("name", ys(name)),
 		yp("gateways", stringSeq([]string{spec.Pool.Name})),
-		yp("hostnames", stringSeq([]string{spec.Pool.PublicHostname})),
+		yp("hostnames", stringSeq([]string{backend.PublicHostname})),
 		yp("matches", yq(ym(
-			yp("path", ym(yp("pathPrefix", ys(route.LogicalPath)))),
+			yp("path", ym(yp(matchKind, ys(matchValue)))),
 			yp("method", ys(method)),
 		))),
 		yp("policies", ym(
-			yp("authorization", ym(yp("rules", yq(ym(yp("allow", ys("request.path == "+strconv.Quote(route.LogicalPath)))))))),
+			yp("jwtAuth", ym(jwt...)),
+			yp("authorization", ym(yp("rules", yq(ym(yp("allow", ys(ingressSubjectRule))))))),
 			yp("urlRewrite", ym(
 				yp("authority", ym(yp("full", ys(authority)))),
 			)),
 			yp("responseHeaderModifier", ym(yp("remove", stringSeq(ingressRemovedResponseHeaders)))),
-			yp("timeout", ym(yp("requestTimeout", ys(spec.Backend.RouteTimeout)))),
+			yp("timeout", ym(yp("requestTimeout", ys(backend.RouteTimeout)))),
 		)),
 		yp("backends", yq(ym(
-			yp("host", ys(spec.Backend.UpstreamHost+":"+strconv.Itoa(spec.Backend.UpstreamPort))),
+			yp("host", ys(backend.UpstreamHost+":"+strconv.Itoa(backend.UpstreamPort))),
 			yp("policies", ym(
 				yp("backendTLS", certBundle(spec.Pool.TLSDir, authority)),
-				yp("transformations", ym(yp("request", ym(yp("replace", ys(ingressHeaderFilter)))))),
+				yp("transformations", ym(yp("request", ym(
+					yp("replace", ys(ingressForwardFilter(backend))),
+					yp("set", ym(
+						yp(ingressSubjectHeader, ys("jwt.sub")),
+						yp(ingressTenantHeader, ys("jwt.tenant_id")),
+					)),
+				)))),
 			)),
 		))),
 	)
 }
 
 // 入口的策略文件不是承运商登记表。没有 provider_id，没有凭证句柄，也没有账户。
+// 它从来不列路由、主机名或受众，所以后端列表和按后端的受众不进这里；形状不变。
 func emitIngressPolicy(spec IngressSpec) []byte {
 	doc := ingressPolicyDocument{
 		Version:              "ingress",

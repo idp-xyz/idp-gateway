@@ -93,7 +93,7 @@ func TestCompileIngressExample(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &line); err != nil {
 		t.Fatal(err)
 	}
-	if line["outcome"] != "COMPILED" || line["routes"] != float64(2) || line["native_validated"] != false {
+	if line["outcome"] != "COMPILED" || line["routes"] != float64(9) || line["native_validated"] != false {
 		t.Fatalf("line %#v", line)
 	}
 	gw, err := os.ReadFile(filepath.Join(dir, "gateway.yaml"))
@@ -137,7 +137,7 @@ func TestCompileIngressExampleNative(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &line); err != nil {
 		t.Fatal(err)
 	}
-	if line["native_validated"] != true || line["routes"] != float64(2) {
+	if line["native_validated"] != true || line["routes"] != float64(9) {
 		t.Fatalf("line %#v", line)
 	}
 }
