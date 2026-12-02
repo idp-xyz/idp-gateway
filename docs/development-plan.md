@@ -328,9 +328,9 @@ flowchart TD
 
 设计另立一篇 ADR。
 
-- **P3-a 入口路由经 API Fabric 发布。** 已知的障碍：[route-intent.schema.json](../contracts/gateway/route-intent.schema.json) 给 `logical_path` 的 pattern 不允许花括号，路径模板放不进 RouteIntent。改这份契约会碰到 Fabric 一侧（它的 ADR-0009 建在它上面），也碰到 `gateway-fabric`：[ADR-0020](adr/ADR-0020.md) 是一个进程、一个池、一个 provider，入口池没有 provider，一个入口池带几个后端时 `gateway-fabric` 怎么办没有设计过。动手前要和 Fabric 一侧的所有者谈定。
+- **P3-a 入口路由经 API Fabric 发布。** 已知的障碍：[route-intent.schema.json](../contracts/gateway/route-intent.schema.json) 给 `logical_path` 的 pattern 不允许花括号，路径模板放不进 RouteIntent。改这份契约会碰到 Fabric 一侧（它的 ADR-0009 建在它上面），也碰到 `gateway-fabric`：[ADR-0020](adr/ADR-0020.md) 是一个进程、一个池、一个 provider，入口池没有 provider，一个入口池带几个后端时 `gateway-fabric` 怎么办没有设计过。动手前要和 Fabric 一侧的所有者谈定。2026-12-03 所有者定：第三期先做不用 Fabric 一侧的部分，这一项放到后面。
 - **P3-b 入口的正式验收用例与门禁。** 验收矩阵里没有跑过任何入口用例；哪些用例、哪些门禁适用于入口，要列出来。正式门禁仍是 `NOT_RUN`。
-- **P3-c 运行面。** 入口池的告警规则和 SLO 文字（出站有 `idp-gateway-pool.rules.yml`）；池的叶证书的续期（有效期一年，没有东西续它，出站池也一样）；对宿主机做一次真正的重启（从来没有做过）。
+- **P3-c 运行面。** 入口池的告警规则和 SLO 文字（出站有 `idp-gateway-pool.rules.yml`）；池的叶证书的续期（有效期一年，没有东西续它，出站池也一样）；对宿主机做一次真正的重启（从来没有做过）。2026-12-03 仓库所有者：服务器层面的以后再说，现在不做；这一项整个往后放，由所有者再提。
 - **P3-d 按产品拆池。** 一个池带几个后端不再可接受的时候做（ADR-0027 把共用一个网关进程列为风险）。什么时候，由仓库所有者定。
 
 ### 7.4 次序与不在这条路线里
