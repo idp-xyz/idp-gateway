@@ -45,6 +45,17 @@ python3 check_ingress.py https://api.idp.xyz \
 
 **一个会留痕的动作，默认不做。** `--query-token-probe` 让 C3 把真令牌放进 URL 的查询串发一次（`?access_token=`），为了看网关是否错把它当令牌收。网关的访问日志和宿主机 nginx 的访问日志（不在 docker 里，脚本读不到）都会连查询串一起记下这个令牌。在跑着的池上不要为了检查往日志里放一张有效的令牌；开发机上做过，网关答 401。
 
+## 在真机上跑的（2026-12-03）
+
+`evidence/host-2026-12-03.json`：宿主机模式，对着 `https://api.idp.xyz` 和池的 `front`，脚本是 `058c487` 的那一份，池跑的是 `1cc0ec5` 的包，默认参数（没有做 `--query-token-probe`）。八项 `pass`、C9 `recorded`，没有 `fail`。**这不是验收通过**，只说明这一次发了什么、看到了什么。证据里生产 Gatekeeper 的客户端 id 和租户 id 换成了占位符。
+
+与开发机上不同的，或者只有真机才看得到的：
+
+- 外来 authority 的绝对形式请求行（`GET http://evil.example/standin/v1/echo`）：开发机上是 200，真机上宿主机 nginx 答 404。
+- 错误的 SNI：真机上握手失败（`TLSV1_UNRECOGNIZED_NAME`）。TLS 1.2 和 1.3 都握得上，ALPN 是 `h2`，证书是 Let's Encrypt 的，2027-03-02 到期（certbot 续）。
+- 请求体：0.9 MiB 原样到了替身；1.5 MiB 和 3 MiB 都是 413，都由池的 `front` 答（它没有设 `client_max_body_size`，用的是 nginx 默认的 1m；宿主机 nginx 是 2m）。也就是说入口现在的请求体上限是 1 MiB，不是谁定的。
+- 查询串进日志：另发了一个查询串里只有一个无害标记的请求（`?access_token=<标记>&sign=<标记>`，401）。网关的访问日志（`http.path`）和宿主机 nginx 的 `/var/log/nginx/access.log` 各记下了一行带完整查询串的；池的 `front` 不记访问日志。调用方放在查询串里的东西（令牌、签名、手机号）会这样留在两处日志里。
+
 ## 验收行与检查的对应
 
 行 id 是 `acceptance_matrix.csv` 的；别的两张表的行写成 `文件名:id`。"部分"指只覆盖这一行里与入口有关的那一半。
