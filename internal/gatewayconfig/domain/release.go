@@ -54,6 +54,9 @@ const (
 	StepRestartGateway = "restart-gateway"
 	StepReconcile      = "reconcile"
 	StepRerun          = "publish-again"
+	// StepPatchDeployment 是 Kubernetes 上把 Deployment 的快照卷指到新 ConfigMap（ADR-0026）。
+	// 行的格式与 replace-file 相同，只是这一步的名字不同：不可变 ConfigMap 不能就地换文件。
+	StepPatchDeployment = "patch-deployment"
 )
 
 // 限制。

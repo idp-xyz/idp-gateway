@@ -146,7 +146,13 @@ func (l *ledger) finish(ctx context.Context, result *Result) {
 
 func notRecorded(number uint64, snapshot, last string, cause error, command string) string {
 	again := "Running the same command again is safe: it finds the directory already holding this snapshot and completes the history."
-	if command != "publish" {
+	switch command {
+	case "publish":
+	case "publish-kubernetes":
+		// 集群已经在新快照上，不往回滚。这一轮没有 Kubernetes 上的 reconcile，再跑这一条命令会另开一条记录，
+		// 补不上这一条没写完的 ACTIVE。
+		again = "The cluster was not rolled back. This command does not complete an earlier history line (there is no Kubernetes reconcile in this slice)."
+	default:
 		again = "Running " + command + " again would not complete it (there is nothing left for it to do); " +
 			"completing the history is what a reconcile does (the keeper runs one every minute), or publishing the same snapshot again."
 	}
