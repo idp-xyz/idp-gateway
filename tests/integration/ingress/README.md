@@ -7,7 +7,7 @@
 - `direct`：`caller_token: STRIP`，替身是要网关客户端证书的 TLS 服务（`standin.py`），自己的证书。
 - `bridged`：`caller_token: PRESERVE`，`forward_request_headers: ["idempotency-key"]`，替身是明文 HTTP（`standin.py --plain`），在套件自己建的一个 docker 网络里（`idp-gateway-ingress-test-app`，代表应用的网络），不在池的默认网络上。只有 `backend-bridge` 够得着它：桥由 [`deploy/install/install/mkbridge.py`](../../../deploy/install/install/mkbridge.py) 生成，叠加文件和 nginx 配置都在本次运行的临时目录里。桥的服务端证书由套件自己的 CA 签（套件已有签发的办法，CA 在内存里，不走 `mkpki.sh --server-leaf`），带桥的每个 `server_name` 作 DNS 名。桥有 `host_header`，应用看到的 Host 就是它。
 
-调用方只打 `front`，不打网关自己的业务端口。池的 `front` 跑的是由本次运行的规格生成的配置：[`deploy/install/install/mkfront.py`](../../../deploy/install/install/mkfront.py) 读同一份规格，写出 `ingress-front.nginx.conf` 与只换 `front` 配置挂载的叠加文件（都在运行的临时目录里）。**对外一个域名**：调用方对 `front` 的每个请求都是 `/<后端 key>/<后端自己的路径>`，Host 都是同一个（`api.unified.example`）；规格里后端的 `hostname`（`direct.ingress.example`、`bridged.ingress.example`）只在 `front` 与网关之间用，调用方不再送。`front` 按请求行的原文切第一段，后面的部分（含查询串）一个字节不改地交给网关，Host 换成按第一段查出的 `hostname`（ADR-0027「去前缀按请求行的原文切」）。替身与网关看到的路径因此仍是后端自己的路径，不带前缀。没有 `gateway-authz`，没有 ExtAuthZ，没有承运商凭证。`pool.yml` 最后一个叠加，只多出替身和一个 `outsider`；它还把桥和 `front` 的 nginx.conf 那两个卷换成运行目录里的文件（生成的叠加文件里写的是 `./backend-bridge.nginx.conf` 与 `./ingress-front.nginx.conf`，在这里会落到 `deploy/compose/`）。
+调用方只打 `front`，不打网关自己的业务端口。池的 `front` 跑的是由本次运行的规格生成的配置：[`deploy/install/install/mkfront.py`](../../../deploy/install/install/mkfront.py) 读同一份规格，写出 `ingress-front.nginx.conf` 与只换 `front` 配置挂载的叠加文件（都在运行的临时目录里）。**对外一个域名**：调用方对 `front` 的每个请求都是 `/<后端 key>/<后端自己的路径>`，Host 都是同一个（`api.unified.example`）；规格里后端的 `hostname`（`direct.ingress.example`、`bridged.ingress.example`）只在 `front` 与网关之间用，调用方不再送。`front` 按请求行的原文切第一段，后面的部分（含查询串）一个字节不改地交给网关，Host 换成按第一段查出的 `hostname`（ADR-0027「去前缀按请求行的原文切」）。替身与网关看到的路径因此仍是后端自己的路径，不带前缀。没有 `gateway-authz`，没有承运商凭证。每条业务路由在令牌验过之后问池里的限流服务 `gateway-limiter`（ADR-0028，下面「限流」）。限流服务的叠加文件是安装脚本用的那一份，原样：[`deploy/install/compose/gateway-limiter.yml`](../../../deploy/install/compose/gateway-limiter.yml)（套件把它排在 `pool.yml` 之前）。`pool.yml` 最后一个叠加，只多出替身和一个 `outsider`；它还把桥和 `front` 的 nginx.conf 那两个卷换成运行目录里的文件（生成的叠加文件里写的是 `./backend-bridge.nginx.conf` 与 `./ingress-front.nginx.conf`，在这里会落到 `deploy/compose/`）。
 
 ## 怎么跑
 
@@ -21,15 +21,34 @@
 .venv/bin/python tests/integration/ingress/pool.py --control no-subject-rule
 .venv/bin/python tests/integration/ingress/pool.py --control bridge-no-client-check
 .venv/bin/python tests/integration/ingress/pool.py --control front-normalising
+.venv/bin/python tests/integration/ingress/pool.py --control no-limiter-hop
+.venv/bin/python tests/integration/ingress/pool.py --control limiter-fail-open
 ```
 
 要 docker、`/usr/local/go/bin/go`、锁定的 agentgateway 1.7.0 二进制，以及仓库的 `.venv`（PyJWT、cryptography、PyYAML）。`--evidence` 把这一次运行记到 `evidence/pool-standin.json`，与万邦、顺丰的池套件同一个做法：先提交代码，从干净的工作区跑，证据单独提交，文件里的 `commit` 指向被测的那份代码。它不能和 `--control` 一起用：对照不是这份配置的证据。
 
 本机端口只占 `27651`（front）、`27652`（回读口）、`27653`（发布器的临时容器）。`27654` 留着不用。都绑 `127.0.0.1`。和黑盒、compose、万邦、顺丰的池不能同时跑。
 
-compose 项目名是 `idp-gateway-ingress-test`。结束时不论成败都 `docker compose down -v`，再删自己的容器、两个网络（池的和应用的）和临时目录。证书、密钥和令牌每次现做，不进仓库，也不进证据文件。替身记录里的 `Authorization` 只留 SHA-256，所以 `PRESERVE` 后端的记录里没有令牌，逐字节的比较靠哈希。
+限流服务没有发布的端口，只在池的网络上，别名 `gateway-limiter.idp.test:9445`。compose 项目名是 `idp-gateway-ingress-test`。结束时不论成败都 `docker compose down -v`，再删自己的容器、两个网络（池的和应用的）和临时目录。证书、密钥和令牌每次现做，不进仓库，也不进证据文件。替身记录里的 `Authorization` 只留 SHA-256，所以 `PRESERVE` 后端的记录里没有令牌，逐字节的比较靠哈希。
 
 规格里的主机名、签发者、受众是 `.example` 或 `.test`。`listen_port` 也是 `front` 转给网关的端口（`mkfront.py` 取它）。`listen_port` 是 8081，`readback_port` 是 8443，这是 `compose.yml` 和 `front.nginx.conf` 用的端口。`direct` 的上游名字是 `stand-in.ingress.example`，在 compose 网络上是替身的别名。`bridged` 的 `upstream_host` 是 `backend-bridge.idp.test:9443`，那是桥服务在池网络上的别名（编译器只收带点的名字，服务名 `backend-bridge` 写不进规格，见 `mkbridge.py` 的 `gateway_name`）；`upstream_sni` 是桥的 `server_name`。网关把这个名字同时用作 SNI 和 Host，桥按它选 server。出口规则只放行发布文件里写了的地址，替身从这条规则出去，不绕开。
+
+## 限流
+
+规格有 `pool.limiter`（`gateway-limiter.idp.test:9445`，超时 `1s`）。套件现编静态的 `gateway-limiter`（`CGO_ENABLED=0 go build -trimpath`，与 `make-bundle.sh` 一样），用套件自己的 CA 签它的证书（URI `spiffe://idp.test/ingress-pool/gateway-limiter`、DNS 名 `gateway-limiter.idp.test`），只认网关的身份，限额文件放在套件自己的目录里、挂进容器的是目录，运行中靠「写临时文件再改名」换文件（`set_limits`，与 README 里说给人的办法一样）。
+
+**限额的选择和理由**（`pool.py` 的 `limits_document()`）：
+
+| 规则 | 写成 | 管谁 | 为什么 |
+|---|---|---|---|
+| `base-caller` | `[backend, subject]`，3000 个 / 10 秒，容量 3000 | 所有请求 | 老的 35 个用例用同一个主体打两个后端，全程几百个请求；这个数高到碰不到。它也在场，所以对限流服务自己那一跳的耗时与真实配置同形 |
+| `base-backend` | `[backend]`，6000 个 / 10 秒 | 所有请求 | 同上 |
+| `lim-caller` | `[backend, subject]`，3 个 / 3 秒，容量 3（每秒补 1 个） | `match.tenant = lim-caller-t` | 按调用方的限额：三个之后第四个 429；补充的速度让「等一个窗口」是 3 秒 |
+| `lim-total` | `[backend]`，6 个 / 60 秒 | `match.tenant = lim-total-t` | 每个后端的总量：几个主体合起来用光 6 个；每 10 秒才补一个，一个用例里可当作不补 |
+| `lim-nocharge` | `[backend]`，4 个 / 60 秒 | `match.tenant = lim-nocharge-t` | 没有主体的请求若被扣了，会先烧掉这 4 个；以此证明没有扣 |
+| `lim-reload` | `[backend, subject]`，起初 2 个 / 60 秒，热重读时换成 5 个 | `match.tenant = lim-reload-t` | 热重读 |
+
+后四条只管专用租户，每个用例用自己的主体名和租户，所以限流用例是确定的，也不会碰到老用例。**规则是相加的**（命中的规则一起查、一起扣）：`match` 只能让专用的请求更严，所以套件的做法是「底很高，专用租户另加一条低的」。
 
 ## 用例
 
@@ -47,8 +66,8 @@ compose 项目名是 `idp-gateway-ingress-test`。结束时不论成败都 `dock
 | IN-10 | 两个替身的应答都带 `Location` 和 `Set-Cookie`。这两项都不到调用方 |
 | IN-11 | 经 front 送两个 Host 头。nginx 答 400，正文是它自己的错误页。替身收到 0 次 |
 | IN-12 | `docker compose stop` 再 `up -d`。place 和 confirm 都退出 0，两个后端各自再做一次 IN-03 |
-| IN-13 | 钉住的名字恰好是 `stand-in.ingress.example:9443`、`backend-bridge.idp.test:9443` 和回读路由的回环地址。在网关的网络命名空间里新开连接：两个钉住的地址连得上；应用在自己网络上的地址、替身与桥的别的端口、`outsider`、指标端口被规则拒绝（`connect` 返回 113） |
-| IN-14 | 网关、front、两个替身、桥的日志和替身记录里没有 JWT，也没有私钥材料 |
+| IN-13 | 钉住的名字恰好是 `stand-in.ingress.example:9443`、`backend-bridge.idp.test:9443`、`gateway-limiter.idp.test:9445` 和回读路由的回环地址。在网关的网络命名空间里新开连接：两个钉住的地址连得上；应用在自己网络上的地址、替身与桥的别的端口、`outsider`、指标端口被规则拒绝（`connect` 返回 113） |
+| IN-14 | 网关、front、两个替身、桥、限流服务的日志和替身记录里没有 JWT，也没有私钥材料 |
 | IN-15 | 标识符路径 `/v1/items/{id}`：200，替身看到同一个路径（含带查询串的） |
 | IN-16 | 重叠的模板（`/v1/items/{id}`、`/v1/items/{id}/parts`）和模板旁的字面路径（`/v1/items/new`）：各由自己的路由处理，路由名取自网关的访问日志 |
 | IN-17 | 登记了 `/v1/things/` 也登记了 `/v1/things`：各自只匹配自己。没有登记带斜杠的 `/v1/items/` 和 `/v1/shipments/` 不被送到后端 |
@@ -70,6 +89,18 @@ compose 项目名是 `idp-gateway-ingress-test`。结束时不论成败都 `dock
 | IN-33 | 调用方送一个后端的内部 hostname 当 Host、配另一个后端的前缀：按前缀送到前缀那个后端（替身看到那个后端的 authority 或 `host_header`，网关日志里的 Host 是 `front` 换的那个）；另一个后端自己的路径放在这个前缀下仍不被送出 |
 | IN-34 | 绝对形式的请求行（`GET http://other.example/<key>/… HTTP/1.1`，以及写着 `direct` 的 hostname 的两种）：记状态、网关日志的 Host 与路径、替身记录。不许有请求到达 `direct` 的替身，网关日志里的 Host 不许是调用方在请求行里写的名字 |
 | IN-35 | 套件的 JWKS 有三把密钥（令牌由其中一把签，IN-08 仍有一个不在 JWKS 里的密钥签的令牌被拒）。发布之后：`gateway-control reconcile` 报告池已确认（结局 `IN_SYNC`，退出码 0）；网关容器 `docker restart` 三次，每次重启都是一次新的加载，每次之后 reconcile 仍是 `IN_SYNC`；同一份快照再发布一次，结局 `ACTIVE`。记下每次加载后两条路由在 `/config_dump` 里列出的 kid 顺序（经回读口、发布器的证书读），以及整个运行里见过几种顺序；整个运行只见到一种顺序时用例照样按上面几项判定，并在备注里写明。它抓的是摘要对路由级 `jwtAuth` 的 keys 顺序敏感：2026-12-02 之前一份三把密钥的文件在第一次发布时就以 `RESTORED` 结束 |
+| IN-36 | 按调用方的限额，两个后端各做一遍：一个主体连发五次，200、200、200、429、429；429 带 `Retry-After`（正整数）、头 `X-Idp-Reason: RATE_LIMITED` 和正文的 `reason_code`；被限的没有到替身；同一刻另一个主体是 200。限流服务的日志：三个 200 和两个 429，`refused_by` 是 `lim-caller`，后端是编进路由的那个 |
+| IN-37 | 每个后端的总量：三个主体各两次用光 `bridged` 的 6 个；一个新主体在 `bridged` 上 429（`lim-total`），第一个主体再来也是 429，替身没有收到；同一个新主体在 `direct` 上是 200（那里自己的总量） |
+| IN-38 | 补充：一个主体用光后第四次 429；等 3.3 秒（一个窗口）之后桶又满：200 ×3，然后 429 |
+| IN-39 | 没有令牌、乱写的令牌、另一个后端受众的令牌（用的是同一个主体）：401，替身收到 0 次，限流服务**没有任何新的判定日志**（没被问）；之后这个主体的额度完整：200 ×3 再 429 |
+| IN-40 | 令牌验得过但没有 `sub`：403，限流服务记了 8 行 403 `UNAUTHENTICATED`（没有主体），替身收到 0 次；之后同租户的有效主体仍得到完整的 4 个（`lim-nocharge` 没被扣） |
+| IN-41 | 调用方自己送 `x-idp-backend`、`x-idp-route-id`、`x-idp-verified-subject`、`x-idp-verified-tenant`（几种大小写、同一个头两次），两个后端各做：限流服务的日志里是编进路由的后端和路由 id、令牌的主体和租户，没有调用方写的任何值，只有一次判定 |
+| IN-42 | 访问日志里一个被服务的请求和一个被限流的请求，各一行：`subject_ref` 是令牌的 `sub`，`limit_decision_id` 等于限流服务日志里这个请求的决定 id；没有令牌的请求（401）这两项是空的 |
+| IN-43 | 热重读：运行中用改名换掉限额文件，限流 2 个 → 5 个，限流服务记 `limits file loaded again`；换成一个坏文件（JSON 不完整）仍是上一份的 5 个，限流服务记 `limits file did not load; still using the last one that loaded`；换回原文件又是 2 个；限流服务和网关的容器没有重启（`StartedAt` 不变） |
+| IN-44 | 出口规则钉住 `gateway-limiter.idp.test:9445`，地址就是限流服务的；在网关的网络命名空间里它的端口连得上，它的别的端口被规则拒绝（113） |
+| IN-45 | 在池网络上的一次性容器里直连限流服务：不带客户端证书被拒（TLS 1.3 的 `certificate required`）；用发布器的证书（同一个 CA，别的身份）握手成功，限流服务答 401 并记下发布器的身份；用网关的证书是被服务的（没有主体头，403 `UNAUTHENTICATED`，没有扣）；三者都没有「放行」的判定 |
+| IN-46 | `docker stop` 限流服务：带有效令牌的请求两个后端都是 503（记毫秒；约一秒是这一跳的超时），替身收到 0 次，没有令牌的仍是 401；`docker start` 之后记多久又是 200、地址变没变、钉住的地址是什么；若一直 503，就按文档做 `egress forget` 和看守的重启，把每一步记下来 |
+| IN-47 | 限流服务换了地址：停下它，另一个容器占了它的旧地址，再起它（新地址）。钉住的还是旧地址，带有效令牌的请求一直 503，替身收到 0 次；`egress forget` 之后记还要不要停下 `front` 和网关再 `up -d`（看守的做法），以及多久恢复；钉住的地址变成新的 |
 
 ## 对照
 
@@ -80,9 +111,11 @@ compose 项目名是 `idp-gateway-ingress-test`。结束时不论成败都 `dock
 | `no-readback-route` | 去掉回读路由再发布 | IN-01。发布器读不到 `/config_dump`，确认不了（front 起不来，别的用例跟着不通过） |
 | `backend-untrusted-ca` | `direct` 的替身出示另一套 CA 的证书 | IN-03 的 `direct` 部分：网关拒绝替身，503，替身收到 0 次（`bridged` 不受影响） |
 | `loose-segment-class` | 正则里首字符的字符类允许点 | IN-18 的 `..` 与 `.` |
-| `shared-audience` | 每条路由的 `jwtAuth` 同时认两个受众 | IN-19 |
-| `no-subject-rule` | 去掉每条业务路由的授权规则 | IN-20 |
+| `shared-audience` | 每条路由的 `jwtAuth` 同时认两个受众 | IN-19（IN-39 的「另一个后端受众的令牌」也跟着不通过） |
+| `no-subject-rule` | 去掉每条业务路由的授权规则，**和**限流那一跳（`extAuthz`）。限流服务自己也拒绝没有（合格的）主体的请求（403 `UNAUTHENTICATED`），只去掉授权规则时这一道看不出来：这样试过一次，47/47 个用例全过。所以这个对照把两道都拿掉，没有限流那一跳时主体规则是唯一的一道 | IN-20（六项全不通过：三种坏主体在两个后端都成了 200），以及因为没有限流那一跳而不通过的那几个 |
 | `bridge-no-client-check` | 桥的配置去掉 CN 核对 | IN-26 的发布器证书那一项：200，替身收到请求 |
+| `no-limiter-hop` | 编出来的业务路由去掉 `extAuthz`（限流那一跳），再发布 | 限流用例：IN-36 到 IN-44（请求不受限、限流服务一行判定也没有记、访问日志没有决定 id）、IN-46、IN-47（停掉限流服务请求照样 200），以及 IN-13（出口规则没有钉它，因为配置里不再有它）。IN-45（直连限流服务）不受影响 |
+| `limiter-fail-open` | 每条业务路由的 `failureMode` 由 `denyWithStatus: 503` 换成 `allow`（锁定的二进制用 `--validate-only` 接受的另一个值；它列出的是 `allow`、`deny`、`denyWithStatus`）：问不到限流服务，请求照样过去 | IN-46 的「503，替身没有收到」一项和 IN-47 的「钉着旧地址时 503」一项（请求被放行） |
 | `front-normalising` | 生成的 `front` 换成 `rewrite … break` 加不带 URI 的 `proxy_pass`、每个后端一个 `location /<key>/`（ADR-0027 否掉的那种去前缀写法）。只改本次运行生成的文件 | IN-30：编码的斜杠、`..`、`//` 到网关时已被 nginx 规范化，日志里的 `http.path` 不是原文 |
 
 ## 结果（2026-12-02，未提交的工作树）
@@ -99,6 +132,9 @@ compose 项目名是 `idp-gateway-ingress-test`。结束时不论成败都 `dock
 - 对照各跑一次，上表里写的用例不通过：`no-readback-route` 的 IN-01 与随之而来的一连串（4/34 个用例通过，只有 IN-14、IN-26、IN-28 与 IN-34 通过，墙钟约 300 秒）；`backend-untrusted-ca` 是 IN-03、04、05、09、10、12、21、22、23、24、33 里涉及 `direct` 的检查（23/34）；`loose-segment-class` 是 IN-18 与 IN-30 的 `..` 一项（32/34）；`shared-audience` 是 IN-19（33/34）；`no-subject-rule` 是 IN-20（33/34）；`bridge-no-client-check` 是 IN-26 的发布器证书那一项（33/34）。
 - `front-normalising`（29/34）：IN-30 里 `%41`（到网关成了 `/v1/items/A`，200）、`a%2Fb`、`..`、`%2e%2e`、`//`（`/v1/items//1` 成了 `/v1/items/1`，200）到网关时日志里的 `http.path` 不是原文；另外 IN-17（`/v1/things//` 被并成 `/v1/things/`）、IN-18（两项 `//` 和一项 `%2f`）、IN-31（`/direct/../bridged/v1/only-bridged` 被折成 `/bridged/…`，网关日志里是 `bridged` 的 Host 和路由，带 `bridged` 的令牌 200、替身收到；带 `direct` 的令牌 401）、IN-32（`/x/../key/…`、`//key/…`、`/./key/…` 被折进 `/key/` 而被送出；没有末尾斜杠的 `/key` 不是 front 自己的 404 页）也不通过。
 
+- **限流（同日，未提交的工作树，不是验收）。** 完整运行三次（第三次在对照的最后一处改动之后），每次 47/47 个用例、298/298 项检查，墙钟 90.2、87.7、82.8 秒，之后没有剩下容器、网络和端口（老的 35 个用例一个没动，只有 IN-13 的钉住集合多了限流服务那一个名字、IN-14 多查了限流服务的日志）。IN-36 到 IN-47 记下的东西：429 的 `Retry-After` 在按调用方的限额上是 1（每秒补一个），在每个后端的总量上是 10；限流服务的日志里每个判定一行（状态、原因、`refused_by`、后端、路由 id、主体、租户），没有令牌；访问日志行里的 `limit_decision_id` 与限流服务那一行的决定 id 一致，被限流的请求也是；IN-45：不带客户端证书是 TLS 1.3 的 `certificate required`，发布器的证书握手成功、限流服务答 401 并记下发布器的身份，网关的证书被服务（没有主体头，403，没有扣）。IN-46：`docker stop` 之后带有效令牌的请求两个后端都是 503，各约 1003 毫秒（这一跳的超时是 1 秒），替身收到 0 次，没有令牌的仍是 401；`docker start` 之后约 1.1 秒又是 200，地址没变，钉住的地址没变（两次运行都是）。IN-47：另一个容器占了它的旧地址、它换了新地址之后，请求一直 503（钉住的还是旧地址）；只做 `egress forget`，20 秒之后仍是 503；再停下 `front` 和网关、`up -d`（看守的做法）之后又是 200，从 `forget` 算起约 23 秒（两次运行 23.3、23.2 秒），钉住的地址变成新的。这是 `--tend-pinned gateway-limiter` 存在的理由。
+- 对照各跑一次（限流之后的 47 个用例）：`no-readback-route` 5/47（IN-14、26、28、34、45 通过，墙钟约 556 秒）；`backend-untrusted-ca` 31/47（IN-03、04、05、09、10、12、21、22、23、24、33、35、36、37、41、46，都涉及 `direct`）；`loose-segment-class` 45/47（IN-18、IN-30）；`shared-audience` 45/47（IN-19、IN-39）；`no-subject-rule` 34/47（IN-20 六项全不通过，另有因为没有限流那一跳而不通过的 IN-13、36 到 44、46、47）；`bridge-no-client-check` 46/47（IN-26）；`front-normalising` 42/47（IN-17、18、30、31、32）；`no-limiter-hop` 35/47（IN-13、36 到 44、46、47）；`limiter-fail-open` 45/47（IN-46、IN-47）。上面没有提到的用例，每个对照下都通过。
+
 ## 不覆盖
 
-这不是验收。没有真实应用，没有真实签发者，没有压测。`front` 在路径里，宿主机的 nginx 不在。没有限流。`Location` 和 `Set-Cookie` 仍是一律去掉，没有按后端配置。桥只核对证书的 CN，不核对 SAN 里的 URI。应用原有的入口一处没动，也没有测它。宿主机上 `front` 前面的那个 nginx（公网名字、证书、它自己对路径的处理）不在套件里：套件里调用方直接打 `front`，Host 是我们自己定的一个名字。入口池不在 `compose.yml` 里。主机名不是产品常量。不跑黑盒套件、compose 套件、万邦套件或顺丰套件。不把任何正式门禁或验收用例标成已跑。JWKS 只有三把密钥、一个签发者，没有测密钥轮换（密钥集合在两次发布之间变化）。IN-35 里重启的是网关容器，不是整个池；整池的 `stop`/`up -d` 见 IN-12（那里 JWKS 同样是三把）。
+这不是验收。没有真实应用，没有真实签发者，没有压测。`front` 在路径里，宿主机的 nginx 不在。限流：不压测（所有的数都是小数字，只证明行为，不证明容量；限流服务多出这一跳的耗时没有量）；只有一个限流服务实例，桶在进程里（重启或换文件之后是满的），没有多个实例共享额度；后面没有真的应用，限额的数字是套件自己的，不是仓库所有者选的起始值（那一份在 `deploy/install/limits.example.json`，只由安装脚本的演练用过）；限流服务停掉之后恢复只在这一个套件的环境里量过（看守本身不在套件里，套件手工做了看守会做的两步）。`Location` 和 `Set-Cookie` 仍是一律去掉，没有按后端配置。桥只核对证书的 CN，不核对 SAN 里的 URI。应用原有的入口一处没动，也没有测它。宿主机上 `front` 前面的那个 nginx（公网名字、证书、它自己对路径的处理）不在套件里：套件里调用方直接打 `front`，Host 是我们自己定的一个名字。入口池不在 `compose.yml` 里。主机名不是产品常量。不跑黑盒套件、compose 套件、万邦套件或顺丰套件。不把任何正式门禁或验收用例标成已跑。JWKS 只有三把密钥、一个签发者，没有测密钥轮换（密钥集合在两次发布之间变化）。IN-35 里重启的是网关容器，不是整个池；整池的 `stop`/`up -d` 见 IN-12（那里 JWKS 同样是三把）。

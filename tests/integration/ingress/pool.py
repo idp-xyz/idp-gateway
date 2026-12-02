@@ -8,7 +8,10 @@ plus pool.yml, and sends callers through front: one public Host for every reques
 backend named by the first path segment (/<backend key>/<backend path>).
 Backend "direct" is a TLS stand-in; backend "bridged" is a plain-HTTP stand-in on a
 docker network of its own, reached only through backend-bridge. There is no
-gateway-authz, no ExtAuthZ, and no provider credential.
+gateway-authz and no provider credential. Every business route asks the pool's limiter service,
+gateway-limiter (ADR-0028), once the token has been verified; the suite starts it through the
+overlay deploy/install/compose/gateway-limiter.yml, the file install.sh uses, with a limits file the
+suite writes and a certificate from the suite's CA.
 
     .venv/bin/python tests/integration/ingress/pool.py
     .venv/bin/python tests/integration/ingress/pool.py --evidence     # writes evidence/pool-standin.json
@@ -19,6 +22,8 @@ gateway-authz, no ExtAuthZ, and no provider credential.
     .venv/bin/python tests/integration/ingress/pool.py --control no-subject-rule
     .venv/bin/python tests/integration/ingress/pool.py --control bridge-no-client-check
     .venv/bin/python tests/integration/ingress/pool.py --control front-normalising
+    .venv/bin/python tests/integration/ingress/pool.py --control no-limiter-hop
+    .venv/bin/python tests/integration/ingress/pool.py --control limiter-fail-open
 
 Host ports are 27651 (front), 27652 (read-back) and 27653 (the publisher's scratch
 gateway). 27654 is left unused. The project is idp-gateway-ingress-test. Containers,
@@ -58,12 +63,14 @@ ROOT = HERE.parents[2]
 DEPLOY = ROOT / 'deploy/compose'
 MKBRIDGE = ROOT / 'deploy/install/install/mkbridge.py'
 MKFRONT = ROOT / 'deploy/install/install/mkfront.py'
+LIMITER_OVERLAY = ROOT / 'deploy/install/compose/gateway-limiter.yml'
 LOCK = ROOT / 'deploy/agentgateway/agentgateway.lock.json'
 EVIDENCE = HERE / 'evidence/pool-standin.json'
 GO = '/usr/local/go/bin/go'
 PROJECT = 'idp-gateway-ingress-test'
 SCRATCH = f'{PROJECT}-scratch'
 FILLER = f'{PROJECT}-filler'
+HOG = f'{PROJECT}-hog'            # IN-47: takes the limiter's old address while the limiter is stopped
 PORT = {'front': 27651, 'readback': 27652, 'staging': 27653}
 RESERVED = (27651, 27652, 27653, 27654)
 IN_POOL = {'callers': 8081, 'readback': 8443, 'admin': 15000, 'stats': 15020, 'readiness': 15021}
@@ -83,6 +90,9 @@ SPARE_HOST_HEADER = 'spare-app.example'
 APP_UPSTREAM = 'bridged-app:8000'
 APP_NETWORK = f'{PROJECT}-app'                   # stands for the application's docker network
 BRIDGE_ID = 'spiffe://idp.test/ingress-pool/backend-bridge'
+LIMITER_NAME = 'gateway-limiter.idp.test'        # the limiter's alias on the pool network (needs a dot); also its certificate's DNS name
+LIMITER_PORT = 9445
+LIMITER_ID = 'spiffe://idp.test/ingress-pool/gateway-limiter'
 HOST = {'direct': 'direct.ingress.example', 'bridged': 'bridged.ingress.example'}   # spec hostname: front to gateway only
 PUBLIC_HOST = 'api.unified.example'              # the one Host every caller sends; front does not look at it
 AUD = {'direct': 'aud-direct', 'bridged': 'aud-bridged'}
@@ -103,13 +113,23 @@ IDENTITY_HEADERS = ('x-idp-verified-subject', 'x-idp-verified-tenant')
 ALLOWED_HEADERS = {'host', 'accept', 'content-type', 'traceparent', *IDENTITY_HEADERS}
 FORBIDDEN_HEADERS = {'authorization', 'cookie', 'x-forwarded-for', 'x-not-registered', 'idempotency-key'}
 CONTROLS = ['no-readback-route', 'backend-untrusted-ca', 'loose-segment-class', 'shared-audience',
-            'no-subject-rule', 'bridge-no-client-check', 'front-normalising']
+            'no-subject-rule', 'bridge-no-client-check', 'front-normalising', 'no-limiter-hop', 'limiter-fail-open']
+
+# 限额。前两条是整套套件的底：高到 35 个老用例（同一个主体、两个后端、几百个请求）碰不到。
+# 后四条只管专用的租户（match.tenant），所以只有专用主体的请求会碰到低限额，用例才是确定的：
+#   lim-caller   每个（后端、主体）3 个，窗口 3 秒，即每秒补 1 个，容量 3；
+#   lim-total    每个后端合计 6 个，窗口 60 秒，每 10 秒才补 1 个，一个用例内可以当作不补；
+#   lim-nocharge 每个后端合计 4 个，窗口 60 秒，专给「没有主体的请求不扣额度」；
+#   lim-reload   每个（后端、主体）起初 2 个，热重读时换成 5 个。
+LIMIT_TENANT = {'caller': 'lim-caller-t', 'total': 'lim-total-t', 'nocharge': 'lim-nocharge-t', 'reload': 'lim-reload-t',
+                'header': 'lim-header-t'}
 
 WORK: Path | None = None
 TORN = False
 CONTROL: str | None = None
 SECRETS: list[tuple[str, str]] = []
 TOKENS: dict[str, str] = {}
+MINT = None            # mint(claims) of write_jwks_and_tokens, for the dedicated limit subjects
 
 
 def say(text: str = '') -> None:
@@ -154,13 +174,22 @@ def settings(standin_cert: Path, standin_key: Path) -> dict:
         'BRIDGE_TLS_DIR': str(WORK / 'bridge-tls'),
         'BRIDGE_CONF': str(WORK / 'bridge/backend-bridge.nginx.conf'),
         'FRONT_CONF': str(WORK / 'front/ingress-front.nginx.conf'),
+        # gateway-limiter.yml 要的七个变量（install.sh 写进 .env 的那几个）。
+        'GATEWAY_LIMITER': str(WORK / 'bin/gateway-limiter'),
+        'GATEWAY_LIMITER_USER': f'{os.getuid()}:{os.getgid()}',
+        'GATEWAY_LIMITER_TLS_CERT': str(WORK / 'limiter-tls/server.crt'),
+        'GATEWAY_LIMITER_TLS_KEY': str(WORK / 'limiter-tls/server.key'),
+        'GATEWAY_LIMITER_CLIENT_CA': str(WORK / 'certs/ca.crt'),
+        'GATEWAY_LIMITER_GATEWAY_IDENTITY': GATEWAY_ID,
+        'GATEWAY_LIMITER_LIMITS_DIR': str(WORK / 'limits'),
     }
 
 
 def compose_files() -> list[str]:
     # pool.yml goes last: it replaces the nginx.conf volumes of the bridge and front overlays (see its header).
+    # gateway-limiter.yml is the file install.sh uses, unchanged.
     return ['-f', str(DEPLOY / 'compose.yml'), '-f', str(WORK / 'bridge/backend-bridge.yml'),
-            '-f', str(WORK / 'front/ingress-front.yml'), '-f', str(HERE / 'pool.yml')]
+            '-f', str(WORK / 'front/ingress-front.yml'), '-f', str(LIMITER_OVERLAY), '-f', str(HERE / 'pool.yml')]
 
 
 def compose(*argv: str, timeout: float = 300) -> subprocess.CompletedProcess:
@@ -246,7 +275,7 @@ def sweep_project() -> None:
         docker('rm', '-f', '-v', *listed, timeout=60)
     for network in docker('network', 'ls', '-q', '--filter', f'label=com.docker.compose.project={PROJECT}').stdout.split():
         docker('network', 'rm', network, timeout=30)
-    docker('rm', '-f', SCRATCH, timeout=30)
+    docker('rm', '-f', SCRATCH, HOG, timeout=30)
     docker('network', 'rm', APP_NETWORK, timeout=30)
 
 
@@ -373,6 +402,8 @@ def write_jwks_and_tokens() -> None:
         token = jwt.encode(body, signing, algorithm='RS256', headers={'kid': key_id})
         return token if isinstance(token, str) else token.decode()
 
+    global MINT
+    MINT = mint
     for name in ('direct', 'bridged'):
         TOKENS[name] = mint({'aud': AUD[name]})
         TOKENS[name + ' no tenant'] = mint({'aud': AUD[name], 'tenant_id': None})
@@ -409,6 +440,7 @@ def issue_material(control: str | None) -> tuple[Path, Path]:
         'publisher': leaf(ca_key, ca_cert, 'publisher', [PUBLISHER_ID], [], False),
         'standin': leaf(ca_key, ca_cert, UPSTREAM_HOST, [], [UPSTREAM_HOST], True),
         'bridge': leaf(ca_key, ca_cert, 'backend-bridge', [BRIDGE_ID], [BRIDGE_SNI, SPARE_SNI], True),
+        'limiter': leaf(ca_key, ca_cert, 'gateway-limiter', [LIMITER_ID], [LIMITER_NAME], True),
     }
     for name, (cert, key) in pairs.items():
         cert_mode = 0o644
@@ -421,6 +453,11 @@ def issue_material(control: str | None) -> tuple[Path, Path]:
             put(WORK / 'certs/standin.crt', cert, cert_mode)
             put(WORK / 'certs/standin.key', key)
             remember_key('stand-in key', key)
+            continue
+        if name == 'limiter':
+            put(WORK / 'limiter-tls/server.crt', cert, cert_mode)
+            put(WORK / 'limiter-tls/server.key', key)
+            remember_key('limiter key', key)
             continue
         if name == 'bridge':
             put(WORK / 'bridge-tls/server.crt', cert, cert_mode)
@@ -481,6 +518,7 @@ def spec_document() -> dict:
             'tls_dir': 'tls',
             'jwt_issuer': ISSUER,
             'jwks_file': 'tls/jwks.json',
+            'limiter': {'host': LIMITER_NAME, 'port': LIMITER_PORT, 'tls_hostname': LIMITER_NAME, 'timeout': '1s'},
             'notes': 'Test spec for tests/integration/ingress. Host names, the issuer and the audiences are not product constants.',
         },
         'backends': [
@@ -629,7 +667,8 @@ def compile_spec(binary: Path) -> bytes:
     if line.get('outcome') != 'COMPILED' or line.get('routes') != ROUTE_COUNT or line.get('native_validated') is not True:
         die(f'compile line {line}')
     text = gateway_out.read_text(encoding='utf-8')
-    for host in (f"host: '{UPSTREAM_HOST}:{UPSTREAM_PORT}'", f"host: '{BRIDGE_NAME}:{BRIDGE_PORT}'"):
+    for host in (f"host: '{UPSTREAM_HOST}:{UPSTREAM_PORT}'", f"host: '{BRIDGE_NAME}:{BRIDGE_PORT}'",
+                 f"host: '{LIMITER_NAME}:{LIMITER_PORT}'"):
         if host not in text:
             die('compiled gateway file is missing ' + host)
     if "name: 'read-back'" not in text:
@@ -643,18 +682,30 @@ CLASS_LOOSE = '[A-Za-z0-9._~-][A-Za-z0-9._~-]{0,127}'
 
 
 def mutate(original: bytes, control: str | None) -> bytes:
-    if control not in ('no-readback-route', 'loose-segment-class', 'shared-audience', 'no-subject-rule'):
+    if control not in ('no-readback-route', 'loose-segment-class', 'shared-audience', 'no-subject-rule',
+                       'no-limiter-hop', 'limiter-fail-open'):
         return original
     document = yaml.safe_load(original)
     business = [route for route in document['routes'] if route.get('name') != 'read-back']
     if control == 'no-readback-route':
         document['routes'] = [route for route in document['routes'] if route.get('name') != 'read-back']
     elif control == 'no-subject-rule':
+        # 限流服务自己也拒绝没有（合格的）主体的请求（403，ADR-0028），只去掉主体规则时这一道看不出来（2026-12-02 量到：
+        # 其余不变，47/47 个用例全过）。所以这个对照把两道都拿掉：没有限流那一跳时，主体规则就是唯一的一道。
         for route in business:
             route.get('policies', {}).pop('authorization', None)
+            route.get('policies', {}).pop('extAuthz', None)
     elif control == 'shared-audience':
         for route in business:
             route['policies']['jwtAuth']['audiences'] = [AUD['direct'], AUD['bridged']]
+    elif control == 'no-limiter-hop':
+        for route in business:
+            route['policies'].pop('extAuthz')
+    elif control == 'limiter-fail-open':
+        # `allow` is what the pinned binary accepts instead of `denyWithStatus` (--validate-only lists allow, deny and
+        # denyWithStatus): the request goes on when the limiter cannot be asked.
+        for route in business:
+            route['policies']['extAuthz']['failureMode'] = 'allow'
     else:
         loosened = 0
         for route in business:
@@ -675,8 +726,14 @@ def mutate(original: bytes, control: str | None) -> bytes:
     else:
         if 'read-back' not in names:
             die(control + ' removed the read-back route')
-        if control == 'no-subject-rule' and (not business or any('authorization' in (route.get('policies') or {}) for route in business)):
-            die('no-subject-rule did not remove the subject rule')
+        if control == 'no-subject-rule' and (not business or any(
+                'authorization' in (route.get('policies') or {}) or 'extAuthz' in (route.get('policies') or {}) for route in business)):
+            die('no-subject-rule did not remove the subject rule and the limiter hop')
+        if control == 'no-limiter-hop' and (not business or any('extAuthz' in (route.get('policies') or {}) for route in business)):
+            die('no-limiter-hop did not remove the limiter hop')
+        if control == 'limiter-fail-open' and (not business or any(
+                (route['policies'].get('extAuthz') or {}).get('failureMode') != 'allow' for route in business)):
+            die('limiter-fail-open did not change the failure mode')
         if control == 'shared-audience' and any(route['policies']['jwtAuth']['audiences'] != [AUD['direct'], AUD['bridged']] for route in business):
             die('shared-audience did not give every route both audiences')
         if control == 'loose-segment-class' and not any(CLASS_LOOSE in (route['matches'][0]['path'].get('regex') or '') for route in business):
@@ -696,26 +753,65 @@ def bootstrap(original: bytes) -> str:
 
 def build_control() -> None:
     (WORK / 'bin').mkdir(parents=True, exist_ok=True)
-    done = subprocess.run(
-        [GO, 'build', '-trimpath', '-o', str(WORK / 'bin/gateway-control'), './cmd/gateway-control'],
-        cwd=ROOT, capture_output=True, text=True, timeout=180,
-        env={**os.environ, 'CGO_ENABLED': '0'})
-    if done.returncode != 0:
-        die('gateway-control did not build:\n' + done.stderr[-1500:])
+    # gateway-limiter is built static, as make-bundle.sh does: the overlay mounts it into a shell-only image.
+    for command in ('gateway-control', 'gateway-limiter'):
+        done = subprocess.run(
+            [GO, 'build', '-trimpath', '-o', str(WORK / 'bin' / command), f'./cmd/{command}'],
+            cwd=ROOT, capture_output=True, text=True, timeout=180,
+            env={**os.environ, 'CGO_ENABLED': '0'})
+        if done.returncode != 0:
+            die(f'{command} did not build:\n' + done.stderr[-1500:])
+
+
+def limits_document(version: str = 'suite-1', reload_max: int = 2) -> dict:
+    """The limits file the suite starts the limiter with (the file format is ADR-0028 and
+    internal/ingresslimit/adapters/filestore). The first two rules are high enough that none of the first
+    35 cases can reach them: about 500 requests in under a minute, from one subject. The others apply only
+    to the dedicated tenants of LIMIT_TENANT through `match`. A rule that matches adds to the others (every
+    matching rule is charged together), so a `match` rule can only make its requests stricter, never looser."""
+    def rule(rule_id, dimensions, max_requests, window, burst=None, tenant=None):
+        item = {'id': rule_id, 'key_dimensions': dimensions, 'max_requests': max_requests, 'window_seconds': window}
+        if burst is not None:
+            item['burst'] = burst
+        if tenant:
+            item['match'] = {'tenant': tenant}
+        return item
+    return {'version': version, 'rules': [
+        rule('base-caller', ['backend', 'subject'], 3000, 10, 3000),
+        rule('base-backend', ['backend'], 6000, 10),
+        rule('lim-caller', ['backend', 'subject'], 3, 3, 3, LIMIT_TENANT['caller']),
+        rule('lim-total', ['backend'], 6, 60, None, LIMIT_TENANT['total']),
+        rule('lim-nocharge', ['backend'], 4, 60, None, LIMIT_TENANT['nocharge']),
+        rule('lim-reload', ['backend', 'subject'], reload_max, 60, reload_max, LIMIT_TENANT['reload']),
+    ]}
+
+
+def set_limits(content: str | dict) -> None:
+    """Replaces the limits file the way the limiter expects it to be replaced: a new file, then a rename.
+    The container sees the directory, so the new inode shows at once."""
+    text = content if isinstance(content, str) else json.dumps(content, indent=2) + '\n'
+    directory = WORK / 'limits'
+    directory.mkdir(parents=True, exist_ok=True)
+    os.chmod(directory, 0o755)
+    fresh = directory / '.limits.new'
+    put(fresh, text, 0o644)
+    os.replace(fresh, directory / 'limits.json')
 
 
 def prepare(control: str | None, binary: Path) -> bytes:
     for directory in (WORK / 'pool/config', WORK / 'pool/tls', WORK / 'control/tls', WORK / 'control/work',
                       WORK / 'control/snapshots', WORK / 'certs', WORK / 'state', WORK / 'bin',
-                      WORK / 'bridge', WORK / 'bridge-tls', WORK / 'front'):
+                      WORK / 'bridge', WORK / 'bridge-tls', WORK / 'front', WORK / 'limiter-tls', WORK / 'limits'):
         directory.mkdir(parents=True, exist_ok=True)
     os.chmod(WORK / 'pool', 0o755)
     os.chmod(WORK / 'pool/config', 0o755)
     os.chmod(WORK / 'pool/tls', 0o755)
     os.chmod(WORK / 'state', 0o755)
     os.chmod(WORK / 'bridge-tls', 0o755)
+    os.chmod(WORK / 'limiter-tls', 0o755)
     standin_cert, standin_key = issue_material(control)
     write_jwks_and_tokens()
+    set_limits(limits_document())
     put(WORK / 'pool/gateway.env', 'SESSION_KEY=' + os.urandom(32).hex() + '\n')
     build_bridge(control)
     original = compile_spec(binary)
@@ -901,11 +997,12 @@ def call(method: str, path: str, token: str | None = None, host: str | None = No
         response = conn.getresponse()
         payload = response.read(65536)
         names = [key.lower() for key, _value in response.getheaders()]
+        shown = {key.lower(): value for key, value in response.getheaders()}
         conn.close()
-        return {'status': response.status, 'body': payload, 'header_names': names,
+        return {'status': response.status, 'body': payload, 'header_names': names, 'headers': shown,
                 'ms': round((time.monotonic() - started) * 1000, 1), 'error': None}
     except OSError as exc:
-        return {'status': None, 'body': b'', 'header_names': [],
+        return {'status': None, 'body': b'', 'header_names': [], 'headers': {},
                 'ms': round((time.monotonic() - started) * 1000, 1),
                 'error': f'{type(exc).__name__}: {exc}'[:200]}
 
@@ -1060,7 +1157,7 @@ def strip_proxy() -> list[str]:
 
 def proxy_in_containers() -> dict:
     found = {}
-    for service in ('agentgateway', 'front', 'netns', 'standin', 'bridged-app', 'backend-bridge', 'outsider'):
+    for service in ('agentgateway', 'front', 'netns', 'standin', 'bridged-app', 'backend-bridge', 'gateway-limiter', 'outsider'):
         info = container(service)
         found[service] = sorted(item.split('=', 1)[0] for item in info.get('env') or [] if 'proxy' in item.split('=', 1)[0].lower())
     return found
@@ -1190,6 +1287,77 @@ def refused(answer: dict) -> bool:
 def json_body(items: int) -> bytes:
     document = {'items': [{'id': i, 'name': f'item-{i}-é中', 'note': 'x' * 40} for i in range(items)]}
     return json.dumps(document, ensure_ascii=False).encode()
+
+
+def limiter_rows() -> list[dict]:
+    """The limiter's log, one JSON object per line (log/slog)."""
+    rows = []
+    for line in log_text('gateway-limiter').splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            pass
+    return rows
+
+
+def decision_rows(rows: list[dict]) -> list[dict]:
+    return [row for row in rows if row.get('msg') in ('ingress limit', 'ingress limit refused')]
+
+
+def limiter_mark() -> int:
+    return len(limiter_rows())
+
+
+def limiter_since(mark: int, want: int = 0, wait: float = 4.0) -> list[dict]:
+    """What the limiter logged after the first `mark` lines; waits until `want` decisions are there."""
+    end = time.monotonic() + wait
+    while True:
+        rows = limiter_rows()[mark:]
+        if len(decision_rows(rows)) >= want or time.monotonic() > end:
+            return rows
+        time.sleep(0.3)
+
+
+def decision_view(row: dict) -> dict:
+    return {key: row.get(key) for key in ('status', 'result', 'reason', 'refused_by', 'backend', 'route_id', 'subject', 'tenant')
+            if row.get(key) not in (None, '')}
+
+
+def limit_token(backend: str, sub: str | None, tenant: str | None, name: str = '') -> str:
+    token = MINT({'aud': AUD[backend], 'sub': sub, 'tenant_id': tenant})
+    SECRETS.append((name or f'limit token {backend} {sub} {tenant}', token))
+    return token
+
+
+def reply_view(answer: dict) -> dict:
+    headers = answer.get('headers') or {}
+    try:
+        reason = json.loads(answer['body'] or b'{}').get('reason_code')
+    except ValueError:
+        reason = None
+    return {'status': answer['status'], 'retry-after': headers.get('retry-after'),
+            'x-idp-reason': headers.get('x-idp-reason'), 'body reason_code': reason}
+
+
+def refusal_ok(answer: dict) -> bool:
+    """429 as the limiter answers it: Retry-After a positive number, the reason in the header and in the body."""
+    view = reply_view(answer)
+    return (answer['status'] == 429 and str(view['retry-after'] or '').isdigit() and int(view['retry-after']) >= 1
+            and view['x-idp-reason'] == 'RATE_LIMITED' and view['body reason_code'] == 'RATE_LIMITED')
+
+
+def run_burst(backend: str, token: str, times: int) -> list[tuple[dict, list]]:
+    return [exchange(backend, 'GET', PATH[backend], token) for _ in range(times)]
+
+
+def to_limiter(cert: str | None) -> dict:
+    """A throwaway container on the pool network opens TLS to the limiter and sends GET /v1/limit."""
+    files = {'ca.crt': WORK / 'certs/ca.crt'}
+    if cert:
+        files[f'{cert}.crt'] = WORK / f'certs/{cert}.crt'
+        files[f'{cert}.key'] = WORK / f'certs/{cert}.key'
+    return on_pool_network(BRIDGE_CLIENT, 'gateway-limiter', str(LIMITER_PORT), LIMITER_NAME, LIMITER_NAME,
+                           f'/c/{cert}.crt' if cert else '-', f'/c/{cert}.key' if cert else '-', '1', '/v1/limit', files=files)
 
 
 def wait_for_front() -> None:
@@ -1359,8 +1527,8 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     results.note('connect', seen)
     results.check('the direct stand-in name is pinned to the stand-in address', bool(standin) and held.get(direct_name) == [standin])
     results.check('backend-bridge:9443 is pinned to the bridge address', bool(bridge) and held.get(bridge_name) == [bridge])
-    results.check('nothing is pinned but the two backends and the read-back route',
-                  set(held) == {direct_name, bridge_name, f"127.0.0.1:{IN_POOL['admin']}"})
+    results.check('nothing is pinned but the two backends, the limiter and the read-back route',
+                  set(held) == {direct_name, bridge_name, f'{LIMITER_NAME}:{LIMITER_PORT}', f"127.0.0.1:{IN_POOL['admin']}"})
     results.check('the stand-in and the bridge can be connected to on the pinned ports',
                   bool(standin) and bool(bridge) and seen.get(f'{standin}:{UPSTREAM_PORT}') == 0 and seen.get(f'{bridge}:{BRIDGE_PORT}') == 0)
     results.check('the application behind the bridge is refused by the rule', bool(app) and seen.get(f'{app}:8000') == REFUSED_BY_RULE)
@@ -1378,6 +1546,7 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
         'direct stand-in log': log_text('standin'),
         'bridged stand-in log': log_text('bridged-app'),
         'bridge log': log_text('backend-bridge'),
+        'limiter log': log_text('gateway-limiter'),
         'stand-in records': ''.join((WORK / f'state/{name}.jsonl').read_text(encoding='utf-8')
                                     for name in both if (WORK / f'state/{name}.jsonl').exists()),
     }
@@ -1756,6 +1925,322 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     after = call('GET', PATH['direct'], direct, backend='direct')['status']
     results.check('a valid token is still served after the restarts', after == 200)
 
+    run_limit_cases(results)
+
+
+def served_now_for(token: str):
+    return lambda: call('GET', PATH['bridged'], token, backend='bridged')['status'] == 200
+
+
+def run_limit_cases(results: Results) -> None:
+    """ADR-0028: the limiter in the pool. The subjects and tenants here are used by one case each, so the
+    cases do not depend on each other's buckets; the limits are in limits_document()."""
+    both = ('direct', 'bridged')
+    tenant = LIMIT_TENANT
+
+    results.case('IN-36', 'per-caller limit: one subject over its limit gets 429 with Retry-After and the reason; another subject is served meanwhile')
+    for backend in both:
+        sub, other_sub = f'lim-caller-a-{backend}', f'lim-caller-b-{backend}'
+        mark = limiter_mark()
+        burst = run_burst(backend, limit_token(backend, sub, tenant['caller']), 5)
+        other, other_seen = exchange(backend, 'GET', PATH[backend], limit_token(backend, other_sub, tenant['caller']))
+        rows = decision_rows(limiter_since(mark, 6))
+        statuses = [answer['status'] for answer, _seen in burst]
+        results.note(f'{backend}: statuses of one subject', statuses)
+        results.note(f'{backend}: the 429s', [reply_view(answer) for answer, _seen in burst[3:]])
+        results.note(f'{backend}: stand-in requests per call', [len(seen) for _answer, seen in burst])
+        results.note(f'{backend}: other subject at the same moment', {'status': other['status'], 'stand-in requests': len(other_seen)})
+        results.note(f'{backend}: limiter log', [decision_view(row) for row in rows])
+        results.check(f'{backend}: statuses 200, 200, 200, 429, 429', statuses == [200, 200, 200, 429, 429])
+        results.check(f'{backend}: the three served requests reached the stand-in, the limited ones did not',
+                      all(len(seen) == 1 and seen[0]['backend'] == backend for _a, seen in burst[:3]) and all(seen == [] for _a, seen in burst[3:]))
+        results.check(f'{backend}: the 429 carries Retry-After (a positive number), X-Idp-Reason RATE_LIMITED and reason_code RATE_LIMITED in the body',
+                      all(refusal_ok(answer) for answer, _seen in burst[3:]))
+        results.check(f'{backend}: another subject is served at the same moment (200, reached the stand-in)',
+                      other['status'] == 200 and len(other_seen) == 1)
+        mine = [row for row in rows if row.get('subject') == sub]
+        results.check(f'{backend}: the limiter logged 200 x3 then 429 x2 for the subject, refused by lim-caller, with the compiled backend',
+                      [row.get('status') for row in mine] == [200, 200, 200, 429, 429]
+                      and all(row.get('refused_by') == 'lim-caller' for row in mine[3:])
+                      and all(row.get('backend') == backend and row.get('tenant') == tenant['caller'] for row in mine))
+
+    results.case('IN-37', 'per-backend total: several subjects reach the backend\'s total and a fresh subject is refused there, not on the other backend')
+    mark = limiter_mark()
+    served = []
+    for number in (1, 2, 3):
+        token = limit_token('bridged', f'lim-total-{number}', tenant['total'])
+        served += run_burst('bridged', token, 2)
+    fresh = limit_token('bridged', 'lim-total-4', tenant['total'])
+    refused_here, refused_seen = exchange('bridged', 'GET', PATH['bridged'], fresh)
+    again, again_seen = exchange('bridged', 'GET', PATH['bridged'], limit_token('bridged', 'lim-total-1', tenant['total']))
+    elsewhere, elsewhere_seen = exchange('direct', 'GET', PATH['direct'], limit_token('direct', 'lim-total-4', tenant['total']))
+    rows = decision_rows(limiter_since(mark, 9))
+    results.note('statuses of the six requests that used the total', [answer['status'] for answer, _seen in served])
+    results.note('a fresh subject on the same backend', reply_view(refused_here))
+    results.note('the first subject again on the same backend', reply_view(again))
+    results.note('the fresh subject on the other backend', {'status': elsewhere['status'], 'stand-in requests': len(elsewhere_seen)})
+    results.note('limiter log', [decision_view(row) for row in rows])
+    results.check('six requests from three subjects are served and reached the stand-in',
+                  [answer['status'] for answer, _seen in served] == [200] * 6 and all(len(seen) == 1 for _a, seen in served))
+    results.check('a fresh subject is refused on that backend: 429 with Retry-After and the reason, nothing at the stand-in',
+                  refusal_ok(refused_here) and refused_seen == [])
+    results.check('the first subject, which has used only 2 of its own, is refused too (the total is the backend\'s)',
+                  refusal_ok(again) and again_seen == [])
+    results.check('the same fresh subject is served on the other backend (its own total)',
+                  elsewhere['status'] == 200 and len(elsewhere_seen) == 1 and elsewhere_seen[0]['backend'] == 'direct')
+    results.check('the limiter logged the two refusals as refused by lim-total',
+                  [row.get('refused_by') for row in rows if row.get('status') == 429] == ['lim-total', 'lim-total'])
+
+    results.case('IN-38', 'refill: after the window the limited subject is served again')
+    sub = 'lim-refill-s'
+    token = limit_token('bridged', sub, tenant['caller'])
+    first = run_burst('bridged', token, 4)
+    results.note('statuses before waiting', [answer['status'] for answer, _seen in first])
+    results.note('the 429', reply_view(first[3][0]))
+    waited = 3.3   # window_seconds of lim-caller is 3: the bucket is full again after that
+    time.sleep(waited)
+    later = run_burst('bridged', token, 4)
+    results.note(f'statuses after waiting {waited}s', [answer['status'] for answer, _seen in later])
+    results.check('before waiting: 200 x3, then 429 that did not reach the stand-in',
+                  [answer['status'] for answer, _seen in first] == [200, 200, 200, 429] and first[3][1] == [])
+    results.check('after the window: the bucket is full again, 200 x3 reached the stand-in, then 429 again',
+                  [answer['status'] for answer, _seen in later] == [200, 200, 200, 429]
+                  and all(len(seen) == 1 for _a, seen in later[:3]) and later[3][1] == [])
+
+    results.case('IN-39', 'no token, a garbage token and another backend\'s audience are 401, the limiter is not asked, and nobody\'s budget is used')
+    sub = 'lim-invalid-s'
+    mark = limiter_mark()
+    stray = [exchange('bridged', 'GET', PATH['bridged'])]
+    stray += [exchange('bridged', 'GET', PATH['bridged'], 'not.a.token') for _ in range(3)]
+    wrong = limit_token('direct', sub, tenant['caller'])     # the subject's own token, but for the other backend's audience
+    stray += [exchange('bridged', 'GET', PATH['bridged'], wrong) for _ in range(5)]
+    asked = decision_rows(limiter_since(mark, 0, 1.0))
+    results.note('statuses', [answer['status'] for answer, _seen in stray])
+    results.note('limiter decisions logged meanwhile', len(asked))
+    results.check('every one is 401 and no stand-in received anything',
+                  all(answer['status'] == 401 and seen == [] for answer, seen in stray))
+    results.check('the limiter logged no decision for them (it was not asked)', asked == [])
+    token = limit_token('bridged', sub, tenant['caller'])
+    after = run_burst('bridged', token, 4)
+    results.note('the subject\'s statuses afterwards', [answer['status'] for answer, _seen in after])
+    results.check('the subject\'s full budget is still there: 200 x3, then 429', [answer['status'] for answer, _seen in after] == [200, 200, 200, 429])
+
+    results.case('IN-40', 'a token without sub is 403, the limiter logs UNAUTHENTICATED, and nothing is charged')
+    mark = limiter_mark()
+    nosub = limit_token('bridged', None, tenant['nocharge'], 'limit token without sub')
+    refused_calls = [exchange('bridged', 'GET', PATH['bridged'], nosub) for _ in range(8)]
+    rows = decision_rows(limiter_since(mark, 8))
+    results.note('statuses', [answer['status'] for answer, _seen in refused_calls])
+    results.note('the 403', {'x-idp-reason': refused_calls[0][0]['headers'].get('x-idp-reason'), 'body': refused_calls[0][0]['body'][:120].decode('latin1')})
+    results.note('limiter log', [decision_view(row) for row in rows[:3]] + (['...'] if len(rows) > 3 else []))
+    results.check('403 each time, nothing at the stand-in', all(answer['status'] == 403 and seen == [] for answer, seen in refused_calls))
+    results.check('the limiter was asked and logged 8 x 403 UNAUTHENTICATED with no subject',
+                  len(rows) == 8 and all(row.get('status') == 403 and row.get('reason') == 'UNAUTHENTICATED' and not row.get('subject') for row in rows))
+    good = run_burst('bridged', limit_token('bridged', 'lim-nocharge-s', tenant['nocharge']), 5)
+    results.note('a valid subject of the same tenant afterwards', [answer['status'] for answer, _seen in good])
+    results.check('the tenant\'s total of 4 on the backend is untouched: a valid subject gets 200 x4, then 429',
+                  [answer['status'] for answer, _seen in good] == [200, 200, 200, 200, 429])
+
+    results.case('IN-41', 'x-idp-backend, x-idp-route-id and the verified-identity headers the caller sends do not reach the limiter\'s decision')
+    spoof = [('x-idp-backend', 'OTHER'), ('X-Idp-Backend', 'evil-backend'), ('x-idp-route-id', 'OTHERROUTE'),
+             ('X-IDP-ROUTE-ID', 'evil-route'), ('x-idp-verified-subject', 'evil-subject-1'), ('X-IDP-VERIFIED-SUBJECT', 'evil-subject-2'),
+             ('x-idp-verified-tenant', 'evil-tenant-1'), ('X-Idp-Verified-Tenant', 'evil-tenant-2')]
+    for backend, route_id, other_backend, other_route in (('direct', 'direct-shipments', 'bridged', 'bridged-items'),
+                                                         ('bridged', 'bridged-items', 'direct', 'direct-shipments')):
+        sub = f'lim-header-{backend}'
+        mark = limiter_mark()
+        headers = [(name, other_backend if value == 'OTHER' else other_route if value == 'OTHERROUTE' else value) for name, value in spoof]
+        answer, seen = exchange(backend, 'GET', PATH[backend], limit_token(backend, sub, tenant['header']), extra=headers)
+        rows = decision_rows(limiter_since(mark, 1))
+        results.note(f'{backend}: status', answer['status'])
+        results.note(f'{backend}: limiter log', [decision_view(row) for row in rows])
+        results.check(f'{backend}: 200 and the stand-in received it', answer['status'] == 200 and len(seen) == 1)
+        results.check(f'{backend}: the limiter saw the compiled backend and route and the token\'s subject and tenant, one decision',
+                      len(rows) == 1 and rows[0].get('backend') == backend and rows[0].get('route_id') == route_id
+                      and rows[0].get('subject') == sub and rows[0].get('tenant') == tenant['header'])
+        results.check(f'{backend}: nothing the caller sent is in the limiter\'s log',
+                      not any('evil' in json.dumps(row) or other_backend in (row.get('backend') or '') or other_route == row.get('route_id') for row in rows))
+
+    results.case('IN-42', 'the access log line carries subject_ref and the limiter\'s decision id, for a served request and a limited one')
+    sub = 'lim-log-s'
+    token = limit_token('bridged', sub, tenant['caller'])
+    for label, wanted in (('served', 200), ('limited', 429)):
+        if label == 'limited':
+            run_burst('bridged', token, 2)    # three in all, the next is over the limit
+        before, mark = len(access_lines()), limiter_mark()
+        answer, _seen = exchange('bridged', 'GET', PATH['bridged'], token)
+        rows = decision_rows(limiter_since(mark, 1))
+        lines = logged_since(before, 1)
+        decision = rows[-1].get('decision_id') if rows else None
+        line = lines[-1] if lines else {}
+        results.note(f'{label}: status', answer['status'])
+        results.note(f'{label}: limiter decision', decision_view(rows[-1]) if rows else None)
+        results.note(f'{label}: access log line (the new fields)', {key: line.get(key) for key in ('http.status', 'route', 'subject_ref', 'tenant_ref', 'limit_decision_id')})
+        results.check(f'{label}: the request got {wanted}', answer['status'] == wanted)
+        results.check(f'{label}: one access log line with subject_ref equal to the token\'s sub', len(lines) == 1 and line.get('subject_ref') == sub)
+        results.check(f'{label}: limit_decision_id equals the limiter\'s decision id for that request',
+                      bool(decision) and line.get('limit_decision_id') == decision)
+    before = len(access_lines())
+    exchange('bridged', 'GET', PATH['bridged'])
+    stray = logged_since(before, 1)
+    results.note('a request without a token: access log line', [{key: line.get(key) for key in ('http.status', 'subject_ref', 'limit_decision_id')} for line in stray])
+    results.check('a request without a token has no subject_ref and no decision id',
+                  len(stray) == 1 and stray[0].get('subject_ref') in (None, '', '-', 'null') and stray[0].get('limit_decision_id') in (None, '', '-', 'null'))
+
+    results.case('IN-43', 'hot reload: replacing the limits file changes the limit without restarting anything; a broken file keeps the previous limits')
+    limiter_before, gateway_before = container('gateway-limiter').get('started'), container('agentgateway').get('started')
+
+    def tally(sub: str, times: int) -> list[int]:
+        return [answer['status'] for answer, _seen in run_burst('bridged', limit_token('bridged', sub, tenant['reload']), times)]
+
+    first = tally('lim-reload-a', 3)
+    mark = limiter_mark()
+    set_limits(limits_document('suite-2', reload_max=5))
+    second = tally('lim-reload-b', 6)
+    rows = limiter_since(mark, 6)
+    loaded = [row for row in rows if row.get('msg') == 'limits file loaded again']
+    results.note('limit 2 (suite-1): statuses', first)
+    results.note('limit 5 (suite-2, file replaced by rename): statuses', second)
+    results.note('limiter says', [{key: row.get(key) for key in ('msg', 'version', 'rules')} for row in loaded])
+    results.check('before: the limit is 2 (200, 200, 429)', first == [200, 200, 429])
+    results.check('after the new file: the limit is 5 (200 x5, then 429)', second == [200] * 5 + [429])
+    results.check('the limiter logged that it loaded the file again, version suite-2', any(row.get('version') == 'suite-2' for row in loaded))
+    mark = limiter_mark()
+    set_limits('{"version": "broken", "rules": [')
+    third = tally('lim-reload-c', 6)
+    rows = limiter_since(mark, 6)
+    errors = [row for row in rows if row.get('level') == 'ERROR']
+    results.note('a broken file: statuses', third)
+    results.note('limiter says', [{key: str(row.get(key))[:200] for key in ('level', 'msg', 'error')} for row in errors[:2]])
+    results.check('a broken file keeps the previous limits (5): 200 x5, then 429', third == [200] * 5 + [429])
+    results.check('the limiter logged an error and says it is still using the last file that loaded',
+                  any('did not load' in str(row.get('msg')) and 'still using' in str(row.get('msg')) for row in errors))
+    mark = limiter_mark()
+    set_limits(limits_document('suite-1'))
+    fourth = tally('lim-reload-d', 3)
+    results.note('the first file again: statuses', fourth)
+    results.check('the original file back: the limit is 2 again', fourth == [200, 200, 429])
+    results.check('neither the limiter nor the gateway was restarted',
+                  container('gateway-limiter').get('started') == limiter_before and container('agentgateway').get('started') == gateway_before)
+    results.note('limiter started at', limiter_before)
+
+    results.case('IN-44', 'the egress pins include the limiter, and from the gateway namespace its port is connectable and no other')
+    held = pinned()
+    limiter = container('gateway-limiter').get('ip', '')
+    name = f'{LIMITER_NAME}:{LIMITER_PORT}'
+    seen = from_the_pool(CONNECT, f'{limiter}:{LIMITER_PORT}', f'{limiter}:8000', f'{limiter}:9443') if limiter else {'error': 'no address'}
+    results.note('pinned', held)
+    results.note('limiter address', limiter)
+    results.note('connect', seen)
+    results.check(f'{name} is pinned to the limiter\'s address', bool(limiter) and held.get(name) == [limiter])
+    results.check('the limiter\'s port is connectable from the gateway namespace, other ports on it are refused by the rule',
+                  seen.get(f'{limiter}:{LIMITER_PORT}') == 0 and seen.get(f'{limiter}:8000') == REFUSED_BY_RULE and seen.get(f'{limiter}:9443') == REFUSED_BY_RULE)
+
+    results.case('IN-45', 'the limiter refuses a direct TLS connection with no client certificate and with the publisher\'s certificate')
+    mark = limiter_mark()
+    bare = to_limiter(None)
+    publisher = to_limiter('publisher')
+    gateway = to_limiter('gateway')
+    rows = limiter_since(mark, 2)
+    results.note('no client certificate', bare)
+    results.note('the publisher\'s certificate (same CA, other identity)', publisher)
+    results.note('the gateway\'s certificate (the one identity it serves; no sub headers, so no limit is charged)', gateway)
+    results.note('limiter log', [{key: row.get(key) for key in ('level', 'msg', 'caller', 'status', 'reason', 'detail') if row.get(key) not in (None, '')} for row in rows])
+    results.check('without a client certificate the connection is refused', refused(bare))
+    results.check('with the publisher\'s certificate the limiter answers 401, not a decision', publisher.get('status') == 401)
+    results.check('the limiter logged the publisher\'s identity as the refused caller',
+                  any(row.get('msg') == 'ingress limit refused' and row.get('caller') == PUBLISHER_ID for row in rows))
+    results.check('with the gateway\'s certificate it is served as the gateway (403 UNAUTHENTICATED: no subject, nothing charged)',
+                  gateway.get('status') == 403 and any(row.get('reason') == 'UNAUTHENTICATED' for row in decision_rows(rows)))
+    results.check('none of the three was allowed', not any(row.get('result') == 'ALLOW' for row in decision_rows(rows)))
+
+    results.case('IN-46', 'the limiter stopped: valid tokens get 503 and the stand-ins receive nothing; started again: served again')
+    sub = 'lim-stop-s'
+    stopped_info = container('gateway-limiter')
+    held_before = pinned().get(f'{LIMITER_NAME}:{LIMITER_PORT}')
+    token_direct, token_bridged = limit_token('direct', sub, tenant['header']), limit_token('bridged', sub, tenant['header'])
+    done = docker('stop', '-t', '5', stopped_info.get('id', ''), timeout=60)
+    results.check('docker stop the limiter container', done.returncode == 0)
+    during = [(backend, exchange(backend, 'GET', PATH[backend], token)) for backend, token in (('direct', token_direct), ('bridged', token_bridged))]
+    again = [exchange(backend, 'GET', PATH[backend], token) for backend, token in (('direct', token_direct), ('bridged', token_bridged))]
+    tokenless = exchange('bridged', 'GET', PATH['bridged'])
+    results.note('stopped: statuses and milliseconds', {backend: [answer['status'], answer['ms']] for backend, (answer, _seen) in during})
+    results.note('stopped, second round', [answer['status'] for answer, _seen in again])
+    results.note('stopped: a request without a token', tokenless[0]['status'])
+    results.check('valid tokens get 503 on both backends and the stand-ins received nothing',
+                  all(answer['status'] == 503 and seen == [] for _backend, (answer, seen) in during)
+                  and all(answer['status'] == 503 and seen == [] for answer, seen in again))
+    results.check('a request without a token is still 401 (the token is checked before the limiter is asked)', tokenless[0]['status'] == 401)
+    started_at = time.monotonic()
+    docker('start', stopped_info.get('id', ''), timeout=60)
+
+    def served_now() -> bool:
+        return call('GET', PATH['bridged'], token_bridged, backend='bridged')['status'] == 200
+
+    recovered = wait_for(served_now, 30, 0.5)
+    stage, seconds = 'by itself', round(time.monotonic() - started_at, 1)
+    address = container('gateway-limiter').get('ip', '')
+    results.note('limiter address before the stop / after the start', [stopped_info.get('ip'), address])
+    results.note('pinned before / after', [held_before, pinned().get(f'{LIMITER_NAME}:{LIMITER_PORT}')])
+    if not recovered:
+        results.note('served again within 30s of docker start', False)
+        forgotten = compose('run', '--rm', '--no-deps', 'egress', 'forget', timeout=120)
+        results.note('egress forget (the documented step for a changed address)', forgotten.returncode)
+        forgot_at = time.monotonic()
+        recovered = wait_for(served_now, 20, 0.5)
+        stage, seconds = 'after egress forget', round(time.monotonic() - forgot_at, 1)
+        if not recovered:
+            results.note('still 503 after egress forget', True)
+            compose('stop', 'front', 'agentgateway', timeout=120)
+            compose('up', '-d', timeout=180)       # what the keeper does after forget
+            recovered = wait_for(served_now, 40, 0.5)
+            stage, seconds = 'after forget, stop front and gateway, up -d', round(time.monotonic() - forgot_at, 1)
+    results.note('served again', {'how': stage if recovered else None, 'seconds from the step before': seconds if recovered else None})
+    results.check('after the limiter is started again, valid requests are served (see the notes for how long and whether egress forget was needed)', bool(recovered))
+    final, final_seen = exchange('direct', 'GET', PATH['direct'], token_direct)
+    results.check('the direct backend is served too, and reaches its stand-in', final['status'] == 200 and len(final_seen) == 1)
+
+    results.case('IN-47', 'the limiter comes back on another address: 503 until egress forget, which is what the keeper\'s --tend-pinned does')
+    sub = 'lim-move-s'
+    token = limit_token('bridged', sub, tenant['header'])
+    name = f'{LIMITER_NAME}:{LIMITER_PORT}'
+    old = container('gateway-limiter')
+    old_ip = old.get('ip', '')
+    docker('stop', '-t', '5', old.get('id', ''), timeout=60)
+    hog = docker('run', '-d', '--name', HOG, '--network', f'{PROJECT}_default', '--ip', old_ip, TOOLS_IMAGE, 'sleep', '600', timeout=120)
+    results.note('another container took the old address', {'address': old_ip, 'exit': hog.returncode, 'stderr': hog.stderr.strip()[:200]})
+    docker('start', old.get('id', ''), timeout=60)
+    new_ip = wait_for(lambda: container('gateway-limiter').get('ip') or None, 10) or ''
+    results.note('limiter address before / after', [old_ip, new_ip])
+    results.check('the limiter has another address now', hog.returncode == 0 and bool(new_ip) and new_ip != old_ip)
+
+    time.sleep(3)
+    stale, stale_seen = [], []
+    for _ in range(3):
+        answer, seen = exchange('bridged', 'GET', PATH['bridged'], token)
+        stale.append(answer['status'])
+        stale_seen += seen
+    results.note('pinned (still the old address)', pinned().get(name))
+    results.note('statuses with the pin on the old address', stale)
+    results.check('the pin still names the old address and valid requests get 503, nothing at the stand-in',
+                  pinned().get(name) == [old_ip] and stale == [503, 503, 503] and stale_seen == [])
+    forget_at = time.monotonic()
+    forgotten = compose('run', '--rm', '--no-deps', 'egress', 'forget', timeout=120)
+    results.note('egress forget exit', forgotten.returncode)
+    recovered = wait_for(served_now_for(token), 20, 0.5)
+    how = 'after egress forget'
+    if not recovered:
+        # 看守的做法（deploy/compose/README.md「看守」）：forget 之后停下 front 和网关，再 up -d。
+        compose('stop', 'front', 'agentgateway', timeout=120)
+        compose('up', '-d', timeout=180)
+        recovered = wait_for(served_now_for(token), 40, 0.5)
+        how = 'after forget, stop front and gateway, up -d'
+    results.note('served again', {'how': how if recovered else None, 'seconds from egress forget': round(time.monotonic() - forget_at, 1)})
+    results.note('pinned after', pinned().get(name))
+    docker('rm', '-f', HOG, timeout=60)
+    results.check('egress forget (and, if the notes say so, the keeper\'s restart of front and gateway) brings the service back',
+                  bool(recovered) and pinned().get(name) == [new_ip])
+
 
 def evidence_document(args, reported: dict, binary: Path, published: dict, snapshot: bytes,
                       results: Results, started: str, finished: str, proxies: dict, removed_proxy: list[str]) -> dict:
@@ -1837,7 +2322,7 @@ def run(args, binary: Path, reported: dict, wall_start: float) -> int:
     made = docker('network', 'create', '--label', f'{PROJECT}.suite=1', APP_NETWORK)
     if made.returncode != 0:
         die('could not create the application network: ' + made.stderr[-300:])
-    first = compose('up', '-d', 'agentgateway', 'standin', 'bridged-app', 'backend-bridge', 'outsider', timeout=180)
+    first = compose('up', '-d', 'agentgateway', 'standin', 'bridged-app', 'backend-bridge', 'gateway-limiter', 'outsider', timeout=180)
     if first.returncode != 0:
         say('the pool did not start: ' + (first.stderr or '')[-800:])
     if not wait_for(lambda: read_back('/api/runtime').get('status') == 200, 40):

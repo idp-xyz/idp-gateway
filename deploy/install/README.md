@@ -10,15 +10,16 @@
 
 | 路径 | 是什么 |
 |---|---|
-| `make-bundle.sh` | 从一个提交的干净导出里编出三个二进制，连同下面的文件和 `deploy/compose`、`deploy/providers` 里的文件装成一个目录（装机包） |
+| `make-bundle.sh` | 从一个提交的干净导出里编出四个二进制（`gateway-control`、`gateway-authz`、`provider-signer`、`gateway-limiter`），连同下面的文件和 `deploy/compose`、`deploy/providers` 里的文件装成一个目录（装机包） |
 | `mkunits.py` | 由 `deploy/compose` 的两个 systemd 单元，给一个命名的池（`--pool-name`）和它的根目录（`--root`）生成带项目名、叠加文件和 `--tend` 的版本，单元名取自池名 |
 | `site.env.example` | `install.sh` 的输入，每项一行说明；例子是万邦速达的池，顺丰国际的池要改哪几项、入口池要加哪几项写在它的注释里 |
 | `nginx-site.example.http`、`nginx-site.example.https` | 宿主机 nginx 的站点：先只有 80 口（certbot 的 webroot 验证和跳转），证书有了之后再接上 443 的那一段；443 这一段一个公网名字，按路径前缀 `/providers/wanbexpress/`、`/providers/sfintl/` 分给两个池的 front |
 | `install/install.sh` | `layout`、`config`、`start`、`status` 四步；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME`、`KIND` 和（出站池的）`CARRIER` 定是哪一个 |
-| `install/ingresscheck.py` | 入口池装之前核对入口编译规格和桥的 `bridge.json`：端口、目录、发布器身份、桥的名字、SNI 和端口都对得上才往下走；另给桥的证书取 `server_name` 的列表 |
+| `install/ingresscheck.py` | 入口池装之前核对入口编译规格和桥的 `bridge.json`：端口、目录、发布器身份、桥的名字、SNI 和端口都对得上才往下走；写了 `LIMITS_FILE` 时核对规格的 `pool.limiter`，没写时规格不许有它；另给桥的证书取 `server_name` 的列表 |
 | `install/mkfront.py`、`mkbridge.py` | 入口池的 front 和同机明文后端前面的桥：从规格和 `bridge.json` 生成 nginx 配置和 compose 叠加文件（两个脚本的说明在各自开头） |
 | `nginx-site.ingress.example.https`、`bridge.example.json` | 入口池的宿主机 nginx 站点（一个公网名字，整个转给 front）和 `bridge.json` 的样子；入口编译规格的样子见 `contracts/gateway/ingress-compile-spec.example.json` |
-| `install/mkpki.sh` | 这个池自己的 CA 和各跳的证书（openssl） |
+| `install/mkpki.sh` | 这个池自己的 CA 和各跳的证书（openssl）；入口池带限流服务时 `--ingress --limiter` 另做它的证书 |
+| `compose/gateway-limiter.yml`、`limits.example.json` | 入口池的限流服务的叠加文件，和写着起始数字的限额文件示例（下面「入口池」的「限流服务」） |
 | `install/mkpolicy.py`、`mktokens.py`、`mkapps.py` | 登记表（一家的样例、一个账户、一个或几个客户端，逗号分开）、万邦的开发者令牌表、顺丰的应用文件 |
 | `install/mksnapshot.py` | 把一家承运商的 `agentgateway.yaml` 换上本机的签发者和调用方域名，写成这个池的快照 |
 | `install/smoke.py`、`smoke_sf.py` | 只读的冒烟：万邦 whoami；顺丰查一个不存在的单号 |
@@ -79,19 +80,20 @@
 - 没有 `gateway-authz`、`pdp-mtls`，没有 Gatekeeper 授权口、PDP 令牌、签名器：`layout` 不建 `authz/`、`pdp-tls/`，`.env` 里没有 `GATEWAY_AUTHZ_*`。认证在网关里（令牌的签发者、受众、主体都写在规格里），`ISSUER`、`CALLER_HOST`、`PDP_UPSTREAM` 不用。
 - 输入是一份入口编译规格（`INGRESS_SPEC`）。`layout` 把它拷到 `$ROOT/control/ingress-spec.json`，`config` 用池里的 `gateway-control compile` 编成 `$ROOT/control/snapshots/pool.yaml`，`start` 发布它。规格和 `bridge.json` 是部署自己的输入，不在装机包里。
 - front 不再是 `front.nginx.conf`，是 `mkfront.py` 从规格生成的 `ingress-front.nginx.conf` 和 `ingress-front.yml`。后端要经桥（同机、自己的 docker 网络里听明文 HTTP 的应用）时，再由 `mkbridge.py` 生成 `backend-bridge.nginx.conf` 和 `backend-bridge.yml`，桥的服务端证书由池自己的 CA 签（`mkpki.sh --server-leaf`，每个后端一个名字），放在 `$ROOT/bridge-tls/`。
+- 池里可以多一个限流服务 `gateway-limiter`（`site.env` 写了 `LIMITS_FILE` 才有；见下面「限流服务」）：每条业务路由在令牌验过之后问它一次，超额的请求得 429。
 - 对外一个公网名字，调用方请求 `/<后端 key>/<后端自己的路径>`。front 按第一段路径选后端，原样去掉前缀交给网关，Host 换成规格里那个后端的 `hostname`；没有登记的前缀、没有末尾斜杠的 `/<key>`、`/` 都是 404，不到网关。宿主机 nginx 只有一个站点，整个转给 front，不拆路径（`nginx-site.ingress.example.https`）。
 
 规格里有几处要对得上这套文件，`layout` 和 `config` 都会核对，不对就退出码 2 并写明哪一条（`install/ingresscheck.py`）：`pool.listen_port` 是 8081、`pool.readback_port` 是 8443（`compose.yml` 的出口规则和端口映射、front 的转发写死了它们）、`pool.admin_addr` 是 `127.0.0.1:15000`（compose 文件里没有谁读它，这是规格示例和入口套件用的值）、`pool.tls_dir` 是 `tls`、`pool.jwks_file` 是 `tls/jwks.json`、`pool.publisher_identity` 是 `spiffe://idp.test/gateway-control/publisher`（`mkpki.sh` 给发布器证书的身份）。`pool.name` 要写成 `ingress-<环境>`（环境写 `TEST` 就是 `ingress-test`），否则 `compile` 拒绝。后端的 `upstream_host` 是桥的 `gateway_name`（缺省 `backend-bridge.idp.test`，编译器不收没有点的名字）时，`upstream_sni` 要是桥的某个 `server_name`，`upstream_port` 要是桥的 `listen_port`；规格点名了桥而 `site.env` 没有 `BRIDGE_SPEC`，也拒绝。
 
-`site.env` 写 `KIND=ingress`，不写 `CARRIER`（写了拒绝），再写 `INGRESS_SPEC=<规格的绝对路径>`，有桥再写 `BRIDGE_SPEC=<bridge.json 的绝对路径>`；其余项与出站池一样（`ROOT`、`RUN_USER`、`POOL_NAME`、四个本机端口、`JWKS_URL`、镜像、`EXTRA_COMPOSE`）。样子见 `site.env.example` 末尾。compose 文件的顺序是 `compose.yml`、`jwks.yml`（有 `JWKS_URL` 时）、`ingress-front.yml`、`backend-bridge.yml`（有桥时）、`EXTRA_COMPOSE`。
+`site.env` 写 `KIND=ingress`，不写 `CARRIER`（写了拒绝），再写 `INGRESS_SPEC=<规格的绝对路径>`，有桥再写 `BRIDGE_SPEC=<bridge.json 的绝对路径>`，要限流再写 `LIMITS_FILE=<限额文件的绝对路径>`；其余项与出站池一样（`ROOT`、`RUN_USER`、`POOL_NAME`、四个本机端口、`JWKS_URL`、镜像、`EXTRA_COMPOSE`）。样子见 `site.env.example` 末尾。compose 文件的顺序是 `compose.yml`、`jwks.yml`（有 `JWKS_URL` 时）、`ingress-front.yml`、`backend-bridge.yml`（有桥时）、`gateway-limiter.yml`（有 `LIMITS_FILE` 时）、`EXTRA_COMPOSE`。
 
 步骤：
 
 1. 包、镜像、账号：与出站池的「一」相同（出口规则用的工具镜像也要）。
-2. `install/install.sh <site.env> layout`：目录、二进制、compose 文件、池的 CA 和各跳证书、会话密钥、`.env`；入口池另生成 front，有桥时另生成桥的配置和证书。
+2. `install/install.sh <site.env> layout`：目录、二进制、compose 文件、池的 CA 和各跳证书、会话密钥、`.env`；入口池另生成 front，有桥时另生成桥的配置和证书，有 `LIMITS_FILE` 时另把限额文件放进 `$ROOT/limiter/`、做限流服务的证书、在 `.env` 里加 `GATEWAY_LIMITER*` 七行。
 3. 要么 `JWKS_URL` 给了（起 `jwks` 同步），要么自己把签发者的 JWKS 放到 `$ROOT/pool/tls/jwks.json`。
 4. `install.sh <site.env> config`：编译规格（没有说 `COMPILED` 就失败），写启动用的第一份 `config.yaml`（只有回读监听和它的路由）。
-5. `install.sh <site.env> start`：起网关（和 `jwks`、桥），`egress forget`，带历史发布快照（`--pool` 是 `POOL_NAME`），再起全，最后打印各服务的状态。
+5. `install.sh <site.env> start`：起网关（和 `jwks`、桥、限流服务；限流服务三秒后不在跑就退出码 1 并打印它的日志），`egress forget`，带历史发布快照（`--pool` 是 `POOL_NAME`），再起全，最后打印各服务的状态。
 6. 两个单元，单元名取自 `POOL_NAME`（方括号里的是有 `JWKS_URL` 时才要的）。没有桥：
 
    ```bash
@@ -106,11 +108,55 @@
        [jwks.yml] ingress-front.yml backend-bridge.yml --tend-pinned backend-bridge [--tend jwks]
    ```
 
+   有桥又有限流服务：
+
+   ```bash
+   install/mkunits.py <deploy/compose 目录> <输出目录> --pool-name <POOL_NAME> --root <ROOT> \
+       [jwks.yml] ingress-front.yml backend-bridge.yml gateway-limiter.yml \
+       --tend-pinned gateway-limiter --tend-pinned backend-bridge [--tend jwks]
+   ```
+
    叠加文件的先后与 `install.sh` 里 `FILES` 的一致。两个单元放进 `/etc/systemd/system/`、`systemctl enable --now`，改文件之前先停看守，都与出站池一样。
 
 7. 宿主机 nginx：`nginx-site.example.http` 的 80 口取证书，再接 `nginx-site.ingress.example.https`，把名字和 `CALLERS_LISTEN` 的端口改成自己的。
 
 **为什么桥写 `--tend-pinned`，不写 `--tend`。** 网关按别名 `backend-bridge.idp.test` 连桥，不是按服务名；看守看的却是 compose 的服务名 `backend-bridge`：它列这个服务容器在项目网络上的地址，别名指向的就是同一个容器，所以地址对得上。出口规则按名字钉的是地址，桥的容器换了地址（容器被重建，原来的地址被别人占了）网关还连着旧地址；`--tend-pinned` 让看守发现新地址后先 `egress forget`，再停下 `front` 和网关、跑启动命令。只写 `--tend` 看守只管桥的容器在不在跑，不管地址换没换。本机演练里量过这条（见下）。`jwks` 不是网关连的服务，写 `--tend`。
+
+### 限流服务（`LIMITS_FILE`）
+
+设计与量过的东西在 [ADR-0028](../../docs/adr/ADR-0028.md)。`gateway-limiter` 是池默认网络上自己的一个服务（叠加文件 `compose/gateway-limiter.yml`，加固与 `gateway-authz` 一样：只读根、没有 capability、`no-new-privileges`、镜像只当 shell、宿主机上的静态二进制挂进去），不在 netns 里，没有发布的端口。每条业务路由在令牌验过之后问它一次（`extAuthz`）：网关把验过的主体、租户、后端 key 和路由 id 作为请求头交给它，令牌不交给它；它按限额文件扣额度，放行答 200，超额答 429（带 `Retry-After`、头 `X-Idp-Reason: RATE_LIMITED` 和正文里的原因码），没有（合格的）主体答 403 `UNAUTHENTICATED` 且不扣额度。网关按别名 `gateway-limiter.idp.test:9445` 连它，双向 TLS：它只认网关的证书，自己的证书由池的 CA 签（`mkpki.sh --ingress --limiter`）。
+
+**打开它。** `site.env` 写 `LIMITS_FILE=<绝对路径>`，规格里写：
+
+```json
+"limiter": { "host": "gateway-limiter.idp.test", "port": 9445, "tls_hostname": "gateway-limiter.idp.test", "timeout": "1s" }
+```
+
+`layout` 和 `config` 用 `ingresscheck.py` 核对：写了 `LIMITS_FILE`，规格必须有 `pool.limiter` 而且三项对得上；没写，规格不许有 `pool.limiter`（路由会问一个没人起的服务，对每个带有效令牌的请求答 503，装的时候就拒绝）。`layout` 把文件拷到 `$ROOT/limiter/limits.json`（目录属主是 `RUN_USER`），`start` 在发布之前先把限流服务起起来。
+
+**限额文件。** 样子见 `limits.example.json`，里面是仓库所有者选的起始值：
+
+| 规则 | 写成 | 意思 |
+|---|---|---|
+| `per-caller` | `key_dimensions: [backend, subject]`，`max_requests: 20`，`window_seconds: 2`，`burst: 20` | 每个调用方客户端在每个后端上每秒 10 个，突发 20 |
+| `per-backend` | `key_dimensions: [backend]`，`max_requests: 100`，`window_seconds: 1` | 每个后端合计每秒 100 个 |
+
+三个数的含义：补充的速率是 `max_requests / window_seconds`；`burst` 是桶的容量，不写就等于 `max_requests`，写了不能大于 `max_requests`。`key_dimensions` 从 `backend`、`subject`、`tenant`、`route` 里选，决定一个桶管谁（每个不同的键值一个桶）。文件有 `version` 和 `rules`，不认识的字段拒绝。这些数字没有压测依据，接真的应用时再调；代码里没有默认数字。
+
+规则可以带 `match`（对 `backend`、`subject`、`tenant` 的相等过滤），只管那样的请求。例：一个客户（按它在 Gatekeeper 里的租户号）在这个后端上每分钟合计 600 个、突发 50；租户号是可见 ASCII，至多 128 字节：
+
+```json
+{ "id": "customer-acme", "key_dimensions": ["backend", "tenant"], "max_requests": 600, "window_seconds": 60, "burst": 50,
+  "match": { "tenant": "<该客户的租户号>" } }
+```
+
+**命中的规则一起查、一起扣，任何一条拒绝就一个桶都不动。** 所以 `match` 规则只能让某个客户更严，不能比共用的规则更松；要给一个客户比别人多，要把共用规则的数字写大，再对别人收紧。
+
+**运行中换限额。** 改 `LIMITS_FILE` 指的那份文件再跑 `install.sh <site.env> layout`：它写临时文件再改名换入 `$ROOT/limiter/limits.json`，内容没变就什么也不做。限流服务每次判定前看一眼文件，inode 变了就整份重读，下一次判定就用新的，不重启任何容器；整张表换了，各桶都是满的。新文件读不成（JSON 坏了、数字越界、不认识的字段）就沿用上一份，在它的日志里记 `limits file did not load; still using the last one that loaded`，所以换了文件要看一眼 `docker compose logs gateway-limiter`。也可以自己在 `$ROOT/limiter/` 里写临时文件再 `mv` 到 `limits.json`。容器挂的是这个目录，不是文件：单独挂一个文件，换文件之后容器里看到的还是旧的。
+
+**限额文件的严格核对只有限流服务自己做。** 解析在 `gateway-limiter` 里，它没有「只检查文件就退出」的模式，这里也不另写一份 Python 的解析；所以装的时候 `layout` 只核对文件存在且不空。坏文件在 `start` 露出来：限流服务读不成就拒绝启动，`start` 在它三秒后不在跑时退出码 1 并打印日志。运行中换上坏文件则像上面说的，沿用上一份。
+
+**失败即拒绝。** 路由的 `extAuthz` 写着 `failureMode.denyWithStatus: 503`：问不到限流服务，带有效令牌的请求就得 503，后端什么也收不到（没有令牌的请求仍是 401，令牌先验）。它在每个入口请求的路径上，它停了入口就停了。所以看守要照看它：`--tend-pinned gateway-limiter`（上面的命令行），网关按别名经出口规则连它，容器换了地址之后规则里还是旧地址。入口套件里量到的（2026-12-02，未提交的工作树，不是验收）：`docker stop` 之后带有效令牌的请求 503（约 1 秒，是这一跳的超时），`docker start` 之后约 1 秒又是 200，地址没变；另一个容器占了它的旧地址、它换了新地址之后，请求一直 503，只做 `egress forget` 还不够，再停下 `front` 和网关、`up -d`（看守的做法）之后约 23 秒恢复（`tests/integration/ingress/README.md` IN-46、IN-47）。
 
 ### 入口池在本机的演练
 
@@ -184,7 +230,7 @@
 - 令牌端点是 `<令牌端点>`，授权方式是 client credentials：`POST`，表单 `grant_type=client_credentials&audience=<应用的受众>`，用 `client_id` 和 `client_secret` 做 HTTP Basic。一个令牌对应一个受众；客户调几个应用就按各自的受众取几次。
 - 公网地址是 `https://<公网名字>/<应用的 key>/<应用自己的路径>`。
 - 令牌会过期，过期前或收到 401 之后重新取，不要长期存着用。
-- 限额（ADR-0028 的起始值，没有压测依据，接真的应用时会调）：按调用方每个应用每秒 10 个请求、突发 20；每个应用合计每秒 100 个。超了得 429，带 `Retry-After`，等这么久再试。具体数字以部署里的限额文件为准。
+- 限额（ADR-0028 的起始值，没有压测依据，接真的应用时会调）：按调用方每个应用每秒 10 个请求、突发 20；每个应用合计每秒 100 个。超了得 429，带 `Retry-After`，等这么久再试。具体数字以部署里的限额文件为准（见上面「入口池」的「限流服务」）。
 - 网关自己的状态码：401 没有令牌、令牌无效或受众不对；403 令牌里没有主体（`sub`）；404 路径没有登记；429 超限；503 限流服务或后端不可用。应用自己的状态码另算，原样透出。
 
 **不做的。** 客户自助申请、审批流程、API key、按客户的 IP 白名单。
@@ -227,7 +273,9 @@
 - 桥只核对客户端证书的 CN（`gateway`），不是 SAN 里的 URI（与 `pdp-mtls` 一样）。
 - 桥后面的应用重启之后，请求会失败几秒：套件里在应用停下之后看到 504，分别持续到 5.6 秒和 8.1 秒（两次运行）。
 - front 不看调用方送来的 Host：公网名字由宿主机 nginx 的站点管，front 只看路径的第一段。
-- 没有限流。
+- 限流服务的桶在它自己的进程里，是近似的（`LOCAL_APPROXIMATE`）：它重启或限额文件换入之后，每个桶都是满的；只有一个实例，没有多个网关之间共享的额度。
+- 限额的数字是起始值，没有压测依据；限流服务在每个入口请求的路径上，没有在真机上装过；它挂了，入口就挂了（失败即拒绝，见「限流服务」）。
+- 桶的表超过 8192 个键之后，每扣一次都要把全部的键排一遍（出站原来的做法，没有改）；要到那个数得有上万个验得过的不同主体或租户。
 - 入口池在真机上后面只有一个替身应用（下面「入口池在真机上」），没有接过任何产品应用。
 - 两份 nginx 站点示例的占位名不同：出站的是 `gateway.example`，入口的是 `ingress.example`。替换时各换各的；2026-12-02 在真机上就因为拿出站的占位名去换入口那一份，`nginx -t` 没过（证书路径还是占位名），按步骤退回到只有 80 口的那一份之后改对重做的。
-- 入口池的 `pki/` 里只有 CA、网关、回读口、发布器这几张，带桥时另有桥的那一张（`mkpki.sh --ingress`）；出站池才有的四张不做。
+- 入口池的 `pki/` 里只有 CA、网关、回读口、发布器这几张，带桥时另有桥的那一张，带限流服务时另有它的那一张（`mkpki.sh --ingress --limiter`）；出站池才有的四张不做。

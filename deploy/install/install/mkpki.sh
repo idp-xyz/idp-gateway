@@ -5,6 +5,10 @@
 #   mkpki.sh <目录> --ingress
 #                          入口池用：只做网关、回读口和发布器这三张。入口池没有 gateway-authz、PDP 前的代理和签名器，
 #                          不给它留用不上的私钥。
+#   mkpki.sh <目录> --ingress --limiter
+#                          入口池带限流服务（site.env 的 LIMITS_FILE）时用：另做 gateway-limiter 一张服务端证书
+#                          （URI spiffe://idp.test/ingress/gateway-limiter，DNS 名 gateway-limiter.idp.test）。
+#                          不带 --limiter 的 --ingress 与原来一样，不做这一张。
 #   mkpki.sh <目录> --server-leaf <文件名> <URI> <DNS名>[,<DNS名>...]
 #                          用已有的 CA 单独签一张带几个 DNS 名的服务端证书（桥用：每个后端一个名字）。
 #                          CA 或它的私钥不在就失败，不会新做 CA；证书已在而且 URI 和 DNS 名的集合都一样就什么都不做，
@@ -13,6 +17,10 @@
 set -euo pipefail
 D="$1"; umask 077; mkdir -p "$D"; cd "$D"
 SERVER_LEAF=
+if [ "${2:-}" = "--ingress" ]; then
+  case "${3:-}" in ""|--limiter) [ "$#" -le 3 ] || { echo "用法: mkpki.sh <目录> --ingress [--limiter]" >&2; exit 2; };;
+    *) echo "用法: mkpki.sh <目录> --ingress [--limiter]" >&2; exit 2;; esac
+fi
 if [ "${2:-}" = "--server-leaf" ]; then
   [ "$#" -eq 5 ] || { echo "用法: mkpki.sh <目录> --server-leaf <文件名> <URI> <DNS名>[,<DNS名>...]" >&2; exit 2; }
   SERVER_LEAF=1
@@ -51,7 +59,9 @@ fi
 leaf gateway          spiffe://idp.test/egress/agentgateway
 leaf gateway-readback spiffe://idp.test/egress/agentgateway egress-gateway.idp.test
 leaf publisher        spiffe://idp.test/gateway-control/publisher
-if [ "${2:-}" != "--ingress" ]; then
+if [ "${2:-}" = "--ingress" ]; then
+  if [ "${3:-}" = "--limiter" ]; then leaf gateway-limiter spiffe://idp.test/ingress/gateway-limiter gateway-limiter.idp.test; fi
+else
   leaf gatekeeper       spiffe://idp.test/gatekeeper gatekeeper.idp.test
   leaf gateway-authz    spiffe://idp.test/egress/gateway-authz
   leaf pdp              spiffe://idp.test/gatekeeper/pdp pdp.gatekeeper.idp.test

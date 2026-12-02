@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 装机包：从一个提交的干净导出里编出三个二进制，连同安装脚本、compose 文件和承运商配置放进一个目录，拷到机器上用。
+# 装机包：从一个提交的干净导出里编出四个二进制，连同安装脚本、compose 文件和承运商配置放进一个目录，拷到机器上用。
 #   make-bundle.sh <目标目录> [<提交，默认 HEAD>] [--with-local-overlay]
 # 整包只来自这一个提交（含 deploy/install 自己），不取工作区：包里的二进制和文件对得上 SOURCE 写的那个提交。
 # --with-local-overlay：把只供本机演练的 pdp-mtls.local.yml 也放进去；装真机不要。
@@ -32,7 +32,7 @@ done
 B="$(mkdir -p "$OUT" && cd "$OUT" && pwd)"
 mkdir -p "$B"/{bin,compose,install,gk,providers}
 # 静态链接、去掉构建路径：同一个提交在哪台机器上编出来都一样。
-for c in gateway-control gateway-authz provider-signer; do
+for c in gateway-control gateway-authz provider-signer gateway-limiter; do
   ( cd "$SRC" && CGO_ENABLED=0 "$GO" build -trimpath -o "$B/bin/$c" "./cmd/$c" )
 done
 
@@ -40,7 +40,7 @@ D="$SRC/deploy"
 for f in compose.yml gateway-authz.yml jwks.yml provider-signer.yml front.nginx.conf pin-egress.sh; do cp -p "$D/compose/$f" "$B/compose/"; done
 # 两个单元的原件也带上：mkunits.py 要读它们，带上了在机器上就能直接生成，不必另拷。
 for f in idp-gateway-pool.service idp-gateway-pool-keep.service; do cp -p "$D/compose/$f" "$B/compose/"; done
-for f in pdp-mtls.yml pdp-mtls.nginx.conf.in; do cp -p "$D/install/compose/$f" "$B/compose/"; done
+for f in pdp-mtls.yml pdp-mtls.nginx.conf.in gateway-limiter.yml; do cp -p "$D/install/compose/$f" "$B/compose/"; done
 [ "$LOCAL" = 1 ] && cp -p "$D/install/compose/pdp-mtls.local.yml" "$B/compose/"
 cp -p "$D"/install/install/* "$B/install/"
 cp -p "$D/install/mkunits.py" "$B/install/"

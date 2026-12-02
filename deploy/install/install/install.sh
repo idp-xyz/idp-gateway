@@ -18,7 +18,10 @@
 #   CARRIER=sfintl 时另要：SF_CARRIER_URL SF_EGRESS_HOST(名字:端口)；SF_PLAIN_HTTP_HOST 可空。CARRIER=wanbexpress 时不读 SF_*
 #   KIND       egress（缺省，要 CARRIER）或 ingress
 #   KIND=ingress 时：CARRIER 要空；INGRESS_SPEC（入口编译规格的绝对路径）必填；BRIDGE_SPEC（bridge.json 的绝对路径）可空；
+#              LIMITS_FILE（限额文件的绝对路径）可空：写了就带限流服务 gateway-limiter（规格要有 pool.limiter），不写就不带（规格不许有）；
 #              不用 ISSUER CALLER_HOST PDP_UPSTREAM（签发者和主机名在规格里）
+#   LIMITS_FILE 的文件由 layout 拷到 $ROOT/limiter/limits.json，靠改名换入：改了文件再跑 layout 就是热重读，限流服务不重启；
+#              内容没变就什么也不做（不然桶会被重置）。
 set -euo pipefail
 SITE="$(readlink -f "$1")"; STEP="$2"; . "$SITE"
 HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"     # 安装包的根
@@ -43,7 +46,8 @@ case "$KIND" in
     [ -z "${CARRIER:-}" ] || { echo "site.env：KIND=ingress 时不要写 CARRIER（入口池不带承运商）" >&2; exit 2; }
     [[ "${INGRESS_SPEC:-}" == /* ]] || { echo "site.env：KIND=ingress 时 INGRESS_SPEC 必填，写入口编译规格的绝对路径" >&2; exit 2; }
     [ -z "${BRIDGE_SPEC:-}" ] || [[ "$BRIDGE_SPEC" == /* ]] || { echo "site.env：BRIDGE_SPEC 要写绝对路径" >&2; exit 2; }
-    FILES="compose.yml${JWKS_URL:+ jwks.yml} ingress-front.yml${BRIDGE_SPEC:+ backend-bridge.yml}${EXTRA_COMPOSE:+ $EXTRA_COMPOSE}";;
+    [ -z "${LIMITS_FILE:-}" ] || [[ "$LIMITS_FILE" == /* ]] || { echo "site.env：LIMITS_FILE 要写绝对路径" >&2; exit 2; }
+    FILES="compose.yml${JWKS_URL:+ jwks.yml} ingress-front.yml${BRIDGE_SPEC:+ backend-bridge.yml}${LIMITS_FILE:+ gateway-limiter.yml}${EXTRA_COMPOSE:+ $EXTRA_COMPOSE}";;
   *) echo "site.env：KIND 是 egress（缺省）或 ingress" >&2; exit 2;;
 esac
 SNAPSHOT="$ROOT/control/snapshots/pool.yaml"
@@ -51,7 +55,9 @@ SNAPSHOT="$ROOT/control/snapshots/pool.yaml"
 ingress_check() {
   [ -s "$INGRESS_SPEC" ] || { echo "site.env：INGRESS_SPEC $INGRESS_SPEC 不存在或是空的" >&2; exit 2; }
   [ -z "${BRIDGE_SPEC:-}" ] || [ -s "$BRIDGE_SPEC" ] || { echo "site.env：BRIDGE_SPEC $BRIDGE_SPEC 不存在或是空的" >&2; exit 2; }
-  python3 -I "$HERE/install/ingresscheck.py" "$INGRESS_SPEC" ${BRIDGE_SPEC:+"$BRIDGE_SPEC"}
+  [ -z "${LIMITS_FILE:-}" ] || [ -s "$LIMITS_FILE" ] || { echo "site.env：LIMITS_FILE $LIMITS_FILE 不存在或是空的" >&2; exit 2; }
+  [ -z "${LIMITS_FILE:-}" ] || { [ -x "$HERE/bin/gateway-limiter" ] && [ -s "$HERE/compose/gateway-limiter.yml" ]; } || { echo "装机包里没有 gateway-limiter 和 gateway-limiter.yml（包太旧？）" >&2; exit 2; }
+  python3 -I "$HERE/install/ingresscheck.py" ${LIMITS_FILE:+--with-limiter} "$INGRESS_SPEC" ${BRIDGE_SPEC:+"$BRIDGE_SPEC"}
 }
 as_run() { if [ "$(id -un)" = "$RUN_USER" ]; then "$@"; else runuser -u "$RUN_USER" -- "$@"; fi; }
 compose() { ( cd "$C" && as_run docker compose -p "$POOL_NAME" $(printf -- '-f %s ' $FILES) "$@" ); }
@@ -75,7 +81,7 @@ layout)
   install -m 0755 "$HERE"/compose/pin-egress.sh "$C/"
   [ "$KIND" = ingress ] || { sed "s|@PDP_UPSTREAM@|$PDP_UPSTREAM|" "$HERE/compose/pdp-mtls.nginx.conf.in" > "$C/pdp-mtls.nginx.conf"; chmod 0644 "$C/pdp-mtls.nginx.conf"; }
   # 入口池只要网关、回读口、发布器三张；出站池做全套。
-  if [ "$KIND" = ingress ]; then "$HERE/install/mkpki.sh" "$ROOT/pki" --ingress; else "$HERE/install/mkpki.sh" "$ROOT/pki"; fi
+  if [ "$KIND" = ingress ]; then "$HERE/install/mkpki.sh" "$ROOT/pki" --ingress ${LIMITS_FILE:+--limiter}; else "$HERE/install/mkpki.sh" "$ROOT/pki"; fi
   for d in "$ROOT/pool/tls" "$ROOT/control/tls"; do
     for f in gateway-readback.crt gateway-readback.key gateway.crt gateway.key ca.crt; do install -m "$( [ "${f##*.}" = key ] && echo 0600 || echo 0644 )" "$ROOT/pki/$f" "$d/$f"; done
   done
@@ -92,6 +98,16 @@ layout)
         "$(python3 -I "$HERE/install/ingresscheck.py" --bridge-names "$ROOT/control/bridge.json")"
       install -m 0644 "$ROOT/pki/backend-bridge.crt" "$ROOT/bridge-tls/server.crt"; install -m 0600 "$ROOT/pki/backend-bridge.key" "$ROOT/bridge-tls/server.key"
       install -m 0644 "$ROOT/pki/ca.crt" "$ROOT/bridge-tls/ca.crt"
+    fi
+    if [ -n "${LIMITS_FILE:-}" ]; then
+      # 限额文件放在它自己的目录里（容器挂的是目录）；换入靠改名，限流服务看到 inode 变了就重读。内容没变就不换：换了桶会被重置。
+      install -d -m 0755 "$ROOT/limiter"
+      if ! cmp -s "$LIMITS_FILE" "$ROOT/limiter/limits.json"; then
+        new="$(mktemp "$ROOT/limiter/.limits.XXXXXX")"
+        cat "$LIMITS_FILE" > "$new"; chmod 0644 "$new"; own "$RUN_USER:" "$new"
+        mv -f "$new" "$ROOT/limiter/limits.json"
+        echo "layout: 限额文件换入 $ROOT/limiter/limits.json（改名；限流服务在跑的话下一次判定就读它，读不成就沿用上一份，看它的日志）"
+      fi
     fi
   else
     install -m 0644 "$ROOT/pki/pdp.crt" "$ROOT/pdp-tls/server.crt"; install -m 0600 "$ROOT/pki/pdp.key" "$ROOT/pdp-tls/server.key"; install -m 0644 "$ROOT/pki/ca.crt" "$ROOT/pdp-tls/ca.crt"
@@ -122,6 +138,16 @@ ENV
 ${BRIDGE_SPEC:+BRIDGE_TLS_DIR=$ROOT/bridge-tls}
 ${JWKS_URL:+JWKS_URL=$JWKS_URL}
 ENV
+      if [ -n "${LIMITS_FILE:-}" ]; then cat <<ENV
+GATEWAY_LIMITER=$ROOT/bin/gateway-limiter
+GATEWAY_LIMITER_USER=$UIDGID
+GATEWAY_LIMITER_TLS_CERT=$ROOT/pki/gateway-limiter.crt
+GATEWAY_LIMITER_TLS_KEY=$ROOT/pki/gateway-limiter.key
+GATEWAY_LIMITER_CLIENT_CA=$ROOT/pki/ca.crt
+GATEWAY_LIMITER_GATEWAY_IDENTITY=spiffe://idp.test/egress/agentgateway
+GATEWAY_LIMITER_LIMITS_DIR=$ROOT/limiter
+ENV
+      fi
     else cat <<ENV
 GATEWAY_AUTHZ=$ROOT/bin/gateway-authz
 GATEWAY_AUTHZ_USER=$UIDGID
@@ -152,7 +178,7 @@ ${JWKS_URL:+JWKS_URL=$JWKS_URL}
 ENV
     fi; } > "$C/.env" )
   # 属主：跑池的那个账号。CA 私钥只留给 root。
-  if [ "$KIND" = ingress ]; then own -R "$RUN_USER:" "$ROOT/pool" "$ROOT/control" "$C" "$ROOT/pki" "$ROOT/bridge-tls"
+  if [ "$KIND" = ingress ]; then own -R "$RUN_USER:" "$ROOT/pool" "$ROOT/control" "$C" "$ROOT/pki" "$ROOT/bridge-tls" ${LIMITS_FILE:+"$ROOT/limiter"}
   else own -R "$RUN_USER:" "$ROOT/pool" "$ROOT/authz" "$ROOT/pdp-tls" "$ROOT/control" "$C" "$ROOT/pki"; fi
   [ -n "$SF" ] && own -R "$RUN_USER:" "$ROOT/signer"
   own root:root "$ROOT/pki/ca.key" "$ROOT/secrets"; chmod 600 "$ROOT/pki/ca.key"
@@ -222,9 +248,15 @@ PY
   ;;
 start)
   compose config -q
-  if [ "$KIND" = ingress ]; then compose up -d agentgateway ${JWKS_URL:+jwks} ${BRIDGE_SPEC:+backend-bridge}
+  if [ "$KIND" = ingress ]; then compose up -d agentgateway ${JWKS_URL:+jwks} ${BRIDGE_SPEC:+backend-bridge} ${LIMITS_FILE:+gateway-limiter}
   else compose up -d agentgateway gateway-authz pdp-mtls ${JWKS_URL:+jwks} ${SF:+signer}; fi
-  # gateway-authz（或签名器、桥）的容器重建过，地址就可能变了：丢掉钉住的地址，按现在的解析重新钉（README「出口的规则」）。
+  if [ "$KIND" = ingress ] && [ -n "${LIMITS_FILE:-}" ]; then
+    # 限额文件读不成，限流服务拒绝启动（安装脚本不另写一份解析）：在发布之前让它露出来，不要等到每个请求都 503。
+    sleep 3
+    [ "$(compose ps -a --format '{{.State}}' gateway-limiter)" = running ] || {
+      echo "start: gateway-limiter 没有在跑（限额文件读不成？）" >&2; compose logs --tail 20 gateway-limiter >&2; exit 1; }
+  fi
+  # gateway-authz（或签名器、桥、限流服务）的容器重建过，地址就可能变了：丢掉钉住的地址，按现在的解析重新钉（README「出口的规则」）。
   compose run --rm --no-deps egress forget
   for i in $(seq 1 60); do [ "$(readback)" = 200 ] && break; sleep 1; done
   [ "$(readback)" = 200 ] || { echo "start: 回读口没有应答" >&2; compose ps -a; exit 1; }
