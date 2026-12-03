@@ -1,128 +1,139 @@
+/* 样式只写在这里：控制台的 CSP 是 style-src 'self'，不许内联样式。亮色与暗色都用 prefers-color-scheme。 */
 :root {
-  color-scheme: light;
-  font-family: system-ui, sans-serif;
+  color-scheme: light dark;
+  --bg: #f6f4ef;
+  --panel: #ffffff;
+  --text: #1c1917;
+  --muted: #57534e;
+  --line: #d6d3d1;
+  --accent: #1d4ed8;
+  --accent-text: #ffffff;
+  --ok: #166534;
+  --ok-bg: #dcfce7;
+  --warn: #854d0e;
+  --warn-bg: #fef3c7;
+  --alarm: #991b1b;
+  --alarm-bg: #fee2e2;
+  --unknown: #44403c;
+  --unknown-bg: #e7e5e4;
+  --focus: #1d4ed8;
+  font-family: system-ui, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
   line-height: 1.5;
-  background: #f6f4ef;
-  color: #1c1917;
+  background: var(--bg);
+  color: var(--text);
 }
 
-body {
-  margin: 0;
-}
-
-header,
-nav,
-main {
-  max-width: 64rem;
-  margin: 0 auto;
-  padding: 1rem 1.25rem;
-}
-
-nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-h1,
-h2 {
-  line-height: 1.25;
-  margin: 0 0 0.5rem;
-}
-
-p {
-  margin: 0.5rem 0;
-}
-
-form {
-  display: grid;
-  grid-template-columns: 8rem 1fr;
-  gap: 0.6rem 0.8rem;
-  align-items: center;
-  margin: 1rem 0;
-}
-
-button,
-input,
-select {
-  font: inherit;
-  min-height: 2.75rem;
-}
-
-input,
-select {
-  border: 1px solid #44403c;
-  background: #fff;
-  padding: 0.3rem 0.5rem;
-}
-
-button {
-  background: #1d4e89;
-  color: #fff;
-  border: 2px solid #1d4e89;
-  padding: 0.4rem 0.9rem;
-}
-
-button[aria-current="page"] {
-  background: #1c1917;
-  border-color: #1c1917;
-}
-
-button:disabled {
-  background: #a8a29e;
-  border-color: #a8a29e;
-}
-
-:focus-visible {
-  outline: 3px solid #1d4e89;
-  outline-offset: 2px;
-}
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-th,
-td {
-  text-align: left;
-  border-bottom: 1px solid #d6d3d1;
-  padding: 0.45rem;
-  vertical-align: top;
-  overflow-wrap: anywhere;
-}
-
-[role="status"] {
-  font-weight: 700;
-}
-
-@media (max-width: 40rem) {
-  form {
-    grid-template-columns: 1fr;
-  }
-
-  thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-  }
-
-  tr,
-  td {
-    display: block;
-  }
-
-  td::before {
-    content: attr(data-label);
-    font-weight: 700;
-    display: block;
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131211;
+    --panel: #1c1a19;
+    --text: #f5f5f4;
+    --muted: #a8a29e;
+    --line: #44403c;
+    --accent: #60a5fa;
+    --accent-text: #0b1220;
+    --ok: #86efac;
+    --ok-bg: #14301e;
+    --warn: #fcd34d;
+    --warn-bg: #3a2c08;
+    --alarm: #fca5a5;
+    --alarm-bg: #3f1414;
+    --unknown: #d6d3d1;
+    --unknown-bg: #292524;
+    --focus: #93c5fd;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  * {
-    scroll-behavior: auto;
-  }
+* { box-sizing: border-box; }
+body { margin: 0; font-size: 15px; }
+
+.top, nav, main { max-width: 80rem; margin: 0 auto; padding: 0.75rem 1.25rem; }
+.top { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0.5rem; padding-bottom: 0; }
+h1 { font-size: 1.25rem; margin: 0; }
+h2 { font-size: 1.15rem; margin: 0.5rem 0; }
+h3 { font-size: 1rem; margin: 1rem 0 0.5rem; }
+h3 small { font-weight: normal; color: var(--muted); margin-left: 0.5rem; }
+h4, h5 { margin: 0.9rem 0 0.35rem; font-size: 0.95rem; }
+.who { margin: 0; color: var(--muted); }
+
+nav ul { list-style: none; display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0; padding: 0; border-bottom: 1px solid var(--line); }
+nav a { display: block; padding: 0.45rem 0.9rem; color: var(--text); text-decoration: none; border-bottom: 3px solid transparent; }
+nav a:hover { background: var(--unknown-bg); }
+nav a[aria-current="page"] { border-bottom-color: var(--accent); font-weight: 600; }
+
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+a { color: var(--accent); }
+code, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 0.9em; }
+pre { background: var(--unknown-bg); padding: 0.6rem; overflow: auto; margin: 0; max-height: 24rem; }
+.muted { color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* 表单 */
+.filters { display: flex; flex-wrap: wrap; gap: 0.75rem 1rem; align-items: flex-end; margin: 0.5rem 0; }
+.field { display: flex; flex-direction: column; gap: 0.2rem; min-width: 11rem; border: 0; padding: 0; margin: 0; }
+.field-label, legend { font-size: 0.85rem; color: var(--muted); padding: 0; }
+.hint { font-size: 0.8rem; color: var(--muted); }
+input, select, button { font: inherit; color: inherit; }
+input[type="text"], input:not([type]), input[type="number"], input[type="datetime-local"], select {
+  padding: 0.35rem 0.5rem; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; min-width: 0;
+}
+input[readonly] { background: var(--unknown-bg); }
+.row { display: flex; flex-wrap: wrap; gap: 0.5rem 0.9rem; align-items: center; }
+.toolbar { margin-bottom: 0.5rem; }
+.inline { display: inline-flex; align-items: center; gap: 0.3rem; }
+.actions { display: flex; align-items: flex-end; }
+.actions-cell { white-space: nowrap; }
+.actions-cell > * + * { margin-left: 0.4rem; }
+/* 窄屏时表格横向滚动，最右一列（详情、封禁）钉在右边，不用滚到底才找得到 */
+.table-wrap td.actions-cell { position: sticky; right: 0; background: var(--panel); box-shadow: -1px 0 0 var(--line); }
+
+button { padding: 0.35rem 0.9rem; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+button:hover:not(:disabled) { background: var(--unknown-bg); }
+button:disabled { opacity: 0.55; cursor: default; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button.primary:hover:not(:disabled) { filter: brightness(1.1); background: var(--accent); }
+button.danger { background: var(--alarm); color: var(--bg); border-color: var(--alarm); }
+button.danger:hover:not(:disabled) { background: var(--alarm); filter: brightness(1.1); }
+button.link { border: 0; background: none; color: var(--accent); padding: 0.1rem 0.2rem; text-decoration: underline; }
+
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem 1rem 1rem; margin: 1rem 0; }
+.panel h3 { margin-top: 0.5rem; }
+.section { margin-top: 1.5rem; }
+.confirm { border: 2px solid var(--alarm); border-radius: 6px; padding: 0.5rem 0.9rem; margin: 0.5rem 0; background: var(--alarm-bg); }
+.confirm:focus-visible { outline-offset: 3px; }
+
+/* 标记：图标和文字同在，颜色只是辅助 */
+.badge { display: inline-block; padding: 0.05rem 0.5rem; border-radius: 999px; font-size: 0.85rem; border: 1px solid currentColor; white-space: nowrap; }
+.badge-ok { color: var(--ok); background: var(--ok-bg); }
+.badge-warn { color: var(--warn); background: var(--warn-bg); }
+.badge-alarm { color: var(--alarm); background: var(--alarm-bg); }
+.badge-unknown { color: var(--unknown); background: var(--unknown-bg); }
+.notice { padding: 0.4rem 0.75rem; border-radius: 4px; border-left: 4px solid currentColor; margin: 0.5rem 0; }
+.notice-ok { color: var(--ok); background: var(--ok-bg); }
+.notice-warn { color: var(--warn); background: var(--warn-bg); }
+.notice-alarm { color: var(--alarm); background: var(--alarm-bg); }
+.notice-unknown { color: var(--unknown); background: var(--unknown-bg); }
+
+/* 表格 */
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; background: var(--panel); }
+th, td { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 0.85rem; color: var(--muted); font-weight: 600; white-space: nowrap; }
+td.path { word-break: break-all; min-width: 8rem; }
+tr.dim { color: var(--muted); }
+.detail-row td { background: var(--bg); }
+
+/* 总览的卡片 */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 1rem; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 0.25rem 1rem 1rem; min-width: 0; }
+.card h3 { font-size: 1.1rem; }
+dl { display: grid; grid-template-columns: 8rem 1fr; gap: 0.2rem 0.75rem; margin: 0.5rem 0; }
+dt { color: var(--muted); }
+dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 900px) {
+  .top, nav, main { padding-left: 0.75rem; padding-right: 0.75rem; }
+  .cards { grid-template-columns: 1fr; }
+  .field { min-width: 9rem; }
+  th, td { padding: 0.3rem 0.4rem; }
 }

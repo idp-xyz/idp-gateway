@@ -1,3 +1,120 @@
+// 控制台后端（contracts/console/openapi.yaml）的类型与调用。类型照 openapi 的 schema 抄；
+// openapi 里写成 object 的几处（封禁表、限额表、判定行、改动记录）按限流服务与 gateway-logd 实际写出的形状补上，
+// 没有的字段一律可选：页面不替后端保证它一定在。
+
+// 页面与接口同一个来源、同一个前缀：Vite 的 base 是 /ops/，接口在 /ops/v1/…。
+// 用相对基路径拼，换前缀时只改 vite.config.ts。
+const BASE = import.meta.env.BASE_URL;
+
+export type Role = "viewer" | "operator";
+export type Me = { sub: string; role: Role };
+
+export type Health = "healthy" | "unhealthy" | "unknown" | "stale" | "unreachable";
+export type Release = { id: string; snapshot: string; activated_at: string };
+export type Certificate = { file: string; subject?: string; not_after?: string; days_left?: number; error?: string };
+export type LimiterSummary = {
+  reachable?: boolean;
+  error?: string;
+  limits_version?: string;
+  rules?: number;
+  buckets?: number;
+  last_load_error?: unknown;
+  active_blocks?: number;
+  blocks_older_than_7_days?: number;
+};
+export type PoolOverview = {
+  name: string;
+  kind: "egress" | "ingress";
+  keeper: {
+    health: Health;
+    condition?: string;
+    reconcile_outcome?: string;
+    last_reconcile_at?: string;
+    last_look_at?: string;
+    last_look_failed?: boolean;
+    release: Release | null;
+  };
+  keeper_error?: string;
+  certificates: Certificate[];
+  certificates_error?: string;
+  limiter?: LimiterSummary;
+};
+export type Overview = { generated_at: string; pools: PoolOverview[] };
+
+// 网关行与判定行（gateway-logd 的 Entry）；字段都可能没有。
+export type LogEntry = {
+  ts?: string;
+  source?: string;
+  event?: string;
+  status?: number;
+  decision_id?: string;
+  subject?: string;
+  tenant?: string;
+  backend?: string;
+  route?: string;
+  method?: string;
+  path?: string;
+  duration_ms?: number;
+  result?: string;
+  reason?: string;
+  refused_by?: string;
+  error?: string;
+  [key: string]: unknown;
+};
+export type RequestRow = { gateway: LogEntry | null; decisions: LogEntry[] };
+export type RequestResult = { requests: RequestRow[]; truncated: boolean; missing_days: string[] };
+
+export type Block = {
+  id: string;
+  kind: "subject" | "tenant";
+  value: string;
+  backend?: string;
+  reason: string;
+  by: string;
+  at: string;
+  expires_at?: string;
+  expired?: boolean;
+};
+export type BlockList = { blocks: Block[] };
+
+export type Dimension = "backend" | "subject" | "tenant" | "route";
+export type LimitRule = {
+  id: string;
+  key_dimensions: Dimension[];
+  max_requests: number;
+  window_seconds: number;
+  burst?: number;
+  match?: { backend?: string; subject?: string; tenant?: string };
+  replaces?: string[];
+};
+export type LimitTable = {
+  version: string;
+  read_at: string;
+  buckets: number;
+  last_load_error: { at: string; error: string } | null;
+  rules: LimitRule[];
+};
+
+export type ChangeRecord = {
+  source?: "console" | "limiter";
+  time?: string;
+  pool?: string;
+  operation?: string;
+  reason?: string;
+  // 控制台的审计
+  sub?: string;
+  role?: string;
+  target?: string;
+  result?: string;
+  downstream_status?: number;
+  ref?: string;
+  // 限流服务的 changes.jsonl
+  by?: string;
+  before?: unknown;
+  after?: unknown;
+  version?: string;
+};
+
 export type AuditRecord = {
   timestamp?: string;
   service?: string;
@@ -13,19 +130,10 @@ export type AuditRecord = {
   status?: number;
   duration_ms?: number;
 };
-
-export type RevokedAccount = {
-  account_id: string;
-  revoked_at: string;
-  revoked_by: string;
-  reason: string;
-};
-
-export type ApiBody = {
-  records?: AuditRecord[];
-  error?: string;
-  outcome?: string;
-  http_status?: number;
+export type RevokedAccount = { account_id: string; revoked_at: string; revoked_by: string; reason: string };
+export type Outcome = {
+  outcome: string;
+  http_status: number;
   account_id?: string;
   operation_id?: string;
   revoked?: boolean;
@@ -35,32 +143,81 @@ export type ApiBody = {
   revoked_accounts?: RevokedAccount[];
 };
 
-export type ApiResult = { status: number; body: ApiBody };
+export type Failure = {
+  ok: false;
+  status: number; // 0 是根本没连上
+  message: string;
+  // 后端的正文原样留着，页面要读 current_version 之类的字段。
+  body: Record<string, unknown>;
+};
+export type Success<T> = { ok: true; status: number; data: T };
+export type Result<T> = Success<T> | Failure;
 
-export async function api(path: string, init?: RequestInit): Promise<ApiResult> {
-  const response = await fetch(path, {
-    ...init,
-    headers: { Accept: "application/json", ...init?.headers },
-  });
+type Query = Record<string, string | number | undefined>;
+
+// 从不抛：调用方每处都要把错误显示出来，抛出去只会有人漏接。
+export async function call<T>(method: "GET" | "POST", path: string, opts: { query?: Query; body?: unknown } = {}): Promise<Result<T>> {
+  const url = new URL(BASE + "v1/" + path, window.location.origin);
+  for (const [k, v] of Object.entries(opts.query ?? {})) {
+    if (v !== undefined && v !== "") url.searchParams.set(k, String(v));
+  }
+  const init: RequestInit = { method, headers: { Accept: "application/json" }, credentials: "same-origin" };
+  if (method === "POST") {
+    // Origin 由浏览器自己加；后端要求恰好等于公网来源。
+    init.headers = { ...init.headers, "Content-Type": "application/json" };
+    init.body = JSON.stringify(opts.body ?? {});
+  }
+  let response: Response;
+  try {
+    response = await fetch(url, init);
+  } catch (e) {
+    return { ok: false, status: 0, message: `连不上控制台：${e instanceof Error ? e.message : String(e)}`, body: {} };
+  }
   const text = await response.text();
-  let body: ApiBody = {};
+  let parsed: unknown = undefined;
   if (text) {
     try {
-      body = JSON.parse(text) as ApiBody;
+      parsed = JSON.parse(text);
     } catch {
-      body = { error: text.trim() };
+      parsed = undefined;
     }
   }
-  return { status: response.status, body };
+  const body = (parsed && typeof parsed === "object" ? parsed : {}) as Record<string, unknown>;
+  if (response.ok) {
+    return { ok: true, status: response.status, data: parsed as T };
+  }
+  return { ok: false, status: response.status, message: describe(response.status, body, text), body };
 }
 
-export function messageOf(result: ApiResult): string {
-  if (result.body.error) {
-    return result.body.error;
+// 把应答写成一句人读得懂的话，状态码一定在里面。
+function describe(status: number, body: Record<string, unknown>, text: string): string {
+  if (status === 401) return "登录已过期，请刷新页面";
+  const parts: string[] = [];
+  for (const key of ["error", "detail"]) {
+    const v = body[key];
+    if (typeof v === "string" && v) parts.push(v);
   }
-  if (result.body.outcome) {
-    const changed = result.body.changed === undefined ? "" : result.body.changed ? "，已改变" : "，本来就是这个状态";
-    return `${result.body.outcome}${changed}`;
-  }
-  return `HTTP ${result.status}`;
+  if (typeof body.downstream_status === "number") parts.push(`下游应答 ${body.downstream_status}`);
+  if (parts.length === 0 && text) parts.push(text.trim().slice(0, 200));
+  return `HTTP ${status}${parts.length ? "：" + parts.join("；") : ""}`;
 }
+
+export const getMe = () => call<Me>("GET", "me");
+export const getOverview = () => call<Overview>("GET", "overview");
+export const getRequests = (query: Query) => call<RequestResult>("GET", "requests", { query });
+export const getBlocks = (pool: string) => call<BlockList>("GET", "blocks", { query: { pool } });
+export const addBlock = (body: { pool: string; kind: string; value: string; backend?: string; expires_at?: string; reason: string }) =>
+  call<Record<string, unknown>>("POST", "blocks", { body });
+export const removeBlock = (body: { pool: string; id: string; reason: string }) => call<Record<string, unknown>>("POST", "blocks/remove", { body });
+export const getLimits = (pool: string) => call<LimitTable>("GET", "limits", { query: { pool } });
+export const upsertRule = (body: { pool: string; rule: LimitRule; expected_version: string; reason: string }) =>
+  call<Record<string, unknown>>("POST", "limits/upsert_rule", { body });
+export const removeRule = (body: { pool: string; id: string; expected_version: string; reason: string }) =>
+  call<Record<string, unknown>>("POST", "limits/remove_rule", { body });
+export const getChanges = (query: Query) => call<{ records: ChangeRecord[] }>("GET", "changes", { query });
+export const getAudit = (query: Query) => call<{ records: AuditRecord[] }>("GET", "audit", { query });
+export const getRevocations = (pool: string) => call<Outcome>("GET", "revocations", { query: { pool } });
+export const changeRevocation = (body: { pool: string; account_id: string; revoked: boolean; reason: string }) =>
+  call<Outcome>("POST", "revocations", { body });
+export const changeOperationBan = (body: { pool: string; operation_id: string; banned: boolean; reason: string }) =>
+  call<Outcome>("POST", "operation-bans", { body });
