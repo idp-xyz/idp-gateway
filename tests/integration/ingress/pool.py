@@ -27,9 +27,11 @@ suite writes and a certificate from the suite's CA.
     .venv/bin/python tests/integration/ingress/pool.py --control front-default-body
     .venv/bin/python tests/integration/ingress/pool.py --control log-full-query
     .venv/bin/python tests/integration/ingress/pool.py --control bridge-default-body
+    .venv/bin/python tests/integration/ingress/pool.py --control no-block-check
+    .venv/bin/python tests/integration/ingress/pool.py --control no-version-check
 
-Host ports are 27651 (front), 27652 (read-back) and 27653 (the publisher's scratch
-gateway). 27654 is left unused. The project is idp-gateway-ingress-test. Containers,
+Host ports are 27651 (front), 27652 (read-back), 27653 (the publisher's scratch
+gateway) and 27654 (the limiter's admin API, ADR-0031, published on 127.0.0.1 by the overlay). The project is idp-gateway-ingress-test. Containers,
 networks (the pool's and the application network this suite creates) and the temporary
 directory are removed however the run ends.
 """
@@ -74,7 +76,7 @@ PROJECT = 'idp-gateway-ingress-test'
 SCRATCH = f'{PROJECT}-scratch'
 FILLER = f'{PROJECT}-filler'
 HOG = f'{PROJECT}-hog'            # IN-47: takes the limiter's old address while the limiter is stopped
-PORT = {'front': 27651, 'readback': 27652, 'staging': 27653}
+PORT = {'front': 27651, 'readback': 27652, 'staging': 27653, 'admin': 27654}
 RESERVED = (27651, 27652, 27653, 27654)
 IN_POOL = {'callers': 8081, 'readback': 8443, 'admin': 15000, 'stats': 15020, 'readiness': 15021}
 TOOLS_IMAGE = ('public.ecr.aws/docker/library/python:3.13-alpine@'
@@ -96,6 +98,7 @@ BRIDGE_ID = 'spiffe://idp.test/ingress-pool/backend-bridge'
 LIMITER_NAME = 'gateway-limiter.idp.test'        # the limiter's alias on the pool network (needs a dot); also its certificate's DNS name
 LIMITER_PORT = 9445
 LIMITER_ID = 'spiffe://idp.test/ingress-pool/gateway-limiter'
+CONSOLE_ID = 'spiffe://idp.xyz/ops-console'      # the one identity the limiter's admin API serves (ADR-0031; new identities are idp.xyz)
 HOST = {'direct': 'direct.ingress.example', 'bridged': 'bridged.ingress.example'}   # spec hostname: front to gateway only
 PUBLIC_HOST = 'api.unified.example'              # the one Host every caller sends; front does not look at it
 AUD = {'direct': 'aud-direct', 'bridged': 'aud-bridged'}
@@ -121,7 +124,7 @@ ALLOWED_HEADERS = {'host', 'accept', 'content-type', 'traceparent', *IDENTITY_HE
 FORBIDDEN_HEADERS = {'authorization', 'cookie', 'x-forwarded-for', 'x-not-registered', 'idempotency-key'}
 CONTROLS = ['no-readback-route', 'backend-untrusted-ca', 'loose-segment-class', 'shared-audience',
             'no-subject-rule', 'bridge-no-client-check', 'front-normalising', 'no-limiter-hop', 'limiter-fail-open',
-            'front-default-body', 'log-full-query', 'bridge-default-body']
+            'front-default-body', 'log-full-query', 'bridge-default-body', 'no-block-check', 'no-version-check']
 
 # 限额。前两条是整套套件的底：高到 35 个老用例（同一个主体、两个后端、几百个请求）碰不到。
 # 后四条只管专用的租户（match.tenant），所以只有专用主体的请求会碰到低限额，用例才是确定的：
@@ -182,14 +185,16 @@ def settings(standin_cert: Path, standin_key: Path) -> dict:
         'BRIDGE_TLS_DIR': str(WORK / 'bridge-tls'),
         'BRIDGE_CONF': str(WORK / 'bridge/backend-bridge.nginx.conf'),
         'FRONT_CONF': str(WORK / 'front/ingress-front.nginx.conf'),
-        # gateway-limiter.yml 要的七个变量（install.sh 写进 .env 的那几个）。
+        # gateway-limiter.yml 要的变量（install.sh 写进 .env 的那几个）。
         'GATEWAY_LIMITER': str(WORK / 'bin/gateway-limiter'),
         'GATEWAY_LIMITER_USER': f'{os.getuid()}:{os.getgid()}',
         'GATEWAY_LIMITER_TLS_CERT': str(WORK / 'limiter-tls/server.crt'),
         'GATEWAY_LIMITER_TLS_KEY': str(WORK / 'limiter-tls/server.key'),
         'GATEWAY_LIMITER_CLIENT_CA': str(WORK / 'certs/ca.crt'),
         'GATEWAY_LIMITER_GATEWAY_IDENTITY': GATEWAY_ID,
-        'GATEWAY_LIMITER_LIMITS_DIR': str(WORK / 'limits'),
+        'GATEWAY_LIMITER_STATE_DIR': str(WORK / 'limits'),
+        'GATEWAY_LIMITER_ADMIN_IDENTITY': CONSOLE_ID,
+        'GATEWAY_LIMITER_ADMIN_PORT': str(PORT['admin']),
     }
 
 
@@ -449,6 +454,7 @@ def issue_material(control: str | None) -> tuple[Path, Path]:
         'standin': leaf(ca_key, ca_cert, UPSTREAM_HOST, [], [UPSTREAM_HOST], True),
         'bridge': leaf(ca_key, ca_cert, 'backend-bridge', [BRIDGE_ID], [BRIDGE_SNI, SPARE_SNI], True),
         'limiter': leaf(ca_key, ca_cert, 'gateway-limiter', [LIMITER_ID], [LIMITER_NAME], True),
+        'console': leaf(ca_key, ca_cert, 'ops-console', [CONSOLE_ID], [], False),
     }
     for name, (cert, key) in pairs.items():
         cert_mode = 0o644
@@ -456,6 +462,11 @@ def issue_material(control: str | None) -> tuple[Path, Path]:
             put(WORK / 'certs/publisher.crt', cert, cert_mode)
             put(WORK / 'certs/publisher.key', key)
             remember_key('publisher key', key)
+            continue
+        if name == 'console':
+            put(WORK / 'certs/console.crt', cert, cert_mode)
+            put(WORK / 'certs/console.key', key)
+            remember_key('console key', key)
             continue
         if name == 'standin':
             put(WORK / 'certs/standin.crt', cert, cert_mode)
@@ -784,13 +795,41 @@ def bootstrap(original: bytes) -> str:
     return dump_yaml(first)
 
 
+# 对照要改的是限流服务自己的代码：在 WORK 里拷一份源码，只在拷贝里改一行再编，仓库里的文件不动。
+# 每个对照在源码里有一行带 `// control:<名字>` 的记号，替换的是那一行里的这一段。
+SOURCE_CONTROLS = {
+    'no-block-check': ('internal/ingresslimit/application/service.go', ' ok { // control:no-block-check',
+                       ' ok && false { // control:no-block-check'),
+    'no-version-check': ('internal/ingresslimit/adapters/filestore/limits.go', 'if expected != version { // control:no-version-check',
+                         'if false && expected != version { // control:no-version-check'),
+}
+
+
+def source_for(control: str | None) -> Path:
+    """The tree the limiter is built from: the repository, or a copy with the control's one line changed."""
+    if control not in SOURCE_CONTROLS:
+        return ROOT
+    target = WORK / 'src'
+    for part in ('cmd', 'internal'):
+        shutil.copytree(ROOT / part, target / part)
+    shutil.copy(ROOT / 'go.mod', target / 'go.mod')
+    name, old, new = SOURCE_CONTROLS[control]
+    path = target / name
+    text = path.read_text(encoding='utf-8')
+    if text.count(old) != 1:
+        die(f'{control}: the marker line is not in {name} exactly once')
+    path.write_text(text.replace(old, new), encoding='utf-8')
+    return target
+
+
 def build_control() -> None:
     (WORK / 'bin').mkdir(parents=True, exist_ok=True)
     # gateway-limiter is built static, as make-bundle.sh does: the overlay mounts it into a shell-only image.
     for command in ('gateway-control', 'gateway-limiter'):
+        tree = source_for(CONTROL) if command == 'gateway-limiter' else ROOT
         done = subprocess.run(
             [GO, 'build', '-trimpath', '-o', str(WORK / 'bin' / command), f'./cmd/{command}'],
-            cwd=ROOT, capture_output=True, text=True, timeout=180,
+            cwd=tree, capture_output=True, text=True, timeout=240,
             env={**os.environ, 'CGO_ENABLED': '0'})
         if done.returncode != 0:
             die(f'{command} did not build:\n' + done.stderr[-1500:])
@@ -845,6 +884,8 @@ def prepare(control: str | None, binary: Path) -> bytes:
     standin_cert, standin_key = issue_material(control)
     write_jwks_and_tokens()
     set_limits(limits_document())
+    # 封禁文件：没有封禁是一份写着空列表的文件，不是没有文件（install.sh layout 也这样建它）。
+    put(WORK / 'limits/blocks.json', '{"entries":[]}\n', 0o600)
     put(WORK / 'pool/gateway.env', 'SESSION_KEY=' + os.urandom(32).hex() + '\n')
     build_bridge(control)
     original = compile_spec(binary)
@@ -1968,6 +2009,7 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
 
     run_limit_cases(results)
     run_body_and_log_cases(results)
+    run_block_cases(results)
 
 
 def served_now_for(token: str):
@@ -2381,6 +2423,710 @@ def run_body_and_log_cases(results: Results) -> None:
     time.sleep(1.0)
     results.note('NOTE: occurrences of a marker put in the query of a 413 request, in front\'s log (nginx writes the request line to its error log on 413)',
                  log_text('front').count(marker_413))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# ADR-0031 工作包 1、2：封禁表和限额的管理接口。放在最后：它们改限流服务的限额和封禁，每个用例收尾时都还原，
+# 并且只用自己的主体和租户，不碰前面用例的桶。
+# ---------------------------------------------------------------------------------------------------------------------
+
+class AdminConnection(http.client.HTTPSConnection):
+    """TLS to 127.0.0.1:<port> with the limiter's certificate name; the published port is on the loopback."""
+
+    def __init__(self, context: ssl.SSLContext, port: int):
+        super().__init__(LIMITER_NAME, port, timeout=10, context=context)
+        self._context = context
+
+    def connect(self):
+        sock = socket.create_connection(('127.0.0.1', self.port), self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=LIMITER_NAME)
+        except BaseException:
+            sock.close()
+            raise
+
+
+def admin(method: str, path: str, payload=None, cert: str | None = 'console', port: int | None = None,
+          certs: Path | None = None, content_type: str = 'application/json', raw: bytes | None = None) -> dict:
+    """One call to the limiter's admin API. cert names a pair in `certs` (default WORK/certs); None sends no client certificate.
+    'at' is the monotonic time the answer had been read."""
+    certs = certs or WORK / 'certs'
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_verify_locations(certs / 'ca.crt')
+    if cert:
+        context.load_cert_chain(certs / f'{cert}.crt', certs / f'{cert}.key')
+    body = raw if raw is not None else (json.dumps(payload).encode() if payload is not None else None)
+    headers = {'Host': LIMITER_NAME}
+    if body is not None:
+        headers['Content-Type'] = content_type
+    try:
+        conn = AdminConnection(context, port or PORT['admin'])
+        conn.request(method, path, body=body, headers=headers)
+        response = conn.getresponse()
+        data = response.read(1 << 20)
+        conn.close()
+        try:
+            parsed = json.loads(data or b'null')
+        except ValueError:
+            parsed = None
+        return {'status': response.status, 'json': parsed, 'body': data[:300].decode('latin1', 'replace'), 'error': None,
+                'at': time.monotonic()}
+    except (OSError, ssl.SSLError) as exc:
+        return {'status': None, 'json': None, 'body': '', 'error': f'{type(exc).__name__}: {exc}'[:200], 'at': time.monotonic()}
+
+
+def admin_block(kind: str, value: str, reason: str, backend: str | None = None, expires: float | None = None,
+                by: str = 'ops-user-1') -> dict:
+    payload = {'kind': kind, 'value': value, 'reason': reason, 'by': by}
+    if backend:
+        payload['backend'] = backend
+    if expires is not None:
+        payload['expires_at'] = datetime.datetime.fromtimestamp(time.time() + expires, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    return admin('POST', '/v1/ops/blocks', payload)
+
+
+def admin_unblock(block_id: str, reason: str = 'suite cleanup', by: str = 'ops-user-1') -> dict:
+    return admin('POST', '/v1/ops/blocks/remove', {'id': block_id, 'reason': reason, 'by': by})
+
+
+def admin_limits() -> dict:
+    return admin('GET', '/v1/ops/limits')['json'] or {}
+
+
+def upsert(rule: dict, version: str, reason: str = 'suite', by: str = 'ops-user-1', **extra) -> dict:
+    return admin('POST', '/v1/ops/limits/upsert_rule', {'rule': rule, 'expected_version': version, 'reason': reason, 'by': by}, **extra)
+
+
+def remove_rule(rule_id: str, version: str, reason: str = 'suite', by: str = 'ops-user-1') -> dict:
+    return admin('POST', '/v1/ops/limits/remove_rule', {'id': rule_id, 'expected_version': version, 'reason': reason, 'by': by})
+
+
+def block_ids() -> list[str]:
+    return [item['id'] for item in (admin('GET', '/v1/ops/blocks')['json'] or {}).get('blocks', [])]
+
+
+def block_id_of(answer: dict) -> str | None:
+    return ((answer['json'] or {}).get('block') or {}).get('id')
+
+
+def live_limits_file() -> Path:
+    return WORK / 'limits/limits.json'
+
+
+def file_state(path: Path) -> tuple:
+    stat = path.stat()
+    return (hashlib.sha256(path.read_bytes()).hexdigest(), stat.st_ino, stat.st_mtime_ns)
+
+
+def change_lines() -> list[dict]:
+    path = WORK / 'limits/changes.jsonl'
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
+
+
+def decision_ok(answer: dict, reason: str = 'CALLER_BLOCKED') -> bool:
+    """403 as the limiter answers a block: the reason in the header and the body, a decision id, no Retry-After."""
+    headers, view = answer.get('headers') or {}, reply_view(answer)
+    return (answer['status'] == 403 and headers.get('x-idp-reason') == reason and view['body reason_code'] == reason
+            and bool(headers.get('x-idp-decision-id')) and 'retry-after' not in headers)
+
+
+def watch(calls: list[tuple[str, str]], act, before: float = 0.4, after: float = 0.9, every: float = 0.05):
+    """Sends one request every `every` seconds for each (backend, token) in `calls`, each from its own thread; runs `act`
+    after `before` seconds; keeps sending for `after` seconds more. Returns act's answer (an admin() result, 'at' is when the
+    answer had been read) and, per call, the samples (started, status, X-Idp-Reason) in time order. A sample whose `started`
+    is later than that 'at' began after the write answer had returned."""
+    import threading
+    stop = threading.Event()
+    samples: list[list] = [[] for _ in calls]
+
+    def loop(index: int, backend: str, token: str) -> None:
+        while not stop.is_set():
+            started = time.monotonic()
+            answer = call('GET', PATH[backend], token, backend=backend)
+            samples[index].append((started, answer['status'], (answer.get('headers') or {}).get('x-idp-reason')))
+            time.sleep(max(0.0, every - (time.monotonic() - started)))
+
+    threads = [threading.Thread(target=loop, args=(i, backend, token), daemon=True) for i, (backend, token) in enumerate(calls)]
+    for thread in threads:
+        thread.start()
+    time.sleep(before)
+    answered = act()
+    time.sleep(after)
+    stop.set()
+    for thread in threads:
+        thread.join(5)
+    return answered, samples
+
+
+def split_at(sample_list: list, instant: float) -> tuple[list, list]:
+    """(requests that began well before the write answer, requests that began after it). A request that began in the last
+    moments before the answer may be decided on either side of the write, so it is in neither list."""
+    return ([item for item in sample_list if item[0] < instant - 0.25], [item for item in sample_list if item[0] > instant])
+
+
+def serves_again(token: str, backend: str = 'bridged') -> str | None:
+    """Waits for the pool to serve `token` after the limiter was stopped or restarted; if it does not by itself, the
+    documented steps (as IN-46). Returns how, or None."""
+    def served() -> bool:
+        return call('GET', PATH[backend], token, backend=backend)['status'] == 200
+    if wait_for(served, 30, 0.5):
+        return 'by itself'
+    compose('run', '--rm', '--no-deps', 'egress', 'forget', timeout=120)
+    if wait_for(served, 20, 0.5):
+        return 'after egress forget'
+    compose('stop', 'front', 'agentgateway', timeout=120)
+    compose('up', '-d', timeout=180)
+    return 'after forget, stop front and gateway, up -d' if wait_for(served, 40, 0.5) else None
+
+
+def run_block_cases(results: Results) -> None:
+    """ADR-0031 decisions 5 and 6, as far as the pool shows them. Every subject and tenant is used by one case."""
+    import concurrent.futures
+    tenant = LIMIT_TENANT
+    header_tenant = tenant['header']      # no limit rule matches this tenant
+
+    results.case('IN-50', 'a block takes effect on the first request after the write answer (subject, tenant, subject on one backend); '
+                          'the other callers are not touched; an unblock takes effect the same way')
+    scopes = []
+    s1, s2, t1 = 'blk-subject-a', 'blk-subject-b', 'blk-t1.example'
+    scopes.append(('subject', ('subject', s1, None),
+                   [('bridged', limit_token('bridged', s1, t1)), ('direct', limit_token('direct', s1, t1))],
+                   [('bridged', limit_token('bridged', s2, t1))]))
+    s3, s4, s5, t2, t3 = 'blk-tenant-a', 'blk-tenant-b', 'blk-tenant-c', 'blk-t2.example', 'blk-t3.example'
+    scopes.append(('tenant', ('tenant', t2, None),
+                   [('bridged', limit_token('bridged', s3, t2)), ('direct', limit_token('direct', s4, t2))],
+                   [('bridged', limit_token('bridged', s5, t3))]))
+    s6, s7, t4 = 'blk-backend-a', 'blk-backend-b', 'blk-t4.example'
+    scopes.append(('subject on one backend', ('subject', s6, 'bridged'),
+                   [('bridged', limit_token('bridged', s6, t4))],
+                   [('direct', limit_token('direct', s6, t4)), ('bridged', limit_token('bridged', s7, t4))]))
+    for label, (kind, value, backend), blocked, others in scopes:
+        answered, samples = watch(blocked + others, lambda: admin_block(kind, value, f'suite: {label}', backend))
+        block = (answered['json'] or {}).get('block') or {}
+        results.note(f'{label}: write answer', {'status': answered['status'], 'id': block.get('id'), 'persisted': (answered['json'] or {}).get('persisted')})
+        results.check(f'{label}: the write answer is 200 with the entry (kind, value) and persisted true',
+                      answered['status'] == 200 and block.get('kind') == kind and block.get('value') == value and (answered['json'] or {}).get('persisted') is True)
+        for index, (backend_key, _token) in enumerate(blocked):
+            early, late = split_at(samples[index], answered['at'])
+            results.note(f'{label}: {backend_key}: requests before / after the answer, statuses after',
+                         [len(early), len(late), sorted({item[1] for item in late})])
+            results.check(f'{label}: {backend_key}: served (200) before the block, so the loop was alive', len(early) >= 3 and all(item[1] == 200 for item in early))
+            results.check(f'{label}: {backend_key}: every request that began after the write answer is 403 CALLER_BLOCKED, no 200 (at least 8, one every 50 ms)',
+                          len(late) >= 8 and all(item[1] == 403 and item[2] == 'CALLER_BLOCKED' for item in late))
+        for index, (backend_key, _token) in enumerate(others, start=len(blocked)):
+            results.check(f'{label}: the other caller on {backend_key} is served the whole time (no 403, no 429)',
+                          len(samples[index]) >= 10 and all(item[1] == 200 for item in samples[index]))
+        # 解封同样是下一个请求就生效。
+        lifted, samples = watch(blocked[:1], lambda: admin_unblock(block.get('id', ''), f'suite: {label} lifted'), before=0.8, after=0.6)
+        early, late = split_at(samples[0], lifted['at'])
+        results.check(f'{label}: the unblock answer is 200', lifted['status'] == 200)
+        results.check(f'{label}: every request that began after the unblock answer is served (200); before it the caller was refused',
+                      len(late) >= 5 and all(item[1] == 200 for item in late) and len(early) >= 3 and all(item[1] == 403 for item in early))
+
+    results.case('IN-51', 'blocked requests charge nothing: 20 refused requests leave the per-caller allowance (3) whole, and never reach the stand-in')
+    sub, backend = 'blk-charge-s', 'bridged'
+    token = limit_token(backend, sub, tenant['caller'])
+    made = admin_block('subject', sub, 'suite: charge nothing')
+    block_id = block_id_of(made)
+    mark = limiter_mark()
+    refused_answers = [exchange(backend, 'GET', PATH[backend], token) for _ in range(20)]
+    rows = decision_rows(limiter_since(mark, 20))
+    results.note('statuses of 20 requests while blocked', sorted({answer['status'] for answer, _seen in refused_answers}))
+    results.note('one answer', reply_view(refused_answers[0][0]))
+    results.note('limiter log (first three)', [decision_view(row) | {'block_id': row.get('block_id')} for row in rows[:3]])
+    results.check('the block was written', made['status'] == 200 and bool(block_id))
+    results.check('all 20 are 403 CALLER_BLOCKED with the decision id and no Retry-After, and the stand-in received none',
+                  all(decision_ok(answer) and seen == [] for answer, seen in refused_answers))
+    results.check('the limiter logged 20 decisions: 403, DENY, CALLER_BLOCKED, the block id, no refused_by',
+                  len(rows) == 20 and all(row.get('status') == 403 and row.get('result') == 'DENY' and row.get('reason') == 'CALLER_BLOCKED'
+                                          and row.get('block_id') == block_id and 'refused_by' not in row and row.get('subject') == sub for row in rows))
+    lifted = admin_unblock(block_id or '', 'suite: charge nothing, lifted')
+    after = [answer['status'] for answer, _seen in run_burst(backend, token, 4)]
+    results.note('statuses right after the unblock', after)
+    results.check('after the unblock the allowance is whole: 200 x3 then 429 (the 20 refused requests used none of it)',
+                  lifted['status'] == 200 and after == [200, 200, 200, 429])
+
+    results.case('IN-52', 'a restart of the limiter keeps the block (it is the file, not the memory)')
+    sub = 'blk-restart-s'
+    token, other = limit_token('bridged', sub, header_tenant), limit_token('bridged', 'blk-restart-o', header_tenant)
+    made = admin_block('subject', sub, 'suite: restart')
+    block_id = block_id_of(made)
+    before = container('gateway-limiter')
+    restarted = docker('restart', '-t', '5', before.get('id', ''), timeout=90)
+    how = serves_again(other)
+    first_after = call('GET', PATH['bridged'], token, backend='bridged')
+    listed = admin('GET', '/v1/ops/blocks')
+    results.note('restart exit; how the pool served again', [restarted.returncode, how])
+    results.note('the request after the restart', reply_view(first_after))
+    results.check('the limiter container restarted (StartedAt changed)',
+                  restarted.returncode == 0 and container('gateway-limiter').get('started') != before.get('started'))
+    results.check('after the restart another subject is served and the blocked subject\'s first request is 403 CALLER_BLOCKED',
+                  bool(how) and decision_ok(first_after))
+    results.check('the admin list still has the entry: same id, the reason and the operator',
+                  any(item.get('id') == block_id and item.get('reason') == 'suite: restart' and item.get('by') == 'ops-user-1'
+                      for item in (listed['json'] or {}).get('blocks', [])))
+    results.check('the block file is mode 0600', (WORK / 'limits/blocks.json').stat().st_mode & 0o777 == 0o600)
+    admin_unblock(block_id or '', 'suite: restart, lifted')
+
+    results.case('IN-53', 'an unreadable block file: at start the limiter refuses to start; at run time it keeps the previous table')
+    sub = 'blk-file-s'
+    token, other = limit_token('bridged', sub, header_tenant), limit_token('bridged', 'blk-file-o', header_tenant)
+    made = admin_block('subject', sub, 'suite: unreadable file')
+    block_id = block_id_of(made)
+    path = WORK / 'limits/blocks.json'
+    good = path.read_text(encoding='utf-8')
+
+    def put_file(text: str | None, mode: int = 0o600) -> None:
+        if text is None:
+            path.unlink()
+            return
+        fresh = path.with_name('.blocks.new')
+        put(fresh, text, mode)
+        os.replace(fresh, path)
+
+    mark = limiter_mark()
+    put_file('{"entries": [')
+    during = [call('GET', PATH['bridged'], token, backend='bridged') for _ in range(3)]
+    served_other = call('GET', PATH['bridged'], other, backend='bridged')
+    put_file(good, 0o644)
+    mode_open = call('GET', PATH['bridged'], token, backend='bridged')
+    rows = limiter_since(mark, 5)
+    errors = [row for row in rows if row.get('level') == 'ERROR']
+    results.note('limiter says', [{key: str(row.get(key))[:160] for key in ('msg', 'error')} for row in errors[:3]])
+    results.check('a broken block file at run time keeps the previous table: the blocked subject is still 403 CALLER_BLOCKED, another is served',
+                  all(decision_ok(answer) for answer in during) and served_other['status'] == 200)
+    results.check('a file others can read (mode 0644, valid content) does not replace it either: still blocked', decision_ok(mode_open))
+    results.check('the limiter logged "blocks file did not load; still using the last one that loaded"',
+                  any('blocks file did not load' in str(row.get('msg')) and 'still using' in str(row.get('msg')) for row in errors))
+    put_file(good)
+    results.check('the good file back (0600): still blocked, and the admin list has the entry',
+                  decision_ok(call('GET', PATH['bridged'], token, backend='bridged')) and block_id in block_ids())
+    for label, text in (('not JSON', '{"entries": ['), ('no entries key', '{}'), ('the file is gone', None)):
+        info = container('gateway-limiter')
+        docker('stop', '-t', '5', info.get('id', ''), timeout=60)
+        put_file(text)
+        docker('start', info.get('id', ''), timeout=60)
+        exited = wait_for(lambda: not container('gateway-limiter').get('running'), 15, 0.4)
+        failed = container('gateway-limiter')
+        last_line = (log_text('gateway-limiter').strip().splitlines() or [''])[-1]
+        results.note(f'{label}: exit code and the limiter\'s last line', [failed.get('exit'), last_line[:200]])
+        results.check(f'{label}: the limiter does not start: it exits with a code that is not 0, and its last line names the blocks file',
+                      bool(exited) and failed.get('exit') not in (0, None) and 'blocks' in last_line)
+        results.check(f'{label}: valid tokens get 503 meanwhile (no limiter, no way around it)',
+                      call('GET', PATH['bridged'], other, backend='bridged')['status'] == 503)
+        put_file(good)
+        docker('start', info.get('id', ''), timeout=60)
+        how = serves_again(other)
+        results.check(f'{label}: with the good file back the limiter starts and the pool serves again', bool(how))
+    results.check('and the block survived all of it', decision_ok(call('GET', PATH['bridged'], token, backend='bridged')))
+    admin_unblock(block_id or '', 'suite: unreadable file, lifted')
+
+    results.case('IN-54', 'another identity on the admin API is refused: the gateway\'s, the publisher\'s, none; and the console\'s certificate is not served on the decision path')
+    lines_before, ids_before, version_before = len(change_lines()), block_ids(), admin_limits().get('version')
+    intruder = {'id': 'intruder', 'key_dimensions': ['backend'], 'max_requests': 1, 'window_seconds': 1}
+    attempts = {}
+    for name in ('gateway', 'publisher'):
+        attempts[f'{name}: list blocks'] = admin('GET', '/v1/ops/blocks', cert=name)
+        attempts[f'{name}: add a block'] = admin('POST', '/v1/ops/blocks', {'kind': 'subject', 'value': 'blk-intruder', 'reason': 'x', 'by': 'x'}, cert=name)
+        attempts[f'{name}: read limits'] = admin('GET', '/v1/ops/limits', cert=name)
+        attempts[f'{name}: upsert a rule'] = admin('POST', '/v1/ops/limits/upsert_rule', {'rule': intruder, 'expected_version': version_before, 'reason': 'x', 'by': 'x'}, cert=name)
+    bare = admin('GET', '/v1/ops/blocks', cert=None)
+    results.note('statuses', {key: value['status'] for key, value in attempts.items()})
+    results.note('no client certificate', bare['error'] or bare['status'])
+    results.check('the gateway\'s and the publisher\'s certificates (same CA, other identities) get 401 on every admin path, read or write',
+                  all(item['status'] == 401 for item in attempts.values()))
+    results.check('without a client certificate the connection is refused', bare['status'] is None and bool(bare['error']))
+    results.check('nothing changed: no new line in changes.jsonl, the block list and the limits version are as before',
+                  len(change_lines()) == lines_before and block_ids() == ids_before and admin_limits().get('version') == version_before)
+    on_decision_path = to_limiter('console')
+    results.note('the console\'s certificate on the decision listener', on_decision_path)
+    results.check('the console\'s certificate on the decision listener (the gateway\'s one) is 401', on_decision_path.get('status') == 401)
+    mark = limiter_mark()
+    admin('GET', '/v1/ops/blocks', cert='publisher')
+    rows = limiter_since(mark, 0, 1.5)
+    results.check('the limiter logged the refused identity (the publisher\'s) on the admin listener',
+                  any('admin refused' in str(row.get('msg')) and row.get('caller') == PUBLISHER_ID for row in rows))
+    ports = json.loads(docker('inspect', container('gateway-limiter').get('id', '')).stdout or '[{}]')[0].get('NetworkSettings', {}).get('Ports') or {}
+    results.note('published ports of the limiter container', ports)
+    results.check('only the admin port is published, on 127.0.0.1 (the decision port 9445 is not)',
+                  ports.get('9446/tcp') == [{'HostIp': '127.0.0.1', 'HostPort': str(PORT['admin'])}] and not ports.get('9445/tcp'))
+
+    results.case('IN-55', 'an expired entry stops applying (and is listed as expired)')
+    sub = 'blk-expiry-s'
+    token = limit_token('bridged', sub, header_tenant)
+    made = admin_block('subject', sub, 'suite: expires', expires=3.0)
+    block_id = block_id_of(made)
+    expires_at = ((made['json'] or {}).get('block') or {}).get('expires_at')
+    now_blocked = call('GET', PATH['bridged'], token, backend='bridged')
+    time.sleep(3.6)
+    later = call('GET', PATH['bridged'], token, backend='bridged')
+    listed = [item for item in (admin('GET', '/v1/ops/blocks')['json'] or {}).get('blocks', []) if item.get('id') == block_id]
+    results.note('expires_at', expires_at)
+    results.check('the write answer is 200 and carries expires_at', made['status'] == 200 and bool(expires_at))
+    results.check('before it expires the subject is refused (403 CALLER_BLOCKED)', decision_ok(now_blocked))
+    results.check('after it expires the subject is served again (200) without anyone lifting the block', later['status'] == 200)
+    results.check('the list still shows the entry, marked expired', len(listed) == 1 and listed[0].get('expired') is True)
+    past = admin_block('subject', 'blk-past-s', 'suite: already past', expires=-5.0)
+    results.check('an expires_at in the past is refused (400) and nothing is written', past['status'] == 400)
+    admin_unblock(block_id or '', 'suite: expired entry removed')
+
+    results.case('IN-56', 'upsert_rule and remove_rule take effect on the next request without a restart; every write is a line in changes.jsonl')
+    limiter_started, gateway_started = container('gateway-limiter').get('started'), container('agentgateway').get('started')
+    set_limits(limits_document('suite-1'))
+    time.sleep(0.5)
+    view = admin_limits()
+    start_version = view.get('version')
+    original_ids = [item['id'] for item in limits_document()['rules']]
+    results.note('the read endpoint', {key: view.get(key) for key in ('version', 'read_at', 'last_load_error', 'buckets')} | {'rules': [rule['id'] for rule in view.get('rules', [])]})
+    results.check('GET limits gives the whole effective table (the suite\'s six rules), version suite-1, read_at, last_load_error null and a bucket count',
+                  start_version == 'suite-1' and [rule['id'] for rule in view.get('rules', [])] == original_ids and bool(view.get('read_at'))
+                  and view.get('last_load_error') is None and isinstance(view.get('buckets'), int))
+    lines_before = len(change_lines())
+    t_api = 'api-t.example'
+    rule = {'id': 'api-caller', 'key_dimensions': ['backend', 'subject'], 'max_requests': 2, 'window_seconds': 60, 'burst': 2, 'match': {'tenant': t_api}}
+
+    def tally_api(sub_name: str, times: int = 5) -> list[int]:
+        return [answer['status'] for answer, _seen in run_burst('bridged', limit_token('bridged', sub_name, t_api), times)]
+
+    unlimited = tally_api('api-before')
+    added = upsert(rule, start_version, 'suite: add a rule', 'ops-user-2')
+    limited = tally_api('api-after')
+    results.note('before / after the upsert: statuses', [unlimited, limited])
+    results.note('the upsert answer', added['json'])
+    results.check('before the rule there is no limit for the tenant (200 x5)', unlimited == [200] * 5)
+    results.check('upsert_rule answers 200 with version console-1 (previous suite-1), the rule as written and no before',
+                  added['status'] == 200 and (added['json'] or {}).get('version') == 'console-1' and (added['json'] or {}).get('previous_version') == 'suite-1'
+                  and ((added['json'] or {}).get('after') or {}).get('max_requests') == 2 and (added['json'] or {}).get('before') is None)
+    results.check('the first requests after the answer already have the new limit: 200, 200, then 429', limited == [200, 200, 429, 429, 429])
+    changed = upsert({**rule, 'max_requests': 4, 'burst': 4}, 'console-1', 'suite: raise it', 'ops-user-2')
+    raised = tally_api('api-raised')
+    results.note('after raising it to 4', raised)
+    results.check('replacing the rule (same id) changes the limit at once: 200 x4, then 429',
+                  changed['status'] == 200 and (changed['json'] or {}).get('version') == 'console-2' and raised == [200] * 4 + [429])
+    gone = remove_rule('api-caller', 'console-2', 'suite: take it away', 'ops-user-3')
+    freed = tally_api('api-freed')
+    results.check('remove_rule answers 200 (version console-3) and the next requests are unlimited again',
+                  gone['status'] == 200 and (gone['json'] or {}).get('version') == 'console-3' and freed == [200] * 5)
+    on_disk = json.loads(live_limits_file().read_text(encoding='utf-8'))
+    results.check('the live file holds version console-3 and the six original rules (what the limiter reads on a restart)',
+                  on_disk.get('version') == 'console-3' and [item['id'] for item in on_disk['rules']] == original_ids)
+    results.check('the file is replaced by rename and keeps mode 0644 (it holds no secret)', live_limits_file().stat().st_mode & 0o777 == 0o644)
+    lines = change_lines()[lines_before:]
+    results.note('changes.jsonl', [{key: line.get(key) for key in ('operation', 'by', 'reason', 'version', 'persisted')} for line in lines])
+    results.check('changes.jsonl has one line per write, in order, with the operator and the reason of each',
+                  [(line.get('operation'), line.get('by'), line.get('reason')) for line in lines] ==
+                  [('upsert_rule', 'ops-user-2', 'suite: add a rule'), ('upsert_rule', 'ops-user-2', 'suite: raise it'), ('remove_rule', 'ops-user-3', 'suite: take it away')])
+    results.check('each line has before and after (null where there was none), the time, and persisted true; the file is mode 0600',
+                  len(lines) == 3 and lines[0].get('before') is None and lines[0]['after']['id'] == 'api-caller' and lines[1]['before']['max_requests'] == 2
+                  and lines[1]['after']['max_requests'] == 4 and lines[2]['before']['id'] == 'api-caller' and lines[2].get('after') is None
+                  and all(line.get('time') and line.get('persisted') is True for line in lines)
+                  and (WORK / 'limits/changes.jsonl').stat().st_mode & 0o777 == 0o600)
+    results.check('neither the limiter nor the gateway was restarted',
+                  container('gateway-limiter').get('started') == limiter_started and container('agentgateway').get('started') == gateway_started)
+
+    results.case('IN-57', 'concurrent upserts with the same expected_version: one is 200, the others 409')
+    for width in (2, 6):
+        version = admin_limits().get('version')
+        rules = [{'id': f'race-{width}-{index}', 'key_dimensions': ['backend'], 'max_requests': 50, 'window_seconds': 60, 'match': {'tenant': f'race-{index}.example'}}
+                 for index in range(width)]
+        with concurrent.futures.ThreadPoolExecutor(width) as pool:
+            futures = [pool.submit(upsert, one, version, f'suite: race of {width}') for one in rules]
+            answers = [future.result() for future in futures]
+        winner = [answer for answer in answers if answer['status'] == 200]
+        loser = [answer for answer in answers if answer['status'] == 409]
+        present = [item['id'] for item in admin_limits().get('rules', []) if item['id'].startswith(f'race-{width}-')]
+        results.note(f'{width} at once: statuses', sorted(answer['status'] for answer in answers))
+        results.check(f'{width} at once: exactly one 200 and {width - 1} x 409', len(winner) == 1 and len(loser) == width - 1)
+        results.check(f'{width} at once: each 409 says version_conflict and names the version now in force',
+                      len(winner) == 1 and all((answer['json'] or {}).get('error') == 'version_conflict'
+                                               and (answer['json'] or {}).get('current_version') == (winner[0]['json'] or {}).get('version') for answer in loser))
+        results.check(f'{width} at once: only the winner\'s rule is in the table, and the version moved by one',
+                      len(winner) == 1 and len(present) == 1 and (winner[0]['json'] or {}).get('previous_version') == version
+                      and admin_limits().get('version') == (winner[0]['json'] or {}).get('version'))
+        for rule_id in present:
+            remove_rule(rule_id, admin_limits().get('version'), 'suite: race cleanup')
+
+    results.case('IN-58', 'an invalid rule, an invalid merged table and a stale version are refused and the file is byte for byte what it was')
+    shared = {'id': 'inv-shared', 'key_dimensions': ['backend', 'subject'], 'max_requests': 5, 'window_seconds': 60}
+    made_shared = upsert(shared, admin_limits().get('version'), 'suite: a shared rule for the refusals')
+    results.check('(set-up) a shared rule is written', made_shared['status'] == 200)
+    replacer = {'id': 'inv-replacer', 'key_dimensions': ['subject', 'backend'], 'max_requests': 9, 'window_seconds': 60,
+                'match': {'tenant': 'inv-t.example'}, 'replaces': ['inv-shared']}
+    made_replacer = upsert(replacer, (made_shared['json'] or {}).get('version'), 'suite: a valid replaces')
+    version = (made_replacer['json'] or {}).get('version')
+    results.check('(set-up) a valid replaces is accepted (200)', made_replacer['status'] == 200)
+    good_rule = {'id': 'inv-x', 'key_dimensions': ['backend'], 'max_requests': 5, 'window_seconds': 60}
+    before = file_state(live_limits_file())
+    lines_before = len(change_lines())
+    attempts = {
+        'max_requests 0': (422, upsert({**good_rule, 'max_requests': 0}, version)),
+        'window_seconds over a day': (422, upsert({**good_rule, 'window_seconds': 86401}, version)),
+        'burst above max_requests': (422, upsert({**good_rule, 'burst': 6}, version)),
+        'unknown key dimension': (422, upsert({**good_rule, 'key_dimensions': ['ip']}, version)),
+        'no key dimensions': (422, upsert({**good_rule, 'key_dimensions': []}, version)),
+        'replaces a rule that does not exist': (422, upsert({**good_rule, 'match': {'tenant': 'x'}, 'replaces': ['nope']}, version)),
+        'replaces without a match': (422, upsert({**good_rule, 'key_dimensions': ['backend', 'subject'], 'replaces': ['inv-shared']}, version)),
+        'replaces with other key dimensions': (422, upsert({**good_rule, 'match': {'tenant': 'x'}, 'replaces': ['inv-shared']}, version)),
+        'replaces itself': (422, upsert({**good_rule, 'match': {'tenant': 'x'}, 'replaces': ['inv-x']}, version)),
+        'replaces a rule that has a match (a chain)': (422, upsert({**good_rule, 'key_dimensions': ['subject', 'backend'], 'match': {'tenant': 'x'}, 'replaces': ['inv-replacer']}, version)),
+        'removing the shared rule while another replaces it (the merged table is invalid)': (422, remove_rule('inv-shared', version)),
+        'unknown field in the rule': (400, upsert({**good_rule, 'colour': 'red'}, version)),
+        'empty match value': (400, upsert({**good_rule, 'match': {'tenant': ''}}, version)),
+        'no reason': (400, admin('POST', '/v1/ops/limits/upsert_rule', {'rule': good_rule, 'expected_version': version, 'by': 'ops-user-1'})),
+        'no operator': (400, admin('POST', '/v1/ops/limits/upsert_rule', {'rule': good_rule, 'expected_version': version, 'reason': 'x'})),
+        'no expected_version': (400, admin('POST', '/v1/ops/limits/upsert_rule', {'rule': good_rule, 'reason': 'x', 'by': 'y'})),
+        'not JSON': (400, admin('POST', '/v1/ops/limits/upsert_rule', raw=b'{"rule": ')),
+        'a text content type': (415, admin('POST', '/v1/ops/limits/upsert_rule', raw=b'{}', content_type='text/plain')),
+        'a stale version': (409, upsert(good_rule, 'console-0')),
+        'remove with a stale version': (409, remove_rule('inv-shared', 'console-0')),
+        'remove a rule that does not exist': (404, remove_rule('nope', version)),
+    }
+    results.note('statuses', {name: answer['status'] for name, (_want, answer) in attempts.items()})
+    results.check('every one is refused with the status it deserves (422 invalid table, 400 malformed or missing, 415 type, 409 stale, 404 unknown)',
+                  all(answer['status'] == want for _name, (want, answer) in attempts.items()))
+    results.check('each 422 says what is wrong (error invalid_rules and a detail)',
+                  all((answer['json'] or {}).get('error') == 'invalid_rules' and bool((answer['json'] or {}).get('detail'))
+                      for _name, (want, answer) in attempts.items() if want == 422))
+    results.check('the stale-version refusal names the version now in force', (attempts['a stale version'][1]['json'] or {}).get('current_version') == version)
+    results.check('the limits file is byte for byte the same, the same inode, the same modification time (not even rewritten)', file_state(live_limits_file()) == before)
+    results.check('the version in force is unchanged and no line was added to changes.jsonl',
+                  admin_limits().get('version') == version and len(change_lines()) == lines_before)
+    results.check('no temporary file is left in the state directory', [item.name for item in (WORK / 'limits').iterdir() if item.name.endswith('.next')] == [])
+    for rule_id in ('inv-replacer', 'inv-shared'):
+        remove_rule(rule_id, admin_limits().get('version'), 'suite: cleanup')
+
+    results.case('IN-59', 'replaces: one customer gets more than the shared rule on one backend; every other caller and backend is unchanged')
+    shared = {'id': 'rep-shared', 'key_dimensions': ['backend', 'subject'], 'max_requests': 3, 'window_seconds': 60, 'burst': 3}
+    vip_rule = {'id': 'rep-vip', 'key_dimensions': ['subject', 'backend'], 'max_requests': 8, 'window_seconds': 60, 'burst': 8,
+                'match': {'tenant': 'rep-vip.example', 'backend': 'bridged'}, 'replaces': ['rep-shared']}
+    made = upsert(shared, admin_limits().get('version'), 'suite: a tight shared rule')
+    made_vip = upsert(vip_rule, (made['json'] or {}).get('version'), 'suite: more for one customer')
+    results.check('both rules are accepted', made['status'] == 200 and made_vip['status'] == 200)
+    results.note('the replacing rule as the API reads it back', [rule for rule in admin_limits().get('rules', []) if rule['id'] == 'rep-vip'])
+
+    def count(backend: str, sub_name: str, tenant_id: str, most: int = 12) -> tuple[int, int | None]:
+        token = limit_token(backend, sub_name, tenant_id)
+        served, refused_status = 0, None
+        for _ in range(most):
+            answer, _seen = exchange(backend, 'GET', PATH[backend], token)
+            if answer['status'] != 200:
+                refused_status = answer['status']
+                break
+            served += 1
+        return served, refused_status
+
+    mark = limiter_mark()
+    vip_first = count('bridged', 'rep-vip-a', 'rep-vip.example')
+    vip_second = count('bridged', 'rep-vip-b', 'rep-vip.example')
+    vip_direct = count('direct', 'rep-vip-a', 'rep-vip.example')
+    plain_bridged = count('bridged', 'rep-plain-a', 'rep-plain.example')
+    plain_direct = count('direct', 'rep-plain-a', 'rep-plain.example')
+    vip_name_other_tenant = count('bridged', 'rep-vip-a', 'rep-plain.example')
+    rows = decision_rows(limiter_since(mark, 8))
+    refusers = {(row.get('subject'), row.get('tenant'), row.get('backend')): row.get('refused_by') for row in rows if row.get('status') == 429}
+    results.note('served before the first refusal (count, status)', {'customer, bridged, subject a': vip_first, 'customer, bridged, subject b': vip_second,
+                                                                    'customer, direct': vip_direct, 'other tenant, bridged': plain_bridged,
+                                                                    'other tenant, direct': plain_direct, 'the customer\'s subject name under another tenant': vip_name_other_tenant})
+    results.note('who refused', {'/'.join(str(part) for part in key): value for key, value in refusers.items()})
+    results.check('the customer gets 8 on the backend named in match (more than the shared 3); each subject of its tenant has its own 8',
+                  vip_first == (8, 429) and vip_second == (8, 429))
+    results.check('the customer\'s 429 comes from the replacing rule (refused_by rep-vip), not from the shared one',
+                  refusers.get(('rep-vip-a', 'rep-vip.example', 'bridged')) == 'rep-vip')
+    results.check('the same customer on the other backend gets the shared 3 (refused_by rep-shared)',
+                  vip_direct == (3, 429) and refusers.get(('rep-vip-a', 'rep-vip.example', 'direct')) == 'rep-shared')
+    results.check('every other caller is unchanged: 3 on both backends, refused by the shared rule',
+                  plain_bridged == (3, 429) and plain_direct == (3, 429) and refusers.get(('rep-plain-a', 'rep-plain.example', 'bridged')) == 'rep-shared')
+    results.check('the customer\'s subject name under another tenant is unchanged (3): replaces follows match, not the name', vip_name_other_tenant == (3, 429))
+    stuck = remove_rule('rep-shared', admin_limits().get('version'), 'suite: the shared rule is still replaced')
+    results.check('the shared rule cannot be removed while the replacing rule names it (422, nothing changed)', stuck['status'] == 422)
+    for rule_id in ('rep-vip', 'rep-shared'):
+        remove_rule(rule_id, admin_limits().get('version'), 'suite: cleanup')
+    results.check('both removed again, the replacing one first; the table is back to the suite\'s six rules',
+                  [item['id'] for item in admin_limits().get('rules', [])] == [item['id'] for item in limits_document()['rules']])
+    set_limits(limits_document())   # version suite-1 again
+
+    results.case('IN-60', 'install.sh layout refuses to overwrite a limits file the console changed (version console-n); limits-export brings LIMITS_FILE back in step; '
+                          'a pool without LIMITS_FILE or without pool.limiter is refused')
+    run_layout_case(results)
+
+
+def layout_bundle() -> Path:
+    """What make-bundle.sh makes, built from the working tree: install/, compose/ and bin/ (the limiter of this run)."""
+    bundle = WORK / 'layout/bundle'
+    (bundle / 'bin').mkdir(parents=True)
+    shutil.copy(WORK / 'bin/gateway-limiter', bundle / 'bin/gateway-limiter')
+    shutil.copy(WORK / 'bin/gateway-control', bundle / 'bin/gateway-control')
+    (bundle / 'install').mkdir()
+    for item in (ROOT / 'deploy/install/install').iterdir():
+        if item.is_file():
+            shutil.copy2(item, bundle / 'install' / item.name)
+    (bundle / 'compose').mkdir()
+    for name in ('compose.yml', 'jwks.yml', 'front.nginx.conf', 'pin-egress.sh'):
+        shutil.copy2(DEPLOY / name, bundle / 'compose' / name)
+    for item in (ROOT / 'deploy/install/compose').iterdir():
+        if item.is_file():
+            shutil.copy2(item, bundle / 'compose' / item.name)
+    return bundle
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        return probe.getsockname()[1]
+
+
+class HostLimiter:
+    """The limiter binary of this run as a process on the host, on the state directory and the certificates install.sh layout made."""
+
+    def __init__(self, root: Path):
+        self.pki = root / 'pki'
+        self.ports = {'listen': free_port(), 'admin': free_port()}
+        self.process = subprocess.Popen(
+            [str(WORK / 'bin/gateway-limiter'), '--listen', f"127.0.0.1:{self.ports['listen']}", '--admin-listen', f"127.0.0.1:{self.ports['admin']}",
+             '--tls-cert', str(self.pki / 'gateway-limiter.crt'), '--tls-key', str(self.pki / 'gateway-limiter.key'), '--client-ca', str(self.pki / 'ca.crt'),
+             '--gateway-identity', 'spiffe://idp.test/egress/agentgateway', '--admin-identity', CONSOLE_ID,
+             '--limits', str(root / 'limiter/limits.json'), '--blocks', str(root / 'limiter/blocks.json'), '--changes-log', str(root / 'limiter/changes.jsonl')],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def call(self, method: str, path: str, payload=None) -> dict:
+        return admin(method, path, payload, cert='ops-console', port=self.ports['admin'], certs=self.pki)
+
+    def wait(self) -> bool:
+        return bool(wait_for(lambda: self.call('GET', '/v1/ops/limits')['status'] == 200, 15, 0.3))
+
+    def stop(self) -> None:
+        self.process.terminate()
+        try:
+            self.process.wait(10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+
+
+def run_layout_case(results: Results) -> None:
+    base = WORK / 'layout'
+    bundle = layout_bundle()
+    root = base / 'root'
+    spec = spec_document()
+    # 入口规格要对得上 install 的 ingresscheck：只留 direct（没有桥），发布器的身份是 mkpki.sh 给的那个。
+    spec['backends'] = [item for item in spec['backends'] if item['key'] == 'direct']
+    spec['routes'] = [item for item in spec['routes'] if item['backend'] == 'direct']
+    spec['pool']['publisher_identity'] = 'spiffe://idp.test/gateway-control/publisher'
+    put(base / 'spec.json', json.dumps(spec), 0o644)
+    without_limiter = json.loads(json.dumps(spec))
+    without_limiter['pool'].pop('limiter')
+    put(base / 'spec-no-limiter.json', json.dumps(without_limiter), 0o644)
+    limits_file = base / 'limits.json'
+    put(limits_file, json.dumps(limits_document('operator-1'), indent=2) + '\n', 0o640)
+    me = subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
+
+    def site(name: str = 'site.env', **override) -> Path:
+        values = {'ROOT': root, 'RUN_USER': me, 'POOL_NAME': 'idp-gateway-ingress-layout', 'KIND': 'ingress', 'INGRESS_SPEC': base / 'spec.json',
+                  'LIMITS_FILE': limits_file, 'LIMITER_ADMIN_PORT': '27655', 'CALLERS_LISTEN': '127.0.0.1:1', 'READBACK_PORT': '1',
+                  'STAGING_PORT': '1', 'KEEPER_METRICS_LISTEN': '127.0.0.1:1', 'GATEWAY_IMAGE': 'example.invalid/none@sha256:0'}
+        values.update(override)
+        put(base / name, ''.join(f'{key}={value}\n' for key, value in values.items() if value is not None), 0o644)
+        return base / name
+
+    env = without_compose(os.environ)
+
+    def install(step: str, site_file: Path, **extra) -> subprocess.CompletedProcess:
+        return subprocess.run(['bash', str(bundle / 'install/install.sh'), str(site_file), step], capture_output=True, text=True,
+                              timeout=120, env={**env, **extra})
+
+    site_file = site()
+    live = root / 'limiter/limits.json'
+    first = install('layout', site_file)
+    results.note('first layout', {'exit': first.returncode, 'stderr': first.stderr[-300:]})
+    blocks_file = root / 'limiter/blocks.json'
+    results.check('layout of a fresh root: exit 0; the limits file is in $ROOT/limiter; an empty blocks.json (mode 0600) is made; '
+                  'the pki has the limiter\'s certificate and the console\'s client certificate',
+                  first.returncode == 0 and live.read_bytes() == limits_file.read_bytes()
+                  and blocks_file.read_text() == '{"entries":[]}\n' and blocks_file.stat().st_mode & 0o777 == 0o600
+                  and (root / 'pki/ops-console.crt').exists() and (root / 'pki/gateway-limiter.crt').exists())
+    env_text = (root / 'deploy/compose/.env').read_text()
+    results.check('the .env has the admin identity spiffe://idp.xyz/ops-console, the admin port and the state directory',
+                  f'GATEWAY_LIMITER_ADMIN_IDENTITY={CONSOLE_ID}' in env_text and 'GATEWAY_LIMITER_ADMIN_PORT=27655' in env_text
+                  and f'GATEWAY_LIMITER_STATE_DIR={root}/limiter' in env_text)
+    state_before = file_state(live)
+    again = install('layout', site_file)
+    results.check('layout again with nothing changed exits 0 and does not touch the live file (same inode and time)',
+                  again.returncode == 0 and file_state(live) == state_before)
+
+    # 没被控制台改过：LIMITS_FILE 变了，layout 照常换。
+    put(limits_file, json.dumps(limits_document('operator-2', reload_max=7), indent=2) + '\n', 0o640)
+    swapped = install('layout', site_file)
+    results.check('LIMITS_FILE changed and the live file was never changed through the API: layout swaps it in as before',
+                  swapped.returncode == 0 and live.read_bytes() == limits_file.read_bytes() and 'operator-2' in live.read_text())
+
+    # 坏的 LIMITS_FILE：gateway-limiter check 拒绝，什么也没换。
+    before_bad = file_state(live)
+    put(limits_file, '{"version": "bad", "rules": [{"id": "x"}]}\n', 0o640)
+    bad = install('layout', site_file)
+    results.note('a bad LIMITS_FILE', {'exit': bad.returncode, 'stderr': bad.stderr[-250:]})
+    results.check('a LIMITS_FILE that gateway-limiter check refuses: layout exits 2, says so, and the live file is untouched',
+                  bad.returncode == 2 and file_state(live) == before_bad and 'gateway-limiter check' in bad.stderr)
+    put(limits_file, json.dumps(limits_document('operator-2', reload_max=7), indent=2) + '\n', 0o640)
+
+    # 真的限流服务（本次运行编的二进制）跑在 ROOT/limiter 上，用 layout 做出来的证书：控制台的证书调管理接口改一条规则。
+    server = HostLimiter(root)
+    try:
+        up = server.wait()
+        results.check('(set-up) the limiter binary starts on $ROOT/limiter with the certificates layout made and serves the console\'s certificate',
+                      up and (server.call('GET', '/v1/ops/limits')['json'] or {}).get('version') == 'operator-2')
+        changed = server.call('POST', '/v1/ops/limits/upsert_rule', {'rule': {'id': 'by-console', 'key_dimensions': ['backend'], 'max_requests': 9, 'window_seconds': 60},
+                                                                      'expected_version': 'operator-2', 'reason': 'suite: console change', 'by': 'ops-user-1'})
+        results.check('the console certificate made by mkpki.sh changes a rule through the API: 200, version console-1',
+                      changed['status'] == 200 and (changed['json'] or {}).get('version') == 'console-1')
+    finally:
+        server.stop()
+    results.check('the live file now has version console-1 and differs from LIMITS_FILE',
+                  '"version": "console-1"' in live.read_text() and live.read_bytes() != limits_file.read_bytes())
+
+    live_before, input_before = file_state(live), file_state(limits_file)
+    refused_run = install('layout', site_file)
+    results.note('layout after the API change', {'exit': refused_run.returncode, 'stderr': refused_run.stderr[-700:]})
+    results.check('layout refuses: exit 3, and the message names console-1, limits-export and LAYOUT_FORCE_LIMITS=1',
+                  refused_run.returncode == 3 and 'console-1' in refused_run.stderr and 'limits-export' in refused_run.stderr and 'LAYOUT_FORCE_LIMITS=1' in refused_run.stderr)
+    results.check('it changed nothing: the live file and LIMITS_FILE have the same content, inode and time as before',
+                  file_state(live) == live_before and file_state(limits_file) == input_before)
+    exported = install('limits-export', site_file)
+    results.note('limits-export', {'exit': exported.returncode, 'stdout': exported.stdout[-300:]})
+    results.check('limits-export exits 0 and LIMITS_FILE now holds exactly what the limiter has in force (version console-1, with the rule the console added)',
+                  exported.returncode == 0 and limits_file.read_bytes() == live.read_bytes() and 'by-console' in limits_file.read_text())
+    results.check('limits-export kept LIMITS_FILE\'s mode (0640)', limits_file.stat().st_mode & 0o777 == 0o640)
+    live_before = file_state(live)
+    after_export = install('layout', site_file)
+    results.check('layout after the export exits 0 and leaves the live file alone (same inode and time: the buckets are not reset)',
+                  after_export.returncode == 0 and file_state(live) == live_before)
+    # 强制：丢掉控制台的改动。
+    server = HostLimiter(root)
+    try:
+        server.wait()
+        second = server.call('POST', '/v1/ops/limits/upsert_rule', {'rule': {'id': 'by-console-2', 'key_dimensions': ['backend'], 'max_requests': 9, 'window_seconds': 60},
+                                                                     'expected_version': 'console-1', 'reason': 'suite: second console change', 'by': 'ops-user-1'})
+    finally:
+        server.stop()
+    put(limits_file, json.dumps(limits_document('operator-3'), indent=2) + '\n', 0o640)
+    still_refused = install('layout', site_file)
+    forced = install('layout', site_file, LAYOUT_FORCE_LIMITS='1')
+    results.check('a second console change (console-2) and a new LIMITS_FILE: layout refuses again (exit 3); LAYOUT_FORCE_LIMITS=1 overwrites it, '
+                  'exit 0, and the live file is LIMITS_FILE (operator-3)',
+                  second['status'] == 200 and still_refused.returncode == 3 and forced.returncode == 0
+                  and live.read_bytes() == limits_file.read_bytes() and 'operator-3' in live.read_text())
+    # 不带限流服务的入口池不再存在。
+    no_limits = install('layout', site('site-no-limits.env', LIMITS_FILE=None))
+    no_port = install('layout', site('site-no-port.env', LIMITER_ADMIN_PORT=None))
+    no_spec_limiter = install('layout', site('site-no-spec-limiter.env', INGRESS_SPEC=base / 'spec-no-limiter.json'))
+    results.note('without LIMITS_FILE / without LIMITER_ADMIN_PORT / a spec without pool.limiter',
+                 [no_limits.returncode, no_limits.stderr[-220:], no_port.returncode, no_spec_limiter.returncode, no_spec_limiter.stderr[-220:]])
+    results.check('an ingress pool without LIMITS_FILE is refused (exit 2) with a message that says a limiter is required (ADR-0031) and what to write',
+                  no_limits.returncode == 2 and 'LIMITS_FILE' in no_limits.stderr and '必须带限流服务' in no_limits.stderr)
+    results.check('a site.env without LIMITER_ADMIN_PORT is refused (exit 2) and says which variable', no_port.returncode == 2 and 'LIMITER_ADMIN_PORT' in no_port.stderr)
+    results.check('a spec without pool.limiter is refused by ingresscheck.py (exit 2), LIMITS_FILE or not',
+                  no_spec_limiter.returncode == 2 and 'pool.limiter' in no_spec_limiter.stderr)
 
 
 def evidence_document(args, reported: dict, binary: Path, published: dict, snapshot: bytes,

@@ -20,6 +20,7 @@ import (
 
 const (
 	gatewayID  = "spiffe://idp.test/ingress/agentgateway"
+	consoleID  = "spiffe://idp.xyz/ops-console"
 	otherID    = "spiffe://idp.test/apps/parcel-service"
 	serverName = "limiter.ingress.test"
 )
@@ -54,8 +55,12 @@ type harness struct {
 	server tlstest.Leaf
 	peers  map[string]tlstest.Leaf
 	limits string
-	logs   *lockedBuffer
-	url    string
+	blocks string
+	// changes 是改动记录；adminURL 是管理接口的监听。
+	changes  string
+	logs     *lockedBuffer
+	url      string
+	adminURL string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -67,14 +72,19 @@ func newHarness(t *testing.T) *harness {
 		server: ca.Issue("server", []string{"spiffe://idp.test/ingress/limiter"}, serverName),
 		peers: map[string]tlstest.Leaf{
 			"gateway":       ca.Issue("gateway", []string{gatewayID}),
+			"console":       ca.Issue("console", []string{consoleID}),
 			"other":         ca.Issue("other", []string{otherID}),
 			"anonymous":     ca.Issue("anonymous", nil),
 			"two-names":     ca.Issue("two-names", []string{otherID, gatewayID}),
 			"rogue-gateway": rogue.Issue("gateway", []string{gatewayID}),
 		},
-		limits: filepath.Join(t.TempDir(), "limits.json"),
 	}
+	dir := t.TempDir()
+	h.limits, h.blocks, h.changes = filepath.Join(dir, "limits.json"), filepath.Join(dir, "blocks.json"), filepath.Join(dir, "changes.jsonl")
 	if err := os.WriteFile(h.limits, []byte(limitsJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.blocks, []byte(`{"entries":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return h
@@ -82,17 +92,20 @@ func newHarness(t *testing.T) *harness {
 
 func (h *harness) args(listen string) []string {
 	return []string{"--listen", listen, "--tls-cert", h.server.CertFile, "--tls-key", h.server.KeyFile,
-		"--client-ca", h.ca.File(), "--gateway-identity", gatewayID, "--limits", h.limits}
+		"--client-ca", h.ca.File(), "--gateway-identity", gatewayID, "--admin-listen", "127.0.0.1:0", "--admin-identity", consoleID,
+		"--blocks", h.blocks, "--changes-log", h.changes, "--limits", h.limits}
 }
 
 func (h *harness) start() *harness {
 	h.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	addr, done := make(chan net.Addr, 1), make(chan error, 1)
-	go func() { done <- run(ctx, h.args("127.0.0.1:0"), h.logs, func(a net.Addr) { addr <- a }) }()
+	addr, done := make(chan [2]net.Addr, 1), make(chan error, 1)
+	go func() {
+		done <- run(ctx, h.args("127.0.0.1:0"), h.logs, func(g, a net.Addr) { addr <- [2]net.Addr{g, a} })
+	}()
 	select {
 	case a := <-addr:
-		h.url = "https://" + a.String()
+		h.url, h.adminURL = "https://"+a[0].String(), "https://"+a[1].String()
 	case err := <-done:
 		cancel()
 		h.t.Fatalf("服务没有启动：%v", err)
@@ -123,6 +136,11 @@ func (a answer) json(t *testing.T) map[string]any {
 // ask 以 peer 的身份、用 method 调 path，带上 headers。peer 为空表示不出示客户端证书。
 func (h *harness) ask(peer, method, path string, headers [][2]string) (answer, error) {
 	h.t.Helper()
+	return h.askAt(h.url, peer, method, path, headers, nil)
+}
+
+func (h *harness) askAt(base, peer, method, path string, headers [][2]string, body []byte) (answer, error) {
+	h.t.Helper()
 	var leaf *tlstest.Leaf
 	if peer != "" {
 		l, ok := h.peers[peer]
@@ -133,7 +151,7 @@ func (h *harness) ask(peer, method, path string, headers [][2]string) (answer, e
 	}
 	transport := &http.Transport{TLSClientConfig: tlstest.ClientConfig(h.ca, serverName, leaf)}
 	defer transport.CloseIdleConnections()
-	request, err := http.NewRequest(method, h.url+path, nil)
+	request, err := http.NewRequest(method, base+path, bytes.NewReader(body))
 	if err != nil {
 		h.t.Fatal(err)
 	}

@@ -43,6 +43,11 @@ type Rule struct {
 	Burst         int
 	// Match 非空的项要求请求的对应值恰好相等；规则只管这样的请求，让某个客户或某个应用有自己的数字。
 	Match Match
+	// Replaces 是被这条规则取代的共用规则的 id（ADR-0031 决策 6）。语义只有一句：请求被这条规则管到时
+	// （Match 对得上、键里要的维度都在），Replaces 里的规则对这个请求不再查、不再扣；别的请求照旧。
+	// 没有它，带 Match 的规则只能叠加在共用规则上（命中的一起查一起扣），某个客户在某个应用上比共用的多就写不出来。
+	// 约束见 validateReplaces。
+	Replaces []string
 }
 
 // Match 是规则的适用范围。空串表示不按这一项过滤。
@@ -106,7 +111,8 @@ func plainTenant(tenant string) bool {
 	return true
 }
 
-// ValidateRules 拒绝重复或空的 id、不认识或重复或为空的维度，以及越界的数字。空列表合法：没有规则，请求都放行。
+// ValidateRules 拒绝重复或空的 id、不认识或重复或为空的维度，以及越界的数字，最后查 replaces 的约束。
+// 空列表合法：没有规则，请求都放行。
 func ValidateRules(rules []Rule) error {
 	seen := make(map[string]struct{}, len(rules))
 	for _, rule := range rules {
@@ -120,7 +126,67 @@ func ValidateRules(rules []Rule) error {
 			return err
 		}
 	}
+	return validateReplaces(rules)
+}
+
+// validateReplaces 守 replaces 的四条约束，每条都是为了让「取代」只有一种读法：
+//  1. 取代别人的规则必须有 match：没有 match 的取代等于对所有请求删掉那条规则，那就该删它，不是取代；
+//  2. 被取代的必须在表里、不是自己，而且是共用规则（没有 match）：已经限定在某个客户上的规则再被取代，
+//     两条的适用范围可能互不相交或互相嵌套，读的人要自己算；这也使链不可能出现（取代者有 match，被取代者没有，两类不相交）；
+//  3. 键的维度集合要相同（顺序不论）：取代一条「每个主体」的规则用一条「每个后端」的规则，
+//     是把按调用方的限额悄悄换成合用的一池，这不是调高某个客户的额度；
+//  4. 同一条 replaces 里不重复。
+//
+// 因此删掉一条正被取代的共用规则，要先删取代它的那条：整份表过不了这里，被拒绝。
+func validateReplaces(rules []Rule) error {
+	byID := make(map[string]*Rule, len(rules))
+	for i := range rules {
+		byID[rules[i].ID] = &rules[i]
+	}
+	for i := range rules {
+		rule := &rules[i]
+		if len(rule.Replaces) == 0 {
+			continue
+		}
+		if rule.Match == (Match{}) {
+			return fmt.Errorf("limit rule %q: replaces needs a match; without one it would replace for every request", rule.ID)
+		}
+		named := make(map[string]struct{}, len(rule.Replaces))
+		for _, id := range rule.Replaces {
+			if _, dup := named[id]; dup {
+				return fmt.Errorf("limit rule %q: replaces names %q twice", rule.ID, id)
+			}
+			named[id] = struct{}{}
+			target, ok := byID[id]
+			switch {
+			case id == rule.ID:
+				return fmt.Errorf("limit rule %q: a rule cannot replace itself", rule.ID)
+			case !ok:
+				return fmt.Errorf("limit rule %q: replaces %q, which does not exist", rule.ID, id)
+			case target.Match != (Match{}):
+				return fmt.Errorf("limit rule %q: replaces %q, which has a match; only a shared rule (no match) can be replaced", rule.ID, id)
+			case !sameDimensions(rule.KeyDimensions, target.KeyDimensions):
+				return fmt.Errorf("limit rule %q: replaces %q but their key_dimensions differ; a replacement must count the same thing", rule.ID, id)
+			}
+		}
+	}
 	return nil
+}
+
+func sameDimensions(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := make(map[string]struct{}, len(a))
+	for _, name := range a {
+		set[name] = struct{}{}
+	}
+	for _, name := range b {
+		if _, ok := set[name]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (r Rule) spec() tokenbucket.Spec {
@@ -150,6 +216,8 @@ func validateDimensions(rule Rule) error {
 type Table struct {
 	rules   []Rule
 	buckets *tokenbucket.Table
+	// replacedBy[i] 是取代第 i 条规则的那些规则的下标；构造时算好，判定时不再查名字。
+	replacedBy [][]int
 }
 
 // NewTable 校验并编译规则。规则切片之后再改，不影响这张表。
@@ -168,11 +236,36 @@ func NewTable(rules []Rule) (*Table, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Table{rules: own, buckets: buckets}, nil
+	index := make(map[string]int, len(own))
+	for i := range own {
+		index[own[i].ID] = i
+	}
+	replacedBy := make([][]int, len(own))
+	for i := range own {
+		own[i].Replaces = append([]string(nil), own[i].Replaces...)
+		for _, id := range own[i].Replaces {
+			replacedBy[index[id]] = append(replacedBy[index[id]], i)
+		}
+	}
+	return &Table{rules: own, buckets: buckets, replacedBy: replacedBy}, nil
 }
 
 // Len 是规则条数。
 func (t *Table) Len() int { return len(t.rules) }
+
+// Rules 是规则的副本，按表里的顺序。
+func (t *Table) Rules() []Rule {
+	if t == nil {
+		return nil
+	}
+	out := make([]Rule, len(t.rules))
+	for i, rule := range t.rules {
+		rule.KeyDimensions = append([]string(nil), rule.KeyDimensions...)
+		rule.Replaces = append([]string(nil), rule.Replaces...)
+		out[i] = rule
+	}
+	return out
+}
 
 // Buckets 是此刻的桶数。
 func (t *Table) Buckets() int { return t.buckets.Len() }
@@ -192,17 +285,33 @@ func (t *Table) Allow(now time.Time, req Request) Verdict {
 		return Verdict{Allowed: true}
 	}
 	hits := make([]tokenbucket.Hit, 0, len(t.rules))
+	applies := make([]bool, len(t.rules))
+	keys := make([]string, len(t.rules))
 	for i := range t.rules {
-		rule := &t.rules[i]
-		if key, ok := rule.keyFor(req); ok {
-			hits = append(hits, tokenbucket.Hit{Rule: i, Key: key})
+		keys[i], applies[i] = t.rules[i].keyFor(req)
+	}
+	for i := range t.rules {
+		if !applies[i] || t.replaced(i, applies) {
+			continue
 		}
+		hits = append(hits, tokenbucket.Hit{Rule: i, Key: keys[i]})
 	}
 	allowed, retry, refused := t.buckets.ChargeReport(now, hits)
 	if allowed {
 		return Verdict{Allowed: true}
 	}
 	return Verdict{RetryAfterSeconds: retry, RefusedBy: t.rules[refused].ID}
+}
+
+// replaced 报告第 i 条规则是否被一条对这次请求适用的规则取代。适用与否用的是 keyFor 的同一个结果：
+// 取代者因为键里要租户而请求没有租户时，它管不到这次请求，被取代的共用规则就照常查，不会出现两边都不查。
+func (t *Table) replaced(i int, applies []bool) bool {
+	for _, by := range t.replacedBy[i] {
+		if applies[by] {
+			return true
+		}
+	}
+	return false
 }
 
 // keyFor 报告这条规则管不管这次请求，管的话桶键是什么。

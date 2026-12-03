@@ -6,9 +6,14 @@
 #                          入口池用：只做网关、回读口和发布器这三张。入口池没有 gateway-authz、PDP 前的代理和签名器，
 #                          不给它留用不上的私钥。
 #   mkpki.sh <目录> --ingress --limiter
-#                          入口池带限流服务（site.env 的 LIMITS_FILE）时用：另做 gateway-limiter 一张服务端证书
-#                          （URI spiffe://idp.test/ingress/gateway-limiter，DNS 名 gateway-limiter.idp.test）。
-#                          不带 --limiter 的 --ingress 与原来一样，不做这一张。
+#                          入口池带限流服务时用（入口池必装它，ADR-0031 决策 5，install.sh 总是带 --limiter）：另做两张：
+#                          gateway-limiter 一张服务端证书（URI spiffe://idp.test/ingress/gateway-limiter，DNS 名 gateway-limiter.idp.test），
+#                          和 ops-console 一张客户端证书（URI spiffe://idp.xyz/ops-console，只有 clientAuth）：运维控制台调限流服务
+#                          管理接口时出示的那一张，限流服务的 --admin-identity 认它。选一个模式而不是另开一个，是因为没有它限流服务的
+#                          管理接口谁也调不了，装了限流服务就一定要有；新身份用 idp.xyz（ADR-0030 决策 3）。
+#                          这张证书的私钥属于控制台：它在池的 pki 目录里只是做出来的地方，把它交给控制台的账号是控制台部署那一步的事
+#                          （ADR-0031 工作包 7），在那之前池的账号读得到它。
+#                          不带 --limiter 的 --ingress 与原来一样，两张都不做。
 #   mkpki.sh <目录> --server-leaf <文件名> <URI> <DNS名>[,<DNS名>...]
 #                          用已有的 CA 单独签一张带几个 DNS 名的服务端证书（桥用：每个后端一个名字）。
 #                          CA 或它的私钥不在就失败，不会新做 CA；证书已在而且 URI 和 DNS 名的集合都一样就什么都不做，
@@ -105,7 +110,10 @@ leaf gateway          spiffe://idp.test/egress/agentgateway
 leaf gateway-readback spiffe://idp.test/egress/agentgateway egress-gateway.idp.test
 leaf publisher        spiffe://idp.test/gateway-control/publisher
 if [ "${2:-}" = "--ingress" ]; then
-  if [ "${3:-}" = "--limiter" ]; then leaf gateway-limiter spiffe://idp.test/ingress/gateway-limiter gateway-limiter.idp.test; fi
+  if [ "${3:-}" = "--limiter" ]; then
+    leaf gateway-limiter spiffe://idp.test/ingress/gateway-limiter gateway-limiter.idp.test
+    leaf ops-console     spiffe://idp.xyz/ops-console
+  fi
 else
   leaf gatekeeper       spiffe://idp.test/gatekeeper gatekeeper.idp.test
   leaf gateway-authz    spiffe://idp.test/egress/gateway-authz

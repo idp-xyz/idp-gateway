@@ -3,21 +3,30 @@
 #   docker compose -f compose.yml -f ingress-front.yml -f gateway-limiter.yml up -d
 #
 # 入口池的限流服务（ADR-0028）。每条入口路由在令牌验过之后问它一次（extAuthz）：网关把验过的主体、租户、后端 key 和路由 id
-# 交给它，它按限额文件里的规则扣额度，放行答 200，超额答 429。install.sh 在 site.env 写了 LIMITS_FILE 时把它加进文件列表，
-# 并在发布之前先把它起起来；入口编译规格里要有 pool.limiter，指向下面的别名和端口（ingresscheck.py 核对）。
+# 交给它，它按限额文件里的规则扣额度，放行答 200，超额答 429。它是入口池必装的（ADR-0031 决策 5：没有它就没有封禁），
+# install.sh 总把它加进文件列表，并在发布之前先把它起起来；入口编译规格里要有 pool.limiter，指向下面的别名和端口
+# （ingresscheck.py 核对）。
 #
 # 失败即拒绝：路由的 extAuthz 写着 failureMode.denyWithStatus 503，问不到这个服务，带有效令牌的请求就得 503，后端什么也收不到。
 # 它在每个入口请求的路径上，它停了入口就停了。所以看守要照看它：mkunits.py 加 `--tend-pinned gateway-limiter`。网关按别名
 # 经出口规则连它，容器换了地址之后规则里还是旧地址，要 `egress forget`，--tend-pinned 就是让看守做这件事（deploy/compose/README.md「看守」）。
 #
-# 它是池默认网络上自己的一个服务，不在 netns 里，没有发布的端口。网关按别名 gateway-limiter.idp.test 找它（编译器只收带点的名字，
+# 它是池默认网络上自己的一个服务，不在 netns 里，判定的那个端口（9445）没有发布。网关按别名 gateway-limiter.idp.test 找它（编译器只收带点的名字，
 # 服务名 gateway-limiter 没有点，写不进规格；同桥的别名）。这一跳是双向 TLS：网关出示 tls/gateway.crt，它只认
 # GATEWAY_LIMITER_GATEWAY_IDENTITY 这一个身份；它自己的证书由池的 CA 签，带 DNS 名 gateway-limiter.idp.test（mkpki.sh --ingress --limiter）。
+#
+# 管理接口（ADR-0031 决策 5、6）：第二个监听 9446，也是双向 TLS，只认 GATEWAY_LIMITER_ADMIN_IDENTITY 一个身份（控制台的证书，
+# spiffe://idp.xyz/ops-console，不是网关的），用同一张服务端证书、同一个 CA。理由：它是单独的 http.Server，慢的管理客户端占不到
+# 网关那一路的连接，ExtAuthZ 的监听一个字不改；它不在池的网络别名上、网关的出口规则也不钉它的端口（IN-44 里它的别的端口
+# 仍是被规则拒绝），所以网关的沙箱够不着它；只发布到宿主机的回环端口 GATEWAY_LIMITER_ADMIN_PORT（每个池一个，宿主机上不能重）。
 #
 # 加固与 gateway-authz 一样（deploy/compose/gateway-authz.yml）：镜像只当 shell，按摘要；跑的是宿主机上的 gateway-limiter 二进制，
 # 挂进去（静态：CGO_ENABLED=0 go build -trimpath -o gateway-limiter ./cmd/gateway-limiter）；根文件系统只读，不要任何 capability，
 # no-new-privileges，不是 root；挂进去的都只读。restart 是 "no"，与池里每个容器一样。
 #
+# 状态目录是整个加固里唯一放宽的一处（ADR-0031 决策 6 的代价）：挂进去的目录对它可写，根文件系统仍只读、别的挂载仍只读。
+# 里面放限额文件 limits.json、封禁文件 blocks.json（0600）、改动记录 changes.jsonl（0600）和它们的 .lock，写靠临时文件改名，
+# 所以要的是目录可写，不是单个文件。限流服务只写这几个名字；目录属主是 RUN_USER（install.sh layout 做）。
 # 限额文件挂的是它所在的目录，不是文件本身：文件被换掉靠改名（写临时文件再 mv），它每次判定前 stat 一下，看到 inode 变了就重读；
 # 单独挂一个文件，容器里看到的永远是挂载那一刻的旧文件。新文件读不成就沿用上一份，并在日志里记一条错误。
 services:
@@ -35,13 +44,19 @@ services:
       - --tls-key=/limiter/server.key
       - --client-ca=/limiter/gateway-ca.crt
       - --gateway-identity=${GATEWAY_LIMITER_GATEWAY_IDENTITY:?see deploy/install/README.md, the ingress pool}
-      - --limits=/limiter/limits/limits.json
+      - --admin-listen=0.0.0.0:9446
+      - --admin-identity=${GATEWAY_LIMITER_ADMIN_IDENTITY:?see deploy/install/README.md, the ingress pool}
+      - --limits=/limiter/state/limits.json
+      - --blocks=/limiter/state/blocks.json
+      - --changes-log=/limiter/state/changes.jsonl
     volumes:
       - "${GATEWAY_LIMITER:?see deploy/install/README.md, the ingress pool}:/usr/local/bin/gateway-limiter:ro"
       - "${GATEWAY_LIMITER_TLS_CERT:?see deploy/install/README.md, the ingress pool}:/limiter/server.crt:ro"
       - "${GATEWAY_LIMITER_TLS_KEY:?see deploy/install/README.md, the ingress pool}:/limiter/server.key:ro"
       - "${GATEWAY_LIMITER_CLIENT_CA:?see deploy/install/README.md, the ingress pool}:/limiter/gateway-ca.crt:ro"
-      - "${GATEWAY_LIMITER_LIMITS_DIR:?see deploy/install/README.md, the ingress pool}:/limiter/limits:ro"
+      - "${GATEWAY_LIMITER_STATE_DIR:?see deploy/install/README.md, the ingress pool}:/limiter/state"
+    ports:
+      - "127.0.0.1:${GATEWAY_LIMITER_ADMIN_PORT:?see deploy/install/README.md, the ingress pool}:9446"
     networks:
       default:
         aliases:

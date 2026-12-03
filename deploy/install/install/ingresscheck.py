@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """入口池安装前的核对：入口编译规格（和桥的 bridge.json）与 compose 文件、mkpki.sh 对得上。只用标准库。
 
-    ingresscheck.py [--with-limiter] <入口编译规格.json> [<bridge.json>]     核对；不对就把每一条写到标准错误，退出码 2
+    ingresscheck.py <入口编译规格.json> [<bridge.json>]     核对；不对就把每一条写到标准错误，退出码 2
     ingresscheck.py --bridge-names <bridge.json>            把桥所有的 server_name 用逗号连起来写到标准输出（给 mkpki.sh --server-leaf）
 
 每个后端要有 max_request_body（写法与上限归 mkfront.py）；核对通过时把其中最大的一个写到标准输出：宿主机 nginx 站点的
 client_max_body_size 要不小于它，否则那个后端的大请求先在站点那一层被拒（站点文件不在这里，这里看不见它，README「入口池」）。
 只核对规格里别处核不到的那几处：compose.yml 和 front 把端口写死了，mkpki.sh 把发布器的身份写死了，桥的名字和端口在 bridge.json 里。
 其余字段（受众、路由、超时……）归 gateway-control compile，这里不管。
---with-limiter 是 site.env 写了 LIMITS_FILE：规格要有 pool.limiter 指向 gateway-limiter.yml 的别名和端口；不带它，规格不许有
-pool.limiter（路由会问一个没人起的服务，失败即拒绝，对一切带有效令牌的请求答 503，装的时候就拦下）。限额文件本身不在这里读：
-解析在 gateway-limiter 里，这里不另写一份；文件有毛病，`start` 起限流服务时它拒绝启动（README「入口池」）。bridge.json 的写法归 mkbridge.py，这里直接用它的读法。
+入口池必须带限流服务（ADR-0031 决策 5：封禁表在限流服务里，没有它就没有封禁，也没有按调用方的限额）：规格要有 pool.limiter
+指向 gateway-limiter.yml 的别名和端口。没有 pool.limiter 的规格被拒绝，因为不问限流服务的路由也就没有封禁这一道。
+site.env 里没有 LIMITS_FILE 同样被拒绝，那一条由 install.sh 在调用这里之前挡下，写的是怎么补。限额文件本身不在这里读：
+解析在 gateway-limiter 里（`gateway-limiter check --limits`，install.sh layout 在换入之前用它），这里不另写一份。
+bridge.json 的写法归 mkbridge.py，这里直接用它的读法。
 """
 import json
 import os
@@ -57,7 +59,7 @@ def bridge_doc(path):
         sys.exit(2)
 
 
-def problems(spec, bridge, with_limiter=False):
+def problems(spec, bridge):
     out = []
     if not isinstance(spec, dict) or spec.get('traffic_class') != 'INGRESS':
         return ['规格的 traffic_class 要是 INGRESS']
@@ -66,15 +68,14 @@ def problems(spec, bridge, with_limiter=False):
         if pool.get(name) != want:
             out.append(f'规格的 pool.{name} 是 {pool.get(name)!r}，这套 compose 文件要 {want!r}')
     limiter = pool.get('limiter')
-    if with_limiter:
-        if not isinstance(limiter, dict):
-            out.append('site.env 写了 LIMITS_FILE，规格却没有 pool.limiter：路由不会问限流服务，限额不起作用')
-        else:
-            for name, want in EXPECTED_LIMITER.items():
-                if limiter.get(name) != want:
-                    out.append(f'规格的 pool.limiter.{name} 是 {limiter.get(name)!r}，gateway-limiter.yml 要 {want!r}')
-    elif limiter is not None:
-        out.append('规格有 pool.limiter，但 site.env 没有 LIMITS_FILE：没人起限流服务，每条路由都会对带有效令牌的请求答 503')
+    if not isinstance(limiter, dict):
+        out.append('入口池必须带限流服务（ADR-0031 决策 5），规格却没有 pool.limiter：路由不会问限流服务，封禁和限额都不起作用；'
+                   '加上 pool.limiter（字段见 contracts/gateway/ingress-compile-spec.schema.json，这套 compose 文件要的 host 与 tls_hostname 是 '
+                   f'{EXPECTED_LIMITER["host"]}，port 是 {EXPECTED_LIMITER["port"]}）')
+    else:
+        for name, want in EXPECTED_LIMITER.items():
+            if limiter.get(name) != want:
+                out.append(f'规格的 pool.limiter.{name} 是 {limiter.get(name)!r}，gateway-limiter.yml 要 {want!r}')
     default_name = mkbridge.DEFAULT_GATEWAY_NAME
     for index, backend in enumerate(spec.get('backends') or []):
         if not isinstance(backend, dict):
@@ -108,14 +109,12 @@ def main(argv):
     if len(argv) == 3 and argv[1] == '--bridge-names':
         print(','.join(item['server_name'] for item in bridge_doc(argv[2])['backends']))
         return 0
-    with_limiter = '--with-limiter' in argv
-    argv = [item for item in argv if item != '--with-limiter']
     if len(argv) not in (2, 3):
         print(__doc__, file=sys.stderr)
         return 2
     bridge = bridge_doc(argv[2]) if len(argv) == 3 else None
     spec = load_json(argv[1])
-    found = problems(spec, bridge, with_limiter)
+    found = problems(spec, bridge)
     for line in found:
         print(f'ingresscheck: {line}', file=sys.stderr)
     if found:

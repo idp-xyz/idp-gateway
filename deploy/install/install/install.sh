@@ -9,6 +9,9 @@
 #                                    入口：用 gateway-control compile 把入口规格编成快照，再写第一份配置
 #   install.sh <site.env> start      出站：起网关、gateway-authz、pdp-mtls（和 jwks、顺丰的签名器）；入口：起网关（和 jwks、桥）；
 #                                    然后都是：发布快照，再起全
+#   install.sh <site.env> limits-export
+#                                    入口池：把限流服务现在生效的限额文件（控制台改过之后它与 LIMITS_FILE 不同）写回 LIMITS_FILE，
+#                                    让这份输入跟上；之后 layout 不再拒绝。见下面 LIMITS_FILE 一段
 #   install.sh <site.env> status
 #   install.sh <site.env> fabric     出站池接上 gateway-fabric（site.env 写了 FABRIC_LISTEN 才有）：备份、核对、证书、目录、单元；见 README「接上 gateway-fabric 的池」
 #   install.sh <site.env> fabric-rollback [--accept-open]
@@ -25,10 +28,15 @@
 #   CARRIER=sfintl 时另要：SF_CARRIER_URL SF_EGRESS_HOST(名字:端口)；SF_PLAIN_HTTP_HOST 可空。CARRIER=wanbexpress 时不读 SF_*
 #   KIND       egress（缺省，要 CARRIER）或 ingress
 #   KIND=ingress 时：CARRIER 要空；INGRESS_SPEC（入口编译规格的绝对路径）必填；BRIDGE_SPEC（bridge.json 的绝对路径）可空；
-#              LIMITS_FILE（限额文件的绝对路径）可空：写了就带限流服务 gateway-limiter（规格要有 pool.limiter），不写就不带（规格不许有）；
+#              LIMITS_FILE（限额文件的绝对路径）必填：入口池一定带限流服务 gateway-limiter（ADR-0031 决策 5：封禁表在它里面，
+#              没有它就没有封禁），规格要有 pool.limiter；LIMITER_ADMIN_PORT（限流服务管理接口发布在宿主机回环上的端口，
+#              每个池一个，不能与别的池或别的服务重）必填；
 #              不用 ISSUER CALLER_HOST PDP_UPSTREAM（签发者和主机名在规格里）
 #   LIMITS_FILE 的文件由 layout 拷到 $ROOT/limiter/limits.json，靠改名换入：改了文件再跑 layout 就是热重读，限流服务不重启；
-#              内容没变就什么也不做（不然桶会被重置）。
+#              内容没变就什么也不做（不然桶会被重置）；拷之前先用 gateway-limiter check 检查它，坏文件在这里就拒绝。
+#              限流服务的管理接口（控制台）改过限额之后，live 文件的 version 是 console-<n>，与 LIMITS_FILE 不同：layout 此时
+#              拒绝覆盖它（退出码 3，什么也不动）。两条路：limits-export 把生效的整份写回 LIMITS_FILE，再 layout；
+#              或者明说要丢掉控制台的改动：LAYOUT_FORCE_LIMITS=1 install.sh <site.env> layout。
 set -euo pipefail
 SITE="$(readlink -f "$1")"; STEP="$2"; . "$SITE"
 HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"     # 安装包的根
@@ -53,8 +61,9 @@ case "$KIND" in
     [ -z "${CARRIER:-}" ] || { echo "site.env：KIND=ingress 时不要写 CARRIER（入口池不带承运商）" >&2; exit 2; }
     [[ "${INGRESS_SPEC:-}" == /* ]] || { echo "site.env：KIND=ingress 时 INGRESS_SPEC 必填，写入口编译规格的绝对路径" >&2; exit 2; }
     [ -z "${BRIDGE_SPEC:-}" ] || [[ "$BRIDGE_SPEC" == /* ]] || { echo "site.env：BRIDGE_SPEC 要写绝对路径" >&2; exit 2; }
-    [ -z "${LIMITS_FILE:-}" ] || [[ "$LIMITS_FILE" == /* ]] || { echo "site.env：LIMITS_FILE 要写绝对路径" >&2; exit 2; }
-    FILES="compose.yml${JWKS_URL:+ jwks.yml} ingress-front.yml${BRIDGE_SPEC:+ backend-bridge.yml}${LIMITS_FILE:+ gateway-limiter.yml}${EXTRA_COMPOSE:+ $EXTRA_COMPOSE}";;
+    [[ "${LIMITS_FILE:-}" == /* ]] || { echo "site.env：入口池必须带限流服务（ADR-0031 决策 5：封禁表在它里面，没有它就没有封禁，也没有按调用方的限额），LIMITS_FILE 必填，写限额文件的绝对路径（样子见 deploy/install/limits.example.json）" >&2; exit 2; }
+    [[ "${LIMITER_ADMIN_PORT:-}" =~ ^[0-9]{4,5}$ ]] || { echo "site.env：入口池的限流服务有管理接口，LIMITER_ADMIN_PORT 必填：发布在宿主机 127.0.0.1 上的端口，每个池一个，不能与别的池或别的服务重" >&2; exit 2; }
+    FILES="compose.yml${JWKS_URL:+ jwks.yml} ingress-front.yml${BRIDGE_SPEC:+ backend-bridge.yml} gateway-limiter.yml${EXTRA_COMPOSE:+ $EXTRA_COMPOSE}";;
   *) echo "site.env：KIND 是 egress（缺省）或 ingress" >&2; exit 2;;
 esac
 # 接 gateway-fabric 的出站池：声明在 site.env，值都由部署填，不给默认；叠加文件排在最后（它要整段重写 gateway-authz 的 command，后到的赢）。
@@ -83,9 +92,11 @@ SNAPSHOT="$ROOT/control/snapshots/pool.yaml"
 ingress_check() {
   [ -s "$INGRESS_SPEC" ] || { echo "site.env：INGRESS_SPEC $INGRESS_SPEC 不存在或是空的" >&2; exit 2; }
   [ -z "${BRIDGE_SPEC:-}" ] || [ -s "$BRIDGE_SPEC" ] || { echo "site.env：BRIDGE_SPEC $BRIDGE_SPEC 不存在或是空的" >&2; exit 2; }
-  [ -z "${LIMITS_FILE:-}" ] || [ -s "$LIMITS_FILE" ] || { echo "site.env：LIMITS_FILE $LIMITS_FILE 不存在或是空的" >&2; exit 2; }
-  [ -z "${LIMITS_FILE:-}" ] || { [ -x "$HERE/bin/gateway-limiter" ] && [ -s "$HERE/compose/gateway-limiter.yml" ]; } || { echo "装机包里没有 gateway-limiter 和 gateway-limiter.yml（包太旧？）" >&2; exit 2; }
-  python3 -I "$HERE/install/ingresscheck.py" ${LIMITS_FILE:+--with-limiter} "$INGRESS_SPEC" ${BRIDGE_SPEC:+"$BRIDGE_SPEC"}
+  [ -s "$LIMITS_FILE" ] || { echo "site.env：LIMITS_FILE $LIMITS_FILE 不存在或是空的" >&2; exit 2; }
+  { [ -x "$HERE/bin/gateway-limiter" ] && [ -s "$HERE/compose/gateway-limiter.yml" ]; } || { echo "装机包里没有 gateway-limiter 和 gateway-limiter.yml（包太旧？）" >&2; exit 2; }
+  python3 -I "$HERE/install/ingresscheck.py" "$INGRESS_SPEC" ${BRIDGE_SPEC:+"$BRIDGE_SPEC"}
+  # 限额文件的严格核对只有限流服务自己有一份（解析不在这里另写）：用它的 check 模式，坏文件在装的时候就露出来，不等到 start。
+  "$HERE/bin/gateway-limiter" check --limits "$LIMITS_FILE" >&2 || { echo "site.env：LIMITS_FILE $LIMITS_FILE 没有通过 gateway-limiter check，不往下走" >&2; exit 2; }
 }
 as_run() { if [ "$(id -un)" = "$RUN_USER" ]; then "$@"; else runuser -u "$RUN_USER" -- "$@"; fi; }
 compose() { ( cd "$C" && as_run docker compose -p "$POOL_NAME" $(printf -- '-f %s ' $FILES) "$@" ); }
@@ -115,6 +126,27 @@ publish_snapshot() {
     --image "$GATEWAY_IMAGE" --staging-name "${POOL_NAME}-scratch" --staging-publish "127.0.0.1:$STAGING_PORT" \
     --staging-container-port 8443 --staging-tls-dir "$ROOT/control/tls" --staging-work-dir "$ROOT/control/work"
 }
+# 限流服务的生效文件被管理接口（控制台）改过时，version 是 console-<n>。layout 不悄悄用 LIMITS_FILE 盖掉它（ADR-0031 决策 6）。
+live_limits_version() { python3 -I -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("version",""))
+except Exception: print("")' "$ROOT/limiter/limits.json"; }
+limits_guard() {
+  [ -s "$ROOT/limiter/limits.json" ] || return 0
+  cmp -s "$LIMITS_FILE" "$ROOT/limiter/limits.json" && return 0
+  local v; v="$(live_limits_version)"
+  case "$v" in console-*) ;; *) return 0;; esac
+  if [ "${LAYOUT_FORCE_LIMITS:-}" = 1 ]; then
+    echo "layout: LAYOUT_FORCE_LIMITS=1：丢掉控制台改过的限额（生效的 version 是 $v），换成 $LIMITS_FILE" >&2
+    return 0
+  fi
+  cat >&2 <<MSG
+layout: 拒绝覆盖 $ROOT/limiter/limits.json：它的 version 是 $v，是通过限流服务的管理接口（控制台）改过的，与 LIMITS_FILE ($LIMITS_FILE) 不同。
+  - 要保留控制台的改动：先 install.sh $SITE limits-export（把生效的整份写回 LIMITS_FILE），再跑 layout。
+  - 要丢掉控制台的改动、以 LIMITS_FILE 为准：LAYOUT_FORCE_LIMITS=1 install.sh $SITE layout
+  什么也没有改。
+MSG
+  exit 3
+}
 POOLFLAGS=(--config-dir "$ROOT/pool/config" --read-back "127.0.0.1:$READBACK_PORT" --read-back-name egress-gateway.idp.test
            --tls-cert "$ROOT/pki/publisher.crt" --tls-key "$ROOT/pki/publisher.key" --tls-ca "$ROOT/pki/ca.crt")
 readback() { curl -s --noproxy '*' -m 3 -o /dev/null -w '%{http_code}' --cert "$ROOT/pki/publisher.crt" --key "$ROOT/pki/publisher.key" \
@@ -123,6 +155,7 @@ readback() { curl -s --noproxy '*' -m 3 -o /dev/null -w '%{http_code}' --cert "$
 case "$STEP" in
 layout)
   [ "$KIND" = ingress ] && ingress_check
+  [ "$KIND" = ingress ] && limits_guard
   install -d -m 0755 "$ROOT" "$ROOT/bin" "$ROOT/deploy" "$C" "$ROOT/pool" "$ROOT/pool/config" "$ROOT/pool/tls" "$ROOT/pki" "$ROOT/control"
   if [ "$KIND" = ingress ]; then
     install -d -m 0700 "$ROOT/pool/history" "$ROOT/control/work" "$ROOT/control/tls" "$ROOT/control/snapshots" "$ROOT/secrets"
@@ -141,7 +174,7 @@ layout)
   install -m 0755 "$HERE"/compose/pin-egress.sh "$C/"
   [ "$KIND" = ingress ] || { sed "s|@PDP_UPSTREAM@|$PDP_UPSTREAM|" "$HERE/compose/pdp-mtls.nginx.conf.in" > "$C/pdp-mtls.nginx.conf"; chmod 0644 "$C/pdp-mtls.nginx.conf"; }
   # 入口池只要网关、回读口、发布器三张；出站池做全套。
-  if [ "$KIND" = ingress ]; then "$HERE/install/mkpki.sh" "$ROOT/pki" --ingress ${LIMITS_FILE:+--limiter}; else "$HERE/install/mkpki.sh" "$ROOT/pki"; fi
+  if [ "$KIND" = ingress ]; then "$HERE/install/mkpki.sh" "$ROOT/pki" --ingress --limiter; else "$HERE/install/mkpki.sh" "$ROOT/pki"; fi
   for d in "$ROOT/pool/tls" "$ROOT/control/tls"; do
     for f in gateway-readback.crt gateway-readback.key gateway.crt gateway.key ca.crt; do install -m "$( [ "${f##*.}" = key ] && echo 0600 || echo 0644 )" "$ROOT/pki/$f" "$d/$f"; done
   done
@@ -159,15 +192,18 @@ layout)
       install -m 0644 "$ROOT/pki/backend-bridge.crt" "$ROOT/bridge-tls/server.crt"; install -m 0600 "$ROOT/pki/backend-bridge.key" "$ROOT/bridge-tls/server.key"
       install -m 0644 "$ROOT/pki/ca.crt" "$ROOT/bridge-tls/ca.crt"
     fi
-    if [ -n "${LIMITS_FILE:-}" ]; then
-      # 限额文件放在它自己的目录里（容器挂的是目录）；换入靠改名，限流服务看到 inode 变了就重读。内容没变就不换：换了桶会被重置。
-      install -d -m 0755 "$ROOT/limiter"
-      if ! cmp -s "$LIMITS_FILE" "$ROOT/limiter/limits.json"; then
-        new="$(mktemp "$ROOT/limiter/.limits.XXXXXX")"
-        cat "$LIMITS_FILE" > "$new"; chmod 0644 "$new"; own "$RUN_USER:" "$new"
-        mv -f "$new" "$ROOT/limiter/limits.json"
-        echo "layout: 限额文件换入 $ROOT/limiter/limits.json（改名；限流服务在跑的话下一次判定就读它，读不成就沿用上一份，看它的日志）"
-      fi
+    # 限流服务的状态目录：限额文件、封禁文件、改动记录都在这里，容器挂的是这个目录（对它可写，别处仍只读）。
+    # 限额文件换入靠改名，限流服务看到 inode 变了就重读。内容没变就不换：换了桶会被重置。guard 已经在上面拦过控制台改过的情形。
+    install -d -m 0755 "$ROOT/limiter"
+    if ! cmp -s "$LIMITS_FILE" "$ROOT/limiter/limits.json"; then
+      new="$(mktemp "$ROOT/limiter/.limits.XXXXXX")"
+      cat "$LIMITS_FILE" > "$new"; chmod 0644 "$new"; own "$RUN_USER:" "$new"
+      mv -f "$new" "$ROOT/limiter/limits.json"
+      echo "layout: 限额文件换入 $ROOT/limiter/limits.json（改名；限流服务在跑的话下一次判定就读它，读不成就沿用上一份，看它的日志）"
+    fi
+    # 封禁文件：没有封禁是一份写着空列表的文件，不是没有文件（文件丢了不能等于全部解封），限流服务缺了它拒绝启动。只在没有时建，已有的不动。
+    if [ ! -e "$ROOT/limiter/blocks.json" ]; then
+      ( umask 077; printf '{"entries":[]}\n' > "$ROOT/limiter/blocks.json" ); chmod 0600 "$ROOT/limiter/blocks.json"; own "$RUN_USER:" "$ROOT/limiter/blocks.json"
     fi
   else
     install -m 0644 "$ROOT/pki/pdp.crt" "$ROOT/pdp-tls/server.crt"; install -m 0600 "$ROOT/pki/pdp.key" "$ROOT/pdp-tls/server.key"; install -m 0644 "$ROOT/pki/ca.crt" "$ROOT/pdp-tls/ca.crt"
@@ -198,16 +234,17 @@ ENV
 ${BRIDGE_SPEC:+BRIDGE_TLS_DIR=$ROOT/bridge-tls}
 ${JWKS_URL:+JWKS_URL=$JWKS_URL}
 ENV
-      if [ -n "${LIMITS_FILE:-}" ]; then cat <<ENV
+      cat <<ENV
 GATEWAY_LIMITER=$ROOT/bin/gateway-limiter
 GATEWAY_LIMITER_USER=$UIDGID
 GATEWAY_LIMITER_TLS_CERT=$ROOT/pki/gateway-limiter.crt
 GATEWAY_LIMITER_TLS_KEY=$ROOT/pki/gateway-limiter.key
 GATEWAY_LIMITER_CLIENT_CA=$ROOT/pki/ca.crt
 GATEWAY_LIMITER_GATEWAY_IDENTITY=spiffe://idp.test/egress/agentgateway
-GATEWAY_LIMITER_LIMITS_DIR=$ROOT/limiter
+GATEWAY_LIMITER_STATE_DIR=$ROOT/limiter
+GATEWAY_LIMITER_ADMIN_IDENTITY=spiffe://idp.xyz/ops-console
+GATEWAY_LIMITER_ADMIN_PORT=$LIMITER_ADMIN_PORT
 ENV
-      fi
     else cat <<ENV
 GATEWAY_AUTHZ=$ROOT/bin/gateway-authz
 GATEWAY_AUTHZ_USER=$UIDGID
@@ -241,7 +278,7 @@ ${JWKS_URL:+JWKS_URL=$JWKS_URL}
 ENV
     fi; } > "$C/.env" )
   # 属主：跑池的那个账号。CA 私钥只留给 root。
-  if [ "$KIND" = ingress ]; then own -R "$RUN_USER:" "$ROOT/pool" "$ROOT/control" "$C" "$ROOT/pki" "$ROOT/bridge-tls" ${LIMITS_FILE:+"$ROOT/limiter"}
+  if [ "$KIND" = ingress ]; then own -R "$RUN_USER:" "$ROOT/pool" "$ROOT/control" "$C" "$ROOT/pki" "$ROOT/bridge-tls" "$ROOT/limiter"
   else own -R "$RUN_USER:" "$ROOT/pool" "$ROOT/authz" "$ROOT/pdp-tls" "$ROOT/control" "$C" "$ROOT/pki"; fi
   [ -n "$SF" ] && own -R "$RUN_USER:" "$ROOT/signer"
   own root:root "$ROOT/pki/ca.key" "$ROOT/secrets"; chmod 600 "$ROOT/pki/ca.key"
@@ -321,13 +358,13 @@ start)
   [ ! -e "$F/state/state.json" ] || echo "start: --force-hand-snapshot：手写快照会盖掉 Fabric 发的配置，登记表（authz/policy/policy.json）和状态文件不动，三处从此不一致；由 Fabric 重发一条意图，或 fabric-rollback 收拾" >&2
   [ -z "$FABRIC" ] || [ -s "$ROOT/authz/policy/policy.json" ] || { echo "start: 缺 $ROOT/authz/policy/policy.json，先跑 fabric（gateway-authz 的叠加文件挂的是这个目录）" >&2; exit 2; }
   compose config -q
-  if [ "$KIND" = ingress ]; then compose up -d agentgateway ${JWKS_URL:+jwks} ${BRIDGE_SPEC:+backend-bridge} ${LIMITS_FILE:+gateway-limiter}
+  if [ "$KIND" = ingress ]; then compose up -d agentgateway ${JWKS_URL:+jwks} ${BRIDGE_SPEC:+backend-bridge} gateway-limiter
   else compose up -d agentgateway gateway-authz pdp-mtls ${JWKS_URL:+jwks} ${SF:+signer}; fi
   # 桥要在网关拿到引它的路由之前换到新配置（新后端的 server 和证书上的名字）；也要在下面的 egress forget 之前：
   # 重建后桥可能换了地址，forget 就是为此而跑。证书同在检查之列：nginx 只在启动时读它，换了名字的证书不重建就不生效。
   [ "$KIND" = ingress ] && [ -n "${BRIDGE_SPEC:-}" ] && conf_sync backend-bridge \
     "$C/backend-bridge.nginx.conf=/etc/backend-bridge/nginx.conf" "$ROOT/bridge-tls/server.crt=/bridge-tls/server.crt" "$ROOT/bridge-tls/server.key=/bridge-tls/server.key"
-  if [ "$KIND" = ingress ] && [ -n "${LIMITS_FILE:-}" ]; then
+  if [ "$KIND" = ingress ]; then
     # 限额文件读不成，限流服务拒绝启动（安装脚本不另写一份解析）：在发布之前让它露出来，不要等到每个请求都 503。
     sleep 3
     [ "$(compose ps -a --format '{{.State}}' gateway-limiter)" = running ] || {
@@ -455,6 +492,18 @@ fabric-rollback: 完成。池在手写快照上，登记表是备份的那一份
   - 叠加文件、策略目录、回环口留着：现在登记表读的是 $P/policy.json，不是 authz/policy.json，手改登记表改它（写临时文件再 mv）
   - Fabric 一侧：目标保持停用；以后重接，要先把目标的已知代次重设成新状态的代次
 MSG
+  ;;
+limits-export)
+  [ "$KIND" = ingress ] || { echo "limits-export：只给入口池（限流服务只在入口池里）" >&2; exit 2; }
+  [ -s "$ROOT/limiter/limits.json" ] || { echo "limits-export：$ROOT/limiter/limits.json 不存在，先 layout" >&2; exit 2; }
+  "$HERE/bin/gateway-limiter" check --limits "$ROOT/limiter/limits.json" >&2 || { echo "limits-export：生效的文件没有通过 gateway-limiter check，不导出" >&2; exit 1; }
+  if cmp -s "$ROOT/limiter/limits.json" "$LIMITS_FILE"; then echo "limits-export: $LIMITS_FILE 已经与生效的限额文件相同"; exit 0; fi
+  # 写到 LIMITS_FILE 旁边的临时文件再改名：输入文件不会有写到一半的样子；权限与属主照原来的 LIMITS_FILE。
+  new="$(mktemp "$(dirname "$LIMITS_FILE")/.limits-export.XXXXXX")"
+  cat "$ROOT/limiter/limits.json" > "$new"
+  if [ -e "$LIMITS_FILE" ]; then chmod --reference="$LIMITS_FILE" "$new"; chown --reference="$LIMITS_FILE" "$new" 2>/dev/null || true; else chmod 0644 "$new"; fi
+  mv -f "$new" "$LIMITS_FILE"
+  echo "limits-export: 生效的限额文件（version $(live_limits_version)）写回了 $LIMITS_FILE；layout 之后不再拒绝"
   ;;
 status)
   compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.ExitCode}}\t{{.Ports}}'

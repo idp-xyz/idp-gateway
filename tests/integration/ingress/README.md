@@ -27,19 +27,22 @@
 .venv/bin/python tests/integration/ingress/pool.py --control limiter-fail-open
 .venv/bin/python tests/integration/ingress/pool.py --control front-default-body
 .venv/bin/python tests/integration/ingress/pool.py --control log-full-query
+.venv/bin/python tests/integration/ingress/pool.py --control bridge-default-body
+.venv/bin/python tests/integration/ingress/pool.py --control no-block-check
+.venv/bin/python tests/integration/ingress/pool.py --control no-version-check
 ```
 
 要 docker、`/usr/local/go/bin/go`、锁定的 agentgateway 1.7.0 二进制，以及仓库的 `.venv`（PyJWT、cryptography、PyYAML）。`--evidence` 把这一次运行记到 `evidence/pool-standin.json`，与万邦、顺丰的池套件同一个做法：先提交代码，从干净的工作区跑，证据单独提交，文件里的 `commit` 指向被测的那份代码。它不能和 `--control` 一起用：对照不是这份配置的证据。
 
-本机端口只占 `27651`（front）、`27652`（回读口）、`27653`（发布器的临时容器）。`27654` 留着不用。都绑 `127.0.0.1`。和黑盒、compose、万邦、顺丰的池不能同时跑。
+本机端口占 `27651`（front）、`27652`（回读口）、`27653`（发布器的临时容器）、`27654`（限流服务的管理接口，叠加文件发布到回环）。都绑 `127.0.0.1`。IN-60 另在宿主机上起限流服务进程和 `install.sh`，用的是空闲的临时端口。和黑盒、compose、万邦、顺丰的池不能同时跑。
 
-限流服务没有发布的端口，只在池的网络上，别名 `gateway-limiter.idp.test:9445`。compose 项目名是 `idp-gateway-ingress-test`。结束时不论成败都 `docker compose down -v`，再删自己的容器、两个网络（池的和应用的）和临时目录。证书、密钥和令牌每次现做，不进仓库，也不进证据文件。替身记录里的 `Authorization` 只留 SHA-256，所以 `PRESERVE` 后端的记录里没有令牌，逐字节的比较靠哈希。
+限流服务判定的那个端口没有发布，只在池的网络上，别名 `gateway-limiter.idp.test:9445`；管理接口（ADR-0031）是第二个监听 `9446`，只发布到宿主机 `127.0.0.1:27654`。compose 项目名是 `idp-gateway-ingress-test`。结束时不论成败都 `docker compose down -v`，再删自己的容器、两个网络（池的和应用的）和临时目录。证书、密钥和令牌每次现做，不进仓库，也不进证据文件。替身记录里的 `Authorization` 只留 SHA-256，所以 `PRESERVE` 后端的记录里没有令牌，逐字节的比较靠哈希。
 
 规格里的主机名、签发者、受众是 `.example` 或 `.test`。`listen_port` 也是 `front` 转给网关的端口（`mkfront.py` 取它）。`listen_port` 是 8081，`readback_port` 是 8443，这是 `compose.yml` 和 `front.nginx.conf` 用的端口。`direct` 的上游名字是 `stand-in.ingress.example`，在 compose 网络上是替身的别名。`bridged` 的 `upstream_host` 是 `backend-bridge.idp.test:9443`，那是桥服务在池网络上的别名（编译器只收带点的名字，服务名 `backend-bridge` 写不进规格，见 `mkbridge.py` 的 `gateway_name`）；`upstream_sni` 是桥的 `server_name`。网关把这个名字同时用作 SNI 和 Host，桥按它选 server。出口规则只放行发布文件里写了的地址，替身从这条规则出去，不绕开。
 
 ## 限流
 
-规格有 `pool.limiter`（`gateway-limiter.idp.test:9445`，超时 `1s`）。套件现编静态的 `gateway-limiter`（`CGO_ENABLED=0 go build -trimpath`，与 `make-bundle.sh` 一样），用套件自己的 CA 签它的证书（URI `spiffe://idp.test/ingress-pool/gateway-limiter`、DNS 名 `gateway-limiter.idp.test`），只认网关的身份，限额文件放在套件自己的目录里、挂进容器的是目录，运行中靠「写临时文件再改名」换文件（`set_limits`，与 README 里说给人的办法一样）。
+规格有 `pool.limiter`（`gateway-limiter.idp.test:9445`，超时 `1s`）。套件现编静态的 `gateway-limiter`（`CGO_ENABLED=0 go build -trimpath`，与 `make-bundle.sh` 一样），用套件自己的 CA 签它的证书（URI `spiffe://idp.test/ingress-pool/gateway-limiter`、DNS 名 `gateway-limiter.idp.test`），只认网关的身份，限额文件、封禁文件（`blocks.json`，0600）和改动记录放在套件自己的目录里、挂进容器的是目录（对它可写：管理接口写文件靠临时文件改名），运行中靠「写临时文件再改名」换文件（`set_limits`，与 README 里说给人的办法一样）。
 
 **限额的选择和理由**（`pool.py` 的 `limits_document()`）：
 
@@ -107,6 +110,17 @@
 | IN-47 | 限流服务换了地址：停下它，另一个容器占了它的旧地址，再起它（新地址）。钉住的还是旧地址，带有效令牌的请求一直 503，替身收到 0 次；`egress forget` 之后记还要不要停下 `front` 和网关再 `up -d`（看守的做法），以及多久恢复；钉住的地址变成新的 |
 | IN-48 | 请求体上限按后端（`max_request_body`）：`direct`（1m）收 0.9 MiB，替身那边的长度与 SHA-256 与发出的相同，1.5 MiB 是 413（front 自己的页），替身收到 0 次；`bridged`（4m，经桥）收 3 MiB 原样，5 MiB 是 413。每个大小各发一次 `Content-Length` 的、一次分块的。上限看请求行原文的第一段：`/direct/../bridged/…` 带 2 MiB 用 `direct` 的 1m，是 413；`/bridged/../direct/…` 带 2 MiB 过了 front（`bridged` 的 4m），网关不认那个剩余路径，没有到替身；没登记的 key 带 5 MiB 是 404，不是 413 |
 | IN-49 | 访问日志不带查询串：一个查询串里放着唯一标记（还有冒充令牌的 `access_token=<标记>.<标记>.<标记>`、`sign`、`phone`）的请求，200、401（没带令牌）、404（登记前缀下没登记的路径）和 429（同一个主体连发五个）各一行访问日志，每一行 `http.path` 是不带查询串的路径、状态对；替身仍看到带查询串的路径（那是应用的东西）。标记在网关日志里出现 0 次，在限流服务、front、桥的日志里也是 0 次。另外只记不判：一个带标记的 413 请求之后，front 的日志里标记出现几次（nginx 答 413 时在错误日志里写请求行） |
+| IN-50 | 封禁在写应答返回之后的第一个请求就生效（ADR-0031 决策 5）。三种范围各做一遍：主体（两个后端都封）、租户（名下两个主体）、带后端的主体（只封 `bridged`）。每个被封的调用方有一个线程每 50 毫秒发一个请求，写应答返回的那一刻记下来：之前是 200，**开始时间晚于写应答的请求一个 200 也没有**，全是 403、`X-Idp-Reason: CALLER_BLOCKED`；另一个调用方（同一租户的另一个主体、另一个租户、同一个主体的另一个后端）整个过程都是 200。解封也一样：解封应答之后开始的请求都是 200 |
+| IN-51 | 被封的请求不扣额度：封一个主体（专用租户，限额是 3 个/3 秒），连发 20 个：全是 403 `CALLER_BLOCKED`、带判定编号、没有 `Retry-After`、替身收到 0 次；限流服务记 20 行（403、`DENY`、`CALLER_BLOCKED`、`block_id`、没有 `refused_by`）；解封之后马上 200 ×3 再 429（20 个被拒的没有用掉额度） |
+| IN-52 | 重启限流服务（`docker restart`）之后封禁还在：重启之后被封主体的第一个请求是 403，列表里同一个 id、理由、操作者；封禁文件是 0600 |
+| IN-53 | 封禁文件读不成：运行中换成坏 JSON、换成别人可读的 0644 文件（内容合法），沿用上一份，被封的仍是 403，日志里有 `blocks file did not load; still using the last one that loaded`；启动时（坏 JSON、没有 `entries`、文件不在）限流服务不启动：容器退出、退出码不是 0、最后一行写着 blocks，这时有效令牌是 503（没有绕过的路）；换回好文件再起，服务恢复、封禁还在 |
+| IN-54 | 别的身份调管理接口：网关的证书和发布器的证书（同一个 CA，别的身份）对每个读、写路径都是 401，没有证书握手失败；什么也没改（`changes.jsonl` 没有新行、封禁表与限额版本不变）；日志记下被拒的身份；控制台的证书调判定口（网关那一路）是 401；容器只发布了管理端口，绑 `127.0.0.1`，判定口没有发布 |
+| IN-55 | 到期的表项失效：带 `expires_at`（3 秒后）的封禁，到期之前 403，到期之后 200（没有人解封），列表里仍在、标着 `expired`；`expires_at` 在过去的写请求是 400 |
+| IN-56 | `upsert_rule`、`remove_rule` 不重启就生效：读口给出整张表（六条规则）、`version: suite-1`、`read_at`、`last_load_error` 为空、桶数；加一条规则（版本 `console-1`），写应答之后的请求就是新限额（200、200、429）；同 id 换数（`console-2`）、删（`console-3`）也是；文件里就是这个版本和原来的六条规则（0644，靠改名换入）；`changes.jsonl`（0600）每次写一行，有操作者、理由、前后（没有的是 null）、时间、`persisted`；限流服务与网关都没有重启 |
+| IN-57 | 并发的 `upsert_rule` 带同一个 `expected_version`：两个并发是一个 200、一个 409，六个并发是一个 200、五个 409；409 写 `version_conflict` 和此刻的 `current_version`；表里只有赢家的规则，版本只前进一步 |
+| IN-58 | 非法的拒绝，文件一个字节没变（内容、inode、修改时间都一样，也不是「写了同样的内容」）：数字越界、窗口超过一天、`burst` 超过 `max_requests`、不认识的维度、没有维度、`replaces` 指向不存在的规则、没有 `match` 的 `replaces`、维度不同的 `replaces`、取代自己、取代一条带 `match` 的规则（链）、删掉一条正被取代的共用规则（单条没错、整份不成立，422）都是 422，带 `invalid_rules` 与说明；规则里有不认识的字段、`match` 里写空串、没有理由、没有操作者、没有 `expected_version`、不是 JSON 是 400，文本类型是 415，过时的版本是 409（写出此刻的版本），删不存在的规则是 404；`changes.jsonl` 没有新行，目录里没有留下临时文件 |
+| IN-59 | `replaces`：共用规则是每个（后端、主体）3 个，一个客户（租户）在 `bridged` 上用一条 `replaces` 它的规则得到 8 个（它名下每个主体各 8 个，429 是取代它的那条拒绝的）；同一个客户在 `direct` 上仍是 3 个（共用规则拒绝）；别的租户在两个后端都是 3 个；同一个主体名放在别的租户下仍是 3 个（取代跟着 `match`，不跟名字）；共用规则在被取代时删不掉（422）；先删取代它的再删共用的，表回到原来的六条 |
+| IN-60 | `install.sh`：用本次编的二进制和仓库里的 `install/`、`compose/` 拼出装机包（不是 `make-bundle.sh`），在临时的 `ROOT` 上跑 `layout`：建好 `limiter/limits.json`、空的 0600 `blocks.json`、限流服务和控制台（`ops-console`，`spiffe://idp.xyz/ops-console`）的证书，`.env` 有管理身份、端口和状态目录；没变时再跑不碰生效的文件（inode 与时间不变）；`LIMITS_FILE` 变了、生效的文件没被控制台改过时照常换；`gateway-limiter check` 不过的 `LIMITS_FILE` 是退出码 2、什么也没换。然后在宿主机上用 `ROOT/limiter` 和 `mkpki.sh` 做的证书起限流服务进程，控制台的证书改一条规则（`console-1`）：`layout` 拒绝（退出码 3，提到 `console-1`、`limits-export`、`LAYOUT_FORCE_LIMITS=1`），生效的文件和 `LIMITS_FILE` 一个字节没动；`limits-export` 把生效的整份写回 `LIMITS_FILE`（保留它的 0640），再 `layout` 退出码 0、不碰生效的文件；第二次改过之后 `layout` 又拒绝，`LAYOUT_FORCE_LIMITS=1` 覆盖；没有 `LIMITS_FILE`、没有 `LIMITER_ADMIN_PORT`、规格没有 `pool.limiter` 都是退出码 2 并说明为什么 |
 
 ## 对照
 
@@ -126,6 +140,8 @@
 | `bridge-default-body` | 生成的桥配置去掉每个 server 里的 `client_max_body_size 64m;`，回到 nginx 的默认 1m（桥压低 front 放行的上限） | IN-48 里 `bridged` 收 3 MiB 的两项（413，由桥答，不是 front 的页，替身收到 0 次） |
 | `log-full-query` | 编出来的访问日志去掉 `remove: [http.path]` 和 `add` 里的 `http.path`，回到网关内置的、带完整查询串的字段 | IN-30 里带查询串的两项和 IN-49（标记在网关日志里出现，访问日志行的 `http.path` 带查询串） |
 | `front-normalising` | 生成的 `front` 换成 `rewrite … break` 加不带 URI 的 `proxy_pass`、每个后端一个 `location /<key>/`（ADR-0027 否掉的那种去前缀写法）。只改本次运行生成的文件 | IN-30：编码的斜杠、`..`、`//` 到网关时已被 nginx 规范化，日志里的 `http.path` 不是原文 |
+| `no-block-check` | 把限流服务里查封禁表的那一步拿掉（在 `WORK` 里的一份源码拷贝里，把 `Decide` 里那个条件改成永远不成立，再编；仓库里的文件不动） | 封禁用例：IN-50（三种范围各有 403 的检查）、IN-51（被封的请求是 200）、IN-52（重启之后）、IN-53（运行中沿用上一份）、IN-55（到期之前的 403）。别的用例不受影响 |
+| `no-version-check` | 把管理接口里 `expected_version` 的比较拿掉（同样是源码拷贝里改一行） | IN-57（并发的 upsert 都是 200）、IN-58（过时的版本不再是 409，另一条被拒的写成了），以及 IN-56 之后表里多出的规则造成的后续检查 |
 
 ## 结果（2026-12-02，未提交的工作树）
 
@@ -149,6 +165,10 @@
   - IN-49 记下：200、401、404、429 的访问日志行 `http.path` 都不带查询串，标记在网关、限流服务、front、桥的日志里 0 次；另记的那一项：一个 1.5 MiB 的 413 请求带着标记，之后 front 的日志里标记出现 1 次（nginx 答 413 时把请求行写进错误日志）。这一处没有改，也不在「网关日志」之内。
   - 对照各跑一次：`bridge-default-body` 48/49（IN-48 的 2 项：`bridged` 的 3 MiB，桥答 413）；`front-default-body` 48/49（IN-48 的 3 项）；`log-full-query` 47/49（IN-30 的 2 项，IN-49 的 5 项）；`bridge-no-client-check` 48/49（IN-26 的发布器证书那一项）；`front-normalising` 43/49（IN-17、18、30、31、32，另有 IN-48：没有按后端的上限，`bridged` 的 3 MiB 被默认的 1m 拒绝）。更早在 `direct` 4m、`bridged` 1m 的取值下跑过的 `no-limiter-hop` 是 36/49（原来的 IN-13、36 到 44、46、47，另有 IN-49 里没有限流就没有 429 的那两项），这一轮没有重跑。
   - 另一个范围：用锁定的 1.7.0 在回环上量的（不在套件里，一次性的程序，不是验收）：网关不限请求体也不缓冲（1、5、20、64 MiB、256 MiB 的 `Content-Length` 和分块都原样到后端，内存不涨），`accessLog.remove` 能去掉内置字段，`request.path` 是请求行里的路径原文、不含查询串；`debug` 和 `trace` 级别下网关自己把完整的 URI 写进日志（`request before normalization: Request { ... uri: ... }`），这一条配置去不掉。
+
+- **封禁与限额的管理接口（2026-12-03，未提交的工作树，不是验收）。** ADR-0031 工作包 1、2。限流服务多了封禁表（`blocks.json`）、第二个监听（管理接口，只认 `spiffe://idp.xyz/ops-console`）、`changes.jsonl`、`gateway-limiter check`、规则的 `replaces`；`install.sh` 多了 `layout` 的拒绝规矩和 `limits-export`。套件多了 IN-50 到 IN-60 和两个对照。完整运行三次，每次 60/60 个用例、426/426 项检查，墙钟 177.0、172.7、168.7 秒，之后没有剩下容器、网络和端口（第一次运行时 IN-50 里「写应答之前几毫秒开始的请求」被算进了「封禁之前」，那一项判得不对，改成只比较明显在写应答之前与之后开始的请求；改完之后三次都是全过）。IN-50 记下：三种范围各发 18 个左右开始于写应答之后的请求，全是 403 `CALLER_BLOCKED`，没有一个 200。
+  - 对照各跑一次（每个在 60 个用例里）：`no-block-check` 55/60：IN-50、51、52、53、55 不通过（正是封禁的用例），别的都过；`no-version-check` 57/60：IN-57（并发的 upsert 全是 200）、IN-58（过时的版本不再是 409，写进了不该写的）、IN-59（IN-58 留下的规则让后面的计数不对，是连带的）不通过；原来的十二个对照：`no-readback-route` 9/60（1016 秒），`backend-untrusted-ca` 41/60，`loose-segment-class` 58/60（IN-18、30），`shared-audience` 58/60（IN-19、39），`no-subject-rule` 39/60，`bridge-no-client-check` 59/60（IN-26），`front-normalising` 54/60（IN-17、18、30、31、32、48），`no-limiter-hop` 40/60，`limiter-fail-open` 50/60，`front-default-body` 59/60（IN-48），`log-full-query` 58/60（IN-30、49），`bridge-default-body` 59/60（IN-48）。原来那些对照各自该不通过的老用例，仍是原来列的那几个；多出来的不通过都是新用例，原因在对照改的东西里：`backend-untrusted-ca` 里 `direct` 不通，IN-50 与 IN-59 里用到 `direct` 的检查跟着不通过；`no-subject-rule`、`no-limiter-hop` 去掉了限流那一跳，封禁与限额用例没有东西可测；`limiter-fail-open` 里 IN-47 之后网关一直钉着限流服务的旧地址（失败即放行，所以没有 503，套件也就没有去做恢复的步骤），IN-49 以及之后的封禁、限额用例问不到限流服务，跟着不通过。
+  - IN-60 用本次编的二进制在宿主机上起限流服务进程，证书是 `install.sh layout`（`mkpki.sh --ingress --limiter`）做出来的：控制台那张证书调管理接口改一条规则成功，说明 `ops-console` 的身份与限流服务的 `--admin-identity` 对得上。
 
 ## 不覆盖
 

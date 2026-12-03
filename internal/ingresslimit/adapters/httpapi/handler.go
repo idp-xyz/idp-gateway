@@ -117,6 +117,9 @@ func (h *Handler) limit(w http.ResponseWriter, r *http.Request) {
 	if out.RefusedBy != "" {
 		attrs = append(attrs, slog.String("refused_by", out.RefusedBy))
 	}
+	if out.BlockID != "" {
+		attrs = append(attrs, slog.String("block_id", out.BlockID))
+	}
 	attrs = append(attrs, slog.String("backend", logged.Backend), slog.String("route_id", logged.Route),
 		slog.String("subject", logged.Subject), slog.String("tenant", logged.Tenant))
 	h.log.LogAttrs(r.Context(), slog.LevelInfo, "ingress limit", attrs...)
