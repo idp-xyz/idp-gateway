@@ -10,16 +10,16 @@
   "local_binary_sha256": "c7ef326b7b5702451e94bab55ff484d600d5abdc5344a4cdf7c72fc0bcff9e24"
  },
  "repository": {
-  "commit": "3eecbd730df35155f3ff2db4f93352539202b11c",
+  "commit": "9517002127813ef487568e6d3f0a004ba0e842d3",
   "uncommitted_files": 0
  },
  "gateway_configuration_sha256": "178bacd212c303ac533b31ef8e3429653d9a21d5e009db13ebe359d82fe9a5ad",
  "environment": [
   "TEST"
  ],
- "started_at_utc": "2026-12-02T18:30:55+00:00",
- "finished_at_utc": "2026-12-02T18:32:21+00:00",
- "wall_seconds": 85.97,
+ "started_at_utc": "2026-12-03T13:07:31+00:00",
+ "finished_at_utc": "2026-12-03T13:10:18+00:00",
+ "wall_seconds": 167.81,
  "upstream": {
   "direct": {
    "kind": "TLS stand-in",
@@ -41,7 +41,7 @@
   "exit": 0,
   "outcome": "ACTIVE",
   "outcome_line": "{\n  \"outcome\": \"ACTIVE\",\n  \"reason\": \"\",\n  \"snapshot\": \"178bacd212c303ac533b31ef8e3429653d9a21d5e009db13ebe359d82fe9a5ad\",\n  \"previous\": \"73510a3871bc35a175687684103766c99f90ce80794f137232e6a079d04f9ba5\",\n  \"replaced\": true,\n  \"restarted\": false,\n  \"expected_digest\": \"f27e4e68051999aedf0cd3a651993e7e3eeb6bf7dbef7980603f7f156f11cdbc\",\n  \"restart\": [],\n  \"observed\": {\n    \"digest\": \"f27e4e68051999aedf0cd3a651993e7e3eeb6bf7dbef7980603f7f156f11cdbc\",\n    \"synchronized\": true,\n    \"last_error\": \"\",\n    \"storage_mode\": \"readOnly\",\n    \"version\": \"1.7.0\",\n    \"revision\": \"26f5aebe99a36a037fe54f8080a608aca5547e15\"\n  }\n}",
-  "seconds": 1.8
+  "seconds": 1.92
  },
  "proxy_variables_removed_from_this_process": [
   "NO_PROXY",
@@ -96,7 +96,7 @@
     },
     {
      "note": "seconds",
-     "value": 1.8
+     "value": 1.92
     }
    ]
   },
@@ -250,7 +250,7 @@
       "headers": {
        "host": "bridged-app.example",
        "accept": "application/json",
-       "authorization": "sha256:ebbc6dd8d28b...",
+       "authorization": "sha256:38983e308e6f...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -306,7 +306,7 @@
       "headers": {
        "accept": "application/json",
        "content-type": "application/json",
-       "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-e637182f1c4145ee-01",
+       "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-fdd65e6fab8c6663-01",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example",
        "host": "stand-in.ingress.example"
@@ -421,7 +421,7 @@
        "headers": {
         "host": "bridged-app.example",
         "accept": "application/json",
-        "authorization": "sha256:ebbc6dd8d28b...",
+        "authorization": "sha256:38983e308e6f...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -851,7 +851,7 @@
     },
     {
      "note": "up stderr",
-     "value": "way-1 Started \n Container idp-gateway-ingress-test-confirm-1 Starting \n Container idp-gateway-ingress-test-egress-watch-1 Started \n Container idp-gateway-ingress-test-confirm-1 Started \n Container idp-gateway-ingress-test-confirm-1 Waiting \n Container idp-gateway-ingress-test-confirm-1 Exited \n Container idp-gateway-ingress-test-front-1 Starting \n Container idp-gateway-ingress-test-front-1 Started"
+     "value": "tch-1 Started \n Container idp-gateway-ingress-test-agentgateway-1 Started \n Container idp-gateway-ingress-test-confirm-1 Starting \n Container idp-gateway-ingress-test-confirm-1 Started \n Container idp-gateway-ingress-test-confirm-1 Waiting \n Container idp-gateway-ingress-test-confirm-1 Exited \n Container idp-gateway-ingress-test-front-1 Starting \n Container idp-gateway-ingress-test-front-1 Started"
     },
     {
      "note": "confirm exit",
@@ -931,7 +931,7 @@
       "headers": {
        "host": "bridged-app.example",
        "accept": "application/json",
-       "authorization": "sha256:ebbc6dd8d28b...",
+       "authorization": "sha256:38983e308e6f...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -993,23 +993,23 @@
        "127.0.0.1"
       ],
       "backend-bridge.idp.test:9443": [
-       "192.168.64.5"
+       "192.168.64.3"
       ],
       "gateway-limiter.idp.test:9445": [
        "192.168.64.4"
       ],
       "stand-in.ingress.example:9443": [
-       "192.168.64.6"
+       "192.168.64.2"
       ]
      }
     },
     {
      "note": "stand-in address",
-     "value": "192.168.64.6"
+     "value": "192.168.64.2"
     },
     {
      "note": "bridge address",
-     "value": "192.168.64.5"
+     "value": "192.168.64.3"
     },
     {
      "note": "application address (its own network)",
@@ -1017,17 +1017,17 @@
     },
     {
      "note": "outsider address",
-     "value": "192.168.64.2"
+     "value": "192.168.64.6"
     },
     {
      "note": "connect",
      "value": {
-      "192.168.64.6:9443": 0,
-      "192.168.64.6:8000": 113,
-      "192.168.64.5:9443": 0,
-      "192.168.64.5:8000": 113,
-      "192.168.48.3:8000": 113,
+      "192.168.64.2:9443": 0,
       "192.168.64.2:8000": 113,
+      "192.168.64.3:9443": 0,
+      "192.168.64.3:8000": 113,
+      "192.168.48.3:8000": 113,
+      "192.168.64.6:8000": 113,
       "127.0.0.1:8081": 0,
       "127.0.0.1:15000": 0,
       "127.0.0.1:15020": 113
@@ -1147,7 +1147,7 @@
       "path": "/v1/items/42",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:ebbc6dd8d28b...",
+       "authorization": "sha256:38983e308e6f...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -1181,7 +1181,7 @@
       "path": "/v1/items/a.b_c-d~e",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:ebbc6dd8d28b...",
+       "authorization": "sha256:38983e308e6f...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -1215,7 +1215,7 @@
       "path": "/v1/items/42?expand=parts&x=%20y",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:ebbc6dd8d28b...",
+       "authorization": "sha256:38983e308e6f...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -1279,7 +1279,7 @@
        "path": "/v1/items/7",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:ebbc6dd8d28b...",
+        "authorization": "sha256:38983e308e6f...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1311,7 +1311,7 @@
        "path": "/v1/items/7/parts",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:ebbc6dd8d28b...",
+        "authorization": "sha256:38983e308e6f...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1343,7 +1343,7 @@
        "path": "/v1/items/new",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:ebbc6dd8d28b...",
+        "authorization": "sha256:38983e308e6f...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1674,7 +1674,7 @@
        "path": "/v1/items",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:ebbc6dd8d28b...",
+        "authorization": "sha256:38983e308e6f...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1777,7 +1777,7 @@
        "headers": {
         "host": "bridged-app.example",
         "idempotency-key": "key-0001",
-        "authorization": "sha256:ebbc6dd8d28b...",
+        "authorization": "sha256:38983e308e6f...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -1902,7 +1902,7 @@
        "host": "bridged-app.example",
        "content-length": "<present, 4 bytes>",
        "content-type": "application/json",
-       "authorization": "sha256:ebbc6dd8d28b...",
+       "authorization": "sha256:38983e308e6f...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -1930,7 +1930,7 @@
        "host": "bridged-app.example",
        "content-length": "<present, 4 bytes>",
        "content-type": "application/json",
-       "authorization": "sha256:ebbc6dd8d28b...",
+       "authorization": "sha256:38983e308e6f...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -2051,11 +2051,11 @@
     },
     {
      "note": "the gateway namespace address",
-     "value": "192.168.64.3"
+     "value": "192.168.64.5"
     },
     {
      "note": "a bridge log line of a request the gateway sent",
-     "value": "192.168.64.3 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test PUT /v1/items/9 -> 200"
+     "value": "192.168.64.5 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test PUT /v1/items/9 -> 200"
     }
    ]
   },
@@ -2155,30 +2155,30 @@
      "note": "status trail since the restart command began (seconds, status)",
      "value": [
       [
-       5.1,
+       5.0,
        504
       ],
       [
-       5.6,
+       5.5,
        200
       ]
      ]
     },
     {
      "note": "seconds from the restart command to the first 200",
-     "value": 5.6
+     "value": 5.5
     },
     {
      "note": "bridge log, last gateway lines",
      "value": [
-      "192.168.64.3 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test PUT /v1/items/9 -> 200",
+      "192.168.64.5 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test PUT /v1/items/9 -> 200",
       "192.168.64.7 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200",
       "192.168.64.7 verify=SUCCESS dn=\"CN=gateway\" sni=spare.bridge.idp.test server=spare.bridge.idp.test GET /v1/items -> 200",
       "192.168.64.7 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 421",
       "192.168.64.7 verify=SUCCESS dn=\"CN=gateway\" sni=unknown.bridge.idp.test server=_ GET /v1/items -> 404",
-      "192.168.64.3 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200",
-      "192.168.64.3 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 504",
-      "192.168.64.3 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200"
+      "192.168.64.5 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200",
+      "192.168.64.5 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 504",
+      "192.168.64.5 verify=SUCCESS dn=\"CN=gateway\" sni=bridged.bridge.idp.test server=bridged.bridge.idp.test GET /v1/items -> 200"
      ]
     },
     {
@@ -2201,7 +2201,7 @@
       "path": "/v1/items",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:ebbc6dd8d28b...",
+       "authorization": "sha256:38983e308e6f...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -2306,7 +2306,7 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:41536",
+       "src.addr": "127.0.0.1:45826",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -2335,18 +2335,18 @@
        "listener": "ingress-test",
        "route": "default/bridged-item-get",
        "endpoint": "backend-bridge.idp.test:9443",
-       "src.addr": "127.0.0.1:41546",
+       "src.addr": "127.0.0.1:45830",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
        "http.status": "200",
        "jwt.sub": "caller.ingress.example",
        "protocol": "http",
-       "duration": "4ms",
+       "duration": "5ms",
        "http.path": "/v1/items/42",
        "tenant_ref": "tenant-a.example",
        "subject_ref": "caller.ingress.example",
-       "limit_decision_id": "dec-d424c26201eb"
+       "limit_decision_id": "dec-215b516f87be"
       }
      ]
     },
@@ -2359,7 +2359,7 @@
        "path": "/v1/items/42?expand=parts&x=%20y",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:ebbc6dd8d28b...",
+        "authorization": "sha256:38983e308e6f...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -2386,7 +2386,7 @@
        "listener": "ingress-test",
        "route": "default/bridged-item-get",
        "endpoint": "backend-bridge.idp.test:9443",
-       "src.addr": "127.0.0.1:41560",
+       "src.addr": "127.0.0.1:45832",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -2397,7 +2397,7 @@
        "http.path": "/v1/items/42",
        "tenant_ref": "tenant-a.example",
        "subject_ref": "caller.ingress.example",
-       "limit_decision_id": "dec-9ff6464b00e0"
+       "limit_decision_id": "dec-7373f229d74c"
       }
      ]
     },
@@ -2410,7 +2410,7 @@
        "path": "/v1/items/42?next=%2Fa/../..&x=1",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:ebbc6dd8d28b...",
+        "authorization": "sha256:38983e308e6f...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -2437,7 +2437,7 @@
        "listener": "ingress-test",
        "route": "default/bridged-things-slash",
        "endpoint": "backend-bridge.idp.test:9443",
-       "src.addr": "127.0.0.1:41576",
+       "src.addr": "127.0.0.1:45840",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -2448,7 +2448,7 @@
        "http.path": "/v1/things/",
        "tenant_ref": "tenant-a.example",
        "subject_ref": "caller.ingress.example",
-       "limit_decision_id": "dec-85af5a4b9c92"
+       "limit_decision_id": "dec-d5fe0c6b1b24"
       }
      ]
     },
@@ -2461,7 +2461,7 @@
        "path": "/v1/things/",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:ebbc6dd8d28b...",
+        "authorization": "sha256:38983e308e6f...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -2486,7 +2486,7 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:41592",
+       "src.addr": "127.0.0.1:45846",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -2509,7 +2509,7 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:41602",
+       "src.addr": "127.0.0.1:45856",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -2532,7 +2532,7 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:41608",
+       "src.addr": "127.0.0.1:45864",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -2555,7 +2555,7 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:41610",
+       "src.addr": "127.0.0.1:45876",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -2578,7 +2578,7 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:41620",
+       "src.addr": "127.0.0.1:56300",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -2890,18 +2890,18 @@
        "listener": "ingress-test",
        "route": "default/bridged-items-get",
        "endpoint": "backend-bridge.idp.test:9443",
-       "src.addr": "127.0.0.1:41662",
+       "src.addr": "127.0.0.1:56340",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
        "http.status": "200",
        "jwt.sub": "caller.ingress.example",
        "protocol": "http",
-       "duration": "13ms",
+       "duration": "4ms",
        "http.path": "/v1/items",
        "tenant_ref": "tenant-a.example",
        "subject_ref": "caller.ingress.example",
-       "limit_decision_id": "dec-4327160180d5"
+       "limit_decision_id": "dec-9bd0fd0e8197"
       }
      ]
     },
@@ -2925,7 +2925,7 @@
       "path": "/v1/items",
       "headers": {
        "host": "bridged-app.example",
-       "authorization": "sha256:ebbc6dd8d28b...",
+       "authorization": "sha256:38983e308e6f...",
        "x-idp-verified-subject": "caller.ingress.example",
        "x-idp-verified-tenant": "tenant-a.example"
       },
@@ -2951,18 +2951,18 @@
        "listener": "ingress-test",
        "route": "default/direct-shipments-get",
        "endpoint": "stand-in.ingress.example:9443",
-       "src.addr": "127.0.0.1:41678",
+       "src.addr": "127.0.0.1:56360",
        "http.method": "GET",
        "http.host": "direct.ingress.example",
        "http.version": "HTTP/1.1",
        "http.status": "200",
        "jwt.sub": "caller.ingress.example",
        "protocol": "http",
-       "duration": "5ms",
+       "duration": "4ms",
        "http.path": "/v1/shipments",
        "tenant_ref": "tenant-a.example",
        "subject_ref": "caller.ingress.example",
-       "limit_decision_id": "dec-8c097a40f8e0"
+       "limit_decision_id": "dec-2da9faa52ee5"
       }
      ]
     },
@@ -3069,7 +3069,7 @@
        "path": "/v1/items",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:ebbc6dd8d28b...",
+        "authorization": "sha256:38983e308e6f...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -3110,7 +3110,7 @@
        "path": "/v1/items",
        "headers": {
         "host": "bridged-app.example",
-        "authorization": "sha256:ebbc6dd8d28b...",
+        "authorization": "sha256:38983e308e6f...",
         "x-idp-verified-subject": "caller.ingress.example",
         "x-idp-verified-tenant": "tenant-a.example"
        },
@@ -3233,10 +3233,10 @@
      "note": "key orders in /config_dump after the publication, two routes (14 routes in all)",
      "value": {
       "bridged-item-get": [
-       "test,spare-a,spare-b"
+       "spare-b,spare-a,test"
       ],
       "bridged-item-put": [
-       "spare-a,spare-b,test"
+       "test,spare-b,spare-a"
       ]
      }
     },
@@ -3244,7 +3244,7 @@
      "note": "key orders in /config_dump after restart 1, two routes (14 routes in all)",
      "value": {
       "bridged-item-get": [
-       "spare-b,spare-a,test"
+       "test,spare-b,spare-a"
       ],
       "bridged-item-put": [
        "spare-b,spare-a,test"
@@ -3255,7 +3255,7 @@
      "note": "key orders in /config_dump after restart 2, two routes (14 routes in all)",
      "value": {
       "bridged-item-get": [
-       "spare-b,spare-a,test"
+       "test,spare-b,spare-a"
       ],
       "bridged-item-put": [
        "spare-a,test,spare-b"
@@ -3266,10 +3266,10 @@
      "note": "key orders in /config_dump after restart 3, two routes (14 routes in all)",
      "value": {
       "bridged-item-get": [
-       "spare-b,spare-a,test"
+       "spare-a,spare-b,test"
       ],
       "bridged-item-put": [
-       "spare-b,spare-a,test"
+       "spare-b,test,spare-a"
       ]
      }
     },
@@ -3834,7 +3834,7 @@
      "note": "the 403",
      "value": {
       "x-idp-reason": "UNAUTHENTICATED",
-      "body": "{\"decision_id\":\"dec-781e34ad6a39\",\"result\":\"DENY\",\"reason_code\":\"UNAUTHENTICATED\"}"
+      "body": "{\"decision_id\":\"dec-7c58abc2332b\",\"result\":\"DENY\",\"reason_code\":\"UNAUTHENTICATED\"}"
      }
     },
     {
@@ -4006,7 +4006,7 @@
       "route": "default/bridged-items-get",
       "subject_ref": "lim-log-s",
       "tenant_ref": "lim-caller-t",
-      "limit_decision_id": "dec-c5593751da75"
+      "limit_decision_id": "dec-4e44512973a7"
      }
     },
     {
@@ -4033,7 +4033,7 @@
       "route": "default/bridged-items-get",
       "subject_ref": "lim-log-s",
       "tenant_ref": "lim-caller-t",
-      "limit_decision_id": "dec-07b30a640653"
+      "limit_decision_id": "dec-a0999ab60038"
      }
     },
     {
@@ -4129,7 +4129,7 @@
       {
        "level": "ERROR",
        "msg": "limits file did not load; still using the last one that loaded",
-       "error": "limits /limiter/limits/limits.json: unexpected EOF"
+       "error": "limits /limiter/state/limits.json: unexpected EOF"
       }
      ]
     },
@@ -4143,7 +4143,7 @@
     },
     {
      "note": "limiter started at",
-     "value": "2026-12-02T18:31:07.788258473Z"
+     "value": "2026-12-03T13:07:43.800290239Z"
     }
    ]
   },
@@ -4169,13 +4169,13 @@
        "127.0.0.1"
       ],
       "backend-bridge.idp.test:9443": [
-       "192.168.64.5"
+       "192.168.64.3"
       ],
       "gateway-limiter.idp.test:9445": [
        "192.168.64.4"
       ],
       "stand-in.ingress.example:9443": [
-       "192.168.64.6"
+       "192.168.64.2"
       ]
      }
     },
@@ -4249,7 +4249,7 @@
       {
        "level": "WARN",
        "msg": "http server",
-       "detail": "http: TLS handshake error from 192.168.64.7:36746: tls: client didn't provide a certificate"
+       "detail": "http: TLS handshake error from 192.168.64.7:57072: tls: client didn't provide a certificate"
       },
       {
        "level": "WARN",
@@ -4300,11 +4300,11 @@
      "value": {
       "direct": [
        503,
-       1003.5
+       1003.4
       ],
       "bridged": [
        503,
-       1003.4
+       1002.9
       ]
      }
     },
@@ -4592,7 +4592,7 @@
      "result": "pass"
     },
     {
-     "check": "404 (a path nobody registered, behind a registered prefix): one access line, status 404, http.path is /v1/nosuch-qm6937 and has no query string",
+     "check": "404 (a path nobody registered, behind a registered prefix): one access line, status 404, http.path is /v1/nosuch-qm2717 and has no query string",
      "result": "pass"
     },
     {
@@ -4625,18 +4625,18 @@
        "listener": "ingress-test",
        "route": "default/bridged-items-get",
        "endpoint": "backend-bridge.idp.test:9443",
-       "src.addr": "127.0.0.1:46082",
+       "src.addr": "127.0.0.1:43980",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
        "http.status": "200",
        "jwt.sub": "caller.ingress.example",
        "protocol": "http",
-       "duration": "4ms",
+       "duration": "3ms",
        "http.path": "/v1/items",
        "tenant_ref": "tenant-a.example",
        "subject_ref": "caller.ingress.example",
-       "limit_decision_id": "dec-23a4162a0096"
+       "limit_decision_id": "dec-bab6ae5413ec"
       }
      ]
     },
@@ -4651,7 +4651,7 @@
        "gateway": "default/default",
        "listener": "ingress-test",
        "route": "default/bridged-items-get",
-       "src.addr": "127.0.0.1:46090",
+       "src.addr": "127.0.0.1:43992",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -4674,7 +4674,7 @@
       {
        "gateway": "default/default",
        "listener": "ingress-test",
-       "src.addr": "127.0.0.1:46092",
+       "src.addr": "127.0.0.1:43998",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -4683,7 +4683,7 @@
        "error": "route not found",
        "reason": "NotFound",
        "duration": "0ms",
-       "http.path": "/v1/nosuch-qm6937"
+       "http.path": "/v1/nosuch-qm2717"
       }
      ]
     },
@@ -4705,7 +4705,7 @@
        "listener": "ingress-test",
        "route": "default/bridged-items-get",
        "endpoint": "backend-bridge.idp.test:9443",
-       "src.addr": "127.0.0.1:46094",
+       "src.addr": "127.0.0.1:44014",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -4716,14 +4716,14 @@
        "http.path": "/v1/items",
        "tenant_ref": "lim-caller-t",
        "subject_ref": "lim-caller-query-s",
-       "limit_decision_id": "dec-18cacdd7efb6"
+       "limit_decision_id": "dec-7ea3cd044d72"
       },
       {
        "gateway": "default/default",
        "listener": "ingress-test",
        "route": "default/bridged-items-get",
        "endpoint": "backend-bridge.idp.test:9443",
-       "src.addr": "127.0.0.1:46100",
+       "src.addr": "127.0.0.1:44018",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -4734,31 +4734,31 @@
        "http.path": "/v1/items",
        "tenant_ref": "lim-caller-t",
        "subject_ref": "lim-caller-query-s",
-       "limit_decision_id": "dec-c4782bd8d953"
+       "limit_decision_id": "dec-80b752f0b98f"
       },
       {
        "gateway": "default/default",
        "listener": "ingress-test",
        "route": "default/bridged-items-get",
        "endpoint": "backend-bridge.idp.test:9443",
-       "src.addr": "127.0.0.1:46112",
+       "src.addr": "127.0.0.1:44028",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
        "http.status": "200",
        "jwt.sub": "lim-caller-query-s",
        "protocol": "http",
-       "duration": "2ms",
+       "duration": "3ms",
        "http.path": "/v1/items",
        "tenant_ref": "lim-caller-t",
        "subject_ref": "lim-caller-query-s",
-       "limit_decision_id": "dec-b10b37bafe0e"
+       "limit_decision_id": "dec-5ef2698caa96"
       },
       {
        "gateway": "default/default",
        "listener": "ingress-test",
        "route": "default/bridged-items-get",
-       "src.addr": "127.0.0.1:46116",
+       "src.addr": "127.0.0.1:44044",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -4770,13 +4770,13 @@
        "http.path": "/v1/items",
        "tenant_ref": "lim-caller-t",
        "subject_ref": "lim-caller-query-s",
-       "limit_decision_id": "dec-a2447e15dc38"
+       "limit_decision_id": "dec-c288c0d8ea92"
       },
       {
        "gateway": "default/default",
        "listener": "ingress-test",
        "route": "default/bridged-items-get",
-       "src.addr": "127.0.0.1:46130",
+       "src.addr": "127.0.0.1:44046",
        "http.method": "GET",
        "http.host": "bridged.ingress.example",
        "http.version": "HTTP/1.1",
@@ -4788,7 +4788,7 @@
        "http.path": "/v1/items",
        "tenant_ref": "lim-caller-t",
        "subject_ref": "lim-caller-query-s",
-       "limit_decision_id": "dec-2677b6140d8c"
+       "limit_decision_id": "dec-b340148d67ea"
       }
      ]
     },
@@ -4806,13 +4806,997 @@
      "value": 1
     }
    ]
+  },
+  {
+   "id": "IN-50",
+   "title": "a block takes effect on the first request after the write answer (subject, tenant, subject on one backend); the other callers are not touched; an unblock takes effect the same way",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "subject: the write answer is 200 with the entry (kind, value) and persisted true",
+     "result": "pass"
+    },
+    {
+     "check": "subject: bridged: served (200) before the block, so the loop was alive",
+     "result": "pass"
+    },
+    {
+     "check": "subject: bridged: every request that began after the write answer is 403 CALLER_BLOCKED, no 200 (at least 8, one every 50 ms)",
+     "result": "pass"
+    },
+    {
+     "check": "subject: direct: served (200) before the block, so the loop was alive",
+     "result": "pass"
+    },
+    {
+     "check": "subject: direct: every request that began after the write answer is 403 CALLER_BLOCKED, no 200 (at least 8, one every 50 ms)",
+     "result": "pass"
+    },
+    {
+     "check": "subject: the other caller on bridged is served the whole time (no 403, no 429)",
+     "result": "pass"
+    },
+    {
+     "check": "subject: the unblock answer is 200",
+     "result": "pass"
+    },
+    {
+     "check": "subject: every request that began after the unblock answer is served (200); before it the caller was refused",
+     "result": "pass"
+    },
+    {
+     "check": "tenant: the write answer is 200 with the entry (kind, value) and persisted true",
+     "result": "pass"
+    },
+    {
+     "check": "tenant: bridged: served (200) before the block, so the loop was alive",
+     "result": "pass"
+    },
+    {
+     "check": "tenant: bridged: every request that began after the write answer is 403 CALLER_BLOCKED, no 200 (at least 8, one every 50 ms)",
+     "result": "pass"
+    },
+    {
+     "check": "tenant: direct: served (200) before the block, so the loop was alive",
+     "result": "pass"
+    },
+    {
+     "check": "tenant: direct: every request that began after the write answer is 403 CALLER_BLOCKED, no 200 (at least 8, one every 50 ms)",
+     "result": "pass"
+    },
+    {
+     "check": "tenant: the other caller on bridged is served the whole time (no 403, no 429)",
+     "result": "pass"
+    },
+    {
+     "check": "tenant: the unblock answer is 200",
+     "result": "pass"
+    },
+    {
+     "check": "tenant: every request that began after the unblock answer is served (200); before it the caller was refused",
+     "result": "pass"
+    },
+    {
+     "check": "subject on one backend: the write answer is 200 with the entry (kind, value) and persisted true",
+     "result": "pass"
+    },
+    {
+     "check": "subject on one backend: bridged: served (200) before the block, so the loop was alive",
+     "result": "pass"
+    },
+    {
+     "check": "subject on one backend: bridged: every request that began after the write answer is 403 CALLER_BLOCKED, no 200 (at least 8, one every 50 ms)",
+     "result": "pass"
+    },
+    {
+     "check": "subject on one backend: the other caller on direct is served the whole time (no 403, no 429)",
+     "result": "pass"
+    },
+    {
+     "check": "subject on one backend: the other caller on bridged is served the whole time (no 403, no 429)",
+     "result": "pass"
+    },
+    {
+     "check": "subject on one backend: the unblock answer is 200",
+     "result": "pass"
+    },
+    {
+     "check": "subject on one backend: every request that began after the unblock answer is served (200); before it the caller was refused",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "subject: write answer",
+     "value": {
+      "status": 200,
+      "id": "blk-43f140fff692",
+      "persisted": true
+     }
+    },
+    {
+     "note": "subject: bridged: requests before / after the answer, statuses after",
+     "value": [
+      4,
+      18,
+      [
+       403
+      ]
+     ]
+    },
+    {
+     "note": "subject: direct: requests before / after the answer, statuses after",
+     "value": [
+      4,
+      18,
+      [
+       403
+      ]
+     ]
+    },
+    {
+     "note": "tenant: write answer",
+     "value": {
+      "status": 200,
+      "id": "blk-c6a921cbc194",
+      "persisted": true
+     }
+    },
+    {
+     "note": "tenant: bridged: requests before / after the answer, statuses after",
+     "value": [
+      4,
+      18,
+      [
+       403
+      ]
+     ]
+    },
+    {
+     "note": "tenant: direct: requests before / after the answer, statuses after",
+     "value": [
+      4,
+      18,
+      [
+       403
+      ]
+     ]
+    },
+    {
+     "note": "subject on one backend: write answer",
+     "value": {
+      "status": 200,
+      "id": "blk-7cb2d0ead08f",
+      "persisted": true
+     }
+    },
+    {
+     "note": "subject on one backend: bridged: requests before / after the answer, statuses after",
+     "value": [
+      4,
+      18,
+      [
+       403
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "IN-51",
+   "title": "blocked requests charge nothing: 20 refused requests leave the per-caller allowance (3) whole, and never reach the stand-in",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "the block was written",
+     "result": "pass"
+    },
+    {
+     "check": "all 20 are 403 CALLER_BLOCKED with the decision id and no Retry-After, and the stand-in received none",
+     "result": "pass"
+    },
+    {
+     "check": "the limiter logged 20 decisions: 403, DENY, CALLER_BLOCKED, the block id, no refused_by",
+     "result": "pass"
+    },
+    {
+     "check": "after the unblock the allowance is whole: 200 x3 then 429 (the 20 refused requests used none of it)",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "statuses of 20 requests while blocked",
+     "value": [
+      403
+     ]
+    },
+    {
+     "note": "one answer",
+     "value": {
+      "status": 403,
+      "retry-after": null,
+      "x-idp-reason": "CALLER_BLOCKED",
+      "body reason_code": "CALLER_BLOCKED"
+     }
+    },
+    {
+     "note": "limiter log (first three)",
+     "value": [
+      {
+       "status": 403,
+       "result": "DENY",
+       "reason": "CALLER_BLOCKED",
+       "backend": "bridged",
+       "route_id": "bridged-items",
+       "subject": "blk-charge-s",
+       "tenant": "lim-caller-t",
+       "block_id": "blk-8b26d3d92c75"
+      },
+      {
+       "status": 403,
+       "result": "DENY",
+       "reason": "CALLER_BLOCKED",
+       "backend": "bridged",
+       "route_id": "bridged-items",
+       "subject": "blk-charge-s",
+       "tenant": "lim-caller-t",
+       "block_id": "blk-8b26d3d92c75"
+      },
+      {
+       "status": 403,
+       "result": "DENY",
+       "reason": "CALLER_BLOCKED",
+       "backend": "bridged",
+       "route_id": "bridged-items",
+       "subject": "blk-charge-s",
+       "tenant": "lim-caller-t",
+       "block_id": "blk-8b26d3d92c75"
+      }
+     ]
+    },
+    {
+     "note": "statuses right after the unblock",
+     "value": [
+      200,
+      200,
+      200,
+      429
+     ]
+    }
+   ]
+  },
+  {
+   "id": "IN-52",
+   "title": "a restart of the limiter keeps the block (it is the file, not the memory)",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "the limiter container restarted (StartedAt changed)",
+     "result": "pass"
+    },
+    {
+     "check": "after the restart another subject is served and the blocked subject's first request is 403 CALLER_BLOCKED",
+     "result": "pass"
+    },
+    {
+     "check": "the admin list still has the entry: same id, the reason and the operator",
+     "result": "pass"
+    },
+    {
+     "check": "the block file is mode 0600",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "restart exit; how the pool served again",
+     "value": [
+      0,
+      "after forget, stop front and gateway, up -d"
+     ]
+    },
+    {
+     "note": "the request after the restart",
+     "value": {
+      "status": 403,
+      "retry-after": null,
+      "x-idp-reason": "CALLER_BLOCKED",
+      "body reason_code": "CALLER_BLOCKED"
+     }
+    }
+   ]
+  },
+  {
+   "id": "IN-53",
+   "title": "an unreadable block file: at start the limiter refuses to start; at run time it keeps the previous table",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "a broken block file at run time keeps the previous table: the blocked subject is still 403 CALLER_BLOCKED, another is served",
+     "result": "pass"
+    },
+    {
+     "check": "a file others can read (mode 0644, valid content) does not replace it either: still blocked",
+     "result": "pass"
+    },
+    {
+     "check": "the limiter logged \"blocks file did not load; still using the last one that loaded\"",
+     "result": "pass"
+    },
+    {
+     "check": "the good file back (0600): still blocked, and the admin list has the entry",
+     "result": "pass"
+    },
+    {
+     "check": "not JSON: the limiter does not start: it exits with a code that is not 0, and its last line names the blocks file",
+     "result": "pass"
+    },
+    {
+     "check": "not JSON: valid tokens get 503 meanwhile (no limiter, no way around it)",
+     "result": "pass"
+    },
+    {
+     "check": "not JSON: with the good file back the limiter starts and the pool serves again",
+     "result": "pass"
+    },
+    {
+     "check": "no entries key: the limiter does not start: it exits with a code that is not 0, and its last line names the blocks file",
+     "result": "pass"
+    },
+    {
+     "check": "no entries key: valid tokens get 503 meanwhile (no limiter, no way around it)",
+     "result": "pass"
+    },
+    {
+     "check": "no entries key: with the good file back the limiter starts and the pool serves again",
+     "result": "pass"
+    },
+    {
+     "check": "the file is gone: the limiter does not start: it exits with a code that is not 0, and its last line names the blocks file",
+     "result": "pass"
+    },
+    {
+     "check": "the file is gone: valid tokens get 503 meanwhile (no limiter, no way around it)",
+     "result": "pass"
+    },
+    {
+     "check": "the file is gone: with the good file back the limiter starts and the pool serves again",
+     "result": "pass"
+    },
+    {
+     "check": "and the block survived all of it",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "limiter says",
+     "value": [
+      {
+       "msg": "blocks file did not load; still using the last one that loaded",
+       "error": "blocks /limiter/state/blocks.json: unexpected EOF"
+      },
+      {
+       "msg": "blocks file did not load; still using the last one that loaded",
+       "error": "blocks /limiter/state/blocks.json: mode 0644 is readable by others; want 0600 or stricter"
+      }
+     ]
+    },
+    {
+     "note": "not JSON: exit code and the limiter's last line",
+     "value": [
+      1,
+      "gateway-limiter: blocks /limiter/state/blocks.json: unexpected EOF"
+     ]
+    },
+    {
+     "note": "no entries key: exit code and the limiter's last line",
+     "value": [
+      1,
+      "gateway-limiter: blocks /limiter/state/blocks.json: \"entries\" is required; with nothing blocked it is []"
+     ]
+    },
+    {
+     "note": "the file is gone: exit code and the limiter's last line",
+     "value": [
+      1,
+      "gateway-limiter: blocks: open /limiter/state/blocks.json: no such file or directory"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "IN-54",
+   "title": "another identity on the admin API is refused: the gateway's, the publisher's, none; and the console's certificate is not served on the decision path",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "the gateway's and the publisher's certificates (same CA, other identities) get 401 on every admin path, read or write",
+     "result": "pass"
+    },
+    {
+     "check": "without a client certificate the connection is refused",
+     "result": "pass"
+    },
+    {
+     "check": "nothing changed: no new line in changes.jsonl, the block list and the limits version are as before",
+     "result": "pass"
+    },
+    {
+     "check": "the console's certificate on the decision listener (the gateway's one) is 401",
+     "result": "pass"
+    },
+    {
+     "check": "the limiter logged the refused identity (the publisher's) on the admin listener",
+     "result": "pass"
+    },
+    {
+     "check": "only the admin port is published, on 127.0.0.1 (the decision port 9445 is not)",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "statuses",
+     "value": {
+      "gateway: list blocks": 401,
+      "gateway: add a block": 401,
+      "gateway: read limits": 401,
+      "gateway: upsert a rule": 401,
+      "publisher: list blocks": 401,
+      "publisher: add a block": 401,
+      "publisher: read limits": 401,
+      "publisher: upsert a rule": 401
+     }
+    },
+    {
+     "note": "no client certificate",
+     "value": "SSLError: [SSL: TLSV13_ALERT_CERTIFICATE_REQUIRED] tlsv13 alert certificate required (_ssl.c:2571)"
+    },
+    {
+     "note": "the console's certificate on the decision listener",
+     "value": {
+      "tls": "TLSv1.3",
+      "status": 401,
+      "status_line": "HTTP/1.1 401 Unauthorized"
+     }
+    },
+    {
+     "note": "published ports of the limiter container",
+     "value": {
+      "8080/tcp": null,
+      "9446/tcp": [
+       {
+        "HostIp": "127.0.0.1",
+        "HostPort": "27654"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "IN-55",
+   "title": "an expired entry stops applying (and is listed as expired)",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "the write answer is 200 and carries expires_at",
+     "result": "pass"
+    },
+    {
+     "check": "before it expires the subject is refused (403 CALLER_BLOCKED)",
+     "result": "pass"
+    },
+    {
+     "check": "after it expires the subject is served again (200) without anyone lifting the block",
+     "result": "pass"
+    },
+    {
+     "check": "the list still shows the entry, marked expired",
+     "result": "pass"
+    },
+    {
+     "check": "an expires_at in the past is refused (400) and nothing is written",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "expires_at",
+     "value": "2026-12-03T13:10:14.057963Z"
+    }
+   ]
+  },
+  {
+   "id": "IN-56",
+   "title": "upsert_rule and remove_rule take effect on the next request without a restart; every write is a line in changes.jsonl",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "GET limits gives the whole effective table (the suite's six rules), version suite-1, read_at, last_load_error null and a bucket count",
+     "result": "pass"
+    },
+    {
+     "check": "before the rule there is no limit for the tenant (200 x5)",
+     "result": "pass"
+    },
+    {
+     "check": "upsert_rule answers 200 with version console-1 (previous suite-1), the rule as written and no before",
+     "result": "pass"
+    },
+    {
+     "check": "the first requests after the answer already have the new limit: 200, 200, then 429",
+     "result": "pass"
+    },
+    {
+     "check": "replacing the rule (same id) changes the limit at once: 200 x4, then 429",
+     "result": "pass"
+    },
+    {
+     "check": "remove_rule answers 200 (version console-3) and the next requests are unlimited again",
+     "result": "pass"
+    },
+    {
+     "check": "the live file holds version console-3 and the six original rules (what the limiter reads on a restart)",
+     "result": "pass"
+    },
+    {
+     "check": "the file is replaced by rename and keeps mode 0644 (it holds no secret)",
+     "result": "pass"
+    },
+    {
+     "check": "changes.jsonl has one line per write, in order, with the operator and the reason of each",
+     "result": "pass"
+    },
+    {
+     "check": "each line has before and after (null where there was none), the time, and persisted true; the file is mode 0600",
+     "result": "pass"
+    },
+    {
+     "check": "neither the limiter nor the gateway was restarted",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "the read endpoint",
+     "value": {
+      "version": "suite-1",
+      "read_at": "2026-12-03T13:10:15.344632191Z",
+      "last_load_error": null,
+      "buckets": 0,
+      "rules": [
+       "base-caller",
+       "base-backend",
+       "lim-caller",
+       "lim-total",
+       "lim-nocharge",
+       "lim-reload"
+      ]
+     }
+    },
+    {
+     "note": "before / after the upsert: statuses",
+     "value": [
+      [
+       200,
+       200,
+       200,
+       200,
+       200
+      ],
+      [
+       200,
+       200,
+       429,
+       429,
+       429
+      ]
+     ]
+    },
+    {
+     "note": "the upsert answer",
+     "value": {
+      "after": {
+       "id": "api-caller",
+       "key_dimensions": [
+        "backend",
+        "subject"
+       ],
+       "max_requests": 2,
+       "window_seconds": 60,
+       "burst": 2,
+       "match": {
+        "tenant": "api-t.example"
+       }
+      },
+      "before": null,
+      "previous_version": "suite-1",
+      "version": "console-1"
+     }
+    },
+    {
+     "note": "after raising it to 4",
+     "value": [
+      200,
+      200,
+      200,
+      200,
+      429
+     ]
+    },
+    {
+     "note": "changes.jsonl",
+     "value": [
+      {
+       "operation": "upsert_rule",
+       "by": "ops-user-2",
+       "reason": "suite: add a rule",
+       "version": "console-1",
+       "persisted": true
+      },
+      {
+       "operation": "upsert_rule",
+       "by": "ops-user-2",
+       "reason": "suite: raise it",
+       "version": "console-2",
+       "persisted": true
+      },
+      {
+       "operation": "remove_rule",
+       "by": "ops-user-3",
+       "reason": "suite: take it away",
+       "version": "console-3",
+       "persisted": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "IN-57",
+   "title": "concurrent upserts with the same expected_version: one is 200, the others 409",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "2 at once: exactly one 200 and 1 x 409",
+     "result": "pass"
+    },
+    {
+     "check": "2 at once: each 409 says version_conflict and names the version now in force",
+     "result": "pass"
+    },
+    {
+     "check": "2 at once: only the winner's rule is in the table, and the version moved by one",
+     "result": "pass"
+    },
+    {
+     "check": "6 at once: exactly one 200 and 5 x 409",
+     "result": "pass"
+    },
+    {
+     "check": "6 at once: each 409 says version_conflict and names the version now in force",
+     "result": "pass"
+    },
+    {
+     "check": "6 at once: only the winner's rule is in the table, and the version moved by one",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "2 at once: statuses",
+     "value": [
+      200,
+      409
+     ]
+    },
+    {
+     "note": "6 at once: statuses",
+     "value": [
+      200,
+      409,
+      409,
+      409,
+      409,
+      409
+     ]
+    }
+   ]
+  },
+  {
+   "id": "IN-58",
+   "title": "an invalid rule, an invalid merged table and a stale version are refused and the file is byte for byte what it was",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "(set-up) a shared rule is written",
+     "result": "pass"
+    },
+    {
+     "check": "(set-up) a valid replaces is accepted (200)",
+     "result": "pass"
+    },
+    {
+     "check": "every one is refused with the status it deserves (422 invalid table, 400 malformed or missing, 415 type, 409 stale, 404 unknown)",
+     "result": "pass"
+    },
+    {
+     "check": "each 422 says what is wrong (error invalid_rules and a detail)",
+     "result": "pass"
+    },
+    {
+     "check": "the stale-version refusal names the version now in force",
+     "result": "pass"
+    },
+    {
+     "check": "the limits file is byte for byte the same, the same inode, the same modification time (not even rewritten)",
+     "result": "pass"
+    },
+    {
+     "check": "the version in force is unchanged and no line was added to changes.jsonl",
+     "result": "pass"
+    },
+    {
+     "check": "no temporary file is left in the state directory",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "statuses",
+     "value": {
+      "max_requests 0": 422,
+      "window_seconds over a day": 422,
+      "burst above max_requests": 422,
+      "unknown key dimension": 422,
+      "no key dimensions": 422,
+      "replaces a rule that does not exist": 422,
+      "replaces without a match": 422,
+      "replaces with other key dimensions": 422,
+      "replaces itself": 422,
+      "replaces a rule that has a match (a chain)": 422,
+      "removing the shared rule while another replaces it (the merged table is invalid)": 422,
+      "unknown field in the rule": 400,
+      "empty match value": 400,
+      "no reason": 400,
+      "no operator": 400,
+      "no expected_version": 400,
+      "not JSON": 400,
+      "a text content type": 415,
+      "a stale version": 409,
+      "remove with a stale version": 409,
+      "remove a rule that does not exist": 404
+     }
+    }
+   ]
+  },
+  {
+   "id": "IN-59",
+   "title": "replaces: one customer gets more than the shared rule on one backend; every other caller and backend is unchanged",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "both rules are accepted",
+     "result": "pass"
+    },
+    {
+     "check": "the customer gets 8 on the backend named in match (more than the shared 3); each subject of its tenant has its own 8",
+     "result": "pass"
+    },
+    {
+     "check": "the customer's 429 comes from the replacing rule (refused_by rep-vip), not from the shared one",
+     "result": "pass"
+    },
+    {
+     "check": "the same customer on the other backend gets the shared 3 (refused_by rep-shared)",
+     "result": "pass"
+    },
+    {
+     "check": "every other caller is unchanged: 3 on both backends, refused by the shared rule",
+     "result": "pass"
+    },
+    {
+     "check": "the customer's subject name under another tenant is unchanged (3): replaces follows match, not the name",
+     "result": "pass"
+    },
+    {
+     "check": "the shared rule cannot be removed while the replacing rule names it (422, nothing changed)",
+     "result": "pass"
+    },
+    {
+     "check": "both removed again, the replacing one first; the table is back to the suite's six rules",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "the replacing rule as the API reads it back",
+     "value": [
+      {
+       "id": "rep-vip",
+       "key_dimensions": [
+        "subject",
+        "backend"
+       ],
+       "max_requests": 8,
+       "window_seconds": 60,
+       "burst": 8,
+       "match": {
+        "backend": "bridged",
+        "tenant": "rep-vip.example"
+       },
+       "replaces": [
+        "rep-shared"
+       ]
+      }
+     ]
+    },
+    {
+     "note": "served before the first refusal (count, status)",
+     "value": {
+      "customer, bridged, subject a": [
+       8,
+       429
+      ],
+      "customer, bridged, subject b": [
+       8,
+       429
+      ],
+      "customer, direct": [
+       3,
+       429
+      ],
+      "other tenant, bridged": [
+       3,
+       429
+      ],
+      "other tenant, direct": [
+       3,
+       429
+      ],
+      "the customer's subject name under another tenant": [
+       3,
+       429
+      ]
+     }
+    },
+    {
+     "note": "who refused",
+     "value": {
+      "rep-vip-a/rep-vip.example/bridged": "rep-vip",
+      "rep-vip-b/rep-vip.example/bridged": "rep-vip",
+      "rep-vip-a/rep-vip.example/direct": "rep-shared",
+      "rep-plain-a/rep-plain.example/bridged": "rep-shared",
+      "rep-plain-a/rep-plain.example/direct": "rep-shared",
+      "rep-vip-a/rep-plain.example/bridged": "rep-shared"
+     }
+    }
+   ]
+  },
+  {
+   "id": "IN-60",
+   "title": "install.sh layout refuses to overwrite a limits file the console changed (version console-n); limits-export brings LIMITS_FILE back in step; a pool without LIMITS_FILE or without pool.limiter is refused",
+   "result": "pass",
+   "checks": [
+    {
+     "check": "layout of a fresh root: exit 0; the limits file is in $ROOT/limiter; an empty blocks.json (mode 0600) is made; the pki has the limiter's certificate and the console's client certificate",
+     "result": "pass"
+    },
+    {
+     "check": "the .env has the admin identity spiffe://idp.xyz/ops-console, the admin port and the state directory",
+     "result": "pass"
+    },
+    {
+     "check": "layout again with nothing changed exits 0 and does not touch the live file (same inode and time)",
+     "result": "pass"
+    },
+    {
+     "check": "LIMITS_FILE changed and the live file was never changed through the API: layout swaps it in as before",
+     "result": "pass"
+    },
+    {
+     "check": "a LIMITS_FILE that gateway-limiter check refuses: layout exits 2, says so, and the live file is untouched",
+     "result": "pass"
+    },
+    {
+     "check": "(set-up) the limiter binary starts on $ROOT/limiter with the certificates layout made and serves the console's certificate",
+     "result": "pass"
+    },
+    {
+     "check": "the console certificate made by mkpki.sh changes a rule through the API: 200, version console-1",
+     "result": "pass"
+    },
+    {
+     "check": "the live file now has version console-1 and differs from LIMITS_FILE",
+     "result": "pass"
+    },
+    {
+     "check": "layout refuses: exit 3, and the message names console-1, limits-export and LAYOUT_FORCE_LIMITS=1",
+     "result": "pass"
+    },
+    {
+     "check": "it changed nothing: the live file and LIMITS_FILE have the same content, inode and time as before",
+     "result": "pass"
+    },
+    {
+     "check": "limits-export exits 0 and LIMITS_FILE now holds exactly what the limiter has in force (version console-1, with the rule the console added)",
+     "result": "pass"
+    },
+    {
+     "check": "limits-export kept LIMITS_FILE's mode (0640)",
+     "result": "pass"
+    },
+    {
+     "check": "layout after the export exits 0 and leaves the live file alone (same inode and time: the buckets are not reset)",
+     "result": "pass"
+    },
+    {
+     "check": "a second console change (console-2) and a new LIMITS_FILE: layout refuses again (exit 3); LAYOUT_FORCE_LIMITS=1 overwrites it, exit 0, and the live file is LIMITS_FILE (operator-3)",
+     "result": "pass"
+    },
+    {
+     "check": "an ingress pool without LIMITS_FILE is refused (exit 2) with a message that says a limiter is required (ADR-0031) and what to write",
+     "result": "pass"
+    },
+    {
+     "check": "a site.env without LIMITER_ADMIN_PORT is refused (exit 2) and says which variable",
+     "result": "pass"
+    },
+    {
+     "check": "a spec without pool.limiter is refused by ingresscheck.py (exit 2), LIMITS_FILE or not",
+     "result": "pass"
+    }
+   ],
+   "notes": [
+    {
+     "note": "first layout",
+     "value": {
+      "exit": 0,
+      "stderr": "ok: version operator-1, 6 rules\n"
+     }
+    },
+    {
+     "note": "a bad LIMITS_FILE",
+     "value": {
+      "exit": 2,
+      "stderr": "gateway-limiter check: limits /tmp/ingress-pool-is7_wa9z/layout/limits.json: quota rule \"x\": max_requests must be at least 1\nsite.env：LIMITS_FILE /tmp/ingress-pool-is7_wa9z/layout/limits.json 没有通过 gateway-limiter check，不往下走\n"
+     }
+    },
+    {
+     "note": "layout after the API change",
+     "value": {
+      "exit": 3,
+      "stderr": "ok: version operator-2, 6 rules\nlayout: 拒绝覆盖 /tmp/ingress-pool-is7_wa9z/layout/root/limiter/limits.json：它的 version 是 console-1，是通过限流服务的管理接口（控制台）改过的，与 LIMITS_FILE (/tmp/ingress-pool-is7_wa9z/layout/limits.json) 不同。\n  - 要保留控制台的改动：先 install.sh /tmp/ingress-pool-is7_wa9z/layout/site.env limits-export（把生效的整份写回 LIMITS_FILE），再跑 layout。\n  - 要丢掉控制台的改动、以 LIMITS_FILE 为准：LAYOUT_FORCE_LIMITS=1 install.sh /tmp/ingress-pool-is7_wa9z/layout/site.env layout\n  什么也没有改。\n"
+     }
+    },
+    {
+     "note": "limits-export",
+     "value": {
+      "exit": 0,
+      "stdout": "limits-export: 生效的限额文件（version console-1）写回了 /tmp/ingress-pool-is7_wa9z/layout/limits.json；layout 之后不再拒绝\n"
+     }
+    },
+    {
+     "note": "without LIMITS_FILE / without LIMITER_ADMIN_PORT / a spec without pool.limiter",
+     "value": [
+      2,
+      "site.env：入口池必须带限流服务（ADR-0031 决策 5：封禁表在它里面，没有它就没有封禁，也没有按调用方的限额），LIMITS_FILE 必填，写限额文件的绝对路径（样子见 deploy/install/limits.example.json）\n",
+      2,
+      2,
+      "check: 入口池必须带限流服务（ADR-0031 决策 5），规格却没有 pool.limiter：路由不会问限流服务，封禁和限额都不起作用；加上 pool.limiter（字段见 contracts/gateway/ingress-compile-spec.schema.json，这套 compose 文件要的 host 与 tls_hostname 是 gateway-limiter.idp.test，port 是 9445）\n"
+     ]
+    }
+   ]
   }
  ],
  "summary": {
-  "cases": 49,
+  "cases": 60,
   "cases_failed": 0,
-  "checks": 320,
-  "checks_passed": 320,
+  "checks": 426,
+  "checks_passed": 426,
   "checks_failed": 0
  }
 }
