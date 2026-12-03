@@ -95,7 +95,7 @@
   },
   "scope_freeze": {
     "ui_ux_expansion": {
-      "state": "FROZEN",
+      "state": "LIFTED_FOR_OPERATIONS_CONSOLE",
       "since": "2026-11-10",
       "covers": [
         "portal/prototypes/",
@@ -107,7 +107,16 @@
         "the repository owner decides ADR-0008",
         "the repository owner decides whether the console is in delivery scope"
       ],
-      "decided_by": "repository owner"
+      "decided_by": "repository owner",
+      "lifted": {
+        "date": "2026-12-03",
+        "by": "repository owner",
+        "scope": "the gateway operations console, first batch: overview of the pools, request lookup, an immediate block of a caller, adjusting rate limits; design first (ADR-0031), coding after the owner has read it",
+        "not_lifted_for": [
+          "portal/prototypes/",
+          "route publication or API catalogue pages (API Fabric owns them)"
+        ]
+      }
     }
   },
   "profile_notes": {
