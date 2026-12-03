@@ -78,6 +78,7 @@ type options struct {
 	configDir     string
 	configName    string
 	historyDir    string
+	historyPool   string
 	readBack      string
 	readBackName  string
 	publisherCert string
@@ -127,6 +128,7 @@ func parse(args []string, output io.Writer) (options, error) {
 	add(&o.configDir, "config-dir", "池的配置目录，网关挂载的是这个目录", true)
 	flags.StringVar(&o.configName, "config-name", "config.yaml", "配置目录里的文件名")
 	add(&o.historyDir, "history-dir", "可选的发布历史目录；不设则不写历史", false)
+	add(&o.historyPool, "history-pool", "发布历史里写的池名，要与 gateway-control 的 --pool 一致；不设则用 pool-base 的 pool.name", false)
 	add(&o.readBack, "read-back", "池里网关的回读口，host:port", true)
 	add(&o.readBackName, "read-back-name", "验证回读口证书时要对上的名字", true)
 	add(&o.publisherCert, "publisher-cert", "发布器工作负载证书（PEM），用来读回读口和策略版本", true)
@@ -159,6 +161,11 @@ func parse(args []string, output io.Writer) (options, error) {
 	})
 	if len(missing) > 0 {
 		return o, errors.New("missing required flags: " + strings.Join(missing, ", "))
+	}
+	if o.historyPool != "" {
+		if err := gdomain.ValidatePool(o.historyPool); err != nil {
+			return o, fmt.Errorf("--history-pool: %w", err)
+		}
 	}
 	if err := checkListen(o.listen, "--listen"); err != nil {
 		return o, err
@@ -318,7 +325,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, ready func(net.Ad
 		return err
 	}
 	if o.historyDir != "" {
-		record, err := history.New(o.historyDir, base.Pool.Name)
+		record, err := history.New(o.historyDir, historyPoolName(o, base.Pool.Name))
 		if err != nil {
 			return err
 		}
@@ -398,4 +405,13 @@ func buildStaging(o options, publisherTLS *tls.Config) (gports.Staging, error) {
 		})
 	}
 	return newBinaryStaging(o.stagingBinary, o.stagingLockFile, o.stagingListen, o.compileTLSDir, publisherTLS)
+}
+
+// historyPoolName：历史里的池名。默认沿用 pool-base 的 pool.name（回环套件与 Fabric 的接口不变）；
+// 宿主机上看守与 gateway-control releases/rollback 用的是 POOL_NAME，装机脚本因此显式传 --history-pool，两边才在同一条历史上。
+func historyPoolName(o options, poolBaseName string) string {
+	if o.historyPool != "" {
+		return o.historyPool
+	}
+	return poolBaseName
 }

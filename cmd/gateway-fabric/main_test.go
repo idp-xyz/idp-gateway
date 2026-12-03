@@ -543,3 +543,18 @@ func requiredArgs(t *testing.T) []string {
 		"--authz-name", "authz.idp.test",
 	}
 }
+
+func TestHistoryPoolFlag(t *testing.T) {
+	o, err := parse(append(requiredArgs(t), "--staging-binary", "/bin/true", "--staging-lock-file", "lock.json"), &bytes.Buffer{})
+	if err != nil || historyPoolName(o, "egress-test") != "egress-test" {
+		t.Fatal(err, historyPoolName(o, "egress-test"))
+	}
+	o, err = parse(append(requiredArgs(t), "--staging-binary", "/bin/true", "--staging-lock-file", "lock.json", "--history-pool", "idp-gateway-pool-x"), &bytes.Buffer{})
+	if err != nil || historyPoolName(o, "egress-test") != "idp-gateway-pool-x" {
+		t.Fatal(err)
+	}
+	_, err = parse(append(requiredArgs(t), "--staging-binary", "/bin/true", "--staging-lock-file", "lock.json", "--history-pool", "bad name/"), &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "--history-pool") {
+		t.Fatal(err)
+	}
+}

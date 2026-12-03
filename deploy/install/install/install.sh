@@ -10,9 +10,16 @@
 #   install.sh <site.env> start      出站：起网关、gateway-authz、pdp-mtls（和 jwks、顺丰的签名器）；入口：起网关（和 jwks、桥）；
 #                                    然后都是：发布快照，再起全
 #   install.sh <site.env> status
+#   install.sh <site.env> fabric     出站池接上 gateway-fabric（site.env 写了 FABRIC_LISTEN 才有）：备份、核对、证书、目录、单元；见 README「接上 gateway-fabric 的池」
+#   install.sh <site.env> fabric-rollback [--accept-open]
+#                                    退回手写快照：恢复登记表、重发布手写快照、把 gateway-fabric 的状态文件挪开
+#   install.sh <site.env> start --force-hand-snapshot
+#                                    已接上 gateway-fabric 的池，start 默认拒绝（会用手写快照盖掉 Fabric 发的）；这个参数是明说要盖
 #
 # site.env 里：ROOT RUN_USER POOL_NAME CARRIER ISSUER CALLER_HOST CALLERS_LISTEN READBACK_PORT STAGING_PORT KEEPER_METRICS_LISTEN
 #              PDP_UPSTREAM JWKS_URL(可空) EXTRA_COMPOSE(可空，空格分隔的文件名) GATEWAY_IMAGE EGRESS_IMAGE(可空)
+#   FABRIC_*   只出站池。写了 FABRIC_LISTEN 就是声明这个池接 gateway-fabric：另要 FABRIC_TARGET_ID FABRIC_SERVER_NAME FABRIC_IDENTITY
+#              FABRIC_AUTHZ_PORT FABRIC_CLIENT_DIR，CARRIER=sfintl 时还要 FABRIC_SIGNER_REF（每项的意思在 site.env.example）
 #   POOL_NAME  docker compose 的项目名、发布历史里的 --pool、systemd 单元的基名；小写字母、数字、_ -（compose 项目名的写法），至多 64 个字符
 #   CARRIER    wanbexpress 或 sfintl
 #   CARRIER=sfintl 时另要：SF_CARRIER_URL SF_EGRESS_HOST(名字:端口)；SF_PLAIN_HTTP_HOST 可空。CARRIER=wanbexpress 时不读 SF_*
@@ -50,6 +57,25 @@ case "$KIND" in
     FILES="compose.yml${JWKS_URL:+ jwks.yml} ingress-front.yml${BRIDGE_SPEC:+ backend-bridge.yml}${LIMITS_FILE:+ gateway-limiter.yml}${EXTRA_COMPOSE:+ $EXTRA_COMPOSE}";;
   *) echo "site.env：KIND 是 egress（缺省）或 ingress" >&2; exit 2;;
 esac
+# 接 gateway-fabric 的出站池：声明在 site.env，值都由部署填，不给默认；叠加文件排在最后（它要整段重写 gateway-authz 的 command，后到的赢）。
+FABRIC=
+if [ -n "${FABRIC_LISTEN:-}" ]; then
+  [ "$KIND" = egress ] || { echo "site.env：FABRIC_LISTEN 只给出站池" >&2; exit 2; }
+  for v in FABRIC_TARGET_ID FABRIC_SERVER_NAME FABRIC_IDENTITY FABRIC_AUTHZ_PORT FABRIC_CLIENT_DIR; do
+    [ -n "${!v:-}" ] || { echo "site.env：写了 FABRIC_LISTEN 就要写 $v" >&2; exit 2; }
+  done
+  [[ "$FABRIC_LISTEN" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] || { echo "site.env：FABRIC_LISTEN 写成 IPv4地址:端口（Fabric 的 docker 网络的网关地址）" >&2; exit 2; }
+  [[ "$FABRIC_TARGET_ID" =~ ^[^[:space:]]{4,160}$ ]] || { echo "site.env：FABRIC_TARGET_ID 4 到 160 个字符，不带空白" >&2; exit 2; }
+  [[ "$FABRIC_SERVER_NAME" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { echo "site.env：FABRIC_SERVER_NAME 写成带点的小写域名" >&2; exit 2; }
+  [[ "$FABRIC_IDENTITY" =~ ^spiffe://[^[:space:]]+$ ]] || { echo "site.env：FABRIC_IDENTITY 写成 spiffe:// 开头的 URI" >&2; exit 2; }
+  [[ "$FABRIC_AUTHZ_PORT" =~ ^[0-9]{4,5}$ ]] || { echo "site.env：FABRIC_AUTHZ_PORT 写一个本机端口（每个池不同）" >&2; exit 2; }
+  [[ "$FABRIC_CLIENT_DIR" == /* ]] || { echo "site.env：FABRIC_CLIENT_DIR 要写绝对路径" >&2; exit 2; }
+  if [ -n "$SF" ]; then [ -n "${FABRIC_SIGNER_REF:-}" ] || { echo "site.env：CARRIER=sfintl 时要写 FABRIC_SIGNER_REF（signer:…）" >&2; exit 2; }
+  else [ -z "${FABRIC_SIGNER_REF:-}" ] || { echo "site.env：只有 CARRIER=sfintl 才写 FABRIC_SIGNER_REF" >&2; exit 2; }; fi
+  FABRIC=1
+  FILES="$FILES gateway-authz-fabric${SF:+-sfintl}.yml"
+fi
+F="$ROOT/fabric"
 SNAPSHOT="$ROOT/control/snapshots/pool.yaml"
 # 入口池：规格与桥的核对（ingresscheck.py 的说明）；规格不对就在 layout、config 里挡下。
 ingress_check() {
@@ -80,6 +106,13 @@ conf_sync() {
   echo "start: $svc 容器里的 $differ 与磁盘上的不同，重建这一个服务（--no-deps）"
   compose up -d --force-recreate --no-deps "$svc"
 }
+# 手写快照的发布：start 和 fabric-rollback 都用这一条（同样的参数，只有 --note 不同）。
+publish_snapshot() {
+  as_run "$ROOT/bin/gateway-control" publish --snapshot "$SNAPSHOT" "${POOLFLAGS[@]}" \
+    --history-dir "$ROOT/pool/history" --pool "$POOL_NAME" --note "$1" \
+    --image "$GATEWAY_IMAGE" --staging-name "${POOL_NAME}-scratch" --staging-publish "127.0.0.1:$STAGING_PORT" \
+    --staging-container-port 8443 --staging-tls-dir "$ROOT/control/tls" --staging-work-dir "$ROOT/control/work"
+}
 POOLFLAGS=(--config-dir "$ROOT/pool/config" --read-back "127.0.0.1:$READBACK_PORT" --read-back-name egress-gateway.idp.test
            --tls-cert "$ROOT/pki/publisher.crt" --tls-key "$ROOT/pki/publisher.key" --tls-ca "$ROOT/pki/ca.crt")
 readback() { curl -s --noproxy '*' -m 3 -o /dev/null -w '%{http_code}' --cert "$ROOT/pki/publisher.crt" --key "$ROOT/pki/publisher.key" \
@@ -95,6 +128,13 @@ layout)
     install -d -m 0700 "$ROOT/pool/history" "$ROOT/authz" "$ROOT/authz/credentials" "$ROOT/pdp-tls" "$ROOT/control/work" "$ROOT/control/tls" "$ROOT/control/snapshots" "$ROOT/secrets"
   fi
   install -m 0755 "$HERE"/bin/* "$ROOT/bin/"
+  if [ -n "$FABRIC" ]; then
+    # layout 要整份重写 .env：接 gateway-fabric 之前的那份先留一份（只留第一次，之后的 .env 已经带着 FABRIC 的几行），退回时对照用。
+    install -d -m 0755 "$F"; install -d -m 0700 "$F/backup"
+    [ ! -e "$C/.env" ] || [ -e "$F/backup/env" ] || cp -p "$C/.env" "$F/backup/env"
+    # gateway-authz 读的策略目录：只放 policy.json 一个文件（pdp-token 和凭证在 authz/ 里，不能把 authz/ 整个挂进去）。
+    install -d -m 0700 "$ROOT/authz/policy"
+  fi
   install -m 0644 "$HERE"/compose/*.yml "$HERE"/compose/front.nginx.conf "$C/"
   install -m 0755 "$HERE"/compose/pin-egress.sh "$C/"
   [ "$KIND" = ingress ] || { sed "s|@PDP_UPSTREAM@|$PDP_UPSTREAM|" "$HERE/compose/pdp-mtls.nginx.conf.in" > "$C/pdp-mtls.nginx.conf"; chmod 0644 "$C/pdp-mtls.nginx.conf"; }
@@ -182,6 +222,9 @@ GATEWAY_AUTHZ_PDP_CERT=$ROOT/pki/gateway-authz.crt
 GATEWAY_AUTHZ_PDP_KEY=$ROOT/pki/gateway-authz.key
 GATEWAY_AUTHZ_PDP_CA=$ROOT/pki/ca.crt
 PDP_TLS_DIR=$ROOT/pdp-tls
+${FABRIC:+GATEWAY_AUTHZ_POLICY_DIR=$ROOT/authz/policy}
+${FABRIC:+GATEWAY_AUTHZ_LOOPBACK_PORT=$FABRIC_AUTHZ_PORT}
+${FABRIC:+GATEWAY_AUTHZ_PUBLISHER_IDENTITY=spiffe://idp.test/gateway-control/publisher}
 ${SF:+SIGNER=$ROOT/bin/provider-signer}
 ${SF:+SIGNER_USER=$UIDGID}
 ${SF:+SIGNER_TLS_CERT=$ROOT/pki/provider-signer.crt}
@@ -265,6 +308,16 @@ PY
   echo "config: 快照在 $SNAPSHOT"
   ;;
 start)
+  # 单一写入者：池一旦接上 gateway-fabric（状态文件在），写池的只有它。start 发布的是手写快照，会悄悄换掉 Fabric 发的那一份，
+  # 而 gateway-authz 的登记表和 state.json 都不动：网关、登记表、Fabric 记的三处各说各的。要退回走 fabric-rollback；
+  # 确实要盖，明说。守卫看的是状态文件而不是 site.env：删掉 FABRIC_LISTEN 绕不过去。
+  if [ -e "$F/state/state.json" ] && [ "${3:-}" != --force-hand-snapshot ]; then
+    echo "start: 这个池已经接上 gateway-fabric（$F/state/state.json 在），start 会用手写快照盖掉 Fabric 发布的配置，拒绝。" >&2
+    echo "       要退回手写快照：install.sh $SITE fabric-rollback；明知要盖、之后自己对账：install.sh $SITE start --force-hand-snapshot" >&2
+    exit 3
+  fi
+  [ ! -e "$F/state/state.json" ] || echo "start: --force-hand-snapshot：手写快照会盖掉 Fabric 发的配置，登记表（authz/policy/policy.json）和状态文件不动，三处从此不一致；由 Fabric 重发一条意图，或 fabric-rollback 收拾" >&2
+  [ -z "$FABRIC" ] || [ -s "$ROOT/authz/policy/policy.json" ] || { echo "start: 缺 $ROOT/authz/policy/policy.json，先跑 fabric（gateway-authz 的叠加文件挂的是这个目录）" >&2; exit 2; }
   compose config -q
   if [ "$KIND" = ingress ]; then compose up -d agentgateway ${JWKS_URL:+jwks} ${BRIDGE_SPEC:+backend-bridge} ${LIMITS_FILE:+gateway-limiter}
   else compose up -d agentgateway gateway-authz pdp-mtls ${JWKS_URL:+jwks} ${SF:+signer}; fi
@@ -285,19 +338,125 @@ start)
   if [ -n "${JWKS_URL:-}" ]; then for i in $(seq 1 30); do [ -s "$ROOT/pool/tls/jwks.json" ] && break; sleep 1; done; [ -s "$ROOT/pool/tls/jwks.json" ] || { echo "start: jwks.json 没有出现" >&2; compose logs --tail 20 jwks; exit 1; }; fi
   install -m 0644 "$ROOT/pool/tls/jwks.json" "$ROOT/control/tls/jwks.json" 2>/dev/null || as_run cp "$ROOT/pool/tls/jwks.json" "$ROOT/control/tls/jwks.json"
   own "$RUN_USER:" "$ROOT/control/tls/jwks.json"
-  as_run "$ROOT/bin/gateway-control" publish --snapshot "$SNAPSHOT" "${POOLFLAGS[@]}" \
-    --history-dir "$ROOT/pool/history" --pool "$POOL_NAME" --note "${NOTE:-install}" \
-    --image "$GATEWAY_IMAGE" --staging-name "${POOL_NAME}-scratch" --staging-publish "127.0.0.1:$STAGING_PORT" \
-    --staging-container-port 8443 --staging-tls-dir "$ROOT/control/tls" --staging-work-dir "$ROOT/control/work"
+  publish_snapshot "${NOTE:-install}"
   # front 在发布之后才换：新前缀先有网关的路由再放进来（没有路由的前缀网关答 404，先换也只是这一差别）。front 在网关的
   # 网络命名空间里，重建不换地址，不涉及出口规则。出站池的 front.nginx.conf 同理：layout 的 install 每次都换 inode。
   conf_sync front "$C/$([ "$KIND" = ingress ] && echo ingress-front.nginx.conf || echo front.nginx.conf)=/etc/front/nginx.conf"
   compose up -d
   compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.ExitCode}}\t{{.Ports}}'
   ;;
+fabric)
+  [ -n "$FABRIC" ] || { echo "fabric：site.env 没写 FABRIC_LISTEN" >&2; exit 2; }
+  for f in "$ROOT/bin/gateway-fabric" "$ROOT/bin/gateway-control"; do [ -x "$f" ] || { echo "fabric: 缺 $f（装机包太旧？重新 layout）" >&2; exit 2; }; done
+  for f in "$ROOT/authz/policy.json" "$SNAPSHOT" "$ROOT/pki/ca.crt" "$ROOT/pki/ca.key" "$ROOT/pki/publisher.crt"; do [ -s "$f" ] || { echo "fabric: 缺 $f" >&2; exit 2; }; done
+  SPEC="$HERE/providers/$CARRIER.compile-spec.json"; LOCKSRC="$HERE/providers/agentgateway.lock.json"
+  for f in "$SPEC" "$LOCKSRC" "$HERE/install/mkfabric.py"; do [ -s "$f" ] || { echo "fabric: 装机包里缺 $f" >&2; exit 2; }; done
+  grep -q '^GATEWAY_AUTHZ_POLICY_DIR=' "$C/.env" || { echo "fabric: $C/.env 里没有 GATEWAY_AUTHZ_POLICY_DIR，先跑 layout（site.env 加了 FABRIC_* 之后 layout 才会写它）" >&2; exit 2; }
+  python3 -I -c 'import yaml' 2>/dev/null || { echo "fabric: 核对两份配置要 PyYAML（Ubuntu：apt install python3-yaml）；证明不了相同就不往下切" >&2; exit 2; }
+  install -d -m 0755 "$F" "$F/tls" "$F/units"; install -d -m 0700 "$F/backup"
+  # 退回要用的三份，只在第一次留：之后重跑看到的 .env 已经是新的，authz/policy.json 一直是手写的原件。
+  [ -e "$F/backup/policy.json" ] || cp -p "$ROOT/authz/policy.json" "$F/backup/policy.json"
+  [ -e "$F/backup/pool.yaml" ] || cp -p "$SNAPSHOT" "$F/backup/pool.yaml"
+  [ -e "$F/backup/env" ] || cp -p "$C/.env" "$F/backup/env"
+  # 1. agentgateway 二进制：从池在用的那个镜像里取（lock 里的路径），SHA-256 对 lock 才收。包里不带它：那是一百多兆，
+  #    而镜像就在这台机器上，取出来的与池里跑的是同一个文件。容器只建不起，名字带池名。
+  want="$(python3 -I -c 'import json,sys; print(list(json.load(open(sys.argv[1]))["sha256"].values())[0])' "$LOCKSRC")"
+  inimg="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"]["binary"])' "$LOCKSRC")"
+  install -m 0644 "$LOCKSRC" "$F/agentgateway.lock.json"
+  if [ "$(sha256sum "$F/agentgateway" 2>/dev/null | cut -d' ' -f1)" != "$want" ]; then
+    cname="${POOL_NAME}-agentgateway-extract"; tmpd="$(mktemp -d "$F/.extract.XXXXXX")"; own "$RUN_USER:" "$tmpd"
+    as_run docker rm -f "$cname" >/dev/null 2>&1 || true
+    as_run docker create --name "$cname" "$GATEWAY_IMAGE" >/dev/null
+    as_run docker cp "$cname:$inimg" "$tmpd/agentgateway" || { as_run docker rm -f "$cname" >/dev/null; rm -rf "$tmpd"; echo "fabric: 取不出 $inimg" >&2; exit 1; }
+    as_run docker rm -f "$cname" >/dev/null
+    got="$(sha256sum "$tmpd/agentgateway" | cut -d' ' -f1)"
+    [ "$got" = "$want" ] || { rm -rf "$tmpd"; echo "fabric: 镜像里的 agentgateway SHA-256 是 $got，lock 里是 $want，不收" >&2; exit 1; }
+    install -m 0755 "$tmpd/agentgateway" "$F/agentgateway"; rm -rf "$tmpd"
+    echo "fabric: agentgateway 取自 $GATEWAY_IMAGE，SHA-256 $got"
+  fi
+  # 2. pool-base 和绑定；3. 先编再比，不同就停在这里：到这一步池里什么都没有动。
+  python3 -I "$HERE/install/mkfabric.py" base --spec "$SPEC" --policy "$ROOT/authz/policy.json" --issuer "$ISSUER" --caller-host "$CALLER_HOST" --out "$F/pool-base.json"
+  python3 -I "$HERE/install/mkfabric.py" bindings --spec "$SPEC" --workload-id spiffe://idp.test/egress/agentgateway ${SF:+--signer-ref "$FABRIC_SIGNER_REF"} --out "$F/bindings.json"
+  chmod 0644 "$F/pool-base.json" "$F/bindings.json"
+  install -d -m 0700 "$F/check"; own "$RUN_USER:" "$F/check"
+  out="$(as_run "$ROOT/bin/gateway-control" compile --spec "$F/pool-base.json" --output-gateway "$F/check/gateway.yaml" --output-policy "$F/check/policy.json" \
+         --agentgateway "$F/agentgateway" --lock-file "$F/agentgateway.lock.json")" || { echo "fabric: 目录编不出来：$out" >&2; exit 1; }
+  case "$out" in *'"native_validated":true'*) ;; *) echo "fabric: 编出来了但原生校验没过：$out" >&2; exit 1;; esac
+  python3 -I "$HERE/install/mkfabric.py" check --snapshot "$SNAPSHOT" --policy "$ROOT/authz/policy.json" \
+    --compiled-gateway "$F/check/gateway.yaml" --compiled-policy "$F/check/policy.json"
+  # 4. 证书：Fabric 客户端 CA 与客户端证书在池的目录之外、几个池共用（已有就沿用）；本池的服务端证书用本池的 CA 签。
+  "$HERE/install/mkpki.sh" "$FABRIC_CLIENT_DIR" --fabric-client "$FABRIC_IDENTITY"
+  "$HERE/install/mkpki.sh" "$ROOT/pki" --server-leaf gateway-fabric spiffe://idp.test/gateway-fabric "$FABRIC_SERVER_NAME"
+  install -m 0644 "$ROOT/pki/gateway-fabric.crt" "$F/tls/server.crt"; install -m 0600 "$ROOT/pki/gateway-fabric.key" "$F/tls/server.key"
+  install -m 0644 "$FABRIC_CLIENT_DIR/ca.crt" "$F/tls/client-ca.crt"
+  install -m 0644 "$ROOT/pki/ca.crt" "$F/tls/endpoint-ca.crt"   # Fabric 那边验服务端用：这个池的 CA
+  # 5. 状态目录（0700，池的账号）；登记表的目录里放一份当前的登记表（已经有就是 gateway-fabric 写过的，不覆盖）。
+  install -d -m 0700 "$F/state"
+  P="$ROOT/authz/policy"
+  [ -e "$P/policy.json" ] || { new="$(mktemp "$P/.policy.XXXXXX")"; cat "$ROOT/authz/policy.json" > "$new"; chmod 0644 "$new"; own "$RUN_USER:" "$new"; mv -f "$new" "$P/policy.json"; }
+  own -R "$RUN_USER:" "$F" "$P"
+  # 6. 单元：gateway-fabric 的，加上池的开机单元与看守按带叠加文件的这一组重做（看守的 --compose-file 少了叠加文件，
+  #    它起回来的 gateway-authz 就是没有策略目录的那个）。只生成，不装进 /etc/systemd/system。
+  python3 -I "$HERE/install/mkfabric.py" unit --pool-name "$POOL_NAME" --root "$ROOT" --user "$RUN_USER" --group "$(id -gn "$RUN_USER")" \
+    --listen "$FABRIC_LISTEN" --target-id "$FABRIC_TARGET_ID" --identity "$FABRIC_IDENTITY" --authz-port "$FABRIC_AUTHZ_PORT" \
+    --readback-port "$READBACK_PORT" --staging-image "$GATEWAY_IMAGE" --staging-port "$STAGING_PORT" > "$F/units/$POOL_NAME-fabric.service"
+  if [ -n "$SF" ]; then tend=(--tend-pinned gateway-authz --tend-pinned provider-signer --tend signer --tend pdp-mtls)
+  else tend=(--tend-pinned gateway-authz --tend pdp-mtls); fi
+  [ -z "${JWKS_URL:-}" ] || tend+=(--tend jwks)
+  set -- $FILES; shift
+  python3 -I "$HERE/install/mkunits.py" "$HERE/compose" "$F/units" --pool-name "$POOL_NAME" --root "$ROOT" "$@" "${tend[@]}" >/dev/null
+  chmod 0644 "$F/units"/*.service
+  cat <<MSG
+fabric: 准备好了，池里还什么都没有动。往下：
+  1. 停看守：systemctl stop $POOL_NAME-keep.service
+  2. install.sh $SITE start        （gateway-authz 重建一次，挂上策略目录和回环口；发布的是手写快照，此时它与登记表一致）
+  3. 把 $F/units/ 里的三个单元换进 /etc/systemd/system/（$POOL_NAME-fabric.service 是新的，另两个是带叠加文件的版本），daemon-reload，
+     enable --now $POOL_NAME-fabric.service，再起看守
+  4. 交给 Fabric 团队：地址 $FABRIC_LISTEN、server_name $FABRIC_SERVER_NAME、端点 CA $F/tls/endpoint-ca.crt、
+     客户端证书和私钥 $FABRIC_CLIENT_DIR/fabric-client.{crt,key}、target_id $FABRIC_TARGET_ID、$F/pool-base.json 里的目录
+MSG
+  ;;
+fabric-rollback)
+  [ -n "$FABRIC" ] || { echo "fabric-rollback：site.env 没写 FABRIC_LISTEN" >&2; exit 2; }
+  [ -d "$F/state" ] || { echo "fabric-rollback: $F/state 不在，这个池没有接过 gateway-fabric" >&2; exit 2; }
+  # 1. gateway-fabric 必须已经停了：它的锁只在一次操作里持有，看锁看不出它还活着，所以看单元和进程。
+  if systemctl is-active --quiet "$POOL_NAME-fabric.service" 2>/dev/null || pgrep -f -- "gateway-fabric .*--state-dir $F/state" >/dev/null; then
+    echo "fabric-rollback: gateway-fabric 还在跑：先在 Fabric 一侧停掉这个目标（不然它重试），再 systemctl stop $POOL_NAME-fabric.service" >&2; exit 3
+  fi
+  if [ -s "$F/state/state.json" ]; then
+    n="$(python3 -I "$HERE/install/mkfabric.py" open "$F/state/state.json")"
+    [ "$n" = 0 ] || [ "${3:-}" = --accept-open ] || { echo "fabric-rollback: 状态文件里还有 $n 条没有结局的记录；等它们结束，或明知如此加 --accept-open" >&2; exit 3; }
+  fi
+  # 2. 先恢复登记表（超集先行，与 Fabric 的次序一样）：写临时文件再改名，gateway-authz 看策略目录里的 inode。
+  [ -s "$F/backup/policy.json" ] || { echo "fabric-rollback: 缺 $F/backup/policy.json" >&2; exit 2; }
+  P="$ROOT/authz/policy"; want="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$F/backup/policy.json")"
+  new="$(mktemp "$P/.policy.XXXXXX")"; cat "$F/backup/policy.json" > "$new"; chmod 0644 "$new"; own "$RUN_USER:" "$new"; mv -f "$new" "$P/policy.json"
+  got=
+  for i in $(seq 1 50); do
+    got="$(curl -s --noproxy '*' -m 2 --cert "$ROOT/pki/publisher.crt" --key "$ROOT/pki/publisher.key" --cacert "$ROOT/pki/ca.crt" \
+           --resolve "gatekeeper.idp.test:$FABRIC_AUTHZ_PORT:127.0.0.1" "https://gatekeeper.idp.test:$FABRIC_AUTHZ_PORT/v1/egress/policy-version" \
+           | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("policy_version",""))' 2>/dev/null || true)"
+    [ "$got" = "$want" ] && break; sleep 0.2
+  done
+  [ "$got" = "$want" ] || { echo "fabric-rollback: gateway-authz 报的登记表版本是「$got」，不是备份的 $want；池没有动配置，查 gateway-authz 的日志" >&2; exit 1; }
+  echo "fabric-rollback: 登记表已换回，gateway-authz 报 $want"
+  # 3. 再发布手写快照（与 start 同一条命令）；看守随后跟着新的已确认记录走，网关不重启。
+  [ "$(readback)" = 200 ] || { echo "fabric-rollback: 回读口没有应答，先把池起来" >&2; exit 1; }
+  publish_snapshot rollback-from-fabric
+  # 4. 收拾：状态文件挪开不删（Fabric 若再接，目标要重设到新状态的代次，Fabric ADR-0009 的「从备份恢复」）；暂存容器；留着的东西见 README。
+  if [ -e "$F/state/state.json" ]; then mv "$F/state/state.json" "$F/state/state.json.rolled-back-$(date -u +%Y%m%dT%H%M%SZ)"; fi
+  as_run docker rm -f "${POOL_NAME}-scratch" >/dev/null 2>&1 || true
+  cat <<MSG
+fabric-rollback: 完成。池在手写快照上，登记表是备份的那一份，状态文件已挪开（$F/state/state.json.rolled-back-*）。还要你做：
+  - systemctl disable --now $POOL_NAME-fabric.service（已经停了；不要再 enable）
+  - 叠加文件、策略目录、回环口留着：现在登记表读的是 $P/policy.json，不是 authz/policy.json，手改登记表改它（写临时文件再 mv）
+  - Fabric 一侧：目标保持停用；以后重接，要先把目标的已知代次重设成新状态的代次
+MSG
+  ;;
 status)
   compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.ExitCode}}\t{{.Ports}}'
   echo "read-back: $(readback)"
+  [ -z "$FABRIC" ] || echo "fabric: $([ -e "$F/state/state.json" ] && echo "已接上（状态文件在），代次 $(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("generation"))' "$F/state/state.json")" || echo "已声明，状态文件还没有")"
   ;;
 *) echo "未知步骤 $STEP" >&2; exit 2;;
 esac

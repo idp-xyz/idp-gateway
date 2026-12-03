@@ -1,0 +1,35 @@
+# gateway-authz 给 gateway-fabric 用的两处改动。叠加文件，只用于接上 gateway-fabric 的出站池（site.env 写了 FABRIC_LISTEN），
+# 排在 compose.yml 之后的所有文件的最后；没接的池不带它，gateway-authz.yml 一个字不变。
+#
+# 一、策略文件挂目录，不挂文件。gateway-authz.yml 把 policy.json 单文件挂进去，gateway-fabric 换文件靠写临时文件再改名
+#     （policyapplier），宿主机上的路径换了 inode，容器里的挂载还钉着旧的那一个，gateway-authz 永远读不到新策略，
+#     每一次发布都在等版本时超时、结局 FAILED。所以另挂 ${GATEWAY_AUTHZ_POLICY_DIR}（只放 policy.json 一个文件的目录，
+#     不是 authz/：那里有 pdp-token 和凭证）到 /authz/policy，--policy 指向里面那个文件。gateway-authz.yml 原来的单文件挂载
+#     留着，compose 按挂载点合并，两者互不相干；容器里不再有谁读它。
+# 二、gateway-fabric 在宿主机上，要经 https 问 gateway-authz 的 /v1/egress/policy-version：只发布到回环的一个口
+#     （每个池一个，不同），并让发布器的身份进 --publisher-identity（它只许这一个 GET）。
+#
+# compose 对 command 是整段替换，所以下面把 command 整段重写一遍（gateway-authz.yml 的，顺丰的池再加 provider-signer.yml 的两个参数），改的只有 --policy，多的只有
+# --publisher-identity；tests/contracts/test_fabric_install.py 锁住这一点。要变的写法只用 command 整段替换、volumes 按挂载点合并、
+# ports 追加这三条规则，所有 docker compose 2.x 都一样，不要 !override。
+services:
+  gateway-authz:
+    command:
+      - --listen=0.0.0.0:9443
+      - --tls-cert=/authz/server.crt
+      - --tls-key=/authz/server.key
+      - --client-ca=/authz/gateway-ca.crt
+      - --gateway-identity=${GATEWAY_AUTHZ_GATEWAY_IDENTITY:?see gateway-authz.env.example}
+      - --policy=/authz/policy/policy.json
+      - --developer-tokens=/authz/credentials/developer-tokens.json
+      - --gatekeeper-url=${GATEWAY_AUTHZ_PDP_URL:?see gateway-authz.env.example}
+      - --gatekeeper-name=${GATEWAY_AUTHZ_PDP_NAME:?see gateway-authz.env.example}
+      - --gatekeeper-token-file=/authz/pdp-token
+      - --gatekeeper-tls-cert=/authz/pdp-client.crt
+      - --gatekeeper-tls-key=/authz/pdp-client.key
+      - --gatekeeper-tls-ca=/authz/pdp-ca.crt
+      - --publisher-identity=${GATEWAY_AUTHZ_PUBLISHER_IDENTITY:?see site.env.example FABRIC_LISTEN}
+    ports:
+      - "127.0.0.1:${GATEWAY_AUTHZ_LOOPBACK_PORT:?see site.env.example FABRIC_AUTHZ_PORT}:9443"
+    volumes:
+      - "${GATEWAY_AUTHZ_POLICY_DIR:?see site.env.example FABRIC_LISTEN}:/authz/policy:ro"

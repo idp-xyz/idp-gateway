@@ -10,11 +10,11 @@
 
 | 路径 | 是什么 |
 |---|---|
-| `make-bundle.sh` | 从一个提交的干净导出里编出四个二进制（`gateway-control`、`gateway-authz`、`provider-signer`、`gateway-limiter`），连同下面的文件和 `deploy/compose`、`deploy/providers` 里的文件装成一个目录（装机包） |
+| `make-bundle.sh` | 从一个提交的干净导出里编出五个二进制（`gateway-control`、`gateway-authz`、`provider-signer`、`gateway-limiter`、`gateway-fabric`），连同下面的文件和 `deploy/compose`、`deploy/providers` 里的文件装成一个目录（装机包） |
 | `mkunits.py` | 由 `deploy/compose` 的两个 systemd 单元，给一个命名的池（`--pool-name`）和它的根目录（`--root`）生成带项目名、叠加文件和 `--tend` 的版本，单元名取自池名 |
 | `site.env.example` | `install.sh` 的输入，每项一行说明；例子是万邦速达的池，顺丰国际的池要改哪几项、入口池要加哪几项写在它的注释里 |
 | `nginx-site.example.http`、`nginx-site.example.https` | 宿主机 nginx 的站点：先只有 80 口（certbot 的 webroot 验证和跳转），证书有了之后再接上 443 的那一段；443 这一段一个公网名字，按路径前缀 `/providers/wanbexpress/`、`/providers/sfintl/` 分给两个池的 front |
-| `install/install.sh` | `layout`、`config`、`start`、`status` 四步；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME`、`KIND` 和（出站池的）`CARRIER` 定是哪一个 |
+| `install/install.sh` | `layout`、`config`、`start`、`status` 四步，接 gateway-fabric 的出站池另有 `fabric`、`fabric-rollback`（见「接上 gateway-fabric 的池」）；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME`、`KIND` 和（出站池的）`CARRIER` 定是哪一个 |
 | `install/ingresscheck.py` | 入口池装之前核对入口编译规格和桥的 `bridge.json`：端口、目录、发布器身份、桥的名字、SNI 和端口都对得上才往下走；写了 `LIMITS_FILE` 时核对规格的 `pool.limiter`，没写时规格不许有它；每个后端要有 `max_request_body`，核对通过时打印其中最大的；另给桥的证书取 `server_name` 的列表 |
 | `install/mkfront.py`、`mkbridge.py` | 入口池的 front 和同机明文后端前面的桥：从规格和 `bridge.json` 生成 nginx 配置和 compose 叠加文件（两个脚本的说明在各自开头）；front 的请求体上限按后端取自规格的 `max_request_body` |
 | `nginx-site.ingress.example.https`、`bridge.example.json` | 入口池的宿主机 nginx 站点（一个公网名字，整个转给 front）和 `bridge.json` 的样子；入口编译规格的样子见 `contracts/gateway/ingress-compile-spec.example.json` |
@@ -29,6 +29,7 @@
 | `gk/` | 改 Gatekeeper 用的脚本：`migrate_model.sh`、`fga_add_type.py`、`pdp_ask.py`、`gk_data.py`。`provider-account.types.json` 由 `make-bundle.sh` 从 `tests/integration/gatekeeper/` 取 |
 | `gk/onboard_client.py` | 外部客户的接入（ADR-0028 决定 8）：在 Gatekeeper 已有的租户下给一个客户建 M2M 客户端、只登记指定的受众、凭证写进 0600 的文件；另有 `list`、`show`、`rotate`、`revoke`。用法见下面「外部客户的接入」 |
 | `compose/pdp-mtls.yml`、`pdp-mtls.nginx.conf.in` | 池和 Gatekeeper 授权口之间的 mTLS 代理（一个 nginx 容器）。`install.sh` 的 `layout` 把 `@PDP_UPSTREAM@` 换成 `PDP_UPSTREAM` |
+| `install/mkfabric.py`、`compose/gateway-authz-fabric.yml`、`gateway-authz-fabric-sfintl.yml` | 接 gateway-fabric 的出站池用：由承运商的编译规格和池里在用的登记表做 `pool-base.json`、绑定、核对编出来的与手写的相同、生成 gateway-fabric 的 systemd 单元；gateway-authz 的两个叠加文件（策略挂目录、回环口、发布器身份），顺丰那份另带签名器的两个参数。`mkpki.sh --fabric-client` 做 Fabric 的客户端 CA 与客户端证书 |
 | `compose/pdp-mtls.local.yml` | 只供本机演练：把 `pdp-mtls` 另接进本机 Gatekeeper 的网络。装包时要加 `--with-local-overlay` 才放进去 |
 
 `install.sh` 不让两个池共用任何东西：每个池有自己的二进制副本、compose 目录、池的数据、`authz/` 文件、CA 和证书、`pdp-mtls`、JWKS，自己的 docker compose 项目和自己的一对 systemd 单元，本机口也各不相同。
@@ -195,6 +196,56 @@
 - 经公网 `https://api.idp.xyz` 的 `smoke_ingress.py` 九项与启用之前一样。
 - 没有做：每个后端的总量在真机上没有打到（要一百个以上的并发调用方）；`match` 规则、运行中换限额文件在真机上没有做（开发机上做了）；限流服务换了地址之后的恢复在真机上没有做；重启那台机器；任何产品应用。退回不带限流服务的做法写在那台机器的 `README.md` 里，没有试过。
 
+## 接上 gateway-fabric 的池
+
+2026-12-03 决定：两个出站池的路由由 API Fabric 经 `gateway-fabric`（[ADR-0020](../../docs/adr/ADR-0020.md)）发布，先接万邦速达。网关一侧改的是宿主机的安装，Fabric 一侧只配置 Fabric。下面的步骤与数字在开发机上演练过（仓库外的程序，包用 `BUNDLE_FROM_WORKTREE_PATHS=deploy/install make-bundle.sh` 从工作区编；一个万邦形状的池和一个顺丰形状的池并排，承运商和 Gatekeeper 的 PDP 用替身，Fabric 的 worker 用一个在 docker 网络里的 Python 客户端），**不是验收**。
+
+**是什么。** `gateway-fabric` 在宿主机上，用池的账号（`RUN_USER`）跑，听 Fabric 的 mTLS；它把目录里的意图编成网关配置，经池的发布器证书发布到池里（热换，网关不重启），再原子换上 gateway-authz 读的登记表并等它报出新版本。一个进程一个池一家承运商；两个池各一个进程、各一个地址。
+
+**site.env。** 写了 `FABRIC_LISTEN` 就是声明这个池接 Fabric，下面几项都要写，没有默认值（说明在 `site.env.example` 末尾）：`FABRIC_LISTEN`（Fabric 的 compose 网络在宿主机上的网关地址加端口，不要 `0.0.0.0`）、`FABRIC_TARGET_ID`（Fabric 登记目标后给的 `fabric-target:…`，所以先在 Fabric 登记、再写）、`FABRIC_SERVER_NAME`（本池 gateway-fabric 服务端证书的 DNS 名，每个池不同，**不要从 `pool.name` 推**：两家的池的 `pool.name` 都是 `egress-test`）、`FABRIC_IDENTITY`（`spiffe://idp.test/fabric/publisher`）、`FABRIC_AUTHZ_PORT`（gateway-authz 在本机回环上的口，每个池不同）、`FABRIC_CLIENT_DIR`（Fabric 客户端 CA 与客户端证书的目录，池的目录之外）；顺丰的池另写 `FABRIC_SIGNER_REF`（`signer:…`）。`layout` 因此多做三件：在 `.env` 里加 `GATEWAY_AUTHZ_POLICY_DIR`、`GATEWAY_AUTHZ_LOOPBACK_PORT`、`GATEWAY_AUTHZ_PUBLISHER_IDENTITY` 三行（`layout` 整份重写 `.env`，再跑一遍字节不变）；建 `$ROOT/authz/policy/`（0700，只放登记表）；第一次把接之前的 `.env` 留在 `$ROOT/fabric/backup/env`。compose 文件里排在最后的是叠加文件 `gateway-authz-fabric.yml`（万邦）或 `gateway-authz-fabric-sfintl.yml`（顺丰）。
+
+**为什么要改 gateway-authz 的挂载（两处，只改接了 Fabric 的池）。**
+
+- 原来 `policy.json` 是单文件挂载。gateway-fabric 换登记表是写临时文件再改名，宿主机上的路径换了 inode，容器里的挂载仍钉着旧文件，gateway-authz 永远读不到新的：每一次发布都在等版本时超时，结局 `FAILED`。演练里量到：`FAILED`，从发布到失败约 6 秒（Fabric 按 1、3、9 秒的间隔读，13 秒才读到），池没有被动，宿主机上的登记表被换回原样。所以叠加文件另挂 `$ROOT/authz/policy/`（只有 `policy.json` 一个文件，不是 `authz/`：那里有 `pdp-token` 和凭证）到容器里的 `/authz/policy`，`--policy` 指向里面那个文件。
+- gateway-authz 原来没有宿主机上够得着的口，也没有 `--publisher-identity`。叠加文件发布一个回环口（`127.0.0.1:$FABRIC_AUTHZ_PORT`→9443）并加 `--publisher-identity=spiffe://idp.test/gateway-control/publisher`（它只许 `GET /v1/egress/policy-version`）；gateway-fabric 校验证书名 `gatekeeper.idp.test`，回环地址无妨。
+
+为什么是叠加文件而不改 `deploy/compose/gateway-authz.yml`：改基础文件，没接 Fabric 的池下次 `up` 也要重建 gateway-authz（命令变了），而且基础文件的目录挂载还要迁移 `GATEWAY_AUTHZ_POLICY` 的含义；叠加文件对没接的池一个字不变。代价是叠加文件要把 `command` 整段重写（compose 整段替换列表，顺丰的池里 `provider-signer.yml` 已经这样做了一次）：所以万邦、顺丰各一份，`tests/contracts/test_fabric_install.py` 锁住「改的只有 `--policy`，多的只有 `--publisher-identity`，顺丰另带签名器的两个参数」。只用 command 整段替换、volumes 按挂载点合并、ports 追加这三条规则，所有 docker compose 2.x 一样，不要求 `!override`。
+
+**步骤**（每个池各做一遍；动手之前停这个池的看守）：
+
+1. 包要是带 `gateway-fabric` 的（五个二进制）；Fabric 一侧先登记目标，拿到 `target_id`。site.env 加上面几项。
+2. `install.sh <site.env> layout`。
+3. `install.sh <site.env> fabric`。这一步**池里什么都不动**，只准备并证明：
+   - 备份 `authz/policy.json`、`control/snapshots/pool.yaml`、`.env` 到 `$ROOT/fabric/backup/`（只留第一次的）。
+   - `agentgateway` 二进制：从池在用的镜像里取（`docker create` 一个名为 `<POOL_NAME>-agentgateway-extract` 的容器、`docker cp`、删掉），SHA-256 对包里带的 `providers/agentgateway.lock.json`，对不上就不收；放 `$ROOT/fabric/agentgateway`。不放进包：一百来兆，镜像就在机器上，取出来的与池里跑的是同一个文件。
+   - `pool-base.json` 和 `bindings.json`：目录取自包里的 `providers/<承运商>.compile-spec.json`，签发者和调用方主机名取自 site.env，租户、客户端、账户取自这个池已有的 `authz/policy.json`（各行必须一样，不一样说明有人手改过，拒绝）。
+   - **证明编出来的与现在的相同，不同就停：** 用 `gateway-control compile` 把 pool-base 编成网关配置和登记表（带原生校验），与 `control/snapshots/pool.yaml` 按结构比较（注释、引号、次序不算），登记表与 `authz/policy.json` 逐行比较（`version`、`notes` 不比）。这一步要 PyYAML（Ubuntu：`python3-yaml`），没有就不往下。演练里手改一处快照、手改一行登记表，都被拒绝，什么都没有切。
+   - 证书：Fabric 的客户端 CA 和客户端证书在 `FABRIC_CLIENT_DIR`（`mkpki.sh --fabric-client`，P-256，CA 五年，客户端叶子一年，私钥 0600，只留给 root；已有就沿用，身份对不上就失败），几个池共用，不是任何一个池的 CA；本池的服务端证书由本池的 CA 签（`mkpki.sh --server-leaf`，URI `spiffe://idp.test/gateway-fabric`，DNS 名 `FABRIC_SERVER_NAME`）。放 `$ROOT/fabric/tls/`：`server.{crt,key}`、`client-ca.crt`、`endpoint-ca.crt`（本池 CA，给 Fabric 验服务端用）。
+   - `$ROOT/fabric/state/`（0700，池的账号），`$ROOT/authz/policy/policy.json`（现在登记表的一份拷贝；已经在就是 gateway-fabric 写过的，不覆盖）。
+   - `$ROOT/fabric/units/`：`<POOL_NAME>-fabric.service`（gateway-fabric：池的账号，`After`/`PartOf` 池的开机单元，`Restart=always` 隔 5 秒，因为 Fabric 的网络没起来时绑不上地址），以及池的开机单元和看守按带叠加文件的这一组重做的两个（看守的 `--compose-file` 少了叠加文件，它起回来的 gateway-authz 就是没有策略目录的那个）。只生成，不装进 `/etc/systemd/system/`。
+4. `install.sh <site.env> start`：gateway-authz 重建一次（挂上策略目录和回环口），发布的是手写快照，此时它与登记表一致。演练里这一步调用方每个路由见到 **0.5 秒的 503**（两个 0.25 秒的轮询）。
+5. 把 `$ROOT/fabric/units/` 里的三个单元换进 `/etc/systemd/system/`，`daemon-reload`，`enable --now <POOL_NAME>-fabric.service`，起看守。
+6. 交给 Fabric 团队：见下。
+
+**第一次激活的部分窗口（不预置状态，已接受）。** gateway-fabric 的有效集起始为空，第一条意图 ACTIVE 之后池里只有它这一条路由，其余的 404，直到它们各自的意图 ACTIVE。演练（万邦，四条意图按目录次序、Fabric 的读状态间隔 1、3、9、21 秒；每 0.25 秒打四条路由）：每条意图从 POST 到真正 ACTIVE 约 2.8 到 3.0 秒（另一个线程每 0.2 秒读，量得 2.77、2.98、2.92、3.01），Fabric 按间隔读到则是 4.07 到 4.12 秒；四条合计从第一笔 POST 到最后一条 ACTIVE 15.5 秒（Fabric 读到是 16.6 秒）。调用方看到的：`whoami` 一直 200；`parcels.create` 5.25 秒不是 200、`parcels.get` 9.5 秒、`parcels.delete` 13.75 秒，从第一次发布生效（POST 后约 1.1 秒）起；每条路由开头那 1.0 秒是 **403**（登记表先换成只有一行的那份，网关配置还没换），之后是 404（路由不在网关里）。顺丰的池按同样的节奏：一条意图 ACTIVE 2.78 秒、Fabric 读到 4.12 秒。别的路由有多久不可用，取决于 Fabric 发多少条意图和它们之间的间隔，一般每条约 4 秒；要避开，就挑没有调用方的时候做第一次激活，或者以后由我们预置状态（做成有测试的子命令，要改 Go，没做）。之后每次发布是热换，调用方没有看到失败。
+
+**证明了相同。** 四条都 ACTIVE 之后：gateway-authz 在用的登记表与接之前的逐行、逐字段相同（连行的次序一样，只有 `version` 变成 `<原版本>-g<代次>-<八位摘要>`）；Fabric 报的最后一个 `desired_digest` 与 `observed_digest` 相等，且与手写快照发布时看守记下的 `expected_digest` 是同一个值（`5e526b3a…`）；在用的 `config.yaml` 与手写快照结构相同。看守（用生成的单元里的命令行直接跑）随 Fabric 的发布走：每分钟对一次账，`IN_SYNC`，`RESTORED` 是 0。
+
+**单一写入者的守卫。** 池接上之后，写池的只有 gateway-fabric（Fabric ADR-0009 答 15 的承诺，代码不强制）。`install.sh start` 发布的是手写快照，会悄悄换掉 Fabric 发的配置，而登记表和 `state.json` 都不动，三处各说各的，所以：`$ROOT/fabric/state/state.json` 存在时 **`start` 拒绝**（退出码 3），哪怕 `site.env` 里把 `FABRIC_LISTEN` 删了也一样（看的是状态文件）。明知要盖：`install.sh <site.env> start --force-hand-snapshot`，它照常发布手写快照，并说明登记表和状态文件不动；之后的收拾是让 Fabric 重发一条意图（演练：POST 一条把 `parcels.delete` 的 `approval_ref` 改了的意图，约 4 秒回到 Fabric 编的那份，代次 +1），或者走下面的退回。演练里 Fabric 的有效集与手写集此时相同，所以强制发布没有让调用方看到任何变化；有效集比手写的小时，它会把被 Fabric 拿掉的路由放回来。`config`、`layout` 不发布，不受限。
+
+**退回手写快照。** `install.sh <site.env> fabric-rollback [--accept-open]`，先做的是你自己的事：
+
+1. 在 Fabric 一侧停用这个目标（不然它重试）；等 `state.json` 里没有没结局的记录（`BlocksNewPublish` 那几个状态），或者明知如此加 `--accept-open`。
+2. `systemctl stop <POOL_NAME>-fabric.service`。脚本检查单元和进程，还在跑就拒绝（它的锁只在一次操作里持有，看锁看不出它还活着）。
+3. 脚本：把 `$ROOT/fabric/backup/policy.json` 原子换进 `authz/policy/policy.json`（先登记表，超集先行，与 Fabric 一样）；经回环口读 `/v1/egress/policy-version` 等到是备份的版本；再发布手写快照（同 `start` 的命令，`--note rollback-from-fabric`）；把 `state.json` 挪成 `state.json.rolled-back-<时间>`（不删）；删掉暂存容器 `<POOL_NAME>-scratch`。看守在跑也不妨，它随新的已确认记录走，不重启网关。
+4. 你再做：`systemctl disable --now <POOL_NAME>-fabric.service`；叠加文件、策略目录、回环口留着，但**登记表从此读 `authz/policy/policy.json`，不是 `authz/policy.json`**，手改登记表改前者（写临时文件再 `mv`）；Fabric 一侧目标保持停用，以后重接要先把目标的已知代次重设成新状态的代次（Fabric ADR-0009 的「从备份恢复」）。`pool/history` 里 gateway-fabric 写的条目是追加的，留着。
+
+演练：Fabric 的集已经是全部四条时退回用了约 2 秒、调用方没有看到失败；只有一条 ACTIVE 时（另三条 404）退回把三条放回来，404 到退回发布完成为止。
+
+**历史里的池名。** 生成的单元给 gateway-fabric 传 `--history-pool <POOL_NAME>`，Fabric 的发布和 `install.sh` 的发布写在 `pool/history` 的同一条历史里，编号接着走，`gateway-control releases/rollback --pool <POOL_NAME>` 与看守看到的是同一条。不传这个参数时 gateway-fabric 用 pool-base 的 `pool.name`（两家都是 `egress-test`）。
+
+**交给 Fabric 团队。** 每个池：地址（`FABRIC_LISTEN`，在 Fabric 的 compose 网络的网关地址上，那个网络的子网要钉死，宿主机防火墙要放行这个口，不对外）、`server_name`（`FABRIC_SERVER_NAME`）、端点 CA（`$ROOT/fabric/tls/endpoint-ca.crt`，本池 CA 的证书，Fabric 的 worker 只按它验服务端）、客户端证书和私钥（`$FABRIC_CLIENT_DIR/fabric-client.{crt,key}`，两个池同一张；私钥要让 worker 的账号读得到，按它们自己的做法拷）、`target_id`（它们给我们的）、`environment` 是 `sandbox`、目录（`$ROOT/fabric/pool-base.json` 里的路由行，由 Fabric 一侧的人贴进门户）、`gateway_generation` 的初值（`$ROOT/fabric/state/state.json` 的 `generation`，新装是 0）、绑定引用（`gatekeeper:wanbexpress-test`；顺丰是 `gatekeeper:sfintl-test` 加 `FABRIC_SIGNER_REF`）。信封里 `upstream_hostname`：万邦是 `api-sbx.wanbexpress.com`，顺丰要写签名器带点的名字 `provider-signer.idp.test`（目录接受 `rewrite_authority`），`upstream_sni` 与它相同。客户端证书一年，到期前重签（`mkpki.sh` 对已有的叶子什么都不做，要重签先删）；没有吊销表，要切断一个身份就改 `--fabric-identity` 重启。
+
 ## 外部客户的接入
 
 [ADR-0028](../../docs/adr/ADR-0028.md) 决定 8。一个外部客户的系统在 Gatekeeper 里有自己的一个 M2M 客户端，客户端只登记它可以调的那些应用的受众；入口池于是只在这些应用的路由上收它的令牌，别的应用的路由上令牌的受众不对，一律 401。接入靠 `gk/onboard_client.py` 加下面这套流程，由人来跑。
@@ -284,6 +335,12 @@
 - 顺丰的访问令牌，同一个沙箱应用只有最新的一枚有效：别处用同一个应用取了，机器上缓存的那枚就作废。
 - 一台机器上两个池就是两个看守、两套 CA、两个 gateway-authz；顺丰令牌的取用不是两份：只有顺丰的池取。单元名和项目名都来自 `POOL_NAME`。
 - 这些脚本只在一台机器上跑过。
+
+接 gateway-fabric 的池另有（上面那一节是在开发机上演练的，没有在真机上做）：
+
+- 演练是非 root、`RUN_USER` 就是跑脚本的人：以 root 跑、池的账号另是一个时的属主与权限（`own`、root 专有的 `ca.key`、`FABRIC_CLIENT_DIR` 的私钥）没有走过；systemd 单元只生成、没有装，看守和 gateway-fabric 都是直接跑单元里的命令行；宿主机防火墙、Fabric 的 docker 网络的子网、真正的 Fabric worker 都没有碰（演练里 worker 是 docker 网络里的 Python 客户端，网络是临时建的）；宿主机上 docker compose 的版本没有核对（叠加文件只用所有 2.x 都有的合并规则）。
+- 核对要宿主机有 PyYAML；取 agentgateway 要宿主机上有池在用的那个镜像（已经在跑它，所以有）。
+- 单一写入者靠安装脚本的守卫，不靠代码：直接跑 `gateway-control publish` 不受它拦。
 
 入口池另有：
 

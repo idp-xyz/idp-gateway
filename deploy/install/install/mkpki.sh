@@ -13,10 +13,15 @@
 #                          用已有的 CA 单独签一张带几个 DNS 名的服务端证书（桥用：每个后端一个名字）。
 #                          CA 或它的私钥不在就失败，不会新做 CA；证书已在而且 URI 和 DNS 名的集合都一样就什么都不做，
 #                          不一样就重签。上面的普通调用不受影响。
+#   mkpki.sh <目录> --fabric-client <URI>
+#                          Fabric 的客户端证书（gateway-fabric 的 --client-ca 认的那一个）：单独一个「Fabric 客户端 CA」和一张
+#                          客户端叶子 fabric-client（身份 <URI>，一年，与池的叶子一样），放在池的目录之外，几个池共用；
+#                          CA、叶子已在就什么都不做，叶子的 URI 与给的不同就失败（不悄悄换身份）。叶子私钥与 CA 私钥一样只留给 root。
+#                          它不是任何一个池的 CA：Fabric 的 worker 只出示一张客户端证书，而每个池的 CA 不同。
 # CA 私钥留在 <目录>/ca.key（0600）：补证书、一年后重签叶子证书要用。
 set -euo pipefail
 D="$1"; umask 077; mkdir -p "$D"; cd "$D"
-SERVER_LEAF=
+SERVER_LEAF=; FABRIC_CLIENT=; CA_CN="IDP Gateway pool workload CA"
 if [ "${2:-}" = "--ingress" ]; then
   case "${3:-}" in ""|--limiter) [ "$#" -le 3 ] || { echo "用法: mkpki.sh <目录> --ingress [--limiter]" >&2; exit 2; };;
     *) echo "用法: mkpki.sh <目录> --ingress [--limiter]" >&2; exit 2;; esac
@@ -26,9 +31,13 @@ if [ "${2:-}" = "--server-leaf" ]; then
   SERVER_LEAF=1
   [ -s ca.crt ] && [ -s ca.key ] || { echo "pki: $D 里没有 CA 或 CA 私钥，不新做" >&2; exit 1; }
 fi
+if [ "${2:-}" = "--fabric-client" ]; then
+  [ "$#" -eq 3 ] || { echo "用法: mkpki.sh <目录> --fabric-client <URI>" >&2; exit 2; }
+  FABRIC_CLIENT=1; CA_CN="IDP Gateway Fabric client CA"
+fi
 if [ -z "$SERVER_LEAF" ] && [ ! -s ca.crt ]; then
   openssl ecparam -name prime256v1 -genkey -noout -out ca.key
-  openssl req -x509 -new -key ca.key -sha256 -days 1825 -subj "/CN=IDP Gateway pool workload CA" \
+  openssl req -x509 -new -key ca.key -sha256 -days 1825 -subj "/CN=$CA_CN" \
     -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,digitalSignature,keyCertSign,cRLSign" -out ca.crt
   echo "pki: 新做了 CA"
 fi
@@ -54,6 +63,14 @@ if [ -n "$SERVER_LEAF" ]; then
   rm -f "$name.crt"
   leaf "$name" "$uri" "$dns"
   chmod 644 "$name.crt"; chmod 600 "$name.key"
+  exit 0
+fi
+if [ -n "$FABRIC_CLIENT" ]; then
+  if [ -s fabric-client.crt ] && [ "$(sans_of fabric-client.crt)" != "URI:$3" ]; then
+    echo "pki: $D/fabric-client.crt 的身份是 $(sans_of fabric-client.crt)，与要的 $3 不同；要换身份先删掉它和它的私钥" >&2; exit 1
+  fi
+  leaf fabric-client "$3"
+  chmod 644 ./*.crt; chmod 600 ./*.key
   exit 0
 fi
 leaf gateway          spiffe://idp.test/egress/agentgateway
