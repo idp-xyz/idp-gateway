@@ -29,6 +29,7 @@ type Limiter interface {
 // Revoker 是某个出站池的 gateway-authz 撤销与封禁。操作之外的参数都在参数里，没有配置时返回 ErrNotConfigured。
 type Revoker interface {
 	List(ctx context.Context, pool string) (Reply, error)
+	ListBans(ctx context.Context, pool string) (Reply, error)
 	Revoke(ctx context.Context, pool, account, reason string) (Reply, error)
 	Restore(ctx context.Context, pool, account string) (Reply, error)
 	Ban(ctx context.Context, pool, operation, reason string) (Reply, error)
@@ -59,10 +60,11 @@ type Logs interface {
 	Search(ctx context.Context, pool domain.Pool, query domain.LogQuery) (domain.RequestResult, error)
 }
 
-// Journal 是改动记录：控制台自己的审计（追加、读）和限流服务的 changes.jsonl（只读）。
+// Journal 是控制台自己的审计文件（追加、读）。限流服务的改动记录不在这里：那个文件是 0600、属池的账号，
+// 控制台经管理口的 GET /v1/ops/changes 读它（Limiter 接口）。
 type Journal interface {
 	Append(record domain.AuditRecord) error
-	// Recent 读文件的最后 limit 行，新的在前。读的是别人写的文件，所以行是原样的 JSON 对象。
+	// Recent 读文件的最后 limit 行，新的在前；行是原样的 JSON 对象。
 	Recent(path string, limit int) ([]map[string]any, error)
 	// ConsoleAuditPath 是控制台自己审计文件的路径。
 	ConsoleAuditPath() string

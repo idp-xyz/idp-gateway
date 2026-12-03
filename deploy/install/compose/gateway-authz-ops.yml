@@ -1,0 +1,43 @@
+# gateway-authz 的操作员口（ADR-0031）：运维控制台撤销、恢复账户、封禁、解封操作、读两张表的口。叠加文件，只用于 site.env 写了
+# OPS_AUTHZ_PORT 与 OPS_CA_FILE 的出站池，排在所有改 gateway-authz 的叠加文件的最后；没写的池不带它，别的文件一个字不变。
+#
+# 它加三样：一个监听（容器里 9444，只发布到宿主机回环的 OPS_AUTHZ_PORT）、一个可写的状态目录（撤销表与封禁表的文件，
+# 只这一个目录可写，根文件系统仍只读，别的挂载仍只读）、操作员 CA 的证书。监听只认操作员 CA 签的、身份是控制台的证书，只提供
+# 撤销与封禁两个路径；网关的 ExtAuthZ 那一路（9443）不信操作员 CA。池的 CA 签的证书上不了这个口。
+#
+# 它与别的叠加文件怎么合：compose 对 command 是整段替换，而改 gateway-authz 的 command 的文件不止一个（provider-signer.yml 加顺丰的两项，
+# gateway-authz-fabric*.yml 改 --policy 加 --publisher-identity）。所以这个文件排在最后，把"所有可能的 command"并成一条：
+# 只在某些池里才有的项写成 ${变量-}，没有这个变量（.env 里没写）就展开成空，空值的参数与没给一样（顺丰的明文主机项早就是这个写法）：
+#   --policy             GATEWAY_AUTHZ_POLICY_FILE，缺省 /authz/policy.json；接 Fabric 的池写 /authz/policy/policy.json
+#   --sf-openapi-apps    GATEWAY_AUTHZ_SF_APPS，顺丰的池写 /authz/credentials/sfintl.apps.json
+#   --publisher-identity GATEWAY_AUTHZ_PUBLISHER_IDENTITY，接 Fabric 的池本来就有
+# install.sh 的 layout 按 site.env 把这几个变量写进 .env；tests/contracts/test_ops_overlay.py 对四种池（万邦或顺丰，接不接 Fabric）
+# 各验一遍：并出来的 command 等于「没有这个文件时的 command」加上操作员口的几项。
+services:
+  gateway-authz:
+    command:
+      - --listen=0.0.0.0:9443
+      - --tls-cert=/authz/server.crt
+      - --tls-key=/authz/server.key
+      - --client-ca=/authz/gateway-ca.crt
+      - --gateway-identity=${GATEWAY_AUTHZ_GATEWAY_IDENTITY:?see gateway-authz.env.example}
+      - --policy=${GATEWAY_AUTHZ_POLICY_FILE:-/authz/policy.json}
+      - --developer-tokens=/authz/credentials/developer-tokens.json
+      - --gatekeeper-url=${GATEWAY_AUTHZ_PDP_URL:?see gateway-authz.env.example}
+      - --gatekeeper-name=${GATEWAY_AUTHZ_PDP_NAME:?see gateway-authz.env.example}
+      - --gatekeeper-token-file=/authz/pdp-token
+      - --gatekeeper-tls-cert=/authz/pdp-client.crt
+      - --gatekeeper-tls-key=/authz/pdp-client.key
+      - --gatekeeper-tls-ca=/authz/pdp-ca.crt
+      - --sf-openapi-apps=${GATEWAY_AUTHZ_SF_APPS-}
+      - --sf-openapi-plain-http-host=${GATEWAY_AUTHZ_SF_PLAIN_HTTP_HOST-}
+      - --publisher-identity=${GATEWAY_AUTHZ_PUBLISHER_IDENTITY-}
+      - --revocations=/authz/state/revocations.json
+      - --ops-listen=0.0.0.0:9444
+      - --ops-client-ca=/authz/ops-ca.crt
+      - --ops-identity=${GATEWAY_AUTHZ_OPS_IDENTITY:?see site.env.example OPS_AUTHZ_PORT}
+    ports:
+      - "127.0.0.1:${GATEWAY_AUTHZ_OPS_PORT:?see site.env.example OPS_AUTHZ_PORT}:9444"
+    volumes:
+      - "${GATEWAY_AUTHZ_OPS_STATE_DIR:?see site.env.example OPS_AUTHZ_PORT}:/authz/state"
+      - "${GATEWAY_OPS_CA:?see site.env.example OPS_CA_FILE}:/authz/ops-ca.crt:ro"

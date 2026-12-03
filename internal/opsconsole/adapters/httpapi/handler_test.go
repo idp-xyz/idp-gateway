@@ -66,6 +66,9 @@ func (f *fakeRevoker) rec(s string) (ports.Reply, error) {
 func (f *fakeRevoker) List(_ context.Context, pool string) (ports.Reply, error) {
 	return f.rec("list " + pool)
 }
+func (f *fakeRevoker) ListBans(_ context.Context, pool string) (ports.Reply, error) {
+	return f.rec("list-bans " + pool)
+}
 func (f *fakeRevoker) Revoke(_ context.Context, pool, a, r string) (ports.Reply, error) {
 	return f.rec("revoke " + pool + " " + a)
 }
@@ -144,7 +147,7 @@ func newFixture(t *testing.T, keeper map[string]string) *fixture {
 	}
 	pools := []domain.Pool{
 		{Name: "ingress", Kind: domain.KindIngress, KeeperMetricsURL: "http://127.0.0.1:1/metrics", PKIDir: dir, LogRoot: dir,
-			Limiter: &domain.LimiterTarget{AdminURL: "https://x", ServerName: "l", ChangesFile: filepath.Join(dir, "changes.jsonl")}},
+			Limiter: &domain.LimiterTarget{AdminURL: "https://x", ServerName: "l"}},
 		{Name: "wan", Kind: domain.KindEgress, KeeperMetricsURL: "http://127.0.0.1:1/metrics", LogRoot: dir},
 	}
 	service := application.New(application.Config{
@@ -617,8 +620,14 @@ func TestRequestLookupBounds(t *testing.T) {
 
 func TestChangesNewestFirstAndBounded(t *testing.T) {
 	f := newFixture(t, nil)
-	write(t, filepath.Join(f.dir, "changes.jsonl"),
-		`{"time":"2026-12-03T10:00:00Z","operation":"add_block","by":"owner"}`+"\n"+`not json`+"\n"+`{"time":"2026-12-03T11:00:00.5Z","operation":"upsert_rule","by":"owner"}`+"\n")
+	// 限流服务的记录经管理接口读：新的在前，按 limit 要。控制台读不了 changes.jsonl，也不再读它。
+	f.limiter.reply = func(method, path string) (ports.Reply, error) {
+		if method != "GET" || !strings.HasPrefix(path, "/v1/ops/changes?limit=") {
+			return ports.Reply{Status: 200, Body: []byte(`{"ok":true}`)}, nil
+		}
+		return ports.Reply{Status: 200, Body: []byte(`{"records":[{"time":"2026-12-03T11:00:00.5Z","operation":"upsert_rule","by":"owner"},` +
+			`{"time":"2026-12-03T10:00:00Z","operation":"add_block","by":"owner"}]}`)}, nil
+	}
 	if got := f.do(req{method: "POST", path: "/v1/blocks", body: writes[0].body, token: f.token("owner"), origin: str(origin)}); got.Code != 200 {
 		t.Fatalf("%d", got.Code)
 	}
@@ -634,6 +643,9 @@ func TestChangesNewestFirstAndBounded(t *testing.T) {
 	if out.Records[1]["pool"] != "ingress" || out.Records[1]["source"] != "limiter" {
 		t.Fatalf("%v", out.Records[1])
 	}
+	if last := f.limiter.calls[len(f.limiter.calls)-1]; last != "GET ingress /v1/ops/changes?limit=50" {
+		t.Fatalf("the limiter was asked %q", last)
+	}
 	got = f.do(req{path: "/v1/changes?limit=1", token: f.token("viewer")})
 	_ = json.Unmarshal(got.Body.Bytes(), &out)
 	if len(out.Records) != 1 {
@@ -643,6 +655,23 @@ func TestChangesNewestFirstAndBounded(t *testing.T) {
 		if got := f.do(req{path: p, token: f.token("viewer")}); got.Code != 400 {
 			t.Errorf("%s: %d", p, got.Code)
 		}
+	}
+	// 限流服务答不出来：别的来源照常给，这个池记入 unavailable，页面能说一句。
+	f.limiter.reply = func(string, string) (ports.Reply, error) { return ports.Reply{}, errors.New("down") }
+	got = f.do(req{path: "/v1/changes", token: f.token("viewer")})
+	var degraded struct {
+		Records     []map[string]any
+		Unavailable []string
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &degraded); err != nil || got.Code != 200 || len(degraded.Records) == 0 ||
+		len(degraded.Unavailable) != 1 || degraded.Unavailable[0] != "ingress" {
+		t.Fatalf("%d %s", got.Code, got.Body)
+	}
+	// source=console 不问限流服务。
+	before := f.limiter.count()
+	f.do(req{path: "/v1/changes?source=console", token: f.token("viewer")})
+	if f.limiter.count() != before {
+		t.Fatal("source=console asked the limiter")
 	}
 }
 
@@ -664,8 +693,12 @@ func TestEgressPoolIsChosenOrRequired(t *testing.T) {
 func TestMethodsAndUnknownPaths(t *testing.T) {
 	f := newFixture(t, nil)
 	tok := f.token("owner")
-	if got := f.do(req{path: "/v1/operation-bans", token: tok}); got.Code != 405 || got.Header().Get("Allow") != "POST" {
+	if got := f.do(req{method: "DELETE", path: "/v1/operation-bans", token: tok}); got.Code != 405 || got.Header().Get("Allow") != "GET, POST" {
 		t.Fatalf("%d %q", got.Code, got.Header().Get("Allow"))
+	}
+	// 封禁表任何已登录的角色都读得到（查看者也是），经出站池的操作员口。
+	if got := f.do(req{path: "/v1/operation-bans", token: f.token("viewer")}); got.Code != 200 || f.revoker.calls[len(f.revoker.calls)-1] != "list-bans wan" {
+		t.Fatalf("%d %v", got.Code, f.revoker.calls)
 	}
 	if got := f.do(req{method: "POST", path: "/v1/overview", token: tok, origin: str(origin), body: "{}"}); got.Code != 405 {
 		t.Fatalf("%d", got.Code)

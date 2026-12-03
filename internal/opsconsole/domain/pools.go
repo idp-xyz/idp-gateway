@@ -38,15 +38,15 @@ type Pool struct {
 type LimiterTarget struct {
 	AdminURL   string `json:"admin_url"`    // https://127.0.0.1:9446
 	ServerName string `json:"server_name"`  // 验服务端证书用的名字
-	CA         string `json:"ca,omitempty"` // 签发限流服务管理口证书的 CA（PEM 文件）；不写则用 --client-ca
-	// ChangesFile 是限流服务状态目录里的 changes.jsonl，控制台只读它给「改动记录」页看。
-	ChangesFile string `json:"changes_file"`
+	CA         string `json:"ca,omitempty"` // 签发这个池限流服务证书的 CA（PEM 文件，池的 CA）；不写则用 --client-ca
 }
 
-// AuthzTarget 是 gateway-authz 的撤销者口。
+// AuthzTarget 是 gateway-authz 的操作员口（--ops-listen）。
 type AuthzTarget struct {
 	Address    string `json:"address"`
 	ServerName string `json:"server_name"`
+	// CA 是签发这个池 gateway-authz 服务端证书的 CA（PEM 文件，池的 CA；每个池一张）；不写则用 --tls-ca。
+	CA string `json:"ca,omitempty"`
 }
 
 // ParsePools 严格读池清单（一个 JSON 数组）并检查：名字合法且不重复，种类是两种之一，入口池必须有 limiter。

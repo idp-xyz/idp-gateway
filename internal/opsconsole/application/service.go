@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -285,6 +286,15 @@ func (s *Service) ReadRevocations(ctx context.Context, poolName string) (Surface
 	return Surface(s.Revoker.List(ctx, p.Name)), nil
 }
 
+// ReadBans 读出站池的操作封禁表。
+func (s *Service) ReadBans(ctx context.Context, poolName string) (Surfaced, error) {
+	p, err := s.EgressPool(poolName)
+	if err != nil {
+		return Surfaced{}, err
+	}
+	return Surface(s.Revoker.ListBans(ctx, p.Name)), nil
+}
+
 // EgressPool 选出站池：给了名字就要是出站池；没给且只有一个出站池就用它；否则要求写明。
 func (s *Service) EgressPool(name string) (domain.Pool, error) {
 	if name != "" {
@@ -404,22 +414,25 @@ type ChangesQuery struct {
 	Limit  int
 }
 
-// Changes 合并读控制台审计与各入口池的 changes.jsonl，新的在前。每个文件只读最后 Limit 行，所以总量有界。
-func (s *Service) Changes(q ChangesQuery) ([]map[string]any, error) {
+// Changes 合并读控制台审计与各入口池限流服务的改动记录，新的在前。控制台审计只读文件末尾 Limit 行；
+// 限流服务的记录经它的管理接口读（GET /v1/ops/changes?limit=），文件是 0600、属池的账号，控制台读不了。
+// 总量有界：每个来源至多 Limit 行。某个池的限流服务答不出来时，这个池记入 unavailable，别的来源照常给，
+// 页面不会因为一个池停了就整页打不开。
+func (s *Service) Changes(ctx context.Context, q ChangesQuery) (rows []map[string]any, unavailable []string, err error) {
 	if q.Limit == 0 {
 		q.Limit = DefaultChanges
 	}
 	if q.Limit < 1 || q.Limit > MaxChanges {
-		return nil, fmt.Errorf("%w: limit must be 1 to %d", ErrBadRequest, MaxChanges)
+		return nil, nil, fmt.Errorf("%w: limit must be 1 to %d", ErrBadRequest, MaxChanges)
 	}
 	if q.Source != "" && q.Source != "console" && q.Source != "limiter" {
-		return nil, fmt.Errorf("%w: source", ErrBadRequest)
+		return nil, nil, fmt.Errorf("%w: source", ErrBadRequest)
 	}
 	var out []map[string]any
 	if q.Source != "limiter" && q.Pool == "" {
 		rows, err := s.Journal.Recent(s.Journal.ConsoleAuditPath(), q.Limit)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, r := range rows {
 			r["source"] = "console"
@@ -428,7 +441,7 @@ func (s *Service) Changes(q ChangesQuery) ([]map[string]any, error) {
 	} else if q.Source != "limiter" {
 		rows, err := s.Journal.Recent(s.Journal.ConsoleAuditPath(), MaxChanges*5)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, r := range rows {
 			if r["pool"] == q.Pool {
@@ -439,14 +452,15 @@ func (s *Service) Changes(q ChangesQuery) ([]map[string]any, error) {
 	}
 	if q.Source != "console" {
 		for _, p := range s.Config.Pools {
-			if p.Limiter == nil || p.Limiter.ChangesFile == "" || (q.Pool != "" && q.Pool != p.Name) {
+			if p.Limiter == nil || (q.Pool != "" && q.Pool != p.Name) {
 				continue
 			}
-			rows, err := s.Journal.Recent(p.Limiter.ChangesFile, q.Limit)
-			if err != nil {
-				return nil, fmt.Errorf("changes of pool %s: %w", p.Name, err)
+			records, ok := s.limiterChanges(ctx, p.Name, q.Limit)
+			if !ok {
+				unavailable = append(unavailable, p.Name)
+				continue
 			}
-			for _, r := range rows {
+			for _, r := range records {
 				r["source"], r["pool"] = "limiter", p.Name
 				out = append(out, r)
 			}
@@ -459,7 +473,22 @@ func (s *Service) Changes(q ChangesQuery) ([]map[string]any, error) {
 	if out == nil {
 		out = []map[string]any{}
 	}
-	return out, nil
+	return out, unavailable, nil
+}
+
+// limiterChanges 经管理接口读一个池的改动记录。答不成（连不上、非 200、读不懂）就是 false。
+func (s *Service) limiterChanges(ctx context.Context, pool string, limit int) ([]map[string]any, bool) {
+	reply, err := s.Limiter.Call(ctx, pool, "GET", "/v1/ops/changes?limit="+strconv.Itoa(limit), nil)
+	if err != nil || reply.Status != 200 {
+		return nil, false
+	}
+	var body struct {
+		Records []map[string]any `json:"records"`
+	}
+	if json.Unmarshal(reply.Body, &body) != nil || body.Records == nil {
+		return nil, false
+	}
+	return body.Records, true
 }
 
 func timeOf(row map[string]any) time.Time {

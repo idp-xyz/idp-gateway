@@ -32,6 +32,14 @@ func (r *revokers) List(ctx context.Context, pool string) (ports.Reply, error) {
 	return report(c.List(ctx), "list", ""), nil
 }
 
+func (r *revokers) ListBans(ctx context.Context, pool string) (ports.Reply, error) {
+	c, miss, ok := r.client(pool)
+	if !ok {
+		return miss, nil
+	}
+	return report(c.ListBans(ctx), "list", ""), nil
+}
+
 func (r *revokers) Revoke(ctx context.Context, pool, account, reason string) (ports.Reply, error) {
 	c, miss, ok := r.client(pool)
 	if !ok {
@@ -101,6 +109,14 @@ func report(result revokerclient.Result, kind, subject string) ports.Reply {
 		}
 		body["revocation_epoch"] = result.Table.Epoch
 		body["revoked_accounts"] = rows
+	}
+	if result.Bans != nil {
+		rows := make([]map[string]string, 0, len(result.Bans.Rows))
+		for _, row := range result.Bans.Rows {
+			rows = append(rows, map[string]string{"operation_id": row.OperationID, "banned_at": row.BannedAt, "banned_by": row.BannedBy, "reason": row.Reason})
+		}
+		body["revocation_epoch"] = result.Bans.Epoch
+		body["banned_operations"] = rows
 	}
 	return jsonReply(statusOf(result), body)
 }

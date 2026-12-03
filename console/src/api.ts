@@ -131,6 +131,7 @@ export type AuditRecord = {
   duration_ms?: number;
 };
 export type RevokedAccount = { account_id: string; revoked_at: string; revoked_by: string; reason: string };
+export type BannedOperation = { operation_id: string; banned_at: string; banned_by: string; reason: string };
 export type Outcome = {
   outcome: string;
   http_status: number;
@@ -141,6 +142,7 @@ export type Outcome = {
   changed?: boolean;
   revocation_epoch?: number;
   revoked_accounts?: RevokedAccount[];
+  banned_operations?: BannedOperation[];
 };
 
 export type Failure = {
@@ -217,10 +219,11 @@ export const upsertRule = (body: { pool: string; rule: LimitRule; expected_versi
   call<Record<string, unknown>>("POST", "limits/upsert_rule", { body });
 export const removeRule = (body: { pool: string; id: string; expected_version: string; reason: string }) =>
   call<Record<string, unknown>>("POST", "limits/remove_rule", { body });
-export const getChanges = (query: Query) => call<{ records: ChangeRecord[] }>("GET", "changes", { query });
+export const getChanges = (query: Query) => call<{ records: ChangeRecord[]; unavailable?: string[] }>("GET", "changes", { query });
 export const getAudit = (query: Query) => call<{ records: AuditRecord[] }>("GET", "audit", { query });
 export const getRevocations = (pool: string) => call<Outcome>("GET", "revocations", { query: { pool } });
 export const changeRevocation = (body: { pool: string; account_id: string; revoked: boolean; reason: string }) =>
   call<Outcome>("POST", "revocations", { body });
+export const getOperationBans = (pool: string) => call<Outcome>("GET", "operation-bans", { query: { pool } });
 export const changeOperationBan = (body: { pool: string; operation_id: string; banned: boolean; reason: string }) =>
   call<Outcome>("POST", "operation-bans", { body });

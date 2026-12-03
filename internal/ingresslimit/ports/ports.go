@@ -2,6 +2,7 @@
 package ports
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -97,7 +98,9 @@ type ChangeRecord struct {
 	Persisted bool
 }
 
-// ChangeLog 追加改动记录。
+// ChangeLog 追加改动记录，也读回最近的几行（管理接口的 GET /v1/ops/changes：控制台读不了 0600 的文件，从接口读）。
 type ChangeLog interface {
 	Append(record ChangeRecord) error
+	// Recent 返回最近的至多 limit 行，新的在前；每一行是文件里的一个 JSON 对象，原样。文件还没有内容是空。
+	Recent(limit int) ([]json.RawMessage, error)
 }

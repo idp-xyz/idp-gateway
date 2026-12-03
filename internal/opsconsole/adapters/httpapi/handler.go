@@ -74,7 +74,7 @@ func New(o Options) http.Handler {
 		"/v1/changes":            {get: h.changes},
 		"/v1/audit":              {get: h.audit},
 		"/v1/revocations":        {get: h.revocations, write: h.revoke},
-		"/v1/operation-bans":     {write: h.ban},
+		"/v1/operation-bans":     {get: h.bans, write: h.ban},
 	}
 	return h
 }
@@ -266,16 +266,29 @@ func (h *handler) changes(w http.ResponseWriter, r *http.Request, _ application.
 		}
 		query.Limit = n
 	}
-	rows, err := h.Service.Changes(query)
+	rows, unavailable, err := h.Service.Changes(r.Context(), query)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"records": rows})
+	body := map[string]any{"records": rows}
+	if len(unavailable) > 0 {
+		body["unavailable"] = unavailable
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (h *handler) revocations(w http.ResponseWriter, r *http.Request, _ application.Principal) {
 	surfaced, err := h.Service.ReadRevocations(r.Context(), r.URL.Query().Get("pool"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeRaw(w, surfaced.Status, surfaced.Body)
+}
+
+func (h *handler) bans(w http.ResponseWriter, r *http.Request, _ application.Principal) {
+	surfaced, err := h.Service.ReadBans(r.Context(), r.URL.Query().Get("pool"))
 	if err != nil {
 		h.fail(w, err)
 		return

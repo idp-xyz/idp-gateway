@@ -26,6 +26,12 @@
 // 给出唯一能改它的工作负载身份，两个要一起给。都不给时撤销表在内存里、永远是空的，也没有
 // 改它的接口。
 //
+// 操作员口（docs/adr/ADR-0031.md）：--ops-listen、--ops-client-ca、--ops-identity 三个一起给，另开一个监听，
+// 只提供撤销、恢复、读撤销表和封禁、解封、读封禁表这两个路径，只认 --ops-identity 这一个工作负载身份，
+// 而且客户端证书只按 --ops-client-ca 验（运维控制台的客户端 CA，不是 --client-ca）：主监听（网关的 ExtAuthZ 那一路）
+// 不信这张 CA，这个监听不信池的 CA。它要 --revocations（撤销表在文件里，改动要落盘），不要 --revoker-identity：
+// 两个口可以同时存在，也可以只有这一个。
+//
 // --rate-limits 可选。给出时按文件里的配额对每个 Provider 账户限流，超额回答 429 和
 // Retry-After，原因码 RATE_LIMITED。不给则不限流。文件里没有秘密。
 //
@@ -107,6 +113,9 @@ type options struct {
 	brokerIdentity         string
 	revocations            string
 	revokerIdentity        string
+	opsListen              string
+	opsClientCA            string
+	opsIdentity            string
 	publisherIdentity      string
 	gatekeeperURL          string
 	gatekeeperToken        string
@@ -164,6 +173,9 @@ func parse(args []string, output io.Writer) (options, error) {
 	add(&o.revocations, "revocations", "撤销文件（JSON：代次和被撤销的账户），权限须为 0600 或更严；启动时读，读不成就不启动；"+
 		"之后只由本进程写。要和 --revoker-identity 一起给", false)
 	add(&o.revokerIdentity, "revoker-identity", "能改撤销表的工作负载身份：只能撤销、恢复和读出撤销表。要和 --revocations 一起给", false)
+	add(&o.opsListen, "ops-listen", "操作员口的监听地址，host:port，与 --listen 不同；双向 TLS，只提供撤销与封禁的读写。与 --ops-client-ca、--ops-identity 一起给，要和 --revocations 一起给", false)
+	add(&o.opsClientCA, "ops-client-ca", "签发操作员证书的 CA（PEM），只用于操作员口：它签的证书上不了主监听", false)
+	add(&o.opsIdentity, "ops-identity", "操作员口唯一认的工作负载身份（运维控制台证书里的 URI）；必须与 --gateway-identity、--broker-identity、--revoker-identity、--publisher-identity 都不同", false)
 	add(&o.publisherIdentity, "publisher-identity", "能只读查询当前登记表版本的工作负载身份：只能 GET /v1/egress/policy-version，"+
 		"不能要判定、凭证或改撤销表。不设则不开放这个接口。必须与 --gateway-identity、--broker-identity、--revoker-identity 都不同", false)
 	add(&o.gatekeeperURL, "gatekeeper-url", "Gatekeeper PDP 的地址；设了它，登记表放行的请求还要 Gatekeeper 确认账户的使用授权", false)
@@ -225,17 +237,23 @@ func parse(args []string, output io.Writer) (options, error) {
 	if err := checkGatekeeperTLS(o); err != nil {
 		return o, err
 	}
-	// 没有文件的写入口改的东西重启就没有了；没有写入口的文件谁也改不了。
-	if (o.revocations == "") != (o.revokerIdentity == "") {
+	if err := checkOps(o); err != nil {
+		return o, err
+	}
+	// 没有文件的写入口改的东西重启就没有了；没有写入口的文件谁也改不了。写入口有两个：撤销者口和操作员口。
+	if o.revokerIdentity != "" && o.revocations == "" {
 		return o, errors.New("--revocations and --revoker-identity go together")
+	}
+	if o.revocations != "" && o.revokerIdentity == "" && o.opsListen == "" {
+		return o, errors.New("--revocations and --revoker-identity go together (or give --ops-listen): a file nobody can change")
 	}
 	if o.revokerIdentity != "" && (o.revokerIdentity == o.gatewayIdentity || o.revokerIdentity == o.brokerIdentity) {
 		return o, errors.New("--revoker-identity must differ from --gateway-identity and --broker-identity: " +
 			"who asks for credentials may not be who lifts a revocation")
 	}
 	if o.publisherIdentity != "" && (o.publisherIdentity == o.gatewayIdentity || o.publisherIdentity == o.brokerIdentity ||
-		o.publisherIdentity == o.revokerIdentity) {
-		return o, errors.New("--publisher-identity must differ from --gateway-identity, --broker-identity and --revoker-identity: " +
+		o.publisherIdentity == o.revokerIdentity || o.publisherIdentity == o.opsIdentity) {
+		return o, errors.New("--publisher-identity must differ from --gateway-identity, --broker-identity, --revoker-identity and --ops-identity: " +
 			"who reads the policy version may not ask for a decision, a credential, or a change to the revocation table")
 	}
 	if o.otlpTracesURL != "" {
@@ -247,6 +265,36 @@ func parse(args []string, output io.Writer) (options, error) {
 		return o, errors.New("--audit-log and --metrics-listen must be a single line")
 	}
 	return o, nil
+}
+
+// checkOps 核对操作员口的三个参数：要么都给，要么都不给；要有撤销文件；身份不能与别的角色相同；监听地址不能与主监听、指标口相同。
+func checkOps(o options) error {
+	given := 0
+	for _, v := range []string{o.opsListen, o.opsClientCA, o.opsIdentity} {
+		if v != "" {
+			given++
+		}
+	}
+	if given == 0 {
+		return nil
+	}
+	if given != 3 {
+		return errors.New("--ops-listen, --ops-client-ca and --ops-identity go together")
+	}
+	if o.revocations == "" {
+		return errors.New("--ops-listen needs --revocations: what the operator changes has to be written down")
+	}
+	if o.opsIdentity == o.gatewayIdentity || o.opsIdentity == o.brokerIdentity || o.opsIdentity == o.revokerIdentity {
+		return errors.New("--ops-identity must differ from --gateway-identity, --broker-identity and --revoker-identity: " +
+			"the operator is a caller of its own, and must not ask for decisions or credentials")
+	}
+	if o.opsListen == o.listen || (o.metricsListen != "" && o.opsListen == o.metricsListen) {
+		return errors.New("--ops-listen must differ from --listen and --metrics-listen")
+	}
+	if strings.ContainsAny(o.opsListen, "\r\n") {
+		return errors.New("--ops-listen must be a single line")
+	}
+	return nil
 }
 
 // bareHostName 报告 host 是不是一个只有主机名的值：非空，全是可见 ASCII，不含 / : @ ? #
@@ -304,8 +352,8 @@ func checkAuthzState(o options) error {
 	if given != 5 {
 		return errors.New("--authz-state-url, --authz-state-cert, --authz-state-key, --authz-state-ca and --authz-state-name go together")
 	}
-	if o.revocations == "" || o.revokerIdentity == "" {
-		return errors.New("--authz-state-url needs --revocations and --revoker-identity")
+	if o.revocations == "" || (o.revokerIdentity == "" && o.opsListen == "") {
+		return errors.New("--authz-state-url needs --revocations and --revoker-identity or --ops-listen")
 	}
 	address, err := url.Parse(o.authzStateURL)
 	if err != nil || address.Scheme != "https" || address.Host == "" || address.User != nil || address.RawQuery != "" || address.Fragment != "" {
@@ -517,8 +565,23 @@ func run(ctx context.Context, args []string, output io.Writer, ready func(net.Ad
 			_ = sink.Close()
 		}
 	}()
+	// 操作员口是另一个处理器、另一个 http.Server、另一份 TLS 配置（只信操作员 CA），与主监听共用 service：
+	// 两边改的是同一张撤销表，审计与指标也同一份。
+	var opsAPI *httpapi.Handler
+	var opsTLS *tls.Config
+	if o.opsListen != "" {
+		opsTLS, err = workloadtls.ServerConfigWithLogger(o.tlsCert, o.tlsKey, o.opsClientCA, logger)
+		if err != nil {
+			return fmt.Errorf("--ops-client-ca: %w", err)
+		}
+		opsAPI = httpapi.NewOperator(service, o.opsIdentity, logger)
+	}
 	if o.otlpTracesURL != "" || o.auditLog != "" || o.metricsListen != "" {
-		api.WithTelemetry(httpapi.Telemetry{Service: "idp-gateway-authz", Traces: traces, Audit: sink, Metrics: metrics})
+		telemetry := httpapi.Telemetry{Service: "idp-gateway-authz", Traces: traces, Audit: sink, Metrics: metrics}
+		api.WithTelemetry(telemetry)
+		if opsAPI != nil {
+			opsAPI.WithTelemetry(telemetry)
+		}
 	}
 	var handler http.Handler = api
 	var serverLog io.Writer = &serverLogWriter{logger: logger}
@@ -542,16 +605,30 @@ func run(ctx context.Context, args []string, output io.Writer, ready func(net.Ad
 		}
 		return err
 	}
-	server := &http.Server{
-		Handler:           handler,
-		TLSConfig:         tlsConfig,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      15 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    64 << 10,
-		ErrorLog:          log.New(serverLog, "", 0),
+	var opsLn net.Listener
+	if o.opsListen != "" {
+		opsLn, err = net.Listen("tcp", o.opsListen)
+		if err != nil {
+			_ = listener.Close()
+			if metricsLn != nil {
+				_ = metricsLn.Close()
+			}
+			return fmt.Errorf("--ops-listen: %w", err)
+		}
 	}
+	newServer := func(h http.Handler, config *tls.Config) *http.Server {
+		return &http.Server{
+			Handler:           h,
+			TLSConfig:         config,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			WriteTimeout:      15 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			MaxHeaderBytes:    64 << 10,
+			ErrorLog:          log.New(serverLog, "", 0),
+		}
+	}
+	server := newServer(handler, tlsConfig)
 	logger.Info("gateway-authz listening", "addr", listener.Addr().String(), "build", buildFlavor,
 		"policy_version", policy.Version, "operations", policyFile.Len(),
 		"credentials", bearerTokens, "developer_tokens", developerTokens, "oauth_clients", oauthClients,
@@ -561,7 +638,7 @@ func run(ctx context.Context, args []string, output io.Writer, ready func(net.Ad
 		"authz_state_quota", o.authzStateURL != "" && o.rateLimits != "",
 		"revocations", revocationStore, "revoked_accounts", revokedAccounts, "revocation_epoch", revocationEpoch,
 		"gateway_identity", o.gatewayIdentity, "broker_identity", o.brokerIdentity, "revoker_identity", o.revokerIdentity,
-		"publisher_identity", o.publisherIdentity,
+		"publisher_identity", o.publisherIdentity, "ops_addr", opsAddr(opsLn), "ops_identity", o.opsIdentity,
 		"grants", grantSource, "gatekeeper_mtls", pdpTLS != nil,
 		"rate_limits", rateLimits, "rate_limit_buckets", rateLimitBuckets)
 	if o.otlpTracesURL != "" || o.auditLog != "" || o.metricsListen != "" {
@@ -571,9 +648,13 @@ func run(ctx context.Context, args []string, output io.Writer, ready func(net.Ad
 		ready(listener.Addr())
 	}
 
-	var metricsSrv *http.Server
-	served := make(chan error, 2)
+	var metricsSrv, opsSrv *http.Server
+	served := make(chan error, 3)
 	go func() { served <- server.ServeTLS(listener, "", "") }()
+	if opsLn != nil {
+		opsSrv = newServer(opsAPI, opsTLS)
+		go func() { served <- opsSrv.ServeTLS(opsLn, "", "") }()
+	}
 	if metricsLn != nil {
 		metricsSrv = &http.Server{
 			Handler:           metrics,
@@ -590,6 +671,9 @@ func run(ctx context.Context, args []string, output io.Writer, ready func(net.Ad
 	case err := <-served:
 		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		_ = server.Shutdown(stopCtx)
+		if opsSrv != nil {
+			_ = opsSrv.Shutdown(stopCtx)
+		}
 		if metricsSrv != nil {
 			_ = metricsSrv.Shutdown(stopCtx)
 		}
@@ -607,6 +691,11 @@ func run(ctx context.Context, args []string, output io.Writer, ready func(net.Ad
 	if err := server.Shutdown(shutdown); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
+	if opsSrv != nil {
+		if err := opsSrv.Shutdown(shutdown); err != nil {
+			return fmt.Errorf("ops shutdown: %w", err)
+		}
+	}
 	if metricsSrv != nil {
 		if err := metricsSrv.Shutdown(shutdown); err != nil {
 			return fmt.Errorf("metrics shutdown: %w", err)
@@ -614,6 +703,13 @@ func run(ctx context.Context, args []string, output io.Writer, ready func(net.Ad
 	}
 	logger.Info("gateway-authz stopped")
 	return nil
+}
+
+func opsAddr(l net.Listener) string {
+	if l == nil {
+		return ""
+	}
+	return l.Addr().String()
 }
 
 // openAuthzTelemetry 按三个可选开关打开导出器、审计文件和指标。任一失败时关掉已经打开的。

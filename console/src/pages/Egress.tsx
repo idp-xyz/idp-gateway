@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { changeOperationBan, changeRevocation, getAudit, getRevocations, type AuditRecord, type Failure, type Outcome, type RevokedAccount } from "../api";
+import { changeOperationBan, changeRevocation, getAudit, getOperationBans, getRevocations, type AuditRecord, type BannedOperation, type Failure, type Outcome, type RevokedAccount } from "../api";
 import { Confirm, ErrorNotice, Field, Notice, PoolSelect, Time, usePoolChoice, type Ctx } from "../ui";
 
 export function Egress({ ctx }: { ctx: Ctx }) {
@@ -195,6 +195,8 @@ function outcomeText(o: Outcome): string {
 }
 
 function OperationBans({ pool, canWrite }: { pool: string; canWrite: boolean }) {
+  const [rows, setRows] = useState<BannedOperation[] | null>(null);
+  const [error, setError] = useState<Failure | null>(null);
   const [operation, setOperation] = useState("");
   const [reason, setReason] = useState("");
   const [action, setAction] = useState<"ban" | "unban" | null>(null);
@@ -202,14 +204,19 @@ function OperationBans({ pool, canWrite }: { pool: string; canWrite: boolean }) 
   const [problem, setProblem] = useState<Failure | null>(null);
   const [done, setDone] = useState("");
 
-  if (!canWrite) {
-    return (
-      <section aria-labelledby="ban-h" className="section">
-        <h3 id="ban-h">操作封禁（池 {pool}）</h3>
-        <p className="muted">接口没有列表，只能由操作员封禁或解封。</p>
-      </section>
-    );
-  }
+  const load = useCallback(async () => {
+    const r = await getOperationBans(pool);
+    if (r.ok) {
+      setError(null);
+      setRows(r.data.banned_operations ?? []);
+    } else {
+      setRows(null);
+      setError(r);
+    }
+  }, [pool]);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   async function send() {
     if (!action) return;
@@ -221,34 +228,62 @@ function OperationBans({ pool, canWrite }: { pool: string; canWrite: boolean }) 
     setProblem(null);
     setDone(`${operation.trim()}：${outcomeText(r.data)}`);
     setReason("");
+    void load();
   }
 
   return (
     <section aria-labelledby="ban-h" className="section">
       <h3 id="ban-h">操作封禁（池 {pool}）</h3>
-      <p className="muted">接口只能封或解，没有列出当前被封操作的口。</p>
-      {done ? <Notice>{done}</Notice> : null}
-      <form className="panel" aria-label="封禁或解封操作" onSubmit={(e) => e.preventDefault()}>
-        <div className="filters">
-          <Field label="操作 id"><input value={operation} maxLength={256} required onChange={(e) => setOperation(e.target.value)} /></Field>
-          <Field label="理由（必填）"><input value={reason} maxLength={512} required onChange={(e) => setReason(e.target.value)} /></Field>
+      <ErrorNotice error={error} />
+      {rows && rows.length === 0 ? <p>没有被封禁的操作。</p> : null}
+      {rows && rows.length > 0 ? (
+        <div className="table-wrap">
+          <table>
+            <caption className="sr-only">当前被封禁的操作</caption>
+            <thead>
+              <tr>
+                <th scope="col">操作</th><th scope="col">封禁时间</th><th scope="col">封禁者</th><th scope="col">原因</th>
+                {canWrite ? <th scope="col"><span className="sr-only">操作</span></th> : null}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.operation_id}>
+                  <td>{r.operation_id}</td>
+                  <td><Time iso={r.banned_at} /></td>
+                  <td>{r.banned_by}</td>
+                  <td>{r.reason}</td>
+                  {canWrite ? <td><button type="button" onClick={() => setOperation(r.operation_id)}>填入下面的表单</button></td> : null}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-        <ErrorNotice error={problem} />
-        {action ? (
-          <Confirm
-            busy={busy}
-            confirmLabel={action === "ban" ? "确认封禁" : "确认解封"}
-            onConfirm={() => void send()}
-            onCancel={() => setAction(null)}
-            message={action === "ban" ? <>立即封禁操作 <strong>{operation.trim()}</strong>：池 {pool} 里它的下一个请求起被拒绝。理由：{reason.trim()}</> : <>解封操作 <strong>{operation.trim()}</strong>。理由：{reason.trim()}</>}
-          />
-        ) : (
-          <div className="row">
-            <button type="button" className="primary" onClick={() => operation.trim() && reason.trim() ? setAction("ban") : setProblem({ ...missing(), message: "操作 id 和理由都要填" })}>封禁…</button>
-            <button type="button" onClick={() => operation.trim() && reason.trim() ? setAction("unban") : setProblem({ ...missing(), message: "操作 id 和理由都要填" })}>解封…</button>
+      ) : null}
+      {done ? <Notice>{done}</Notice> : null}
+      {canWrite ? (
+        <form className="panel" aria-label="封禁或解封操作" onSubmit={(e) => e.preventDefault()}>
+          <div className="filters">
+            <Field label="操作 id"><input value={operation} maxLength={256} required onChange={(e) => setOperation(e.target.value)} /></Field>
+            <Field label="理由（必填）"><input value={reason} maxLength={512} required onChange={(e) => setReason(e.target.value)} /></Field>
           </div>
-        )}
-      </form>
+          <ErrorNotice error={problem} />
+          {action ? (
+            <Confirm
+              busy={busy}
+              confirmLabel={action === "ban" ? "确认封禁" : "确认解封"}
+              onConfirm={() => void send()}
+              onCancel={() => setAction(null)}
+              message={action === "ban" ? <>立即封禁操作 <strong>{operation.trim()}</strong>：池 {pool} 里它的下一个请求起被拒绝。理由：{reason.trim()}</> : <>解封操作 <strong>{operation.trim()}</strong>。理由：{reason.trim()}</>}
+            />
+          ) : (
+            <div className="row">
+              <button type="button" className="primary" onClick={() => operation.trim() && reason.trim() ? setAction("ban") : setProblem({ ...missing(), message: "操作 id 和理由都要填" })}>封禁…</button>
+              <button type="button" onClick={() => operation.trim() && reason.trim() ? setAction("unban") : setProblem({ ...missing(), message: "操作 id 和理由都要填" })}>解封…</button>
+            </div>
+          )}
+        </form>
+      ) : null}
     </section>
   );
 }

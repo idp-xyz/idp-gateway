@@ -11,6 +11,8 @@
 // 它还拥有一张封禁表（--blocks）和一个管理接口（docs/adr/ADR-0031.md 决策 5、6）：封禁命中答 403 与 CALLER_BLOCKED，
 // 不扣额度；管理接口在另一个监听（--admin-listen）上，也是双向 TLS，只认 --admin-identity 一个身份（控制台的证书，
 // 不是网关的），可以列、加、删封禁，读限额、按规则改限额，每次写都要操作者与理由，并追加一行到 --changes-log。
+// 管理口验客户端用 --admin-client-ca（运维控制台的客户端 CA，几个池共同信它，只为控制台的身份）；不给时用 --client-ca。
+// GET /v1/ops/changes 读回最近的改动记录，改动记录文件本身仍是 0600。
 // 限额文件与封禁文件、改动记录要放在同一个它可写的目录里（写靠临时文件改名）。
 //
 // gateway-limiter check --limits FILE 只检查限额文件、不监听：退出码 0 是文件能被启动，1 是不能。
@@ -66,6 +68,7 @@ type options struct {
 	changesLog      string
 	adminListen     string
 	adminIdentity   string
+	adminClientCA   string
 }
 
 // check 是 `gateway-limiter check --limits FILE`：用服务启动时读限额文件的同一条路径检查它，不监听、不写任何东西。
@@ -108,6 +111,10 @@ func parse(args []string, output io.Writer) (options, error) {
 	add(&o.changesLog, "changes-log", "改动记录（JSONL，0600），管理接口每次写追加一行；所在目录要对本服务可写")
 	add(&o.adminListen, "admin-listen", "管理接口的监听地址，host:port，与 --listen 不同；双向 TLS")
 	add(&o.adminIdentity, "admin-identity", "管理接口唯一认的工作负载身份（控制台证书里的 URI），不能是网关的身份")
+	// 管理口验客户端用哪张 CA：不给就是 --client-ca（以前的样子）；给了就只信这一张，网关一路的 CA 在这里不被信任。
+	// 它不是必填：必填的表在 add 里，这个另登。
+	flags.StringVar(&o.adminClientCA, "admin-client-ca", "", "管理接口验客户端证书的 CA（PEM，运维控制台的客户端 CA）；不给则用 --client-ca。"+
+		"给了之后管理口只信它，网关一路的 CA 签的证书上不了管理口，它签的证书也上不了网关一路")
 	add(&o.limits, "limits", "限额文件（JSON：version 与 rules）。文件里没有秘密，0644 或 0600 都可以；"+
 		"启动时读不成就不启动；文件被换掉之后重读，新文件读不成就沿用上一份")
 	if err := flags.Parse(args); err != nil {
@@ -156,7 +163,11 @@ func run(ctx context.Context, args []string, output io.Writer, ready func(gatewa
 	if err != nil {
 		return err
 	}
-	adminTLS, err := workloadtls.ServerConfigWithLogger(o.tlsCert, o.tlsKey, o.clientCA, logger)
+	adminCA := o.adminClientCA
+	if adminCA == "" {
+		adminCA = o.clientCA
+	}
+	adminTLS, err := workloadtls.ServerConfigWithLogger(o.tlsCert, o.tlsKey, adminCA, logger)
 	if err != nil {
 		return err
 	}
@@ -186,7 +197,7 @@ func run(ctx context.Context, args []string, output io.Writer, ready func(gatewa
 	gatewayServer, adminServer := newServer(gatewayHandler, gatewayTLS), newServer(adminHandler, adminTLS)
 	logger.Info("gateway-limiter listening", "addr", gatewayListener.Addr().String(), "admin_addr", adminListener.Addr().String(),
 		"limits_version", limits.Version(), "rules", limits.Len(), "blocks", blocks.Current().Len(),
-		"gateway_identity", o.gatewayIdentity, "admin_identity", o.adminIdentity)
+		"gateway_identity", o.gatewayIdentity, "admin_identity", o.adminIdentity, "admin_client_ca_separate", o.adminClientCA != "")
 	if ready != nil {
 		ready(gatewayListener.Addr(), adminListener.Addr())
 	}

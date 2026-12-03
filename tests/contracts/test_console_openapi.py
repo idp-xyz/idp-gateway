@@ -62,8 +62,9 @@ class ConsoleOpenAPI(unittest.TestCase):
             self.assertIn("415", DOC["paths"][path]["post"]["responses"], path)
         for name in ("Outcome", "RequestResult"):
             self.assertIs(schemas[name]["additionalProperties"], False)
-        row = schemas["Outcome"]["properties"]["revoked_accounts"]["items"]
-        self.assertIs(row["additionalProperties"], False)
+        for table in ("revoked_accounts", "banned_operations"):
+            row = schemas["Outcome"]["properties"][table]["items"]
+            self.assertIs(row["additionalProperties"], False)
 
     def test_limits_changes_surface_conflict_and_invalid(self):
         for path in ("/v1/limits/upsert_rule", "/v1/limits/remove_rule"):

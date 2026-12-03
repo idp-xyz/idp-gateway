@@ -32,6 +32,12 @@
 #              GATEWAY_LOG_POOL。不写就一项都不加，池与没有这个开关时一字不差。加上它要重建网关、限流服务（或 gateway-authz）的容器，
 #              入口池此时有一次短暂的 503（README「运维控制台」里的量）
 #   LOG_POOL   可空，写了 LOGD_ADDR 时才读：这个池在日志与控制台里的名字，缺省是 POOL_NAME 去掉 idp-gateway-pool- 前缀
+#   OPS_CA_FILE, OPS_AUTHZ_PORT  可空，一起决定这个池让不让运维控制台管（ADR-0031）。OPS_CA_FILE 是整机一份的「运维控制台客户端 CA」的证书
+#              （`install.sh <ops.env> ops` 在 $OPS_ROOT/ca/ca.crt 做出来的，绝对路径）：layout 拷到 $ROOT/pki/ops-ca.crt 挂进容器。
+#              入口池：写了它，限流服务的管理口（--admin-client-ca）只认这张 CA 签的控制台证书；不写，管理口认池的 CA（装好的池原来的样子，
+#              控制台管不了它）。出站池：OPS_CA_FILE 与 OPS_AUTHZ_PORT 要一起写；OPS_AUTHZ_PORT 是 gateway-authz 操作员口发布在宿主机回环
+#              上的端口（每个池一个，不能与别的池或别的服务重）：加叠加文件 gateway-authz-ops.yml、一个可写的状态目录 $ROOT/authz/state
+#              （撤销表与封禁表，只这一个目录可写）。不写就一项都不加，池与没有这个开关时一字不差。加上它要重建 gateway-authz（或限流服务）的容器。
 #   FABRIC_*   只出站池。写了 FABRIC_LISTEN 就是声明这个池接 gateway-fabric：另要 FABRIC_TARGET_ID FABRIC_SERVER_NAME FABRIC_IDENTITY
 #              FABRIC_AUTHZ_PORT FABRIC_CLIENT_DIR FABRIC_CLIENT_CSR，CARRIER=sfintl 时还要 FABRIC_SIGNER_REF（每项的意思在 site.env.example）
 #   POOL_NAME  docker compose 的项目名、发布历史里的 --pool、systemd 单元的基名；小写字母、数字、_ -（compose 项目名的写法），至多 64 个字符
@@ -109,6 +115,22 @@ if [ -n "${FABRIC_LISTEN:-}" ]; then
   else [ -z "${FABRIC_SIGNER_REF:-}" ] || { echo "site.env：只有 CARRIER=sfintl 才写 FABRIC_SIGNER_REF" >&2; exit 2; }; fi
   FABRIC=1
   FILES="$FILES gateway-authz-fabric${SF:+-sfintl}.yml"
+fi
+# 运维控制台管这个池（ADR-0031）：开关在 site.env，值由部署填，不给默认。叠加文件排在最后：gateway-authz-ops.yml 要整段重写 gateway-authz 的
+# command（并出所有叠加文件的写法，见它自己的说明），后到的赢，所以必须在 provider-signer.yml、gateway-authz-fabric*.yml 之后。
+OPS=
+if [ -n "${OPS_CA_FILE:-}" ] || [ -n "${OPS_AUTHZ_PORT:-}" ]; then
+  [[ "${OPS_CA_FILE:-}" == /* ]] || { echo "site.env：OPS_CA_FILE 写运维控制台客户端 CA 证书的绝对路径（install.sh <ops.env> ops 做在 \$OPS_ROOT/ca/ca.crt）" >&2; exit 2; }
+  [ -s "$OPS_CA_FILE" ] || { echo "site.env：OPS_CA_FILE $OPS_CA_FILE 不存在或是空的：先对这台机器跑 install.sh <ops.env> ops（它做这张 CA）" >&2; exit 2; }
+  if [ "$KIND" = ingress ]; then
+    [ -z "${OPS_AUTHZ_PORT:-}" ] || { echo "site.env：OPS_AUTHZ_PORT 只给出站池" >&2; exit 2; }
+    FILES="$FILES gateway-limiter-ops.yml"
+  else
+    [[ "${OPS_AUTHZ_PORT:-}" =~ ^[0-9]{4,5}$ ]] || { echo "site.env：出站池写了 OPS_CA_FILE 就要写 OPS_AUTHZ_PORT：gateway-authz 操作员口发布在宿主机 127.0.0.1 上的端口，每个池一个，不能与别的池或别的服务重" >&2; exit 2; }
+    [ "${OPS_AUTHZ_PORT}" != "${FABRIC_AUTHZ_PORT:-}" ] || { echo "site.env：OPS_AUTHZ_PORT 与 FABRIC_AUTHZ_PORT 相同" >&2; exit 2; }
+    FILES="$FILES gateway-authz-ops.yml"
+  fi
+  OPS=1
 fi
 # 看守照看哪些服务：units 和 fabric 两步共用。出站池的网关取 gateway-authz 的地址、入口池取限流服务（和桥）的地址，
 # 容器换了地址之后出口规则里还是旧的，所以这些用 --tend-pinned（README「出口的规则」「看守」）。
@@ -208,6 +230,20 @@ layout)
   for d in "$ROOT/pool/tls" "$ROOT/control/tls"; do
     for f in gateway-readback.crt gateway-readback.key gateway.crt gateway.key ca.crt; do install -m "$( [ "${f##*.}" = key ] && echo 0600 || echo 0644 )" "$ROOT/pki/$f" "$d/$f"; done
   done
+  if [ -n "$OPS" ]; then
+    # 操作员 CA 的公开证书：只在内容变了才换（单文件挂载钉 inode，没变就不要换）。控制台的客户端私钥与这张 CA 的私钥都不在池里。
+    cmp -s "$OPS_CA_FILE" "$ROOT/pki/ops-ca.crt" || { install -m 0644 "$OPS_CA_FILE" "$ROOT/pki/ops-ca.crt.new" && mv -f "$ROOT/pki/ops-ca.crt.new" "$ROOT/pki/ops-ca.crt"; }
+    # 池的 CA 以前签过控制台的客户端证书（mkpki.sh --ingress --limiter 的旧做法）：现在由操作员 CA 签，池的 pki 里留着的那张已经没有用，
+    # 又会在总览里当作这个池的证书算到期天数，删掉。私钥早已被 ops 搬走，没有私钥的 ops-console.crt 才删。
+    [ -e "$ROOT/pki/ops-console.key" ] || rm -f "$ROOT/pki/ops-console.crt"
+  fi
+  if [ "$KIND" = egress ] && [ -n "$OPS" ]; then
+    # 撤销表与封禁表：容器里唯一可写的目录。文件没有就建一份空的（缺了它 gateway-authz 拒绝启动：文件丢了不能等于全部恢复），已有的不动。
+    install -d -m 0700 "$ROOT/authz/state"
+    if [ ! -e "$ROOT/authz/state/revocations.json" ]; then
+      ( umask 077; printf '{"epoch": 0, "revoked_accounts": {}}\n' > "$ROOT/authz/state/revocations.json" ); chmod 0600 "$ROOT/authz/state/revocations.json"
+    fi
+  fi
   if [ "$KIND" = ingress ]; then
     # 入口池：规格和桥的说明留在池里，front 和桥的配置从这两份生成（同样的输入得到同样的字节）。
     install -m 0644 "$INGRESS_SPEC" "$ROOT/control/ingress-spec.json"
@@ -308,7 +344,16 @@ ${JWKS_URL:+JWKS_URL=$JWKS_URL}
 ENV
     fi
     # 日志的两项只在声明了才有，所以不放进上面的 heredoc：那里没写时会留下两个空行，没有开关的池的 .env 就不再一字不差。
-    [ -z "$LOGGING" ] || printf 'GATEWAY_LOGD_ADDR=%s\nGATEWAY_LOG_POOL=%s\n' "$LOGD_ADDR" "$LOG_POOL"; } > "$C/.env" )
+    [ -z "$LOGGING" ] || printf 'GATEWAY_LOGD_ADDR=%s\nGATEWAY_LOG_POOL=%s\n' "$LOGD_ADDR" "$LOG_POOL"
+    # 运维控制台的开关：没写就一项都不加。gateway-authz-ops.yml 把几个叠加文件的 command 并成一条，只在某些池里才有的项靠这几个变量选。
+    if [ -n "$OPS" ]; then
+      printf 'GATEWAY_OPS_CA=%s\n' "$ROOT/pki/ops-ca.crt"
+      if [ "$KIND" = egress ]; then
+        printf 'GATEWAY_AUTHZ_OPS_PORT=%s\nGATEWAY_AUTHZ_OPS_STATE_DIR=%s\nGATEWAY_AUTHZ_OPS_IDENTITY=spiffe://idp.xyz/ops-console\n' "$OPS_AUTHZ_PORT" "$ROOT/authz/state"
+        [ -z "$FABRIC" ] || printf 'GATEWAY_AUTHZ_POLICY_FILE=/authz/policy/policy.json\n'
+        [ -z "$SF" ] || printf 'GATEWAY_AUTHZ_SF_APPS=/authz/credentials/sfintl.apps.json\n'
+      fi
+    fi; } > "$C/.env" )
   # 属主：跑池的那个账号。CA 私钥只留给 root。
   if [ "$KIND" = ingress ]; then own -R "$RUN_USER:" "$ROOT/pool" "$ROOT/control" "$C" "$ROOT/pki" "$ROOT/bridge-tls" "$ROOT/limiter"
   else own -R "$RUN_USER:" "$ROOT/pool" "$ROOT/authz" "$ROOT/pdp-tls" "$ROOT/control" "$C" "$ROOT/pki"; fi
@@ -392,6 +437,11 @@ start)
   compose config -q
   if [ "$KIND" = ingress ]; then compose up -d agentgateway ${JWKS_URL:+jwks} ${BRIDGE_SPEC:+backend-bridge} gateway-limiter
   else compose up -d agentgateway gateway-authz pdp-mtls ${JWKS_URL:+jwks} ${SF:+signer}; fi
+  # 操作员 CA 换了（单文件挂载钉 inode）才重建；没变什么也不碰。第一次开启时容器刚按新模型建好，里面的文件与磁盘上的一样。
+  if [ -n "$OPS" ]; then
+    if [ "$KIND" = ingress ]; then conf_sync gateway-limiter "$ROOT/pki/ops-ca.crt=/limiter/ops-ca.crt"
+    else conf_sync gateway-authz "$ROOT/pki/ops-ca.crt=/authz/ops-ca.crt"; fi
+  fi
   # 桥要在网关拿到引它的路由之前换到新配置（新后端的 server 和证书上的名字）；也要在下面的 egress forget 之前：
   # 重建后桥可能换了地址，forget 就是为此而跑。证书同在检查之列：nginx 只在启动时读它，换了名字的证书不重建就不生效。
   [ "$KIND" = ingress ] && [ -n "${BRIDGE_SPEC:-}" ] && conf_sync backend-bridge \

@@ -111,8 +111,12 @@ func TestIntegration(t *testing.T) {
 	logdBin := goBuild(t, bins, "./cmd/gateway-logd")
 	consoleBin := goBuild(t, bins, "./cmd/gateway-console")
 
-	// 证书：一个测试 CA，限流服务的服务端证书，控制台的客户端证书（身份 spiffe://idp.xyz/ops-console）。
+	authzBin := goBuild(t, bins, "./cmd/gateway-authz")
+
+	// 证书：池的 CA（签两个服务的服务端证书和网关的客户端证书），另一张「运维控制台客户端 CA」签控制台的客户端证书
+	// （身份 spiffe://idp.xyz/ops-console）：两个服务的操作员口只信后一张。
 	caKey, caCert, caPEM := mintCA(t)
+	opsKey, opsCert, opsPEM := mintCA(t)
 	pki := filepath.Join(dir, "pki")
 	_ = os.MkdirAll(pki, 0o755)
 	put := func(path string, body []byte, mode os.FileMode) {
@@ -125,9 +129,14 @@ func TestIntegration(t *testing.T) {
 	put(filepath.Join(pki, "limiter.crt"), serverPEM, 0o644)
 	put(filepath.Join(pki, "limiter.key"), serverKey, 0o600)
 	adminID, _ := url.Parse("spiffe://idp.xyz/ops-console")
-	clientPEM, clientKey := mintLeaf(t, caKey, caCert, "ops-console", x509.ExtKeyUsageClientAuth, adminID)
+	clientPEM, clientKey := mintLeaf(t, opsKey, opsCert, "ops-console", x509.ExtKeyUsageClientAuth, adminID)
 	put(filepath.Join(dir, "console.crt"), clientPEM, 0o644)
 	put(filepath.Join(dir, "console.key"), clientKey, 0o600)
+	put(filepath.Join(pki, "ops-ca.crt"), opsPEM, 0o644)
+	gatewayID, _ := url.Parse("spiffe://idp.test/egress/agentgateway")
+	gwPEM, gwKey := mintLeaf(t, caKey, caCert, "gateway", x509.ExtKeyUsageClientAuth, gatewayID)
+	put(filepath.Join(dir, "gateway.crt"), gwPEM, 0o644)
+	put(filepath.Join(dir, "gateway.key"), gwKey, 0o600)
 
 	// 限流服务。
 	state := filepath.Join(dir, "limiter")
@@ -140,7 +149,7 @@ func TestIntegration(t *testing.T) {
 	gwAddr, adminAddr := freeTCP(t), freeTCP(t)
 	lim := startProc(t, limiterBin, "--listen", gwAddr, "--admin-listen", adminAddr,
 		"--tls-cert", filepath.Join(pki, "limiter.crt"), "--tls-key", filepath.Join(pki, "limiter.key"), "--client-ca", filepath.Join(pki, "ca.crt"),
-		"--gateway-identity", "spiffe://idp.xyz/gateway", "--admin-identity", "spiffe://idp.xyz/ops-console",
+		"--admin-client-ca", filepath.Join(pki, "ops-ca.crt"), "--gateway-identity", "spiffe://idp.xyz/gateway", "--admin-identity", "spiffe://idp.xyz/ops-console",
 		"--limits", limits, "--blocks", blocks, "--changes-log", changes)
 	waitFor(t, "limiter", lim, func() bool {
 		c, err := net.Dial("tcp", adminAddr)
@@ -149,6 +158,54 @@ func TestIntegration(t *testing.T) {
 		}
 		return err == nil
 	})
+
+	// 出站池的 gateway-authz：主监听只认池的 CA（网关），操作员口只认操作员 CA（控制台）。
+	authzDir := filepath.Join(dir, "authz")
+	_ = os.MkdirAll(authzDir, 0o755)
+	authzServerPEM, authzServerKey := mintLeaf(t, caKey, caCert, "authz.test", x509.ExtKeyUsageServerAuth, nil)
+	put(filepath.Join(pki, "authz.crt"), authzServerPEM, 0o644)
+	put(filepath.Join(pki, "authz.key"), authzServerKey, 0o600)
+	put(filepath.Join(authzDir, "policy.json"), []byte(`{"version":"p1","default_decision":"DENY","registered_operations":[{
+		"route_id":"carrier-get","provider_id":"carrier","operation_id":"tracking.get","environment":"TEST","method":"GET","path_prefix":"/p/tracking",
+		"credential_binding_ref":"gatekeeper:carrier-test","allowed_tenants":["t1"],"accounts_by_tenant":{"t1":["acct-1"]},"allowed_service_ids":["svc"]}]}`), 0o600)
+	put(filepath.Join(authzDir, "credentials.json"), []byte(`{"gatekeeper:carrier-test/acct-1":"carrier-secret"}`), 0o600)
+	put(filepath.Join(authzDir, "revocations.json"), []byte(`{"epoch":0,"revoked_accounts":{}}`), 0o600)
+	authzAddr, authzOps := freeTCP(t), freeTCP(t)
+	az := startProc(t, authzBin, "--listen", authzAddr, "--tls-cert", filepath.Join(pki, "authz.crt"), "--tls-key", filepath.Join(pki, "authz.key"),
+		"--client-ca", filepath.Join(pki, "ca.crt"), "--policy", filepath.Join(authzDir, "policy.json"), "--credentials", filepath.Join(authzDir, "credentials.json"),
+		"--gateway-identity", "spiffe://idp.test/egress/agentgateway", "--revocations", filepath.Join(authzDir, "revocations.json"),
+		"--ops-listen", authzOps, "--ops-client-ca", filepath.Join(pki, "ops-ca.crt"), "--ops-identity", "spiffe://idp.xyz/ops-console")
+	waitFor(t, "authz", az, func() bool {
+		c, err := net.Dial("tcp", authzOps)
+		if err == nil {
+			c.Close()
+		}
+		return err == nil
+	})
+	// 网关问一次判定：与线上一样，出示池的 CA 签的网关证书，带可信上下文。
+	gwCert, err := tls.LoadX509KeyPair(filepath.Join(dir, "gateway.crt"), filepath.Join(dir, "gateway.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(caCert)
+	askAuthz := func() int {
+		t.Helper()
+		req, _ := http.NewRequest("GET", "https://"+authzAddr+"/v1/extauthz/check", nil)
+		for k, v := range map[string]string{"x-idp-verified-subject": "svc", "x-idp-verified-tenant": "t1", "x-idp-verified-env": "TEST",
+			"x-idp-route-id": "carrier-get", "x-idp-provider-id": "carrier", "x-idp-operation-id": "tracking.get", "x-idp-environment": "TEST",
+			"x-idp-method": "GET", "x-idp-path": "/p/tracking/1"} {
+			req.Header.Set(k, v)
+		}
+		resp, err := (&http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil,
+			TLSClientConfig: &tls.Config{Certificates: []tls.Certificate{gwCert}, RootCAs: roots, ServerName: "authz.test"}}}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
 
 	// 日志收集程序。
 	logRoot := filepath.Join(dir, "logs")
@@ -170,8 +227,11 @@ func TestIntegration(t *testing.T) {
 	put(filepath.Join(dir, "jwks.json"), issuer.JWKS(), 0o600)
 	put(filepath.Join(dir, "roles.json"), []byte(`{"operators":["owner"],"viewers":["viewer"]}`), 0o600)
 	pools := fmt.Sprintf(`[{"name":"ingress","kind":"ingress","keeper_metrics_url":%q,"pki_dir":%q,"log_root":%q,
-		"limiter":{"admin_url":"https://%s","server_name":"limiter.test","ca":%q,"changes_file":%q}}]`,
-		keeper.URL, pki, logRoot, adminAddr, filepath.Join(pki, "ca.crt"), changes)
+		"limiter":{"admin_url":"https://%s","server_name":"limiter.test","ca":%q}},
+		{"name":"wan","kind":"egress","keeper_metrics_url":%q,"pki_dir":%q,"log_root":%q,
+		"authz":{"address":%q,"server_name":"authz.test","ca":%q}}]`,
+		keeper.URL, pki, logRoot, adminAddr, filepath.Join(pki, "ca.crt"),
+		keeper.URL, pki, logRoot, authzOps, filepath.Join(pki, "ca.crt"))
 	put(filepath.Join(dir, "pools.json"), []byte(pools), 0o600)
 	consoleAddr := freeTCP(t)
 	const public = "https://gw.example"
@@ -228,6 +288,9 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("overview %d %v", code, ov)
 	}
 	pool := ov["pools"].([]any)[0].(map[string]any)
+	if pool["name"] != "ingress" {
+		t.Fatalf("pool order: %v", ov["pools"])
+	}
 	keeperStatus := pool["keeper"].(map[string]any)
 	limSum := pool["limiter"].(map[string]any)
 	certs := pool["certificates"].([]any)
@@ -359,6 +422,68 @@ func TestIntegration(t *testing.T) {
 	raw, _ := os.ReadFile(filepath.Join(dir, "console-audit.jsonl"))
 	if !strings.Contains(string(raw), `"result":"refused"`) || !strings.Contains(string(raw), `"ref":"version_conflict"`) {
 		t.Fatalf("console audit: %s", raw)
+	}
+
+	// 限流服务的记录经它的管理接口读（池清单里没有改动记录文件的路径，控制台不读文件）；记录不缺、没有哪个池标成读不到。
+	if code, ch := api("GET", "/v1/changes?source=limiter&limit=100", viewer, "", ""); code != 200 || len(ch["records"].([]any)) != 4 || ch["unavailable"] != nil {
+		t.Fatalf("limiter changes through the API: %d %v", code, ch)
+	}
+
+	// 出站池：撤销、恢复、封禁、解封都经控制台到 gateway-authz 的操作员口，下一个请求就看得到。
+	if got := askAuthz(); got != 200 {
+		t.Fatalf("before any revocation: %d", got)
+	}
+	if code, got := api("POST", "/v1/revocations", viewer, public, `{"account_id":"acct-1","revoked":true,"reason":"leak"}`); code != 403 {
+		t.Fatalf("viewer revoke: %d %v", code, got)
+	}
+	if code, got := api("POST", "/v1/revocations", owner, public, `{"account_id":"acct-1","revoked":true}`); code != 400 {
+		t.Fatalf("revoke without a reason: %d %v", code, got)
+	}
+	if got := askAuthz(); got != 200 {
+		t.Fatalf("refused writes changed the decision: %d", got)
+	}
+	code, rev := api("POST", "/v1/revocations", owner, public, `{"account_id":"acct-1","revoked":true,"reason":"key leaked, ticket 7"}`)
+	if code != 200 || rev["outcome"] != "REVOKED" || rev["changed"] != true {
+		t.Fatalf("revoke: %d %v", code, rev)
+	}
+	if got := askAuthz(); got != 403 {
+		t.Fatalf("after revoke: %d", got)
+	}
+	code, table2 := api("GET", "/v1/revocations", viewer, "", "")
+	rows, _ := table2["revoked_accounts"].([]any)
+	if code != 200 || len(rows) != 1 || rows[0].(map[string]any)["revoked_by"] != "spiffe://idp.xyz/ops-console" || rows[0].(map[string]any)["reason"] != "key leaked, ticket 7" {
+		t.Fatalf("revocation table: %d %v", code, table2)
+	}
+	if code, got := api("POST", "/v1/revocations", owner, public, `{"account_id":"acct-1","revoked":false,"reason":"rotated the key"}`); code != 200 || got["outcome"] != "LIFTED" {
+		t.Fatalf("restore: %d %v", code, got)
+	}
+	if got := askAuthz(); got != 200 {
+		t.Fatalf("after restore: %d", got)
+	}
+	if code, got := api("POST", "/v1/operation-bans", owner, public, `{"operation_id":"tracking.get","banned":true,"reason":"carrier incident"}`); code != 200 || got["outcome"] != "BANNED" {
+		t.Fatalf("ban: %d %v", code, got)
+	}
+	if got := askAuthz(); got != 403 {
+		t.Fatalf("after ban: %d", got)
+	}
+	code, bans := api("GET", "/v1/operation-bans", viewer, "", "")
+	banned, _ := bans["banned_operations"].([]any)
+	if code != 200 || len(banned) != 1 || banned[0].(map[string]any)["operation_id"] != "tracking.get" || banned[0].(map[string]any)["reason"] != "carrier incident" {
+		t.Fatalf("ban list: %d %v", code, bans)
+	}
+	if code, got := api("POST", "/v1/operation-bans", owner, public, `{"operation_id":"tracking.get","banned":false,"reason":"carrier recovered"}`); code != 200 || got["outcome"] != "LIFTED" {
+		t.Fatalf("unban: %d %v", code, got)
+	}
+	if got := askAuthz(); got != 200 {
+		t.Fatalf("after unban: %d", got)
+	}
+	if code, bans := api("GET", "/v1/operation-bans", viewer, "", ""); code != 200 || len(bans["banned_operations"].([]any)) != 0 {
+		t.Fatalf("ban list after unban: %d %v", code, bans)
+	}
+	// 控制台自己的审计也记了这四次出站的写（带操作者的 sub 与理由）。
+	raw, _ = os.ReadFile(filepath.Join(dir, "console-audit.jsonl"))
+	if !strings.Contains(string(raw), "key leaked, ticket 7") || !strings.Contains(string(raw), "carrier incident") {
+		t.Fatalf("console audit lacks the egress writes: %s", raw)
 	}
 	_ = context.Background
 }

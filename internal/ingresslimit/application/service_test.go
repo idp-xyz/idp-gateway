@@ -1,6 +1,7 @@
 package application
 
 import (
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -148,7 +149,8 @@ func (r limitsRecorder) Upsert(rule domain.Rule, v string) (ports.LimitsChange, 
 	r.calls = append(r.calls, "upsert")
 	return ports.LimitsChange{Version: "console-1", After: &rule}, nil
 }
-func (r *recorder) Append(rec ports.ChangeRecord) error { r.logs = append(r.logs, rec); return nil }
+func (r *recorder) Append(rec ports.ChangeRecord) error   { r.logs = append(r.logs, rec); return nil }
+func (r *recorder) Recent(int) ([]json.RawMessage, error) { return nil, nil }
 
 func TestAdminRefusesWithoutReasonAndTouchesNothing(t *testing.T) {
 	rec := &recorder{}

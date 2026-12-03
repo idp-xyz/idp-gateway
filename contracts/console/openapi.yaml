@@ -227,7 +227,7 @@ paths:
         "502": {$ref: "#/components/responses/Downstream"}
   /v1/changes:
     get:
-      summary: Change records, newest first - the console's own audit and each ingress limiter's changes.jsonl
+      summary: Change records, newest first - the console's own audit and each ingress limiter's change records (read through the limiter's admin API, GET /v1/ops/changes)
       parameters:
         - {in: query, name: pool, schema: {type: string}, description: "Only records of this pool"}
         - {in: query, name: source, schema: {type: string, enum: [console, limiter]}}
@@ -245,6 +245,10 @@ paths:
                   records:
                     type: array
                     items: {type: object}
+                  unavailable:
+                    type: array
+                    description: Pools whose limiter did not answer; their records are missing from this page, the rest is complete
+                    items: {type: string}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
@@ -309,6 +313,20 @@ paths:
         "422": {description: gateway-authz does not know the account}
         "502": {$ref: "#/components/responses/Downstream"}
   /v1/operation-bans:
+    get:
+      summary: Read an egress pool's operation ban table
+      parameters:
+        - {$ref: "#/components/parameters/pool"}
+      responses:
+        "200":
+          description: The table (banned_operations), or an outcome other than success
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Outcome"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool, or no operator port is configured for it}
+        "502": {$ref: "#/components/responses/Downstream"}
     post:
       summary: Ban or unban one operation in an egress pool
       requestBody:
@@ -519,4 +537,15 @@ components:
               account_id: {type: string}
               revoked_at: {type: string}
               revoked_by: {type: string}
+              reason: {type: string}
+        banned_operations:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [operation_id, banned_at, banned_by, reason]
+            properties:
+              operation_id: {type: string}
+              banned_at: {type: string}
+              banned_by: {type: string}
               reason: {type: string}

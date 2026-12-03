@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"strconv"
 	"time"
 
 	"go.idp.xyz/idp-gateway/internal/ingresslimit/adapters/wire"
@@ -25,7 +26,11 @@ const (
 	PathAdminLimits       = "/v1/ops/limits"
 	PathAdminUpsertRule   = "/v1/ops/limits/upsert_rule"
 	PathAdminRemoveRule   = "/v1/ops/limits/remove_rule"
+	PathAdminChanges      = "/v1/ops/changes"
 )
+
+// defaultChanges 是 GET /v1/ops/changes 不带 limit 时给多少行。
+const defaultChanges = 50
 
 const (
 	reasonAdminUnauthenticated = "ADMIN_WORKLOAD_UNAUTHENTICATED"
@@ -78,6 +83,12 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.readLimits(w)
+	case PathAdminChanges:
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, http.MethodGet)
+			return
+		}
+		a.readChanges(w, r)
 	case PathAdminUpsertRule:
 		a.post(w, r, a.upsertRule, caller)
 	case PathAdminRemoveRule:
@@ -203,6 +214,27 @@ func (a *Admin) removeBlock(w http.ResponseWriter, raw []byte, caller string) {
 	status := http.StatusOK
 	writeJSON(w, status, map[string]any{"removed": toBlockView(removed, false)})
 	a.logWrite(caller, application.OpRemoveBlock, status, request.By, request.Reason, err, slog.String("block_id", request.ID))
+}
+
+// readChanges 给最近的改动记录，新的在前。控制台读不了限流服务的 changes.jsonl（0600，属池的账号），所以从这里读：
+// 文件仍是 0600，读的权限就是「出示操作员证书」。limit 缺省 50，最多 200。
+func (a *Admin) readChanges(w http.ResponseWriter, r *http.Request) {
+	limit := defaultChanges
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, adminError{Error: "invalid_request", Detail: "limit is not a number"})
+			return
+		}
+		limit = n
+	}
+	rows, err := a.service.Changes(limit)
+	if err != nil {
+		status, body := errorStatus(err)
+		writeJSON(w, status, body)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"records": rows})
 }
 
 func (a *Admin) readLimits(w http.ResponseWriter) {

@@ -5,8 +5,10 @@
 //	gateway-console --public-origin https://gw.idp.xyz [--base-path /ops] [--listen 127.0.0.1:19100]
 //	    --jwks-file <文件> --issuer <URL> --audience <控制台专用受众>
 //	    --roles-file <文件> --pools-file <文件> --console-audit <文件>
-//	    [--client-cert <文件> --client-key <文件> [--client-ca <文件>]]   限流服务管理口的客户端证书
-//	    [--authz <host:port> --authz-name <名字> --tls-cert <文件> --tls-key <文件> --tls-ca <文件>]  撤销者
+//	    [--client-cert <文件> --client-key <文件> [--client-ca <文件>]]   操作员客户端证书（运维控制台客户端 CA 签的，一张，
+//	                                       限流服务的管理口与 gateway-authz 的操作员口都出示它）；各池服务端证书的 CA 写在池清单里
+//	    [--authz <host:port> --authz-name <名字> --tls-ca <文件>]      池清单里出站池没写 authz 时的缺省
+//	    [--tls-cert <文件> --tls-key <文件>]                         旧参数：给出站池另用一张证书；不给就用 --client-cert
 //	    [--audit-log <文件>] [--ui <目录>] [--timeout 5s]
 //
 // 登录：每个 /v1/ 请求要带访问令牌。oauth2-proxy 以 --pass-access-token 启动时放在发往上游的
@@ -189,25 +191,35 @@ func build(o options, log *slog.Logger) (http.Handler, error) {
 	return s, nil
 }
 
+// buildRevokers 为每个有操作员口的出站池建客户端：出示控制台的那一张客户端证书（--client-cert，操作员 CA 签的），
+// 按这个池自己的 CA（池清单里的 authz.ca，没写用 --tls-ca）和名字验这个池的服务端证书。
+// 旧的 --tls-cert/--tls-key 给了就用它们（旧装法里撤销者证书是池的 CA 签的另一张）。
 func buildRevokers(o options, pools []domain.Pool) (*revokers, error) {
 	out := &revokers{byPool: map[string]*revokerclient.Client{}}
+	cert, key := o.clientCert, o.clientKey
+	if o.cert != "" {
+		cert, key = o.cert, o.key
+	}
 	for _, p := range pools {
 		if p.Kind != domain.KindEgress {
 			continue
 		}
-		address, name := o.address, o.name
+		address, name, ca := o.address, o.name, o.ca
 		if p.Authz != nil {
 			address, name = p.Authz.Address, p.Authz.ServerName
+			if p.Authz.CA != "" {
+				ca = p.Authz.CA
+			}
 		}
 		if address == "" {
 			continue
 		}
-		if o.cert == "" || o.key == "" || o.ca == "" {
-			return nil, fmt.Errorf("pool %s has a gateway-authz address: --tls-cert, --tls-key and --tls-ca are required", p.Name)
+		if cert == "" || key == "" || ca == "" {
+			return nil, fmt.Errorf("pool %s has a gateway-authz address: --client-cert, --client-key and a CA (authz.ca in the pool list, or --tls-ca) are required", p.Name)
 		}
-		tlsConfig, err := workloadtls.ClientConfig(o.cert, o.key, o.ca, name)
+		tlsConfig, err := workloadtls.ClientConfig(cert, key, ca, name)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("pool %s: %w", p.Name, err)
 		}
 		client, err := revokerclient.New(revokerclient.Config{Address: address, TLS: tlsConfig, Timeout: o.timeout})
 		if err != nil {
@@ -248,14 +260,14 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	flags.StringVar(&o.rolesFile, "roles-file", "", "角色名单（JSON，operators 与 viewers 按 sub），变了就重读；不许组或其他人可写")
 	flags.StringVar(&o.poolsFile, "pools-file", "", "池清单（JSON 数组）")
 	flags.StringVar(&o.consoleAudit, "console-audit", "", "控制台自己的审计文件 console-audit.jsonl，追加，0600")
-	flags.StringVar(&o.clientCert, "client-cert", "", "访问限流服务管理口的客户端证书（身份 spiffe://idp.xyz/ops-console）")
+	flags.StringVar(&o.clientCert, "client-cert", "", "操作员客户端证书（运维控制台客户端 CA 签的，身份 spiffe://idp.xyz/ops-console）：访问各池限流服务的管理口和 gateway-authz 的操作员口")
 	flags.StringVar(&o.clientKey, "client-key", "", "上面证书的私钥")
-	flags.StringVar(&o.clientCA, "client-ca", "", "验证限流服务管理口证书的 CA；池清单里某个池自己写了 ca 的以它为准")
+	flags.StringVar(&o.clientCA, "client-ca", "", "验证限流服务证书的 CA；池清单里某个池自己写了 limiter.ca 的以它为准（每个池有自己的 CA）")
 	flags.StringVar(&o.address, "authz", "", "gateway-authz 的地址，host:port；池清单里出站池没写 authz 时用它。和证书三个参数一起给，或不给")
 	flags.StringVar(&o.name, "authz-name", "", "验证 gateway-authz 证书时要对上的名字")
-	flags.StringVar(&o.cert, "tls-cert", "", "撤销者的证书（PEM）")
-	flags.StringVar(&o.key, "tls-key", "", "撤销者的私钥（PEM）")
-	flags.StringVar(&o.ca, "tls-ca", "", "签发 gateway-authz 证书的 CA（PEM）")
+	flags.StringVar(&o.cert, "tls-cert", "", "旧参数：访问 gateway-authz 撤销者口用的证书（PEM）；不给就用 --client-cert")
+	flags.StringVar(&o.key, "tls-key", "", "旧参数：上面那张证书的私钥（PEM）")
+	flags.StringVar(&o.ca, "tls-ca", "", "验证 gateway-authz 证书的 CA（PEM）；池清单里某个池自己写了 authz.ca 的以它为准")
 	flags.DurationVar(&o.timeout, "timeout", defaultTimeout, "向下游发一次请求最多等多久")
 	if err := flags.Parse(args); err != nil {
 		return o, err
@@ -291,6 +303,9 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	}
 	if (o.clientCert == "") != (o.clientKey == "") {
 		return o, errors.New("--client-cert and --client-key go together")
+	}
+	if (o.cert == "") != (o.key == "") {
+		return o, errors.New("--tls-cert and --tls-key go together")
 	}
 	given := 0
 	for _, v := range []string{o.address, o.name} {

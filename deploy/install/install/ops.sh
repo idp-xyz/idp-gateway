@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 运维控制台（ADR-0031 工作包 7）在一台机器上的安装：整机一份，不属于任何池。由 install.sh 在第二个参数是 ops 或 ops-status 时转来：
 #
-#   install.sh <ops.env> ops          账号、目录、二进制和页面、池清单、客户端证书、名单（没有才建）、登录代理的 compose 和密钥、
+#   install.sh <ops.env> ops          账号、目录、二进制和页面、运维控制台客户端 CA 与控制台的客户端证书、池清单、名单（没有才建）、登录代理的 compose 和密钥、
 #                                     四个 systemd 单元（只生成在 $OPS_ROOT/units/，不装进 /etc/systemd/system）。可重复跑
 #   install.sh <ops.env> ops-status   各单元、两个监听口、登录代理容器的状态
 #
@@ -11,7 +11,13 @@
 # 要 root 才建账号、改属主；不是 root 时跳过这两样（开发机上演练用，权限的检查另做）。账号一律不在 docker 组：控制台被攻破不该等于 root。
 #
 # 池的目录不放宽：控制台的账号只读每个池 $ROOT/pki/ 里的 *.crt（那个目录是 0755、证书 0644，layout 就是这样做的；私钥 0600 属池的账号，读不到），
-# 所以证书的到期天数总是现在的，不用拷。它的客户端私钥由入口池的 pki 目录「搬」进 $OPS_ROOT/console/（0600，属控制台的账号），池的目录里不再留它。
+# 所以证书的到期天数总是现在的，不用拷。
+#
+# 控制台只有一张客户端证书，由整机一份的「运维控制台客户端 CA」（$OPS_ROOT/ca/，CA 私钥 0600 只有 root 读）签，身份 spiffe://idp.xyz/ops-console，
+# 一年；每个池的限流服务管理口和 gateway-authz 操作员口都信这张 CA（各池 site.env 的 OPS_CA_FILE 指向 $OPS_ROOT/ca/ca.crt），各池再用控制台的身份核对一层。
+# 证书与私钥在 $OPS_ROOT/console/client.{crt,key}（0700 目录，私钥 0600 属控制台的账号）；私钥做出来之后马上搬到那里，CA 的目录里不留它。
+# 每个池的服务端证书仍由池自己的 CA 签，池清单里每个池写自己 CA 的公开部分（pki/ca.crt），控制台按池验。
+# 可以管多个入口池。
 set -euo pipefail
 OPSENV="$(readlink -f "$1")"; STEP="$2"; . "$OPSENV"
 HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"     # 安装包的根
@@ -39,25 +45,37 @@ JWKS_USER="${JWKS_USER:-idp-ops-jwks}"
 JWKS_FILE="${JWKS_FILE:-$R/jwks/jwks.json}"
 
 # 每个池读出需要的几项。在子 shell 里读：site.env 是 shell 文件，不能让一个池的值漏到下一个。
-POOLSPECS=(); INGRESS_ROOT=; INGRESS_NAME=; NINGRESS=0; POOLROOTS=(); LOGPOOLS=()
+POOLSPECS=(); POOLROOTS=(); LOGPOOLS=(); NEGRESS_OPS=0; NEGRESS_PLAIN=0
 read_pools() {
-  local f name kind root keeper admin logd
+  local f name kind root keeper admin logd opsca opsport
   for f in $POOL_SITE_ENVS; do
     [ -s "$f" ] || { echo "POOL_SITE_ENVS：$f 不存在或是空的" >&2; exit 2; }
-    IFS='|' read -r name kind root keeper admin logd < <( . "$f"
+    IFS='|' read -r name kind root keeper admin logd opsca opsport < <( . "$f"
       n="${LOG_POOL:-${POOL_NAME#idp-gateway-pool-}}"
-      echo "$n|${KIND:-egress}|$ROOT|${KEEPER_METRICS_LISTEN:-}|${LIMITER_ADMIN_PORT:-}|${LOGD_ADDR:-}" )
+      echo "$n|${KIND:-egress}|$ROOT|${KEEPER_METRICS_LISTEN:-}|${LIMITER_ADMIN_PORT:-}|${LOGD_ADDR:-}|${OPS_CA_FILE:-}|${OPS_AUTHZ_PORT:-}" )
     [ -n "$root" ] && [ -n "$name" ] || { echo "POOL_SITE_ENVS：$f 读不出 ROOT 和 POOL_NAME" >&2; exit 2; }
     if [ -n "$logd" ] && [ "$logd" != "$LOGD_LISTEN" ]; then
       echo "ops.env：$f 的 LOGD_ADDR 是 $logd，与这里的 LOGD_LISTEN（$LOGD_LISTEN）不同：池的日志会发到没有人听的地址" >&2; exit 2
     fi
-    if [ "$kind" = ingress ]; then NINGRESS=$((NINGRESS+1)); INGRESS_ROOT="$root"; INGRESS_NAME="$name"; fi
-    POOLSPECS+=(--pool "$name|$kind|$root|$keeper|$([ "$kind" = ingress ] && echo "$admin" || true)")
+    # 池的 site.env 里的 OPS_CA_FILE 要就是这台机器的操作员 CA：写了别的文件，池信的就不是签控制台证书的那一张。
+    if [ -n "$opsca" ] && [ -s "$R/ca/ca.crt" ] && ! cmp -s "$opsca" "$R/ca/ca.crt"; then
+      echo "POOL_SITE_ENVS：$f 的 OPS_CA_FILE（$opsca）与 $R/ca/ca.crt 不是同一张证书" >&2; exit 2
+    fi
+    local port=
+    if [ "$kind" = ingress ]; then
+      [ -n "$admin" ] || { echo "POOL_SITE_ENVS：$f 是入口池，没有 LIMITER_ADMIN_PORT" >&2; exit 2; }
+      # 入口池的管理口要认操作员 CA，控制台的证书才进得去；还认池的 CA 的池（site.env 没有 OPS_CA_FILE）控制台管不了，不悄悄跳过。
+      [ -n "$opsca" ] || { echo "POOL_SITE_ENVS：$f 是入口池，没有 OPS_CA_FILE：它的限流服务管理口还认池的 CA，控制台的证书进不去。site.env 加 OPS_CA_FILE=$R/ca/ca.crt，对这个池跑 layout 和 start（README「运维控制台」的升级一节）" >&2; exit 2; }
+      port="$admin"
+    elif [ -n "$opsport" ]; then
+      [ -n "$opsca" ] || { echo "POOL_SITE_ENVS：$f 写了 OPS_AUTHZ_PORT 没写 OPS_CA_FILE" >&2; exit 2; }
+      port="$opsport"; NEGRESS_OPS=$((NEGRESS_OPS+1))
+    else
+      NEGRESS_PLAIN=$((NEGRESS_PLAIN+1))
+    fi
+    POOLSPECS+=(--pool "$name|$kind|$root|$keeper|$port")
     POOLROOTS+=("$name=$root"); LOGPOOLS+=("$name")
-    [ "$kind" != ingress ] || [ -n "$admin" ] || { echo "POOL_SITE_ENVS：$f 是入口池，没有 LIMITER_ADMIN_PORT" >&2; exit 2; }
   done
-  # 控制台只带一张客户端证书，而每个池有自己的 CA、限流服务只认自己 CA 签的客户端证书：两个入口池要两张，现在没有。
-  [ "$NINGRESS" -le 1 ] || { echo "POOL_SITE_ENVS：列了 $NINGRESS 个入口池；控制台现在只带一张限流服务的客户端证书，只能管一个入口池" >&2; exit 2; }
   local uniq; uniq="$(printf '%s\n' "${LOGPOOLS[@]}" | sort -u | wc -l)"
   [ "$uniq" = "${#LOGPOOLS[@]}" ] || { echo "POOL_SITE_ENVS：池在日志与控制台里的名字有重复（LOG_POOL）" >&2; exit 2; }
 }
@@ -103,28 +121,27 @@ ops)
     if [ -n "$IS_ROOT" ]; then runuser -u "$CONSOLE_USER" -- test -r "$root/pki/ca.crt" || { echo "ops: 控制台的账号 $CONSOLE_USER 读不了 $root/pki/ca.crt：pki 目录要 0755、证书 0644（layout 就是这样做的），路径上每一级目录也要能进" >&2; exit 2; }; fi
   done
 
-  # 限流服务管理口的客户端证书：做在入口池的 pki 里（mkpki.sh --ingress --limiter），私钥搬到控制台的目录。已经搬过、证书没变就不动；
-  # 池的 pki 里有一对新的（换证书：先挪走旧的 .crt，layout 重做）才换。
-  CLIENT_CA=
-  if [ -n "$INGRESS_ROOT" ]; then
-    src="$INGRESS_ROOT/pki"; dst="$R/console"; CLIENT_CA="$src/ca.crt"
-    if [ -s "$src/ops-console.key" ]; then
-      [ -s "$src/ops-console.crt" ] || { echo "ops: $src 里有 ops-console.key 没有 .crt" >&2; exit 2; }
-      install -m 0644 "$src/ops-console.crt" "$dst/ops-console.crt"; own "$CONSOLE_USER:$CONSOLE_GROUP" "$dst/ops-console.crt"
-      ( umask 077; cat "$src/ops-console.key" > "$dst/ops-console.key.new" ); chmod 0600 "$dst/ops-console.key.new"; own "$CONSOLE_USER:$CONSOLE_GROUP" "$dst/ops-console.key.new"
-      mv -f "$dst/ops-console.key.new" "$dst/ops-console.key"
-      rm -f "$src/ops-console.key"
-      echo "ops: 控制台的客户端证书与私钥在 $dst（私钥 0600，属 $CONSOLE_USER），池的 pki 里的私钥已删"
-    elif [ -s "$dst/ops-console.key" ]; then
-      # 已经搬过：池里的证书若比控制台这份新（被重做过却没有私钥，不会有这种事）也不拿来盖。只核对两张证书是同一张。
-      cmp -s "$src/ops-console.crt" "$dst/ops-console.crt" || { echo "ops: $src/ops-console.crt 与 $dst/ops-console.crt 不同，而池里没有对应的私钥：先挪走池里的旧 .crt，跑 layout 重做，再跑 ops" >&2; exit 2; }
-    else
-      echo "ops: 入口池的 $src 里没有 ops-console.key，控制台那边也没有：先对入口池跑 layout（mkpki.sh --ingress --limiter 做它）" >&2; exit 2
-    fi
-    # 私钥与证书对得上，而且证书带的身份就是限流服务认的那个。
-    [ "$(openssl x509 -in "$dst/ops-console.crt" -noout -pubkey)" = "$(openssl pkey -in "$dst/ops-console.key" -pubout)" ] || { echo "ops: ops-console 的私钥与证书对不上" >&2; exit 2; }
-    openssl x509 -in "$dst/ops-console.crt" -noout -ext subjectAltName | grep -q 'URI:spiffe://idp.xyz/ops-console' || { echo "ops: ops-console.crt 的身份不是 spiffe://idp.xyz/ops-console" >&2; exit 2; }
+  # 运维控制台客户端 CA 与控制台的客户端证书（mkpki.sh --ops-ca）。CA 目录里只有 CA 的私钥（root 读）；控制台的私钥做出来就搬走。
+  # CA 已在不重做；证书不到 30 天到期才重签（连私钥一起，随后搬到控制台的目录）。
+  install -d -m 0755 "$R/ca"; own root:root "$R/ca"
+  "$HERE/install/mkpki.sh" "$R/ca" --ops-ca
+  own root:root "$R/ca/ca.key"; chmod 0600 "$R/ca/ca.key"
+  dst="$R/console"
+  if [ -s "$R/ca/ops-console.key" ]; then
+    ( umask 077; cat "$R/ca/ops-console.key" > "$dst/client.key.new" ); chmod 0600 "$dst/client.key.new"; own "$CONSOLE_USER:$CONSOLE_GROUP" "$dst/client.key.new"
+    mv -f "$dst/client.key.new" "$dst/client.key"
+    rm -f "$R/ca/ops-console.key"
+    echo "ops: 控制台的客户端私钥在 $dst/client.key（0600，属 $CONSOLE_USER），CA 的目录里不留"
   fi
+  [ -s "$dst/client.key" ] || { echo "ops: $R/ca/ops-console.crt 在，控制台那边没有私钥：删掉 $R/ca/ops-console.crt 再跑一遍 ops，重签" >&2; exit 2; }
+  cmp -s "$R/ca/ops-console.crt" "$dst/client.crt" || { install -m 0644 "$R/ca/ops-console.crt" "$dst/client.crt.new"; own "$CONSOLE_USER:$CONSOLE_GROUP" "$dst/client.crt.new"; mv -f "$dst/client.crt.new" "$dst/client.crt"; }
+  # 私钥与证书对得上，证书由这张 CA 签、带的身份就是各池认的那个。
+  [ "$(openssl x509 -in "$dst/client.crt" -noout -pubkey)" = "$(openssl pkey -in "$dst/client.key" -pubout)" ] || { echo "ops: 控制台的客户端私钥与证书对不上" >&2; exit 2; }
+  openssl verify -CAfile "$R/ca/ca.crt" -purpose sslclient "$dst/client.crt" >/dev/null || { echo "ops: 控制台的客户端证书不是 $R/ca/ca.crt 签的" >&2; exit 2; }
+  openssl x509 -in "$dst/client.crt" -noout -ext subjectAltName | grep -q 'URI:spiffe://idp.xyz/ops-console' || { echo "ops: client.crt 的身份不是 spiffe://idp.xyz/ops-console" >&2; exit 2; }
+  # 以前（302123d 的包）控制台带的是入口池的 CA 签的 ops-console.{crt,key}：不再用了，留着只是占地方的一把旧私钥。池都升完、
+  # 控制台用新单元重启之后删它们（README「运维控制台」的升级一节）；这里不删，因为在跑的控制台进程现在还在用它。
+  if [ -e "$dst/ops-console.key" ]; then echo "ops: $dst/ops-console.{crt,key} 是旧的（池的 CA 签的），新单元不用它；各池升完、控制台重启之后 rm 掉" >&2; fi
 
   # 名单：root 写、控制台只读；已有的绝不覆盖（它是仓库所有者手改的）。ROLES_SEED 只在第一次用。
   if [ ! -e "$R/etc/roles.json" ]; then
@@ -135,15 +152,9 @@ ops)
   fi
   chmod 0640 "$R/etc/roles.json"; own "root:$CONSOLE_GROUP" "$R/etc/roles.json"
 
-  # 池清单。限流服务的 changes.jsonl 是 0600、属池的账号（限流服务每次启动都把它收到 0600），控制台读不了它：
-  # 读得了才写进清单（以控制台的账号试一下），读不了就不写，改动记录页只有控制台自己的审计。
-  CHANGES=()
-  if [ -n "$INGRESS_ROOT" ] && [ -n "$IS_ROOT" ] && runuser -u "$CONSOLE_USER" -- test -r "$INGRESS_ROOT/limiter/changes.jsonl" 2>/dev/null; then
-    CHANGES=(--changes-file "$INGRESS_ROOT/limiter/changes.jsonl")
-  elif [ -n "$INGRESS_ROOT" ]; then
-    echo "ops: 限流服务的 $INGRESS_ROOT/limiter/changes.jsonl 控制台读不了（0600，属池的账号），改动记录页里没有它；控制台的审计里有每一次改动的谁、为什么" >&2
-  fi
-  python3 -I "$HERE/install/mkops.py" pools --out "$R/etc/pools.json" --logs-dir "$R/logs" "${POOLSPECS[@]}" "${CHANGES[@]}"
+  # 池清单：看守的指标、各池 CA 的公开部分、限流服务的管理口、gateway-authz 的操作员口（site.env 写了 OPS_AUTHZ_PORT 的出站池）。
+  # 限流服务的改动记录不在里面：控制台经管理口的 GET /v1/ops/changes 读，那个文件是 0600、属池的账号。
+  python3 -I "$HERE/install/mkops.py" pools --out "$R/etc/pools.json" --logs-dir "$R/logs" "${POOLSPECS[@]}"
   chmod 0640 "$R/etc/pools.json"; own "root:$CONSOLE_GROUP" "$R/etc/pools.json"
 
   # 登录代理：compose 与配置从包里拷；.env 没有密钥；secrets.env 有，0600，只有 root 读（docker compose 以起它的账号读）。
@@ -175,12 +186,14 @@ ENV
     --console-user "$CONSOLE_USER" --console-group "$CONSOLE_GROUP" --logd-user "$LOGD_USER" --logd-group "$LOGD_GROUP" \
     --public-origin "$PUBLIC_ORIGIN" --issuer "$ISSUER" --audience "$AUDIENCE" --jwks-url "$JWKS_URL" --jwks-file "$JWKS_FILE" --jwks-user "$JWKS_USER" \
     --console-listen "$CONSOLE_LISTEN" --logd-listen "$LOGD_LISTEN" --pools "$(IFS=,; echo "${LOGPOOLS[*]}")" \
-    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${CLIENT_CA:+--client-ca "$CLIENT_CA"}
+    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE"
   chmod 0644 "$R"/units/*.service
+  [ "$NEGRESS_PLAIN" = 0 ] || echo "ops: $NEGRESS_PLAIN 个出站池的 site.env 没有 OPS_AUTHZ_PORT：它们在控制台里能看，出站页的撤销与封禁答 revoker_not_configured" >&2
   cat <<MSG
 ops: $R 就绪。往下（每一步都可以单独回退，见 README「运维控制台」）：
   1. Gatekeeper 上登记控制台的网页客户端（要所有者当次同意；写的清单在 ADR-0031 做出来了一节），密钥放进 OIDC_CLIENT_SECRET_FILE，再跑一遍 ops
-  2. 各池的 site.env 写 LOGD_ADDR=$LOGD_LISTEN，停看守，layout、start，install.sh <site.env> units 重做单元，起看守（每个池一遍；入口池重建时有一次短暂的 503）
+  2. 各池的 site.env 写 LOGD_ADDR=$LOGD_LISTEN 和 OPS_CA_FILE=$R/ca/ca.crt（出站池另写 OPS_AUTHZ_PORT），停看守，layout、start，
+     install.sh <site.env> units 重做单元，起看守（每个池一遍；入口池重建时有一次短暂的 503）
   3. install $R/units/idp-gateway-ops-*.service /etc/systemd/system/；systemctl daemon-reload；
      systemctl enable --now idp-gateway-ops-logd idp-gateway-ops-jwks idp-gateway-ops-console idp-gateway-ops-login
   4. 宿主机 nginx：deploy/install 里 nginx-ops-zone.example.conf 放 http 级，nginx-ops-location.example.conf 放 gw 站点里，nginx -t，reload

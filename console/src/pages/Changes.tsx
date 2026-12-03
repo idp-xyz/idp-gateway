@@ -1,7 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { getChanges, type ChangeRecord, type Failure } from "../api";
 import { replaceParams } from "../router";
-import { Badge, ErrorNotice, ExpandableRow, Field, PoolSelect, Time, type Ctx, type Tone } from "../ui";
+import { Badge, ErrorNotice, ExpandableRow, Field, Notice, PoolSelect, Time, type Ctx, type Tone } from "../ui";
 
 const OPS: Record<string, string> = {
   "block.add": "新增封禁", add_block: "新增封禁",
@@ -39,6 +39,7 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   const [limit, setLimit] = useState(params.get("limit") ?? "50");
   const [records, setRecords] = useState<ChangeRecord[] | null>(null);
   const [error, setError] = useState<Failure | null>(null);
+  const [unavailable, setUnavailable] = useState<string[]>([]);
 
   const load = useCallback(
     async (e?: FormEvent) => {
@@ -48,6 +49,7 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
       if (r.ok) {
         setError(null);
         setRecords(r.data.records);
+        setUnavailable(r.data.unavailable ?? []);
       } else {
         setRecords(null);
         setError(r);
@@ -85,6 +87,7 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
         </div>
       </form>
       <ErrorNotice error={error} />
+      {unavailable.length > 0 ? <Notice>池 {unavailable.join("、")} 的限流服务没有应答：它们的记录这一页里没有，其余是完整的。</Notice> : null}
       {records && records.length === 0 ? <p>没有记录。</p> : null}
       {records && records.length > 0 ? (
         <div className="table-wrap">

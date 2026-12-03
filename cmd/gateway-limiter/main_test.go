@@ -61,6 +61,8 @@ type harness struct {
 	logs     *lockedBuffer
 	url      string
 	adminURL string
+	// extra 追加在必需参数之后。
+	extra []string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -91,9 +93,9 @@ func newHarness(t *testing.T) *harness {
 }
 
 func (h *harness) args(listen string) []string {
-	return []string{"--listen", listen, "--tls-cert", h.server.CertFile, "--tls-key", h.server.KeyFile,
+	return append([]string{"--listen", listen, "--tls-cert", h.server.CertFile, "--tls-key", h.server.KeyFile,
 		"--client-ca", h.ca.File(), "--gateway-identity", gatewayID, "--admin-listen", "127.0.0.1:0", "--admin-identity", consoleID,
-		"--blocks", h.blocks, "--changes-log", h.changes, "--limits", h.limits}
+		"--blocks", h.blocks, "--changes-log", h.changes, "--limits", h.limits}, h.extra...)
 }
 
 func (h *harness) start() *harness {

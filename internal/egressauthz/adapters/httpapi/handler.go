@@ -113,6 +113,8 @@ type Handler struct {
 	log     *slog.Logger
 	now     func() time.Time
 	tel     Telemetry
+	// operatorOnly 为真时只有撤销与封禁两个路径存在，别的路径对谁都是 404：操作员口的监听上没有判定、凭证、版本、健康。
+	operatorOnly bool
 }
 
 // New 构造 Handler。
@@ -120,7 +122,20 @@ func New(service *application.Service, callers Callers, logger *slog.Logger) *Ha
 	return &Handler{service: service, callers: callers, log: logger, now: time.Now}
 }
 
+// NewOperator 构造操作员口的处理器：只提供撤销表与操作封禁这两个路径，唯一认 identity 这一个身份（它同时是这个处理器的
+// "撤销者"）。它与 New 共用同一个 service，所以两个口改的是同一张表；它没有 Gateway、Broker、Publisher，
+// 判定、凭证和版本的路径在这里是 404，不是 401：监听本身就不是它们的去处。
+func NewOperator(service *application.Service, identity string, logger *slog.Logger) *Handler {
+	h := New(service, Callers{Revoker: identity}, logger)
+	h.operatorOnly = true
+	return h
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.operatorOnly && r.URL.Path != PathRevocations && r.URL.Path != PathOperationBans {
+		writeJSON(w, http.StatusNotFound, errorBody{Error: "not_found"})
+		return
+	}
 	if h.tel.active() {
 		r = r.WithContext(context.WithValue(r.Context(), obsClock{}, time.Now()))
 	}

@@ -3,6 +3,7 @@ package application
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -50,6 +51,21 @@ func randomBlockID() string {
 type BlockView struct {
 	domain.Block
 	Expired bool
+}
+
+// MaxChanges 是改动记录一次最多给多少行。
+const MaxChanges = 200
+
+// Changes 读最近的 limit 行改动记录，新的在前。limit 要在 1 到 MaxChanges 之间。
+func (a *Admin) Changes(limit int) ([]json.RawMessage, error) {
+	if limit < 1 || limit > MaxChanges {
+		return nil, fmt.Errorf("%w: limit must be 1 to %d", ErrBadRequest, MaxChanges)
+	}
+	rows, err := a.log.Recent(limit)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ports.ErrUnreadable, err)
+	}
+	return rows, nil
 }
 
 // Blocks 列出封禁表，含已到期的（它们不再生效，但操作员看得到）。

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go.idp.xyz/idp-gateway/internal/platform/workloadtls/tlstest"
 	"io"
 	"net/http"
 	"os"
@@ -565,5 +566,79 @@ func TestCheckMode(t *testing.T) {
 		if strings.HasSuffix(e.Name(), ".lock") || strings.HasSuffix(e.Name(), ".next") {
 			t.Errorf("check 留下了 %s", e.Name())
 		}
+	}
+}
+
+// 管理口的客户端 CA 单独给（--admin-client-ca）：运维控制台的客户端 CA 几个池共同信它，只为控制台的身份。
+// 它签的证书上不了网关那一路，网关一路的 CA 签的控制台身份也上不了管理口。
+func TestAdminListenerTrustsOnlyTheAdminClientCA(t *testing.T) {
+	h := newHarness(t)
+	opsCA := tlstest.NewCA(t, "ops console client CA")
+	h.peers["ops-console"] = opsCA.Issue("ops-console", []string{consoleID})
+	h.peers["ops-other"] = opsCA.Issue("ops-other", []string{otherID})
+	h.peers["ops-as-gateway"] = opsCA.Issue("ops-as-gateway", []string{gatewayID})
+	h.extra = []string{"--admin-client-ca", opsCA.File()}
+	h.start()
+
+	if a := h.admin("ops-console", http.MethodGet, "/v1/ops/limits", nil); a.status != http.StatusOK {
+		t.Fatalf("操作员 CA 签的控制台身份：%d %s", a.status, a.body)
+	}
+	if a := h.admin("ops-other", http.MethodGet, "/v1/ops/limits", nil); a.status != http.StatusUnauthorized {
+		t.Errorf("操作员 CA 签的别的身份：%d", a.status)
+	}
+	// 池的 CA 签的控制台身份（装好的池以前就是这样）：管理口不再信池的 CA，没有 HTTP 交换。
+	if a, err := h.askAt(h.adminURL, "console", http.MethodGet, "/v1/ops/limits", nil, nil); err == nil {
+		t.Errorf("池 CA 签的控制台身份上了管理口：%d", a.status)
+	}
+	// 操作员 CA 的证书上不了网关一路，哪怕身份写的是网关。
+	for _, peer := range []string{"ops-console", "ops-as-gateway"} {
+		if a, err := h.askAt(h.url, peer, http.MethodGet, "/v1/limit", [][2]string{{"X-Idp-Verified-Subject", "client-a"}, {"X-Idp-Backend", "shipment"}, {"X-Idp-Route-Id", "shipment-get"}}, nil); err == nil {
+			t.Errorf("操作员 CA 的 %s 上了网关一路：%d", peer, a.status)
+		}
+	}
+	// 网关一路仍然只认池的 CA 签的网关。
+	if a, err := h.ask("gateway", http.MethodGet, "/v1/limit", [][2]string{{"X-Idp-Verified-Subject", "client-a"}, {"X-Idp-Backend", "shipment"}, {"X-Idp-Route-Id", "shipment-get"}}); err != nil || a.status != http.StatusOK {
+		t.Errorf("网关一路：%v %v", a.status, err)
+	}
+}
+
+// GET /v1/ops/changes：改动记录经管理口读回，文件仍是 0600；新的在前，有界，limit 校验。
+func TestAdminReadsBackTheChangeRecords(t *testing.T) {
+	h := newHarness(t).start()
+	empty := h.admin("console", http.MethodGet, "/v1/ops/changes", nil)
+	if recs, ok := empty.json(t)["records"].([]any); empty.status != http.StatusOK || !ok || len(recs) != 0 {
+		t.Fatalf("还没有改动：%d %s", empty.status, empty.body)
+	}
+	for i := 1; i <= 3; i++ {
+		if a := h.block(obj{"kind": "subject", "value": fmt.Sprintf("caller-%d", i), "by": "op-1", "reason": fmt.Sprintf("原因 %d", i)}); a.status != http.StatusOK {
+			t.Fatalf("加封禁 %d：%d %s", i, a.status, a.body)
+		}
+	}
+	got := h.admin("console", http.MethodGet, "/v1/ops/changes?limit=2", nil)
+	recs, _ := got.json(t)["records"].([]any)
+	if got.status != http.StatusOK || len(recs) != 2 {
+		t.Fatalf("limit=2：%d %s", got.status, got.body)
+	}
+	first := recs[0].(obj)
+	if first["operation"] != "add_block" || first["by"] != "op-1" || first["reason"] != "原因 3" || recs[1].(obj)["reason"] != "原因 2" {
+		t.Errorf("新的在前，每行是文件里的那一行：%v", recs)
+	}
+	if all := h.admin("console", http.MethodGet, "/v1/ops/changes", nil).json(t)["records"].([]any); len(all) != 3 {
+		t.Errorf("缺省：%d 行", len(all))
+	}
+	for _, bad := range []string{"limit=0", "limit=201", "limit=x", "limit=-1"} {
+		if a := h.admin("console", http.MethodGet, "/v1/ops/changes?"+bad, nil); a.status != http.StatusBadRequest {
+			t.Errorf("%s：%d", bad, a.status)
+		}
+	}
+	if a := h.admin("console", http.MethodPost, "/v1/ops/changes", obj{}); a.status != http.StatusMethodNotAllowed {
+		t.Errorf("POST：%d", a.status)
+	}
+	if a := h.admin("other", http.MethodGet, "/v1/ops/changes", nil); a.status != http.StatusUnauthorized {
+		t.Errorf("别的身份：%d", a.status)
+	}
+	info, err := os.Stat(h.changes)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("改动记录文件的权限：%v %v", info, err)
 	}
 }

@@ -2,14 +2,14 @@
 """运维控制台（ADR-0031 工作包 7）的两样生成物：池清单和四个 systemd 单元。给 ops.sh 用，只用标准库。
 
     mkops.py pools --out <pools.json> --logs-dir <目录>
-                   --pool <名字|种类|池的 ROOT|看守指标地址|限流服务管理口的端口(入口池，出站池空)> [--pool ...]
-                   [--changes-file <入口池 changes.jsonl 的路径>]
+                   --pool <名字|种类|池的 ROOT|看守指标地址|入口池：限流服务管理口的端口；出站池：gateway-authz 操作员口的端口，没有就空> [--pool ...]
     mkops.py units --out-dir <目录> --root <OPS_ROOT> --console-user U --console-group G --logd-user U --logd-group G
                    --public-origin <来源> --issuer <URL> --audience <受众> --jwks-url <URL>
                    --console-listen <ip:端口> --logd-listen <ip:端口> --pools <逗号隔开的池名>
-                   --retention-days N --max-size S [--client-ca <PEM>] [--jwks-file <路径>]
+                   --retention-days N --max-size S [--jwks-file <路径>]
 
 池清单按控制台 domain.ParsePools 的形状写；证书和 CA 指向池自己的 <ROOT>/pki（目录 0755、*.crt 0644，私钥 0600 属池的账号，控制台只读公开的那几个）。
+每个池写自己的 CA（pki/ca.crt，公开部分）：控制台按池验限流服务与 gateway-authz 的服务端证书；控制台出示的客户端证书只有一张（运维控制台客户端 CA 签的）。
 写出的内容同样的输入得到同样的字节。
 
 单元不会自己装进 /etc/systemd/system（与池的单元一样），ops.sh 打印怎么装。
@@ -45,13 +45,13 @@ def pools(a):
         entry['log_root'] = a.logs_dir
         if kind == 'ingress':
             assert admin.isdigit(), f'{name}：入口池要有 LIMITER_ADMIN_PORT'
-            lim = {'admin_url': f'https://127.0.0.1:{admin}', 'server_name': 'gateway-limiter.idp.test',
-                   'ca': f'{root.rstrip("/")}/pki/ca.crt'}
-            if a.changes_file:
-                lim['changes_file'] = a.changes_file
-            entry['limiter'] = lim
-        else:
-            assert not admin, f'{name}：出站池没有限流服务'
+            entry['limiter'] = {'admin_url': f'https://127.0.0.1:{admin}', 'server_name': 'gateway-limiter.idp.test',
+                                'ca': f'{root.rstrip("/")}/pki/ca.crt'}
+        elif admin:
+            # 出站池有操作员口才写 authz；服务端证书是池的 gatekeeper 那张（DNS 名 gatekeeper.idp.test）。
+            assert admin.isdigit(), f'{name}：OPS_AUTHZ_PORT 要是端口'
+            entry['authz'] = {'address': f'127.0.0.1:{admin}', 'server_name': 'gatekeeper.idp.test',
+                              'ca': f'{root.rstrip("/")}/pki/ca.crt'}
         out.append(entry)
     assert out, '至少一个池'
     with open(a.out, 'w', encoding='utf-8', newline='') as f:
@@ -143,12 +143,10 @@ RestartPreventExitStatus=2
 WantedBy=multi-user.target
 '''
 
-    client = ''
-    if a.client_ca:
-        client = (f' \\\n    --client-cert {root}/console/ops-console.crt --client-key {root}/console/ops-console.key'
-                  f' --client-ca {a.client_ca}')
+    # 一张客户端证书，限流服务的管理口与 gateway-authz 的操作员口都出示它；验各池服务端证书的 CA 写在池清单里。
+    client = f' \\\n    --client-cert {root}/console/client.crt --client-key {root}/console/client.key'
     files['idp-gateway-ops-console.service'] = f'''# 运维控制台的后端（gateway-console，ADR-0031）：只听回环 {a.console_listen}，登录代理（idp-gateway-ops-login）转给它。
-# 账号 {a.console_user} 不在 docker 组，不读任何池的私钥：它有的是自己目录里的限流服务管理口客户端证书（{root}/console，0700）、
+# 账号 {a.console_user} 不在 docker 组，不读任何池的私钥：它有的是自己目录里的操作员客户端证书（{root}/console，0700；运维控制台客户端 CA 签的，限流服务管理口与 gateway-authz 操作员口都认它）、
 # 池清单和名单（{root}/etc，root 写、它只读）、日志目录（组读），和各池 pki 目录里公开的 *.crt（只读，总览算到期天数、验限流服务的证书）。名单只能由 root 改：控制台里没有改名单的口。
 # 它停了池照常服务，只是少了看和改的口。
 
@@ -210,13 +208,13 @@ def main():
     sub = ap.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('pools')
     p.add_argument('--out', required=True); p.add_argument('--logs-dir', required=True)
-    p.add_argument('--pool', action='append', default=[]); p.add_argument('--changes-file', default='')
+    p.add_argument('--pool', action='append', default=[])
     u = sub.add_parser('units')
     u.add_argument('--out-dir', required=True); u.add_argument('--root', required=True)
     for k in ('console-user', 'console-group', 'logd-user', 'logd-group', 'public-origin', 'issuer', 'audience', 'jwks-url',
               'console-listen', 'logd-listen', 'pools', 'retention-days', 'max-size'):
         u.add_argument('--' + k, required=True)
-    u.add_argument('--client-ca', default=''); u.add_argument('--jwks-file', default='')
+    u.add_argument('--jwks-file', default='')
     u.add_argument('--jwks-user', default='idp-ops-jwks')
     a = ap.parse_args()
     {'pools': pools, 'units': units}[a.cmd](a)

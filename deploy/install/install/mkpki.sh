@@ -6,14 +6,17 @@
 #                          入口池用：只做网关、回读口和发布器这三张。入口池没有 gateway-authz、PDP 前的代理和签名器，
 #                          不给它留用不上的私钥。
 #   mkpki.sh <目录> --ingress --limiter
-#                          入口池带限流服务时用（入口池必装它，ADR-0031 决策 5，install.sh 总是带 --limiter）：另做两张：
-#                          gateway-limiter 一张服务端证书（URI spiffe://idp.test/ingress/gateway-limiter，DNS 名 gateway-limiter.idp.test），
-#                          和 ops-console 一张客户端证书（URI spiffe://idp.xyz/ops-console，只有 clientAuth）：运维控制台调限流服务
-#                          管理接口时出示的那一张，限流服务的 --admin-identity 认它。选一个模式而不是另开一个，是因为没有它限流服务的
-#                          管理接口谁也调不了，装了限流服务就一定要有；新身份用 idp.xyz（ADR-0030 决策 3）。
-#                          这张证书的私钥属于控制台：它在池的 pki 目录里只是做出来的地方，把它交给控制台的账号是控制台部署那一步的事
-#                          （ADR-0031 工作包 7），在那之前池的账号读得到它。
-#                          不带 --limiter 的 --ingress 与原来一样，两张都不做。
+#                          入口池带限流服务时用（入口池必装它，ADR-0031 决策 5，install.sh 总是带 --limiter）：另做一张：
+#                          gateway-limiter 一张服务端证书（URI spiffe://idp.test/ingress/gateway-limiter，DNS 名 gateway-limiter.idp.test）。
+#                          控制台的客户端证书不在这里做了：它由整机一份的「运维控制台客户端 CA」签（下一条），几个池共同信那一张 CA，
+#                          池的 CA 不再签 ops-console（以前的做法留在已装好的机器上，见 README「运维控制台」的升级一节）。
+#   mkpki.sh <目录> --ops-ca
+#                          运维控制台（整机一份，ops.sh 用，<目录> 是 $OPS_ROOT/ca，只有 root 进得去）：做「运维控制台客户端 CA」
+#                          （ca.crt、ca.key；CA 带名字约束，只许 URI 主机是 idp.xyz 的身份，各池再用控制台的身份核对一层），
+#                          和控制台的客户端证书 ops-console（URI spiffe://idp.xyz/ops-console，只有 clientAuth，一年）。
+#                          CA 已在就不重做；证书已在且不到 30 天到期就什么也不做，到期了重签（私钥重做，调用方负责把新私钥搬到控制台的目录）。
+#                          这张 CA 的证书被每个池的限流服务管理口与 gateway-authz 的操作员口信任，只用于那两个口，
+#                          网关的数据路径（ExtAuthZ）不信它。
 #   mkpki.sh <目录> --server-leaf <文件名> <URI> <DNS名>[,<DNS名>...]
 #                          用已有的 CA 单独签一张带几个 DNS 名的服务端证书（桥用：每个后端一个名字）。
 #                          CA 或它的私钥不在就失败，不会新做 CA；证书已在而且 URI 和 DNS 名的集合都一样就什么都不做，
@@ -30,10 +33,14 @@
 # CA 私钥留在 <目录>/ca.key（0600）：补证书、一年后重签叶子证书要用。
 set -euo pipefail
 D="$1"; umask 077; mkdir -p "$D"; cd "$D"
-SERVER_LEAF=; FABRIC_CLIENT=; CA_CN="IDP Gateway pool workload CA"
+SERVER_LEAF=; FABRIC_CLIENT=; OPS_CA=; CA_CN="IDP Gateway pool workload CA"
 if [ "${2:-}" = "--ingress" ]; then
   case "${3:-}" in ""|--limiter) [ "$#" -le 3 ] || { echo "用法: mkpki.sh <目录> --ingress [--limiter]" >&2; exit 2; };;
     *) echo "用法: mkpki.sh <目录> --ingress [--limiter]" >&2; exit 2;; esac
+fi
+if [ "${2:-}" = "--ops-ca" ]; then
+  [ "$#" -eq 2 ] || { echo "用法: mkpki.sh <目录> --ops-ca" >&2; exit 2; }
+  OPS_CA=1; CA_CN="IDP Gateway ops console client CA"
 fi
 if [ "${2:-}" = "--server-leaf" ]; then
   [ "$#" -eq 5 ] || { echo "用法: mkpki.sh <目录> --server-leaf <文件名> <URI> <DNS名>[,<DNS名>...]" >&2; exit 2; }
@@ -49,8 +56,10 @@ if [ "${2:-}" = "--fabric-client" ]; then
 fi
 if [ -z "$SERVER_LEAF" ] && [ ! -s ca.crt ]; then
   openssl ecparam -name prime256v1 -genkey -noout -out ca.key
+  # 运维控制台的 CA 另带名字约束：它签的证书里的 URI 主机只能是 idp.xyz。池的 CA 没有这一条（以前就没有）。
   openssl req -x509 -new -key ca.key -sha256 -days 1825 -subj "/CN=$CA_CN" \
-    -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,digitalSignature,keyCertSign,cRLSign" -out ca.crt
+    -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,digitalSignature,keyCertSign,cRLSign" \
+    ${OPS_CA:+-addext "nameConstraints=critical,permitted;URI:idp.xyz"} -out ca.crt
   echo "pki: 新做了 CA"
 fi
 leaf() { # 文件名 URI DNS名(可空，可以是逗号隔开的几个)
@@ -89,6 +98,15 @@ signed() { # 证书请求 文件名 URI：签对方带来的请求，私钥不�
   rm -f "$name.ext"
   echo "pki: 按请求签了 $name，到期 $(openssl x509 -in "$name.crt" -noout -enddate | cut -d= -f2)"
 }
+if [ -n "$OPS_CA" ]; then
+  # 到期前 30 天内重签：旧证书与私钥一起删，leaf 重做一对。
+  if [ -s ops-console.crt ] && ! openssl x509 -in ops-console.crt -noout -checkend 2592000 >/dev/null; then
+    echo "pki: ops-console 不到 30 天到期，重签（私钥也重做）"; rm -f ops-console.crt ops-console.key
+  fi
+  leaf ops-console spiffe://idp.xyz/ops-console
+  chmod 644 ./*.crt; chmod 600 ./*.key
+  exit 0
+fi
 if [ -n "$SERVER_LEAF" ]; then
   name="$3"; uri="$4"; dns="$5"
   want=$(printf '%s\n' "URI:$uri" "DNS:${dns//,/$'\n'DNS:}" | LC_ALL=C sort)
@@ -112,7 +130,6 @@ leaf publisher        spiffe://idp.test/gateway-control/publisher
 if [ "${2:-}" = "--ingress" ]; then
   if [ "${3:-}" = "--limiter" ]; then
     leaf gateway-limiter spiffe://idp.test/ingress/gateway-limiter gateway-limiter.idp.test
-    leaf ops-console     spiffe://idp.xyz/ops-console
   fi
 else
   leaf gatekeeper       spiffe://idp.test/gatekeeper gatekeeper.idp.test

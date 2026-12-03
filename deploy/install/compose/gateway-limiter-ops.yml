@@ -1,0 +1,25 @@
+# 入口池的限流服务，管理接口改认「运维控制台客户端 CA」（ADR-0031）。叠加文件，只用于 site.env 写了 OPS_CA_FILE 的入口池，
+# 排在 gateway-limiter.yml 之后；没写的池不带它，gateway-limiter.yml 一个字不变，管理口仍认池的 CA（装好的池原来的样子）。
+#
+# 为什么要两张 CA：控制台只带一张客户端证书，一台机器上几个入口池各有各的 CA，池的 CA 签的证书换一个池就不被认。整机一份的运维控制台
+# 客户端 CA 签控制台的证书，每个池的管理口都信它，而且只在管理口信它（--admin-client-ca）：网关一路（--client-ca）仍只认池的 CA，
+# 操作员 CA 签的证书上不了那一路，池的 CA 签的证书也上不了管理口。服务端证书还是池的 CA 签的那一张，控制台按各池的 CA 验它。
+#
+# compose 对 command 是整段替换，所以下面把 gateway-limiter.yml 的 command 整段重写一遍，多的只有 --admin-client-ca；
+# tests/contracts/test_ops_overlay.py 锁住这一点。volumes 按挂载点合并，只多一个挂载（操作员 CA 的证书，只读）。
+services:
+  gateway-limiter:
+    command:
+      - --listen=0.0.0.0:9445
+      - --tls-cert=/limiter/server.crt
+      - --tls-key=/limiter/server.key
+      - --client-ca=/limiter/gateway-ca.crt
+      - --gateway-identity=${GATEWAY_LIMITER_GATEWAY_IDENTITY:?see deploy/install/README.md, the ingress pool}
+      - --admin-listen=0.0.0.0:9446
+      - --admin-identity=${GATEWAY_LIMITER_ADMIN_IDENTITY:?see deploy/install/README.md, the ingress pool}
+      - --limits=/limiter/state/limits.json
+      - --blocks=/limiter/state/blocks.json
+      - --changes-log=/limiter/state/changes.jsonl
+      - --admin-client-ca=/limiter/ops-ca.crt
+    volumes:
+      - "${GATEWAY_OPS_CA:?see site.env.example OPS_CA_FILE}:/limiter/ops-ca.crt:ro"

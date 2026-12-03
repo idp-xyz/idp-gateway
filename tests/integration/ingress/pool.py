@@ -69,6 +69,7 @@ DEPLOY = ROOT / 'deploy/compose'
 MKBRIDGE = ROOT / 'deploy/install/install/mkbridge.py'
 MKFRONT = ROOT / 'deploy/install/install/mkfront.py'
 LIMITER_OVERLAY = ROOT / 'deploy/install/compose/gateway-limiter.yml'
+LIMITER_OPS_OVERLAY = ROOT / 'deploy/install/compose/gateway-limiter-ops.yml'   # the admin listener trusts the ops console client CA, not the pool's
 LOCK = ROOT / 'deploy/agentgateway/agentgateway.lock.json'
 EVIDENCE = HERE / 'evidence/pool-standin.json'
 GO = '/usr/local/go/bin/go'
@@ -195,14 +196,16 @@ def settings(standin_cert: Path, standin_key: Path) -> dict:
         'GATEWAY_LIMITER_STATE_DIR': str(WORK / 'limits'),
         'GATEWAY_LIMITER_ADMIN_IDENTITY': CONSOLE_ID,
         'GATEWAY_LIMITER_ADMIN_PORT': str(PORT['admin']),
+        # gateway-limiter-ops.yml: the admin listener's client CA is the ops console client CA, a second CA the pool's does not sign for.
+        'GATEWAY_OPS_CA': str(WORK / 'certs/ops-ca.crt'),
     }
 
 
 def compose_files() -> list[str]:
     # pool.yml goes last: it replaces the nginx.conf volumes of the bridge and front overlays (see its header).
-    # gateway-limiter.yml is the file install.sh uses, unchanged.
+    # gateway-limiter.yml and gateway-limiter-ops.yml are the files install.sh uses, unchanged.
     return ['-f', str(DEPLOY / 'compose.yml'), '-f', str(WORK / 'bridge/backend-bridge.yml'),
-            '-f', str(WORK / 'front/ingress-front.yml'), '-f', str(LIMITER_OVERLAY), '-f', str(HERE / 'pool.yml')]
+            '-f', str(WORK / 'front/ingress-front.yml'), '-f', str(LIMITER_OVERLAY), '-f', str(LIMITER_OPS_OVERLAY), '-f', str(HERE / 'pool.yml')]
 
 
 def compose(*argv: str, timeout: float = 300) -> subprocess.CompletedProcess:
@@ -444,6 +447,9 @@ def issue_material(control: str | None) -> tuple[Path, Path]:
     put(WORK / 'certs/ca.crt', ca_pem, 0o644)
     put(WORK / 'pool/tls/ca.crt', ca_pem, 0o644)
     put(WORK / 'control/tls/ca.crt', ca_pem, 0o644)
+    # 运维控制台客户端 CA：另一张，只签控制台的证书（限流服务的管理口只信它，网关一路只信池的 CA）。
+    ops_key, ops_cert = new_ca('ops console client CA')
+    put(WORK / 'certs/ops-ca.crt', pem_cert(ops_cert), 0o644)
     # 桥的服务端证书也用这个套件自己的 CA 签（不用 mkpki.sh：套件已有这套签发的办法，CA 是内存里的）。
     # 它带桥的每个 server_name 作为 DNS 名；网关核对的是 upstream_sni，所以那个名字必须在里面。
     # 目录里的文件名是桥的叠加文件要的：server.crt、server.key、ca.crt。
@@ -454,8 +460,20 @@ def issue_material(control: str | None) -> tuple[Path, Path]:
         'standin': leaf(ca_key, ca_cert, UPSTREAM_HOST, [], [UPSTREAM_HOST], True),
         'bridge': leaf(ca_key, ca_cert, 'backend-bridge', [BRIDGE_ID], [BRIDGE_SNI, SPARE_SNI], True),
         'limiter': leaf(ca_key, ca_cert, 'gateway-limiter', [LIMITER_ID], [LIMITER_NAME], True),
-        'console': leaf(ca_key, ca_cert, 'ops-console', [CONSOLE_ID], [], False),
+        'console': leaf(ops_key, ops_cert, 'ops-console', [CONSOLE_ID], [], False),
     }
+    # 同一个控制台身份，但由池的 CA 签（装好的池原来的做法）：管理口不再信池的 CA，这一张进不来。
+    pool_signed = leaf(ca_key, ca_cert, 'ops-console-pool-ca', [CONSOLE_ID], [], False)
+    put(WORK / 'certs/console-pool-ca.crt', pool_signed[0], 0o644)
+    put(WORK / 'certs/console-pool-ca.key', pool_signed[1])
+    # 操作员 CA 签的别的身份：握手过得去，应用层 401。
+    other = leaf(ops_key, ops_cert, 'ops-other', ['spiffe://idp.xyz/someone-else'], [], False)
+    put(WORK / 'certs/ops-other.crt', other[0], 0o644)
+    put(WORK / 'certs/ops-other.key', other[1])
+    # 操作员 CA 签的、写着网关身份的证书：不能上网关一路。
+    as_gateway = leaf(ops_key, ops_cert, 'ops-as-gateway', [GATEWAY_ID], [], False)
+    put(WORK / 'certs/ops-as-gateway.crt', as_gateway[0], 0o644)
+    put(WORK / 'certs/ops-as-gateway.key', as_gateway[1])
     for name, (cert, key) in pairs.items():
         cert_mode = 0o644
         if name == 'publisher':
@@ -2447,15 +2465,17 @@ class AdminConnection(http.client.HTTPSConnection):
 
 
 def admin(method: str, path: str, payload=None, cert: str | None = 'console', port: int | None = None,
-          certs: Path | None = None, content_type: str = 'application/json', raw: bytes | None = None) -> dict:
-    """One call to the limiter's admin API. cert names a pair in `certs` (default WORK/certs); None sends no client certificate.
-    'at' is the monotonic time the answer had been read."""
+          certs: Path | None = None, content_type: str = 'application/json', raw: bytes | None = None,
+          client_certs: Path | None = None) -> dict:
+    """One call to the limiter's admin API. cert names a pair in `client_certs` (default `certs`, default WORK/certs); None sends no client
+    certificate; the server's certificate is checked against `certs`/ca.crt (the pool's CA). 'at' is the monotonic time the answer had been read."""
     certs = certs or WORK / 'certs'
+    client_certs = client_certs or certs
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_verify_locations(certs / 'ca.crt')
     if cert:
-        context.load_cert_chain(certs / f'{cert}.crt', certs / f'{cert}.key')
+        context.load_cert_chain(client_certs / f'{cert}.crt', client_certs / f'{cert}.key')
     body = raw if raw is not None else (json.dumps(payload).encode() if payload is not None else None)
     headers = {'Host': LIMITER_NAME}
     if body is not None:
@@ -2724,31 +2744,42 @@ def run_block_cases(results: Results) -> None:
     results.check('and the block survived all of it', decision_ok(call('GET', PATH['bridged'], token, backend='bridged')))
     admin_unblock(block_id or '', 'suite: unreadable file, lifted')
 
-    results.case('IN-54', 'another identity on the admin API is refused: the gateway\'s, the publisher\'s, none; and the console\'s certificate is not served on the decision path')
+    results.case('IN-54', 'another identity on the admin API is refused: another identity from the ops CA, any certificate of the pool\'s CA (the gateway\'s, the publisher\'s, '
+                          'even the console\'s identity signed by the pool\'s CA), none; and the ops CA\'s certificates are not served on the decision path')
     lines_before, ids_before, version_before = len(change_lines()), block_ids(), admin_limits().get('version')
     intruder = {'id': 'intruder', 'key_dimensions': ['backend'], 'max_requests': 1, 'window_seconds': 1}
-    attempts = {}
-    for name in ('gateway', 'publisher'):
-        attempts[f'{name}: list blocks'] = admin('GET', '/v1/ops/blocks', cert=name)
-        attempts[f'{name}: add a block'] = admin('POST', '/v1/ops/blocks', {'kind': 'subject', 'value': 'blk-intruder', 'reason': 'x', 'by': 'x'}, cert=name)
-        attempts[f'{name}: read limits'] = admin('GET', '/v1/ops/limits', cert=name)
-        attempts[f'{name}: upsert a rule'] = admin('POST', '/v1/ops/limits/upsert_rule', {'rule': intruder, 'expected_version': version_before, 'reason': 'x', 'by': 'x'}, cert=name)
+    attempts, handshake = {}, {}
+    for name in ('ops-other', 'gateway', 'publisher', 'console-pool-ca'):
+        into = attempts if name == 'ops-other' else handshake
+        into[f'{name}: list blocks'] = admin('GET', '/v1/ops/blocks', cert=name)
+        into[f'{name}: add a block'] = admin('POST', '/v1/ops/blocks', {'kind': 'subject', 'value': 'blk-intruder', 'reason': 'x', 'by': 'x'}, cert=name)
+        into[f'{name}: read limits'] = admin('GET', '/v1/ops/limits', cert=name)
+        into[f'{name}: read changes'] = admin('GET', '/v1/ops/changes', cert=name)
+        into[f'{name}: upsert a rule'] = admin('POST', '/v1/ops/limits/upsert_rule', {'rule': intruder, 'expected_version': version_before, 'reason': 'x', 'by': 'x'}, cert=name)
     bare = admin('GET', '/v1/ops/blocks', cert=None)
-    results.note('statuses', {key: value['status'] for key, value in attempts.items()})
+    results.note('statuses (ops CA, other identity)', {key: value['status'] for key, value in attempts.items()})
+    results.note('pool CA certificates on the admin listener', {key: value['error'] or value['status'] for key, value in handshake.items()})
     results.note('no client certificate', bare['error'] or bare['status'])
-    results.check('the gateway\'s and the publisher\'s certificates (same CA, other identities) get 401 on every admin path, read or write',
+    results.check('another identity signed by the ops CA gets 401 on every admin path, read or write',
                   all(item['status'] == 401 for item in attempts.values()))
+    results.check('certificates of the pool\'s CA (the gateway\'s, the publisher\'s, the console\'s identity signed by the pool\'s CA) are refused at the handshake on every admin path: '
+                  'the admin listener does not trust the pool\'s CA',
+                  all(item['status'] is None and bool(item['error']) for item in handshake.values()))
     results.check('without a client certificate the connection is refused', bare['status'] is None and bool(bare['error']))
     results.check('nothing changed: no new line in changes.jsonl, the block list and the limits version are as before',
                   len(change_lines()) == lines_before and block_ids() == ids_before and admin_limits().get('version') == version_before)
     on_decision_path = to_limiter('console')
+    as_gateway = to_limiter('ops-as-gateway')
     results.note('the console\'s certificate on the decision listener', on_decision_path)
-    results.check('the console\'s certificate on the decision listener (the gateway\'s one) is 401', on_decision_path.get('status') == 401)
+    results.note('an ops CA certificate with the gateway\'s identity on the decision listener', as_gateway)
+    results.check('the console\'s certificate (ops CA) is refused on the decision listener (the gateway\'s one): the handshake fails, no HTTP answer',
+                  on_decision_path.get('status') is None and refused(on_decision_path))
+    results.check('an ops CA certificate that says it is the gateway is refused there too', as_gateway.get('status') is None and refused(as_gateway))
     mark = limiter_mark()
-    admin('GET', '/v1/ops/blocks', cert='publisher')
+    admin('GET', '/v1/ops/blocks', cert='ops-other')
     rows = limiter_since(mark, 0, 1.5)
-    results.check('the limiter logged the refused identity (the publisher\'s) on the admin listener',
-                  any('admin refused' in str(row.get('msg')) and row.get('caller') == PUBLISHER_ID for row in rows))
+    results.check('the limiter logged the refused identity (the other ops CA identity) on the admin listener',
+                  any('admin refused' in str(row.get('msg')) and row.get('caller') == 'spiffe://idp.xyz/someone-else' for row in rows))
     ports = json.loads(docker('inspect', container('gateway-limiter').get('id', '')).stdout or '[{}]')[0].get('NetworkSettings', {}).get('Ports') or {}
     results.note('published ports of the limiter container', ports)
     results.check('only the admin port is published, on 127.0.0.1 (the decision port 9445 is not)',
@@ -2826,6 +2857,14 @@ def run_block_cases(results: Results) -> None:
                   and (WORK / 'limits/changes.jsonl').stat().st_mode & 0o777 == 0o600)
     results.check('neither the limiter nor the gateway was restarted',
                   container('gateway-limiter').get('started') == limiter_started and container('agentgateway').get('started') == gateway_started)
+    served = admin('GET', '/v1/ops/changes?limit=3')
+    records = (served['json'] or {}).get('records') or []
+    results.note('GET /v1/ops/changes?limit=3', [{key: row.get(key) for key in ('operation', 'by', 'reason')} for row in records])
+    results.check('GET /v1/ops/changes gives the last lines of changes.jsonl over the ops CA\'s mutual TLS, newest first, verbatim (the file stays mode 0600)',
+                  served['status'] == 200 and records == list(reversed(change_lines()[-3:])) and (WORK / 'limits/changes.jsonl').stat().st_mode & 0o777 == 0o600)
+    bounded = [admin('GET', f'/v1/ops/changes?limit={n}')['status'] for n in (0, 201, 'x')]
+    one = (admin('GET', '/v1/ops/changes?limit=1')['json'] or {}).get('records') or []
+    results.check('limit is validated (0, 201 and "x" are 400) and limit=1 gives one line', bounded == [400, 400, 400] and len(one) == 1)
 
     results.case('IN-57', 'concurrent upserts with the same expected_version: one is 200, the others 409')
     for width in (2, 6):
@@ -2981,18 +3020,19 @@ def free_port() -> int:
 class HostLimiter:
     """The limiter binary of this run as a process on the host, on the state directory and the certificates install.sh layout made."""
 
-    def __init__(self, root: Path):
-        self.pki = root / 'pki'
+    def __init__(self, root: Path, ops: Path):
+        self.pki, self.ops = root / 'pki', ops
         self.ports = {'listen': free_port(), 'admin': free_port()}
         self.process = subprocess.Popen(
             [str(WORK / 'bin/gateway-limiter'), '--listen', f"127.0.0.1:{self.ports['listen']}", '--admin-listen', f"127.0.0.1:{self.ports['admin']}",
              '--tls-cert', str(self.pki / 'gateway-limiter.crt'), '--tls-key', str(self.pki / 'gateway-limiter.key'), '--client-ca', str(self.pki / 'ca.crt'),
+             '--admin-client-ca', str(self.ops / 'ca.crt'),
              '--gateway-identity', 'spiffe://idp.test/egress/agentgateway', '--admin-identity', CONSOLE_ID,
              '--limits', str(root / 'limiter/limits.json'), '--blocks', str(root / 'limiter/blocks.json'), '--changes-log', str(root / 'limiter/changes.jsonl')],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def call(self, method: str, path: str, payload=None) -> dict:
-        return admin(method, path, payload, cert='ops-console', port=self.ports['admin'], certs=self.pki)
+        return admin(method, path, payload, cert='ops-console', port=self.ports['admin'], certs=self.pki, client_certs=self.ops)
 
     def wait(self) -> bool:
         return bool(wait_for(lambda: self.call('GET', '/v1/ops/limits')['status'] == 200, 15, 0.3))
@@ -3021,9 +3061,14 @@ def run_layout_case(results: Results) -> None:
     limits_file = base / 'limits.json'
     put(limits_file, json.dumps(limits_document('operator-1'), indent=2) + '\n', 0o640)
     me = subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
+    # 整机一份的运维控制台客户端 CA 与控制台的证书，用 mkpki.sh --ops-ca 做（ops.sh 用的就是它）；池的 layout 只拿它的公开证书。
+    ops_ca = base / 'ops-ca'
+    made = subprocess.run(['bash', str(bundle / 'install/mkpki.sh'), str(ops_ca), '--ops-ca'], capture_output=True, text=True)
+    results.check('(set-up) mkpki.sh --ops-ca makes the ops console client CA and the console\'s certificate', made.returncode == 0 and (ops_ca / 'ops-console.key').exists())
 
     def site(name: str = 'site.env', **override) -> Path:
         values = {'ROOT': root, 'RUN_USER': me, 'POOL_NAME': 'idp-gateway-ingress-layout', 'KIND': 'ingress', 'INGRESS_SPEC': base / 'spec.json',
+                  'OPS_CA_FILE': ops_ca / 'ca.crt',
                   'LIMITS_FILE': limits_file, 'LIMITER_ADMIN_PORT': '27655', 'CALLERS_LISTEN': '127.0.0.1:1', 'READBACK_PORT': '1',
                   'STAGING_PORT': '1', 'KEEPER_METRICS_LISTEN': '127.0.0.1:1', 'GATEWAY_IMAGE': 'example.invalid/none@sha256:0'}
         values.update(override)
@@ -3042,14 +3087,15 @@ def run_layout_case(results: Results) -> None:
     results.note('first layout', {'exit': first.returncode, 'stderr': first.stderr[-300:]})
     blocks_file = root / 'limiter/blocks.json'
     results.check('layout of a fresh root: exit 0; the limits file is in $ROOT/limiter; an empty blocks.json (mode 0600) is made; '
-                  'the pki has the limiter\'s certificate and the console\'s client certificate',
+                  'the pki has the limiter\'s certificate and the ops CA\'s public certificate, and no console certificate or key (the pool\'s CA signs none)',
                   first.returncode == 0 and live.read_bytes() == limits_file.read_bytes()
                   and blocks_file.read_text() == '{"entries":[]}\n' and blocks_file.stat().st_mode & 0o777 == 0o600
-                  and (root / 'pki/ops-console.crt').exists() and (root / 'pki/gateway-limiter.crt').exists())
+                  and not (root / 'pki/ops-console.crt').exists() and not (root / 'pki/ops-console.key').exists()
+                  and (root / 'pki/gateway-limiter.crt').exists() and (root / 'pki/ops-ca.crt').read_bytes() == (ops_ca / 'ca.crt').read_bytes())
     env_text = (root / 'deploy/compose/.env').read_text()
     results.check('the .env has the admin identity spiffe://idp.xyz/ops-console, the admin port and the state directory',
                   f'GATEWAY_LIMITER_ADMIN_IDENTITY={CONSOLE_ID}' in env_text and 'GATEWAY_LIMITER_ADMIN_PORT=27655' in env_text
-                  and f'GATEWAY_LIMITER_STATE_DIR={root}/limiter' in env_text)
+                  and f'GATEWAY_LIMITER_STATE_DIR={root}/limiter' in env_text and f'GATEWAY_OPS_CA={root}/pki/ops-ca.crt' in env_text)
     state_before = file_state(live)
     again = install('layout', site_file)
     results.check('layout again with nothing changed exits 0 and does not touch the live file (same inode and time)',
@@ -3071,14 +3117,14 @@ def run_layout_case(results: Results) -> None:
     put(limits_file, json.dumps(limits_document('operator-2', reload_max=7), indent=2) + '\n', 0o640)
 
     # 真的限流服务（本次运行编的二进制）跑在 ROOT/limiter 上，用 layout 做出来的证书：控制台的证书调管理接口改一条规则。
-    server = HostLimiter(root)
+    server = HostLimiter(root, ops_ca)
     try:
         up = server.wait()
         results.check('(set-up) the limiter binary starts on $ROOT/limiter with the certificates layout made and serves the console\'s certificate',
                       up and (server.call('GET', '/v1/ops/limits')['json'] or {}).get('version') == 'operator-2')
         changed = server.call('POST', '/v1/ops/limits/upsert_rule', {'rule': {'id': 'by-console', 'key_dimensions': ['backend'], 'max_requests': 9, 'window_seconds': 60},
                                                                       'expected_version': 'operator-2', 'reason': 'suite: console change', 'by': 'ops-user-1'})
-        results.check('the console certificate made by mkpki.sh changes a rule through the API: 200, version console-1',
+        results.check('the console certificate made by mkpki.sh --ops-ca changes a rule through the API: 200, version console-1',
                       changed['status'] == 200 and (changed['json'] or {}).get('version') == 'console-1')
     finally:
         server.stop()
@@ -3102,7 +3148,7 @@ def run_layout_case(results: Results) -> None:
     results.check('layout after the export exits 0 and leaves the live file alone (same inode and time: the buckets are not reset)',
                   after_export.returncode == 0 and file_state(live) == live_before)
     # 强制：丢掉控制台的改动。
-    server = HostLimiter(root)
+    server = HostLimiter(root, ops_ca)
     try:
         server.wait()
         second = server.call('POST', '/v1/ops/limits/upsert_rule', {'rule': {'id': 'by-console-2', 'key_dimensions': ['backend'], 'max_requests': 9, 'window_seconds': 60},

@@ -90,6 +90,20 @@ type Table struct {
 	Rows  []Row
 }
 
+// BanRow 是封禁表里的一个操作。
+type BanRow struct {
+	OperationID string
+	BannedAt    string
+	BannedBy    string
+	Reason      string
+}
+
+// BanTable 是整张封禁表。
+type BanTable struct {
+	Epoch uint64
+	Rows  []BanRow
+}
+
 // Result 是一次调用的结果。State 在 REVOKED、LIFTED、REVOKED_NOT_WRITTEN 时有值（读到应答正文时
 // LIFT_NOT_WRITTEN 也有），Table 在 LISTED 时有值。Status 是 HTTP 状态码，没有拿到应答时为 0。
 // Detail 只在 UNKNOWN 时有值，说的是出了什么事；里面不会有应答正文。
@@ -99,6 +113,8 @@ type Result struct {
 	Detail  string
 	State   *State
 	Table   *Table
+	// Bans 在 ListBans 得到 LISTED 时有值。
+	Bans *BanTable
 }
 
 // Config 说明撤销接口在哪里、怎么连。
@@ -221,6 +237,41 @@ func (c *Client) List(ctx context.Context) Result {
 	default:
 		return c.byStatus(status, OutcomeUnknownAccount)
 	}
+}
+
+type banState struct {
+	RevocationEpoch  *uint64     `json:"revocation_epoch"`
+	BannedOperations []bannedRow `json:"banned_operations"`
+}
+
+type bannedRow struct {
+	OperationID *string `json:"operation_id"`
+	BannedAt    *string `json:"banned_at"`
+	BannedBy    *string `json:"banned_by"`
+	Reason      *string `json:"reason"`
+}
+
+// ListBans 读整张封禁表（GET /v1/egress/operation-bans）。
+func (c *Client) ListBans(ctx context.Context) Result {
+	status, body, err := c.do(ctx, http.MethodGet, OperationBansPath, nil, func(status int) bool { return status == http.StatusOK })
+	if err != nil {
+		return unknown(0, err.Error())
+	}
+	if status != http.StatusOK {
+		return c.byStatus(status, OutcomeUnknownOperation)
+	}
+	var state banState
+	if err := decodeOne(body, &state); err != nil || state.RevocationEpoch == nil || state.BannedOperations == nil {
+		return unknown(status, "the answer to the read is not a ban table")
+	}
+	table := &BanTable{Epoch: *state.RevocationEpoch, Rows: make([]BanRow, 0, len(state.BannedOperations))}
+	for _, row := range state.BannedOperations {
+		if row.OperationID == nil || row.BannedAt == nil || row.BannedBy == nil || row.Reason == nil {
+			return unknown(status, "the answer to the read is not a ban table")
+		}
+		table.Rows = append(table.Rows, BanRow{OperationID: *row.OperationID, BannedAt: *row.BannedAt, BannedBy: *row.BannedBy, Reason: *row.Reason})
+	}
+	return Result{Outcome: OutcomeListed, Status: status, Bans: table}
 }
 
 // Ban 封禁一个操作。原因不能为空。请求没有发出去（参数不合格）时返回错误；发出去之后不返回错误。
