@@ -84,7 +84,7 @@ def units(a):
     root = a.root.rstrip('/')
     for v in (root, a.jwks_file or '/'):
         assert os.path.isabs(v), f'{v} 要是绝对路径'
-    jwks_file = a.jwks_file or '/var/lib/idp-gateway-ops-jwks/jwks.json'
+    jwks_file = a.jwks_file or root + '/jwks/jwks.json'
     jwks_dir = os.path.dirname(jwks_file)
     hostport(a.console_listen, '--console-listen')
     hostport(a.logd_listen, '--logd-listen')
@@ -118,7 +118,8 @@ WantedBy=multi-user.target
 '''
 
     files['idp-gateway-ops-jwks.service'] = f'''# 登录签发方的 JWKS 保持新鲜，给控制台验令牌用（gateway-control sync-jwks，ADR-0015；池里的 jwks 服务做的是同一件事）。
-# 临时账号（DynamicUser），文件在 {jwks_dir}，0644：控制台只读它，写它的是另一个账号，控制台被攻破也改不了验签的密钥。
+# 专用的系统账号 {a.jwks_user}，文件在 {jwks_dir}，0644：控制台只读它，写它的是另一个账号，控制台被攻破也改不了验签的密钥。
+# 不用 DynamicUser：它的状态目录在 /var/lib/private（0700，只有 root 进得去）下面，控制台的账号够不着那个文件（2026-12-03 宿主机上撞到的）。
 # 签发方连续 15 分钟拿不到就清空文件，控制台随之拒绝所有令牌（宁可登不进，不用旧密钥）。
 
 [Unit]
@@ -128,9 +129,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-DynamicUser=yes
-StateDirectory={os.path.basename(jwks_dir)}
-StateDirectoryMode=0755
+User={a.jwks_user}
+Group={a.jwks_user}
+UMask=0022
+ReadWritePaths={jwks_dir}
 ExecStart={root}/bin/gateway-control sync-jwks --url {a.jwks_url} --output {jwks_file} \\
     --interval 15s --timeout 3s --max-stale 15m --mode=0644
 Restart=always
@@ -215,6 +217,7 @@ def main():
               'console-listen', 'logd-listen', 'pools', 'retention-days', 'max-size'):
         u.add_argument('--' + k, required=True)
     u.add_argument('--client-ca', default=''); u.add_argument('--jwks-file', default='')
+    u.add_argument('--jwks-user', default='idp-ops-jwks')
     a = ap.parse_args()
     {'pools': pools, 'units': units}[a.cmd](a)
 

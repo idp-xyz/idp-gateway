@@ -343,7 +343,7 @@
 |---|---|---|
 | `idp-gateway-ops-console.service` | `gateway-console`，听 `127.0.0.1:19100` | 账号 `idp-ops-console`（不在 docker 组）；只读自己的 `etc/`、各池 `pki/` 里的 `*.crt`、日志目录；只有 `console/` 可写 |
 | `idp-gateway-ops-logd.service` | `gateway-logd`，UDP `127.0.0.1:5140`，按池按天写 JSONL，留 14 天、目录上限 `LOG_MAX_SIZE` | 账号 `idp-ops-logd`；只有 `logs/` 可写 |
-| `idp-gateway-ops-jwks.service` | `gateway-control sync-jwks`（ADR-0015），每 15 秒同步 Gatekeeper 的 JWKS 到 `/var/lib/idp-gateway-ops-jwks/jwks.json`（0644） | 临时账号（`DynamicUser`）：控制台只读它，被攻破也改不了验签的密钥 |
+| `idp-gateway-ops-jwks.service` | `gateway-control sync-jwks`（ADR-0015），每 15 秒同步 Gatekeeper 的 JWKS 到 `$OPS_ROOT/jwks/jwks.json`（0644） | 专用账号 `idp-ops-jwks`（不是控制台的账号）：控制台只读它，被攻破也改不了验签的密钥。不用 `DynamicUser`：它的状态目录在 0700 的 `/var/lib/private` 下，控制台读不到（2026-12-03 宿主机上撞到） |
 | `idp-gateway-ops-login.service` | oauth2-proxy 容器（compose 项目 `idp-gateway-ops-login`），`network_mode: host`，只听 `127.0.0.1:4180` | root 起 compose；容器不是 root、没有 capability、根文件系统只读 |
 | nginx 的 `location ^~ /ops/` | gw.idp.xyz 站点里加一段（`ops/nginx/`），`/ops/oauth2/` 上 `limit_req` | 宿主机 nginx |
 

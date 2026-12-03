@@ -34,7 +34,9 @@ done
 IS_ROOT=; [ "$(id -u)" = 0 ] && IS_ROOT=1
 own() { [ -z "$IS_ROOT" ] || chown "$@"; }
 R="$OPS_ROOT"
-JWKS_FILE="${JWKS_FILE:-/var/lib/idp-gateway-ops-jwks/jwks.json}"
+# JWKS 由专用账号写在 $R/jwks/ 里（0755 目录、0644 文件）：控制台只读，写它的不是控制台的账号。
+JWKS_USER="${JWKS_USER:-idp-ops-jwks}"
+JWKS_FILE="${JWKS_FILE:-$R/jwks/jwks.json}"
 
 # 每个池读出需要的几项。在子 shell 里读：site.env 是 shell 文件，不能让一个池的值漏到下一个。
 POOLSPECS=(); INGRESS_ROOT=; INGRESS_NAME=; NINGRESS=0; POOLROOTS=(); LOGPOOLS=()
@@ -72,7 +74,7 @@ ops)
 
   # 账号：系统账号，没有家目录、没有登录壳，不加进任何组。已有的不动。
   if [ -n "$IS_ROOT" ]; then
-    for u in "$CONSOLE_USER" "$LOGD_USER"; do
+    for u in "$CONSOLE_USER" "$LOGD_USER" "$JWKS_USER"; do
       id "$u" >/dev/null 2>&1 || { useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$u"; echo "ops: 建了账号 $u"; }
       if id -nG "$u" | tr ' ' '\n' | grep -qx docker; then echo "ops: $u 在 docker 组里，拒绝：它等于 root" >&2; exit 2; fi
     done
@@ -85,6 +87,7 @@ ops)
   install -d -m 0700 "$R/console"; own "$CONSOLE_USER:$CONSOLE_GROUP" "$R/console"
   install -d -m 0700 "$R/login"
   install -d -m 2750 "$R/logs"; own "$LOGD_USER:$CONSOLE_GROUP" "$R/logs"; chmod 2750 "$R/logs"
+  install -d -m 0755 "$(dirname "$JWKS_FILE")"; own "$JWKS_USER:$JWKS_USER" "$(dirname "$JWKS_FILE")"
 
   # 二进制和页面。页面整个换：旧的带哈希的资源文件不留。
   install -m 0755 "$HERE/ops/bin/gateway-console" "$HERE/ops/bin/gateway-logd" "$R/bin/"
@@ -170,7 +173,7 @@ ENV
   # 单元：只生成。装的人对着它们看一遍再装。
   python3 -I "$HERE/install/mkops.py" units --out-dir "$R/units" --root "$R" \
     --console-user "$CONSOLE_USER" --console-group "$CONSOLE_GROUP" --logd-user "$LOGD_USER" --logd-group "$LOGD_GROUP" \
-    --public-origin "$PUBLIC_ORIGIN" --issuer "$ISSUER" --audience "$AUDIENCE" --jwks-url "$JWKS_URL" --jwks-file "$JWKS_FILE" \
+    --public-origin "$PUBLIC_ORIGIN" --issuer "$ISSUER" --audience "$AUDIENCE" --jwks-url "$JWKS_URL" --jwks-file "$JWKS_FILE" --jwks-user "$JWKS_USER" \
     --console-listen "$CONSOLE_LISTEN" --logd-listen "$LOGD_LISTEN" --pools "$(IFS=,; echo "${LOGPOOLS[*]}")" \
     --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${CLIENT_CA:+--client-ca "$CLIENT_CA"}
   chmod 0644 "$R"/units/*.service
