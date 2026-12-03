@@ -70,6 +70,7 @@ if [ -n "${FABRIC_LISTEN:-}" ]; then
   [[ "$FABRIC_IDENTITY" =~ ^spiffe://[^[:space:]]+$ ]] || { echo "site.env：FABRIC_IDENTITY 写成 spiffe:// 开头的 URI" >&2; exit 2; }
   [[ "$FABRIC_AUTHZ_PORT" =~ ^[0-9]{4,5}$ ]] || { echo "site.env：FABRIC_AUTHZ_PORT 写一个本机端口（每个池不同）" >&2; exit 2; }
   [[ "$FABRIC_CLIENT_DIR" == /* ]] || { echo "site.env：FABRIC_CLIENT_DIR 要写绝对路径" >&2; exit 2; }
+  [ -z "${FABRIC_CLIENT_CSR:-}" ] || [[ "$FABRIC_CLIENT_CSR" == /* ]] || { echo "site.env：FABRIC_CLIENT_CSR 要写绝对路径" >&2; exit 2; }
   if [ -n "$SF" ]; then [ -n "${FABRIC_SIGNER_REF:-}" ] || { echo "site.env：CARRIER=sfintl 时要写 FABRIC_SIGNER_REF（signer:…）" >&2; exit 2; }
   else [ -z "${FABRIC_SIGNER_REF:-}" ] || { echo "site.env：只有 CARRIER=sfintl 才写 FABRIC_SIGNER_REF" >&2; exit 2; }; fi
   FABRIC=1
@@ -385,7 +386,7 @@ fabric)
   python3 -I "$HERE/install/mkfabric.py" check --snapshot "$SNAPSHOT" --policy "$ROOT/authz/policy.json" \
     --compiled-gateway "$F/check/gateway.yaml" --compiled-policy "$F/check/policy.json"
   # 4. 证书：Fabric 客户端 CA 与客户端证书在池的目录之外、几个池共用（已有就沿用）；本池的服务端证书用本池的 CA 签。
-  "$HERE/install/mkpki.sh" "$FABRIC_CLIENT_DIR" --fabric-client "$FABRIC_IDENTITY"
+  "$HERE/install/mkpki.sh" "$FABRIC_CLIENT_DIR" --fabric-client "$FABRIC_IDENTITY" ${FABRIC_CLIENT_CSR:+"$FABRIC_CLIENT_CSR"}
   "$HERE/install/mkpki.sh" "$ROOT/pki" --server-leaf gateway-fabric spiffe://idp.test/gateway-fabric "$FABRIC_SERVER_NAME"
   install -m 0644 "$ROOT/pki/gateway-fabric.crt" "$F/tls/server.crt"; install -m 0600 "$ROOT/pki/gateway-fabric.key" "$F/tls/server.key"
   install -m 0644 "$FABRIC_CLIENT_DIR/ca.crt" "$F/tls/client-ca.crt"
@@ -413,7 +414,7 @@ fabric: 准备好了，池里还什么都没有动。往下：
   3. 把 $F/units/ 里的三个单元换进 /etc/systemd/system/（$POOL_NAME-fabric.service 是新的，另两个是带叠加文件的版本），daemon-reload，
      enable --now $POOL_NAME-fabric.service，再起看守
   4. 交给 Fabric 团队：地址 $FABRIC_LISTEN、server_name $FABRIC_SERVER_NAME、端点 CA $F/tls/endpoint-ca.crt、
-     客户端证书和私钥 $FABRIC_CLIENT_DIR/fabric-client.{crt,key}、target_id $FABRIC_TARGET_ID、$F/pool-base.json 里的目录
+     客户端证书 $FABRIC_CLIENT_DIR/fabric-client.crt${FABRIC_CLIENT_CSR:+（私钥在 Fabric 那边，没有经过这里）}${FABRIC_CLIENT_CSR:-和私钥 $FABRIC_CLIENT_DIR/fabric-client.key}、target_id $FABRIC_TARGET_ID、$F/pool-base.json 里的目录
 MSG
   ;;
 fabric-rollback)

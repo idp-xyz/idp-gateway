@@ -13,11 +13,13 @@
 #                          用已有的 CA 单独签一张带几个 DNS 名的服务端证书（桥用：每个后端一个名字）。
 #                          CA 或它的私钥不在就失败，不会新做 CA；证书已在而且 URI 和 DNS 名的集合都一样就什么都不做，
 #                          不一样就重签。上面的普通调用不受影响。
-#   mkpki.sh <目录> --fabric-client <URI>
+#   mkpki.sh <目录> --fabric-client <URI> [<证书请求>]
 #                          Fabric 的客户端证书（gateway-fabric 的 --client-ca 认的那一个）：单独一个「Fabric 客户端 CA」和一张
 #                          客户端叶子 fabric-client（身份 <URI>，一年，与池的叶子一样），放在池的目录之外，几个池共用；
 #                          CA、叶子已在就什么都不做，叶子的 URI 与给的不同就失败（不悄悄换身份）。叶子私钥与 CA 私钥一样只留给 root。
 #                          它不是任何一个池的 CA：Fabric 的 worker 只出示一张客户端证书，而每个池的 CA 不同。
+#                          给了 <证书请求>（绝对路径，Fabric 自己做的私钥的请求）就只签它，不做私钥：私钥一直只在 Fabric 那边。
+#                          请求的签名要对，subjectAltName 要恰好是 URI:<URI>；证书的扩展由这里写，不抄请求里的。
 # CA 私钥留在 <目录>/ca.key（0600）：补证书、一年后重签叶子证书要用。
 set -euo pipefail
 D="$1"; umask 077; mkdir -p "$D"; cd "$D"
@@ -32,8 +34,9 @@ if [ "${2:-}" = "--server-leaf" ]; then
   [ -s ca.crt ] && [ -s ca.key ] || { echo "pki: $D 里没有 CA 或 CA 私钥，不新做" >&2; exit 1; }
 fi
 if [ "${2:-}" = "--fabric-client" ]; then
-  [ "$#" -eq 3 ] || { echo "用法: mkpki.sh <目录> --fabric-client <URI>" >&2; exit 2; }
-  FABRIC_CLIENT=1; CA_CN="IDP Gateway Fabric client CA"
+  case "$#" in 3|4) ;; *) echo "用法: mkpki.sh <目录> --fabric-client <URI> [<证书请求>]" >&2; exit 2;; esac
+  FABRIC_CLIENT=1; CA_CN="IDP Gateway Fabric client CA"; FABRIC_CSR="${4:-}"
+  [ -z "$FABRIC_CSR" ] || [[ "$FABRIC_CSR" == /* ]] || { echo "pki: 证书请求要写绝对路径" >&2; exit 2; }
 fi
 if [ -z "$SERVER_LEAF" ] && [ ! -s ca.crt ]; then
   openssl ecparam -name prime256v1 -genkey -noout -out ca.key
@@ -56,6 +59,18 @@ leaf() { # 文件名 URI DNS名(可空，可以是逗号隔开的几个)
 sans_of() { # 证书文件 -> 排好序的 URI 与 DNS 名，一行一个
   openssl x509 -in "$1" -noout -ext subjectAltName | tail -n +2 | tr ',' '\n' | sed 's/^ *//' | LC_ALL=C sort
 }
+signed() { # 证书请求 文件名 URI：签对方带来的请求，私钥不经过这里；身份按给的 URI 写，不抄请求里的扩展
+  local csr="$1" name="$2" uri="$3" asked
+  [ -s "$name.crt" ] && return 0
+  [ -s "$csr" ] || { echo "pki: 没有证书请求 $csr" >&2; exit 1; }
+  openssl req -in "$csr" -noout -verify 2>/dev/null || { echo "pki: $csr 不是签名对得上的证书请求" >&2; exit 1; }
+  asked=$(openssl req -in "$csr" -noout -text | sed -n '/Subject Alternative Name/{n;p;}' | tr ',' '\n' | sed 's/^ *//' | LC_ALL=C sort)
+  [ "$asked" = "URI:$uri" ] || { echo "pki: $csr 要的身份是「${asked:-（没有）}」，不是 URI:$uri" >&2; exit 1; }
+  printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=URI:%s\nextendedKeyUsage=clientAuth\n' "$uri" > "$name.ext"
+  openssl x509 -req -in "$csr" -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 -days 365 -extfile "$name.ext" -out "$name.crt" 2>/dev/null
+  rm -f "$name.ext"
+  echo "pki: 按请求签了 $name，到期 $(openssl x509 -in "$name.crt" -noout -enddate | cut -d= -f2)"
+}
 if [ -n "$SERVER_LEAF" ]; then
   name="$3"; uri="$4"; dns="$5"
   want=$(printf '%s\n' "URI:$uri" "DNS:${dns//,/$'\n'DNS:}" | LC_ALL=C sort)
@@ -69,7 +84,7 @@ if [ -n "$FABRIC_CLIENT" ]; then
   if [ -s fabric-client.crt ] && [ "$(sans_of fabric-client.crt)" != "URI:$3" ]; then
     echo "pki: $D/fabric-client.crt 的身份是 $(sans_of fabric-client.crt)，与要的 $3 不同；要换身份先删掉它和它的私钥" >&2; exit 1
   fi
-  leaf fabric-client "$3"
+  if [ -n "$FABRIC_CSR" ]; then signed "$FABRIC_CSR" fabric-client "$3"; else leaf fabric-client "$3"; fi
   chmod 644 ./*.crt; chmod 600 ./*.key
   exit 0
 fi
