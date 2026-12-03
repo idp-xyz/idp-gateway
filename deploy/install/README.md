@@ -210,7 +210,7 @@
 1. 所有者点头之后，在宿主机上，`ADMIN_API_KEY` 已在环境里：
 
    ```bash
-   python3 gk/onboard_client.py create --admin-url <login-consent 的地址> --token-url <令牌端点> \
+   python3 gk/onboard_client.py create --admin-url <login-consent 的根地址，例如 http://127.0.0.1:3000，脚本自己加 /admin/api> --token-url <令牌端点> \
        --tenant-id <租户 id> --name <客户端名> --audience <应用的受众> [--audience <另一个受众> ...] \
        --out <凭证文件>
    ```

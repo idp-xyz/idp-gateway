@@ -7,9 +7,9 @@
 ## 它不做什么
 
 - 不注入故障：不 kill、不 stop、不 restart 任何容器，不断网。
-- 不加压：除了第 4 项那 30 个并发请求，两个请求之间至少隔 0.15 秒；一次运行约两百个请求，不到一分钟。
+- 不加压：除了第 4 项和第 10 项那两个 30 个并发请求的突发，两个请求之间至少隔 0.15 秒（第 10 项里第二个调用方那 5 个请求隔 0.1 秒，等于补充速率）；一次运行约两百个请求，不到一分钟。
 - 不写 Gatekeeper：不建客户端、不撤销、不轮换密钥。令牌用已有的客户端凭证取。
-- 不用第二个客户端：所以看不到"客户端 A 碰不到客户端 B"，只看得到"这个客户端拿别的受众的令牌被拒"。
+- 不建第二个客户端：第二个调用方客户端已经有了，给了 `--second-credentials`（或 `--second-token-file`）才做第 10 项；不给就看不到两个调用方之间的事，只看得到"这个客户端拿别的受众的令牌被拒"。
 - 不发布、不改池的任何文件；宿主机模式只做 `docker ps`、`docker logs`、`docker inspect`、`docker image inspect`，和对替身容器的一次 `docker exec <容器> cat <记录文件>`（脚本里有白名单，别的 docker 调用会直接断言失败）。
 
 ## 怎么跑
@@ -22,6 +22,7 @@ python3 check_ingress.py https://api.idp.xyz \
     --credentials /path/to/caller-client.json \
     --token-url https://gk.idp.xyz/oauth2/token --audience ingress-standin \
     --other-credentials /path/to/egress-client.json --other-audience idp-egress-gateway \
+    --second-credentials /path/to/second-caller-client.json \
     --front http://127.0.0.1:28380 \
     --evidence /path/to/evidence/ingress-check-2026-12-03.json
 
@@ -30,6 +31,7 @@ python3 check_ingress.py https://api.idp.xyz \
     --credentials /path/to/caller-client.json \
     --token-url https://gk.idp.xyz/oauth2/token --audience ingress-standin \
     --other-credentials /path/to/egress-client.json --other-audience idp-egress-gateway \
+    --second-credentials /path/to/second-caller-client.json \
     --front http://127.0.0.1:28380 \
     --host-mode --project idp-gateway-pool-ingress \
     --standin-container idp-gateway-ingress-standin --standin-records /state/records.jsonl \
@@ -37,11 +39,11 @@ python3 check_ingress.py https://api.idp.xyz \
     --evidence /path/to/evidence/ingress-check-host-2026-12-03.json
 ```
 
-`--evidence` 独占创建，文件已存在就不写、也不跑。完整的参数在脚本开头和 `--help`。`--jwks-file` 不给时脚本取令牌 `iss` 下的 `/.well-known/jwks.json`（HS256 混淆那一项要公钥）。
+`--second-credentials` 的文件是 `deploy/install/gk/onboard_client.py` 写的平铺形状（`{"tenant_id", "client_id", "client_secret", "audiences", "token_url", "created_at"}`），与第一个调用方同一租户、同一受众，令牌取自同一个 `--token-url` 与 `--audience`；`--credentials` 两种形状都读。也可以给 `--second-token-file`（文件里只有一个令牌）。不给就跳过 C10。`--evidence` 独占创建，文件已存在就不写、也不跑。完整的参数在脚本开头和 `--help`。`--jwks-file` 不给时脚本取令牌 `iss` 下的 `/.well-known/jwks.json`（HS256 混淆那一项要公钥）。
 
 标准输出是一张短表，每项一行：编号、结论、标题和各结论的个数；证据文件里每一项有：对应的验收行、发了什么、期望什么、看到什么、结论。结论四种：`pass`（有一个正面的观察支持期望，不是"没看到错误"）、`fail`、`recorded`（没有固定期望，只记下看到的）、`skipped`（缺前置）。退出码 0 当且仅当没有 `fail`。
 
-做的顺序：C3、C1、C2、C5、C6、C7、C4、C8、C9。C3 的第一个请求同时是"替身的记录读得到、见得到我们自己的请求"的正面对照，之后凡说"没到替身"的，都以它为前提；对照不成就判 `fail`，不判 `pass`。C4 里那 30 个并发请求会把每个调用方的桶用空（每个调用方 20 个突发、每秒补 10 个），所以放在发令牌请求的最后，之后等 5 秒（`--cooldown`）再做读日志的 C8、C9。
+做的顺序：C3、C1、C2、C5、C6、C7、C4、C10、C8、C9。C3 的第一个请求同时是"替身的记录读得到、见得到我们自己的请求"的正面对照，之后凡说"没到替身"的，都以它为前提；对照不成就判 `fail`，不判 `pass`。C4 里那 30 个并发请求会把每个调用方的桶用空（每个调用方 20 个突发、每秒补 10 个），所以放在发令牌请求的最后，之后等 5 秒（`--cooldown`）再做 C10；C10 自己的突发（调用方 1 并发 30 个，调用方 2 同时每 0.1 秒一个共 5 个）之后也等同样的时间，两个突发互不占对方的桶，再做读日志的 C8、C9。
 
 **一个会留痕的动作，默认不做。** `--query-token-probe` 让 C3 把真令牌放进 URL 的查询串发一次（`?access_token=`），为了看网关是否错把它当令牌收。网关的访问日志和宿主机 nginx 的访问日志（不在 docker 里，脚本读不到）都会连查询串一起记下这个令牌。在跑着的池上不要为了检查往日志里放一张有效的令牌；开发机上做过，网关答 401。
 
@@ -66,7 +68,9 @@ python3 check_ingress.py https://api.idp.xyz \
 |---|---|---|
 | GW-AT-001 | C1 | 带有效令牌：没登记的前缀（`/nosuch`、大小写不同、`/standinx`）、没有末尾斜杠的 `/standin`、`/`、登记前缀下没登记的路径，都是 4xx；宿主机模式下替身没有收到 |
 | GW-AT-003 | C3 | 没有令牌、乱写、`alg: none`（真的 `kid`/`iss`/`aud`）、用 JWKS 公钥当 HMAC 密钥的 HS256（四种字节写法）、用完即弃的密钥签的 RS256（真的和不认识的 `kid`）、改了一个负载字符的真令牌，都是 401，替身没有收到 |
-| GW-AT-004（部分） | C3 | 只有受众这一半：另一个受众的真令牌 401。租户之间、客户端之间的隔离看不到（没有第二个客户端） |
+| GW-AT-004（部分） | C3、C10 | 受众这一半：另一个受众的真令牌 401（C3）。同一租户两个客户端：令牌的 `sub` 不同、`tenant_id` 相同，各自的请求到替身时带的是各自的 `sub`（C10）。租户之间的隔离看不到（只有一个租户） |
+| GW-ST-006、GW-NAT-001（部分） | C10 | 第二个调用方与第一个调用方的 `sub` 不同；宿主机模式下替身收到的 `x-idp-verified-subject` 各是各自的；调用方 1 突发被限流时调用方 2 照常 200。跨租户那一半看不到 |
+| GW-NAT-013（按调用方那一半）、GW-AT-019、GW-AT-035 | C10 | 同 C4，再加：调用方 1 突发的同时调用方 2 的 5 个请求全是 200（桶按调用方分开）；宿主机模式下限流服务在这个窗口里的 DENY 行主体都是调用方 1、`refused_by` 是 `per-caller` |
 | GW-AT-005 | C1 | 登记路径上没登记的方法（DELETE、PUT、PATCH、OPTIONS、POST、HEAD 按路由而定）4xx、没有到替身；TRACE 是 nginx 的 405，见下面"对表的更正" |
 | GW-AT-007（部分） | C8 | 这次运行用过的每一个令牌（真的、伪造的、另一个受众的）、我们放进 Cookie 和 `X-Api-Key` 的值、`-----BEGIN`，在 front、网关、限流服务、桥、替身的日志里出现 0 次；"配置和规格文件里没有秘密"不在这里 |
 | GW-AT-008、GW-ST-001 | C7 | `caller_token: STRIP` 下替身的记录里没有 `authorization`（记录里本来就只留它的 sha256，所以"有"也看得出来） |
@@ -99,9 +103,9 @@ C3 里另有三项没有固定期望，只记：两个 `Authorization` 头（有
 只列映射表里说"适用于入口"（`yes` 或 `partly`）、而这个检查没有看的；一行一条。
 
 **要写 Gatekeeper（每次都要仓库所有者同意）**
-- GW-AT-004（租户、第二个客户端那一半）、GW-ST-006、GW-NAT-001：要第二个客户端或租户。
+- GW-AT-004、GW-ST-006、GW-NAT-001 的跨租户那一半：要第二个租户。同一租户的第二个客户端已有（2026-12-03 仓库所有者定的），这些行里两个调用方的那一半由 C10 看。
 - GW-AT-018（签发者换密钥）、GW-AT-026、GW-ST-026、GW-NAT-018、GW-AT-047（撤销那一半）：要撤销或轮换。
-- GW-AT-019、GW-AT-035、GW-NAT-013（每个后端合计）：要一百个以上的调用方，或临时调低限额文件。
+- GW-AT-019、GW-AT-035、GW-NAT-013（每个后端合计；按调用方那一半 C4 与 C10 已看）：要一百个以上的调用方，或临时调低限额文件。
 
 **要在在跑的池上注入故障（或发一份坏配置）**
 - GW-ST-008、GW-ST-010、GW-NAT-006、PDP_UNAVAILABLE、QUOTA_COORDINATOR_DOWN、GW-AT-047（限流服务那一半）：杀掉限流服务。2026-12-02 在真机上做过一次（见 `deploy/install/README.md`）。

@@ -9,6 +9,7 @@
   check_ingress.py https://api.idp.xyz \\
       --credentials /path/caller.json --token-url https://gk.idp.xyz/oauth2/token --audience ingress-standin \\
       --other-credentials /path/other.json --other-audience idp-egress-gateway \\
+      --second-credentials /path/second-caller.json \\
       --front http://127.0.0.1:28380 --evidence /path/ingress-check-20261203.json
 
   宿主机模式（另外读替身的记录、池容器的日志和 docker inspect；只读）：
@@ -31,7 +32,10 @@
                       日志里的路由 id（默认 standin-echo）
   --host-mode         读替身的记录（docker exec <容器> cat <文件>）、docker logs、docker inspect；需要
                       --project、--standin-container、--standin-records；--bundle-dir 可选（读它的 SOURCE 一行）
-  --burst N           第 4 项的并发请求数（默认 30，对着"每个调用方 20 个突发"）；0 不做
+  第二个调用方令牌    --second-credentials FILE（同一个 --token-url 与 --audience；FILE 是 gk/onboard_client.py 写的平铺形状，
+                      或 smoke_ingress.py 那种 {"client": {...}}）或 --second-token-file FILE；同一租户、同一受众的另一个客户端。
+                      可不给，不给则第 10 项 skipped
+  --burst N           第 4 项与第 10 项的并发请求数（默认 30，对着"每个调用方 20 个突发"）；0 不做突发（第 10 项的 1、2 两条照做）
   --cooldown S        突发之后等多少秒再做后面的（默认 5；桶 20 个、每秒补 10 个，满桶要 2 秒）
   --query-token-probe 另做"令牌放在 ?access_token= 里"这一项（默认不做，见下）
   --evidence FILE     证据 JSON；独占创建，文件已存在就不写、不跑
@@ -42,17 +46,23 @@
 不 kill、不 stop、不 restart、不往池的文件里写、不发布、不写 Gatekeeper。凡是需要多于读的检查都没有放进来，
 README（tests/acceptance/ingress-host/README.md）列了哪些没做、为什么。
 
-请求速率：除了第 4 项那一串并发请求，两个请求之间至少隔 0.15 秒（每个调用方每秒补 10 个，这里不超过 7 个）；
-一次运行约两百个请求（含重放给 front 的），不到一分钟。
+请求速率：除了第 4 项和第 10 项那两串并发请求，两个请求之间至少隔 0.15 秒（每个调用方每秒补 10 个，这里不超过 7 个）；
+第 10 项里第二个调用方那 5 个请求隔 0.1 秒（每秒 10 个，等于补充速率，桶是满的）。
+一次运行约两百个请求（含重放给 front 的），不到一分钟；给了第二个调用方令牌再加一个突发和几个请求。
 
 注意：--query-token-probe 会把真令牌放进 URL 的查询串发一次（?access_token=）。网关和公网 nginx 的访问日志都会
 连查询串一起记下它（2026-12-03 在开发机上看到）。所以默认不做：在跑着的池上不要为了检查往日志里放一张有效的令牌。
 
-每一项都有编号（C1 到 C9）、它对应的验收行、发了什么、期望什么、看到什么，结论是
+每一项都有编号（C1 到 C10）、它对应的验收行、发了什么、期望什么、看到什么，结论是
   pass      有一个正面的观察支持期望（状态码对、并且宿主机模式下替身确实没收到，等等）
   fail      观察与期望不符，或期望所需的观察做不出来（比如替身的记录读不了）
   recorded  没有固定期望，只记下看到的
-  skipped   缺少前置（没给另一个受众的令牌、不是宿主机模式、curl 不在）
+  skipped   缺少前置（没给另一个受众或第二个调用方的令牌、不是宿主机模式、curl 不在）
+
+第 10 项（两个调用方）：两个令牌 sub 不同、tenant_id 相同；宿主机模式下各自的请求到替身时带的是各自的 sub；
+调用方 1 并发突发的同时调用方 2 每 0.1 秒一个共 5 个，调用方 1 有 429、调用方 2 全是 200，
+宿主机模式下限流服务在这个窗口里所有 DENY 行的主体都是调用方 1、refused_by 是 per-caller。
+放在第 4 项的突发和它的冷却之后，自己的突发之后也等同样的 --cooldown，两个突发互不占对方的桶。
 """
 from __future__ import annotations
 
@@ -311,7 +321,9 @@ def header_of(token: str) -> dict:
 
 def issue_token(credentials: str, token_url: str, audience: str, cafile: str | None, label: str) -> str:
     with open(credentials, encoding='utf-8') as handle:
-        client = json.load(handle)['client']
+        doc = json.load(handle)
+    # 两种形状：smoke_ingress.py 那种 {"client": {...}}，和 gk/onboard_client.py 写的平铺的 {"client_id": ..., "client_secret": ...}。
+    client = doc.get('client', doc)
     secret(client['client_secret'], label + ' client secret')
     basic = base64.b64encode(f"{client['client_id']}:{client['client_secret']}".encode()).decode()
     secret(basic, label + ' basic auth')
@@ -536,6 +548,7 @@ class Run:
         self.counter = 0
         self.token = ''
         self.other = ''
+        self.second = ''
         self.claims: dict = {}
         self.shapes: dict[str, dict] = {}
         self.path = lambda tail: f'/{args.backend}{tail}'
@@ -876,6 +889,124 @@ def c4_shapes_and_burst(run: Run) -> None:
     time.sleep(args.cooldown)
 
 
+# ---------------------------------------------------------------- C10 两个调用方
+
+def c10_two_callers(run: Run) -> None:
+    check = run.check('C10', 'two callers of one tenant: different subjects, each seen by the stand-in as itself, separate per-caller buckets',
+                      ['GW-AT-004', 'GW-ST-006', 'GW-NAT-001', 'GW-NAT-013'])
+    args, host = run.args, run.host
+    if not run.second:
+        check.add('two callers', 'n/a', 'n/a', {'reason': 'no --second-credentials / --second-token-file'}, 'skipped')
+        return
+    first, second = run.claims, claims_of(run.second)
+    sub1, sub2 = first.get('sub'), second.get('sub')
+    ten1, ten2 = first.get('tenant_id'), second.get('tenant_id')
+
+    # 1. 身份：只记 sha256 前 12 位，不在项里写 sub 与 tenant_id 本身
+    ok = bool(sub1) and bool(sub2) and sub1 != sub2 and bool(ten1) and ten1 == ten2
+    note = None if ok else ('the two tokens carry the same sub (the same caller twice)' if sub1 == sub2 else 'the tenant_id claims differ or are missing')
+    check.add('different sub, same tenant_id', 'the claims of the two tokens, decoded locally', 'sub differs; tenant_id equal and present',
+              {'sub_sha256_12': [sha12(sub1 or ''), sha12(sub2 or '')], 'sub_differs': sub1 != sub2, 'tenant_id_sha256_12': [sha12(ten1 or ''), sha12(ten2 or '')],
+               'tenant_id_equal': bool(ten1) and ten1 == ten2, 'token_sha256_12': [sha12(run.token), sha12(run.second)]},
+              'pass' if ok else 'fail', note)
+
+    # 2. 各自的请求到替身时带各自的 sub：正面观察，要有"替身的记录见过我们自己的请求"这个对照
+    if not host.on:
+        check.add('each caller reaches the stand-in as itself', 'n/a', 'n/a', {'reason': 'needs --host-mode'}, 'skipped')
+    else:
+        sent = []
+        for label, token, sub in (('caller 1', run.token, sub1), ('caller 2', run.second, sub2)):
+            marker = run.marker()
+            ans = http_request(run.public, 'GET', run.path(args.echo_path) + '?' + marker, token)
+            sent.append((label, marker, ans, sub))
+        found = host.reached([m for _, m, _, _ in sent])
+        for label, marker, ans, sub in sent:
+            row = (found or {}).get(marker)
+            seen_sub = ((row or {}).get('headers') or {}).get('x-idp-verified-subject')
+            shown = view(ans)
+            shown['reached_standin'] = None if found is None else row is not None
+            shown['subject_sha256_12'] = sha12(seen_sub) if seen_sub else None
+            verdict, note = 'pass', None
+            if found is None:
+                verdict, note = 'fail', 'the stand-in records could not be read'
+            elif not host.channel_ok:
+                verdict, note = 'fail', 'no positive control: the stand-in records never showed our own valid request'
+            elif ans['status'] != 200 or row is None:
+                verdict, note = 'fail', f'status {ans["status"]}' if ans['status'] != 200 else 'the stand-in has no record of the request'
+            elif seen_sub != sub:
+                verdict, note = 'fail', 'x-idp-verified-subject at the stand-in is not this caller\'s sub'
+            check.add(f'{label} arrives with its own subject', f'GET {args.echo_path} with the {label} token <{sha12(run.token if label == "caller 1" else run.second)}>',
+                      '200, recorded by the stand-in, x-idp-verified-subject equals this token\'s sub', shown, verdict, note)
+
+    # 3. 各自的桶：调用方 1 并发突发的同时调用方 2 慢慢发。C4 的冷却已经补满了桶，这里不再另等。
+    if args.burst <= 0:
+        check.add('per-caller buckets', 'n/a', 'caller 1 gets 429, caller 2 only 200', {'reason': '--burst 0'}, 'skipped')
+        return
+    slow_count, slow_gap = 5, 0.1
+    barrier = threading.Barrier(args.burst + 1)
+    markers = [run.marker('c') for _ in range(args.burst)]
+    slow_markers = [run.marker('d') for _ in range(slow_count)]
+
+    def burst_one(marker: str) -> dict:
+        barrier.wait()
+        return http_request(run.public, 'GET', run.path(args.echo_path) + '?' + marker, run.token, paced=False)
+
+    def slow_all() -> list[dict]:
+        out = []
+        barrier.wait()
+        for index, marker in enumerate(slow_markers):
+            if index:
+                time.sleep(slow_gap)
+            out.append(http_request(run.public, 'GET', run.path(args.echo_path) + '?' + marker, run.second, paced=False))
+        return out
+
+    t0 = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
+    with concurrent.futures.ThreadPoolExecutor(args.burst + 1) as pool:
+        slow_future = pool.submit(slow_all)
+        answers = list(pool.map(burst_one, markers))
+        slow = slow_future.result()
+    tally1: dict = {}
+    for ans in answers:
+        key = ans['status'] if ans['status'] is not None else ans['error']
+        tally1[key] = tally1.get(key, 0) + 1
+    tally2: dict = {}
+    for ans in slow:
+        key = ans['status'] if ans['status'] is not None else ans['error']
+        tally2[key] = tally2.get(key, 0) + 1
+    limited = [a for a in answers if a['status'] == 429]
+    verdict, note = 'pass', None
+    if not limited:
+        verdict, note = 'fail', 'caller 1 got no 429 in its burst'
+    elif any(a['status'] != 200 for a in slow):
+        verdict, note = 'fail', 'caller 2 got something other than 200 while caller 1 was bursting: the buckets are not separate'
+    shown = {'caller1_statuses': dict(sorted(tally1.items(), key=lambda kv: str(kv[0]))), 'caller2_statuses': dict(sorted(tally2.items(), key=lambda kv: str(kv[0]))),
+             'sample_429_of_caller1': shape(limited[0]) if limited else None}
+    check.add(f'caller 1 bursts {args.burst} in parallel while caller 2 sends {slow_count} requests {slow_gap} s apart',
+              f'{args.burst} parallel GET {args.echo_path} with the caller 1 token and, at the same time, {slow_count} GETs {slow_gap} s apart with the caller 2 token',
+              'caller 1: 429 on some; caller 2: 200 on all', shown, verdict, note)
+    if host.on:
+        limiter = host.name('gateway-limiter')
+        for _ in range(10):
+            lines = [json.loads(text) for stamp, text in host.logs(limiter) if stamp[:19] >= t0 and text.startswith('{') and '"ingress limit' in text] if limiter else []
+            lines = [r for r in lines if r.get('backend') == args.backend]
+            denies = [r for r in lines if r.get('result') == 'DENY']
+            if len(denies) >= len(limited):
+                break
+            time.sleep(0.5)
+        others = [r for r in denies if r.get('subject') != sub1 or r.get('refused_by') != 'per-caller']
+        found_ok = bool(denies) and not others
+        check.add('the limiter\'s DENY lines in that window', f'docker logs of gateway-limiter since {t0}Z, backend {args.backend}',
+                  'at least one DENY; every DENY carries caller 1\'s subject and refused_by per-caller',
+                  {'deny_lines': len(denies), 'caller1_429s': len(limited),
+                   'deny_subjects_sha256_12': sorted({sha12(r.get('subject') or '') for r in denies}),
+                   'deny_refused_by': sorted({str(r.get('refused_by')) for r in denies})},
+                  'pass' if found_ok else 'fail',
+                  None if found_ok else ('no DENY line in the window' if not denies else 'a DENY line of another subject or not refused by per-caller'))
+    else:
+        check.add('the limiter\'s DENY lines in that window', 'n/a', 'n/a', {'reason': 'needs --host-mode'}, 'skipped')
+    time.sleep(args.cooldown)
+
+
 # ---------------------------------------------------------------- C5 请求体大小
 
 def front_too_large(host: Host) -> int:
@@ -1205,6 +1336,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument('--other-credentials')
     p.add_argument('--other-audience')
     p.add_argument('--other-token-file')
+    p.add_argument('--second-credentials')
+    p.add_argument('--second-token-file')
     p.add_argument('--jwks-file')
     p.add_argument('--backend', default='standin')
     p.add_argument('--echo-path', default='/v1/echo')
@@ -1238,6 +1371,12 @@ def setup(args) -> tuple[Run, list[str]]:
         run.other = read_token(args.other_token_file, 'other-audience token')
     elif args.other_credentials and args.other_audience and args.token_url:
         run.other = issue_token(args.other_credentials, args.token_url, args.other_audience, args.cacert, 'other-audience token')
+    if args.second_token_file:
+        run.second = read_token(args.second_token_file, 'second caller token')
+    elif args.second_credentials and args.token_url and args.audience:
+        run.second = issue_token(args.second_credentials, args.token_url, args.audience, args.cacert, 'second caller token')
+    elif args.second_credentials:
+        raise Stop('--second-credentials 要同时给 --token-url 与 --audience')
     run.claims = claims_of(run.token)
     notes = []
     if not run.claims.get('sub'):
@@ -1262,7 +1401,9 @@ def table(run: Run) -> str:
 
 
 def evidence_document(run: Run, started: str, finished: str) -> dict:
-    tokens = [{'label': label, 'sha256_12': sha12(value)} for value, label in SECRETS.items() if label in ('caller token', 'other-audience token')]
+    # 两个调用方令牌若是同一个，SECRETS 里只剩后登记的标签，所以按 Run 上的值列
+    tokens = [{'label': label, 'sha256_12': sha12(value)} for label, value in
+              (('caller token', run.token), ('other-audience token', run.other), ('second caller token', run.second)) if value]
     versions = {}
     for name, argv in (('openssl', ['openssl', 'version']), ('curl', ['curl', '--version'])):
         try:
@@ -1276,6 +1417,7 @@ def evidence_document(run: Run, started: str, finished: str) -> dict:
         'note': 'Not an acceptance pass. No token, secret or credential is written here; tokens are named by the first 12 hex of their sha256.',
         'arguments': args, 'python': sys.version.split()[0], 'tools': versions,
         'caller_token': {'sha256_12': sha12(run.token), 'claims': {k: run.claims.get(k) for k in ('iss', 'aud', 'sub', 'tenant_id', 'exp')}},
+        'second_caller_token': {'sha256_12': sha12(run.second), 'claims': {k: claims_of(run.second).get(k) for k in ('iss', 'aud', 'sub', 'tenant_id', 'exp')}} if run.second else None,
         'tokens_used': tokens,
         'pace_seconds': PACE,
         'checks': [c.document() for c in run.checks],
@@ -1294,16 +1436,16 @@ def main() -> int:
     say(f'check_ingress {RUN_ID}: {run.public.base} ({"host" if run.host.on else "outside"} mode), token <{sha12(run.token)}> sub={run.claims.get("sub")}')
     state: dict = {}
     # 顺序：C3 先做（第一个请求是"替身的记录见得到我们的请求"的对照），429 的突发放在最后一个发令牌请求的位置，
-    # 之后等桶补满；读日志的 C8 和 C9 最后，这样日志里有这次运行的全部。
+    # 之后等桶补满；第二个调用方的 C10 紧跟其后（自己的突发之后也等同样的冷却）；读日志的 C8 和 C9 最后，这样日志里有这次运行的全部。
     for step in (lambda: c3_tokens(run), lambda: c1_routing(run), lambda: c2_paths(run), lambda: c5_bodies(run), lambda: c6_protocols(run),
-                 lambda: c7_identity(run, state), lambda: c4_shapes_and_burst(run), lambda: c8_logs(run, state), lambda: c9_running(run)):
+                 lambda: c7_identity(run, state), lambda: c4_shapes_and_burst(run), lambda: c10_two_callers(run), lambda: c8_logs(run, state), lambda: c9_running(run)):
         try:
             step()
         except Exception as exc:   # 一项出了意外，不要丢掉其余的；这一项记为 fail
             name = getattr(step, '__name__', 'step')
             run.checks.append(Check('C?', f'internal error: {type(exc).__name__}', []))
             run.checks[-1].add('internal error', name, 'no exception', {'error': scrub(f'{type(exc).__name__}: {exc}')[:300]}, 'fail')
-    run.checks.sort(key=lambda c: c.id)
+    run.checks.sort(key=lambda c: (len(c.id), c.id))   # C10 排在 C9 之后，不是 C1 之后
     finished = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
     say(table(run))
     document = scrub(json.dumps(evidence_document(run, started, finished), indent=2, ensure_ascii=False))

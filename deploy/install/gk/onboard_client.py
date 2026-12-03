@@ -161,6 +161,12 @@ def read_creds(path, cid):
 def require_tenant(adm, tid):
     st, raw = adm('GET', f'/tenants/{q(tid)}')
     if st == 404:
+        # 404 也可能是地址不对（例如 --admin-url 自己带了 /admin/api，路径成了两遍）：先确认管理接口在，再说租户不在。
+        # 2026-12-03 在真机上就因为这样被误报成「租户不存在」。
+        st_list, _ = adm('GET', '/tenants?limit=1')
+        if st_list != 200:
+            raise Failed(f'管理接口没有在 {adm.base} 应答（GET /tenants 是 HTTP {st_list}）。--admin-url 是 login-consent 的根地址'
+                         f'（例如 http://127.0.0.1:3000），脚本自己加 /admin/api；什么也没改。')
         raise Refused(f'租户 {tid} 不存在。本脚本不建租户；什么也没改。')
     if st != 200:
         raise Failed(f'查租户：HTTP {st} {excerpt(raw)}')
