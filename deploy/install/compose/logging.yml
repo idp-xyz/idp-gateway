@@ -1,0 +1,29 @@
+# 网关的日志去 gateway-logd（ADR-0031 决策 4）。一个叠加文件：与 compose.yml 一起用，不改它。
+#
+#   docker compose -f compose.yml -f ... -f logging.yml up -d
+#
+# 只给 agentgateway 写 logging。限流服务和 gateway-authz 不是每个池都有，叠加文件里写一个基础文件里没有的服务，
+# compose 报 "has neither an image nor a build context"（2026-12-03 量到），所以它们各有一个文件：
+# 入口池再加 logging-limiter.yml，出站池再加 logging-authz.yml。三个文件用同一个两个变量。
+#
+# docker 的 syslog 驱动，UDP，到本机回环上的 gateway-logd。地址由 dockerd 解析，它在宿主机上，所以 127.0.0.1 就是宿主机的回环，
+# 不是容器的。只用 UDP：没有人听时容器照常起来、日志丢掉；换成 tcp:// 的话 gateway-logd 一停，池就起不来
+# （failed to initialize logging driver: connection refused，加 mode=non-blocking 也一样；2026-12-03 量到）。
+# 这就是它的代价：logd 停着的那一段没有请求记录。日志不是审计证据。
+#
+# 要的两个变量（写进池的 .env，没有默认值，写错或漏了 compose 拒绝起）：
+#   GATEWAY_LOGD_ADDR  gateway-logd 听的回环地址，host:port，要与它的 --listen 一致
+#   GATEWAY_LOG_POOL   这个池在日志里的名字（字母、数字、下划线、连字符），决定 logd 把行写进哪个池的目录
+#
+# tag 是 "<池>.<服务>"，到了 logd 是 RFC 5424 的 APP-NAME：logd 靠它认出行是哪个池、哪个来源的，不认识的 tag 整行丢掉。
+# 这个文件没有改网关的日志格式，也没有碰 compose.yml 里的 locked-down 设置；docker logs 仍然可用。
+#
+# 它改变容器的创建参数：加到一个在跑的池上要重建 agentgateway（入口池重建时会有一次短暂的 503）。拿掉它回到 docker 的默认。
+services:
+  agentgateway:
+    logging:
+      driver: syslog
+      options:
+        syslog-address: "udp://${GATEWAY_LOGD_ADDR:?see logging.yml}"
+        syslog-format: rfc5424
+        tag: "${GATEWAY_LOG_POOL:?see logging.yml}.agentgateway"

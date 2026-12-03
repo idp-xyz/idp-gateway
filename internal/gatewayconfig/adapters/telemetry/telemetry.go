@@ -54,6 +54,8 @@ type Metrics struct {
 	putBack      uint64
 	outcome      application.Outcome
 	reconciledAt time.Time
+	// active 为 nil 时指标里没有 idp_gateway_pool_release_info（ADR-0031 决策 3）。
+	active *domain.Release
 
 	// 看守另外照看的服务（ADR-0024）。没有时下面这几样一样都不给出，给出来的与没有它们时一字不差。
 	tended  []string
@@ -89,6 +91,8 @@ func (m *Metrics) Observe(tending application.Tending, at time.Time) {
 	m.failed = tending.Err != nil
 	m.busy = tending.Busy
 	m.unrepaired = tending.Failures
+	// 每一眼整个换掉，不是"有了才改"：历史这一眼读不成，上一眼的发布编号就不能再留着给人看。
+	m.active = tending.Active
 	// 池现在的样子：动过手的，是动手之后的；动过手之后没看成，就是不知道。
 	m.condition = ConditionUnknown
 	switch {
@@ -200,6 +204,16 @@ func (m *Metrics) Text() []byte {
 		"When the keeper last finished a reconcile, in seconds since the epoch; 0 until it has reconciled once.", reconciledAt)
 	one("idp_gateway_pool_snapshots_put_back_total", "counter",
 		"Times a reconcile by the keeper wrote the recorded snapshot back into the configuration directory.", count(m.putBack))
+	if m.active != nil {
+		// 只有编号、快照摘要的前缀和时刻：备注和发起的人是操作员的话，不进指标。
+		family("idp_gateway_pool_release_info", "gauge",
+			"The release in force on the pool, from the release history: the last one that reached ACTIVE. Always 1. id is its number in the history, "+
+				"snapshot the first 12 characters of its snapshot SHA-256, activated_at when it became ACTIVE (RFC 3339, UTC). "+
+				"Absent when the keeper has no history, cannot read it, or it has no ACTIVE release yet.")
+		sample("idp_gateway_pool_release_info", label("id", strconv.FormatUint(m.active.Number, 10))+","+
+			label("snapshot", domain.ShortSnapshot(m.active.Snapshot))+","+
+			label("activated_at", m.active.ActivatedAt().UTC().Format(time.RFC3339)), "1")
+	}
 	if len(m.tended) == 0 {
 		return b.Bytes()
 	}

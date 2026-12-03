@@ -314,6 +314,7 @@ scrape_configs:
 | `idp_gateway_pool_reconcile_outcome{outcome=…}` | 上一次对账的结局，是哪个哪个是 1；还没有对过账时都是 0。网关没在跑时不对账，这里留着的是之前的那一次 |
 | `idp_gateway_pool_last_reconcile_timestamp_seconds` | 上一次对账是什么时候做完的；还没有对过时是 0 |
 | `idp_gateway_pool_snapshots_put_back_total` | 对账时把记录的那一份放回去过多少次。启动命令里 `place` 放回去的不算在这里 |
+| `idp_gateway_pool_release_info{id=…,snapshot=…,activated_at=…}` | 只在给了 `--history-dir` 时有（ADR-0031 决策 3）：发布历史里最后一条到过 `ACTIVE` 的发布，值恒为 1。`id` 是它在历史里的编号（回滚也是一条新的，编号是新的），`snapshot` 是快照 SHA-256 的前 12 位，`activated_at` 是它到 `ACTIVE` 的时刻（RFC 3339，UTC）。没有备注，没有发起的人。每一眼都读一次历史；历史读不成、或者里面还没有 `ACTIVE` 的发布时，这一项**整个缺**，不留上一眼的值：要告警的话用 `absent(…)`，不是看它变没变 |
 | `idp_gateway_pool_tended_running{service=…,pinned=…}` | 只在给了 `--tend`、`--tend-pinned` 时有：上一眼看完时这个服务的每个容器都在跑，是 1；有没在跑的、一个容器都没有、没看成，是 0 |
 | `idp_gateway_pool_unfollowed_addresses` | 同上：上一眼时钉住的服务有几个看守没记下、也还没让网关跟上的地址 |
 | `idp_gateway_pool_repins_total` | 同上：为这样的地址跑过几次 `egress forget`（成了的，接着停下 `front` 和网关、跑启动命令） |

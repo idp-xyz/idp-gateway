@@ -1,0 +1,10 @@
+# 入口池的限流服务的日志去 gateway-logd（ADR-0031 决策 4）。叠加文件：加在 gateway-limiter.yml 之后。
+# 用法、变量、为什么是 UDP，见 logging.yml；这个文件只多一个服务，因为没有限流服务的池里写它会让 compose 拒绝。
+services:
+  gateway-limiter:
+    logging:
+      driver: syslog
+      options:
+        syslog-address: "udp://${GATEWAY_LOGD_ADDR:?see logging.yml}"
+        syslog-format: rfc5424
+        tag: "${GATEWAY_LOG_POOL:?see logging.yml}.gateway-limiter"

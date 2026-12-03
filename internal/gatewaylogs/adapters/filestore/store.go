@@ -1,0 +1,314 @@
+// Package filestore 把日志行存成 <目录>/<池>/<日期>.jsonl：一个池一个目录，一天一个文件，一行一条 JSON，不压缩。
+// 日期是 UTC 的。旧的按保留天数删，目录总量按上限从最旧的一天删起。
+package filestore
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"go.idp.xyz/idp-gateway/internal/gatewaylogs/domain"
+	"go.idp.xyz/idp-gateway/internal/gatewaylogs/ports"
+)
+
+const (
+	dayLayout = "2006-01-02"
+	fileExt   = ".jsonl"
+)
+
+// Options 是一个存储的参数。没有默认值：每一项都由调用的人给，不在这里替他定。
+type Options struct {
+	Dir string
+	// RetentionDays：天文件的天数比今天早多于这么多天就删（0 表示只留今天）。
+	RetentionDays int
+	// MaxBytes：目录里所有 .jsonl 加起来的上限，必须大于 0。
+	MaxBytes int64
+	// DirMode、FileMode：新建的池目录和天文件的权限。控制台若是另一个账号，要读得到，就要把它们放宽到组可读，
+	// 并让目录的属组是控制台的账号；这里不替它决定。
+	DirMode, FileMode fs.FileMode
+	// Removed 不为 nil 时，每删一个天文件调一次：why 是 "retention" 或 "size cap"。从写入路径里腾地方删的也在内，
+	// 不然磁盘满了的时候没有人知道是哪一天的日志没了。它在存储的锁里被调，不要在里面再调存储。
+	Removed func(pool, day, why string)
+}
+
+type key struct{ pool, day string }
+
+type handle struct {
+	file *os.File
+}
+
+// Store 实现 ports.Store。
+type Store struct {
+	opts Options
+
+	mu    sync.Mutex
+	sizes map[key]int64
+	total int64
+	open  map[key]*handle
+}
+
+var _ ports.Store = (*Store)(nil)
+
+// New 打开（必要时建）目录，并数一遍里面已有的天文件。
+func New(opts Options) (*Store, error) {
+	switch {
+	case opts.Dir == "":
+		return nil, errors.New("filestore: a directory is required")
+	case opts.RetentionDays < 0:
+		return nil, errors.New("filestore: the retention cannot be negative")
+	case opts.MaxBytes <= 0:
+		return nil, errors.New("filestore: the size cap must be greater than zero")
+	case opts.DirMode&0o700 != 0o700 || opts.FileMode&0o600 != 0o600:
+		return nil, errors.New("filestore: the owner must be able to read and write the directory and the files")
+	}
+	if err := os.MkdirAll(opts.Dir, opts.DirMode); err != nil {
+		return nil, err
+	}
+	s := &Store{opts: opts, open: map[key]*handle{}}
+	if err := s.rescan(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// rescan 按磁盘上的样子重算每个天文件的大小和总量。
+func (s *Store) rescan() error {
+	sizes := map[key]int64{}
+	var total int64
+	pools, err := os.ReadDir(s.opts.Dir)
+	if err != nil {
+		return err
+	}
+	for _, p := range pools {
+		if !p.IsDir() || domain.ValidatePool(p.Name()) != nil {
+			continue
+		}
+		days, err := os.ReadDir(filepath.Join(s.opts.Dir, p.Name()))
+		if err != nil {
+			return err
+		}
+		for _, d := range days {
+			day, ok := dayOf(d.Name())
+			if !ok || !d.Type().IsRegular() {
+				continue
+			}
+			info, err := d.Info()
+			if err != nil {
+				continue // 刚被删了
+			}
+			sizes[key{p.Name(), day}] = info.Size()
+			total += info.Size()
+		}
+	}
+	s.sizes, s.total = sizes, total
+	return nil
+}
+
+func dayOf(name string) (string, bool) {
+	base, ok := strings.CutSuffix(name, fileExt)
+	if !ok {
+		return "", false
+	}
+	if _, err := time.Parse(dayLayout, base); err != nil {
+		return "", false
+	}
+	return base, true
+}
+
+func (s *Store) path(k key) string {
+	return filepath.Join(s.opts.Dir, k.pool, k.day+fileExt)
+}
+
+// DayFile 是某池某天的文件路径（查询用同一个规矩找它）。
+func DayFile(dir, pool string, day time.Time) string {
+	return filepath.Join(dir, pool, day.UTC().Format(dayLayout)+fileExt)
+}
+
+// Append 见 ports.Store。
+func (s *Store) Append(entry domain.Entry, at time.Time) error {
+	line, err := jsonLine(entry)
+	if err != nil {
+		return err
+	}
+	k := key{entry.Pool, at.UTC().Format(dayLayout)}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.total+int64(len(line)) > s.opts.MaxBytes {
+		// 腾地方：从最旧的一天删起，不删今天（正在写的）。删完还装不下就是满了。
+		s.evict(k.day, int64(len(line)))
+		if s.total+int64(len(line)) > s.opts.MaxBytes {
+			return ports.ErrFull
+		}
+	}
+	h, err := s.handleFor(k)
+	if err != nil {
+		return err
+	}
+	n, err := h.file.Write(line)
+	// 写了一半也要把已写的算进去，不然总量会比磁盘上的小。
+	s.sizes[k] += int64(n)
+	s.total += int64(n)
+	if err != nil {
+		s.closeHandle(k)
+		return err
+	}
+	return nil
+}
+
+// jsonLine 是一行落盘的样子：紧凑的 JSON，键的先后是 domain.Entry 里字段的先后，末尾一个换行。
+// 查询的子串预筛靠这个写法（query.go 的 needles）。
+func jsonLine(e domain.Entry) ([]byte, error) {
+	line, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	return append(line, '\n'), nil
+}
+
+// evict 删最旧的天文件，直到再放 need 个字节装得下，或者只剩 keepDay 这一天了。
+func (s *Store) evict(keepDay string, need int64) int {
+	removed := 0
+	for s.total+need > s.opts.MaxBytes {
+		oldest, ok := s.oldest(keepDay)
+		if !ok {
+			break
+		}
+		if err := s.remove(oldest, "size cap"); err != nil {
+			break
+		}
+		removed++
+	}
+	return removed
+}
+
+// oldest 是日期最早的天文件（日期相同取池名小的），不含 keepDay 那一天。
+func (s *Store) oldest(keepDay string) (key, bool) {
+	var found key
+	ok := false
+	for k := range s.sizes {
+		if k.day >= keepDay {
+			continue
+		}
+		if !ok || k.day < found.day || (k.day == found.day && k.pool < found.pool) {
+			found, ok = k, true
+		}
+	}
+	return found, ok
+}
+
+func (s *Store) remove(k key, why string) error {
+	s.closeHandle(k)
+	if err := os.Remove(s.path(k)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	s.total -= s.sizes[k]
+	delete(s.sizes, k)
+	if s.opts.Removed != nil {
+		s.opts.Removed(k.pool, k.day, why)
+	}
+	return nil
+}
+
+func (s *Store) closeHandle(k key) {
+	if h, ok := s.open[k]; ok {
+		_ = h.file.Close()
+		delete(s.open, k)
+	}
+}
+
+// handleFor 打开 k 这一天的文件。同一个池更早的天的文件句柄这时关掉：日期只往前走，用不着它们了。
+func (s *Store) handleFor(k key) (*handle, error) {
+	if h, ok := s.open[k]; ok {
+		return h, nil
+	}
+	dir := filepath.Join(s.opts.Dir, k.pool)
+	if err := os.MkdirAll(dir, s.opts.DirMode); err != nil {
+		return nil, err
+	}
+	path := s.path(k)
+	// 不跟符号链接：这个目录是 logd 的，里面出现链接就是有人动过。
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("filestore: %s is not a regular file", path)
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, s.opts.FileMode)
+	if err != nil {
+		return nil, err
+	}
+	if err := file.Chmod(s.opts.FileMode); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	for other := range s.open {
+		if other.pool == k.pool && other.day != k.day {
+			s.closeHandle(other)
+		}
+	}
+	h := &handle{file: file}
+	s.open[k] = h
+	if _, known := s.sizes[k]; !known {
+		s.sizes[k] = 0
+	}
+	return h, nil
+}
+
+// Sweep 见 ports.Store。先按磁盘重算大小（别的东西动过目录也算数），再删过期的，最后按上限删。
+func (s *Store) Sweep(now time.Time) (ports.Swept, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var swept ports.Swept
+	if err := s.rescan(); err != nil {
+		return swept, err
+	}
+	today := now.UTC().Truncate(24 * time.Hour)
+	var firstErr error
+	var expired []key
+	for k := range s.sizes {
+		day, _ := time.Parse(dayLayout, k.day)
+		if int(today.Sub(day).Hours()/24) > s.opts.RetentionDays {
+			expired = append(expired, k)
+		}
+	}
+	sort.Slice(expired, func(a, b int) bool {
+		return expired[a].day < expired[b].day || (expired[a].day == expired[b].day && expired[a].pool < expired[b].pool)
+	})
+	for _, k := range expired {
+		if err := s.remove(k, "retention"); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		swept.Expired++
+	}
+	swept.Evicted = s.evict(today.Format(dayLayout), 0)
+	return swept, firstErr
+}
+
+// Close 见 ports.Store。
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var first error
+	for k, h := range s.open {
+		if err := h.file.Close(); err != nil && first == nil {
+			first = err
+		}
+		delete(s.open, k)
+	}
+	return first
+}
+
+// Total 是目录里 .jsonl 此刻的总字节数（按 logd 自己记的）。
+func (s *Store) Total() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.total
+}

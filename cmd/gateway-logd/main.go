@@ -1,0 +1,210 @@
+// Command gateway-logd 收 docker 的 syslog 驱动（UDP，回环）送来的日志，只留请求行与判定行，
+// 按池、按天写成 JSONL（docs/adr/ADR-0031.md 决策 4）。
+//
+//	gateway-logd [serve] --listen 127.0.0.1:端口 --dir <目录> --pools 池名,池名 --max-size 5GiB [--retention-days 14] …
+//	gateway-logd query   --dir <目录> --pool <池> [--since … --until … --subject … --status … --limit N]
+//
+// 留的是：网关的 request 行、限流服务的 ingress limit 与 ingress limit refused、gateway-authz 的 egress authorization 与
+// egress authorization refused；每种行只留 domain/normalise.go 里点名的字段，别的丢掉。落盘前路径里 "?" 起的部分切掉、
+// 看着像令牌或私钥的内容换成占位。它不要 root，不碰 docker，只写 --dir；--dir 之外它什么也不读不写。
+//
+// 日志不是审计证据：UDP 丢了不补，它停着的那段没有记录。退出码：收到 SIGINT 或 SIGTERM 正常结束是 0；参数不对 2；别的错 1。
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"go.idp.xyz/idp-gateway/internal/gatewaylogs/adapters/filestore"
+	"go.idp.xyz/idp-gateway/internal/gatewaylogs/adapters/udp"
+	"go.idp.xyz/idp-gateway/internal/gatewaylogs/application"
+)
+
+const (
+	// sweepEvery 是隔多久清一次旧的。保留天数是按天算的，所以这个间隔不影响哪些文件会被删，只影响删得多及时；
+	// 大小上限另在每次写入时守。
+	sweepEvery = 10 * time.Minute
+	// statsEvery 是隔多久把计数写一行到标准错误（没有变化时不写）。
+	statsEvery = time.Minute
+	// defaultRecvBuffer：2026-12-03 量到一次性 20000 行（每行约 260 字节）在 8 MB 的接收缓冲下全部收到；这不是不丢的保证。
+	defaultRecvBuffer = 8 << 20
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "query" {
+		return runQuery(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "serve" {
+		args = args[1:]
+	}
+	return runServe(ctx, args, stderr)
+}
+
+type serveOptions struct {
+	listen        string
+	dir           string
+	pools         string
+	retentionDays int
+	maxSize       string
+	dirMode       string
+	fileMode      string
+	recvBuffer    int
+}
+
+func runServe(ctx context.Context, args []string, stderr io.Writer) int {
+	var o serveOptions
+	flags := flag.NewFlagSet("gateway-logd", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.StringVar(&o.listen, "listen", "", "听 UDP 的回环地址，ip:port，必须是 127.0.0.1 或 ::1 这样写明的回环地址（必填）")
+	flags.StringVar(&o.dir, "dir", "", "日志目录：<目录>/<池>/<日期>.jsonl（必填）")
+	flags.StringVar(&o.pools, "pools", "", "认的池名，逗号分隔（必填）。tag 的池名不在里面的行整行丢掉")
+	flags.IntVar(&o.retentionDays, "retention-days", 14, "天文件比今天早多于这么多天就删。ADR-0031 问题 3 的答复是请求日志 14 天")
+	flags.StringVar(&o.maxSize, "max-size", "", "目录里所有天文件加起来的上限，如 5GiB、800MiB（必填）。到了从最旧的一天删起；只剩今天还满就丢新来的行")
+	flags.StringVar(&o.dirMode, "dir-mode", "0750", "新建的池目录的权限（八进制）。ADR-0031 决策 4：0750，属组是控制台的账号")
+	flags.StringVar(&o.fileMode, "file-mode", "0600", "新建的天文件的权限（八进制）。控制台若是另一个账号，要读得到就改成 0640，并让目录的属组是控制台的账号")
+	flags.IntVar(&o.recvBuffer, "recv-buffer", defaultRecvBuffer, "UDP 内核接收缓冲（字节）；0 不设")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	usage := func(format string, a ...any) int {
+		fmt.Fprintf(stderr, "gateway-logd: "+format+"\n", a...)
+		return 2
+	}
+	if flags.NArg() > 0 {
+		return usage("unexpected argument %q", flags.Arg(0))
+	}
+	var missing []string
+	for _, r := range []struct{ name, value string }{{"--listen", o.listen}, {"--dir", o.dir}, {"--pools", o.pools}, {"--max-size", o.maxSize}} {
+		if r.value == "" {
+			missing = append(missing, r.name)
+		}
+	}
+	if len(missing) > 0 {
+		return usage("missing required flags: %s", strings.Join(missing, ", "))
+	}
+	maxBytes, err := parseSize(o.maxSize)
+	if err != nil {
+		return usage("--max-size: %v", err)
+	}
+	dirMode, err := parseMode(o.dirMode)
+	if err != nil {
+		return usage("--dir-mode: %v", err)
+	}
+	fileMode, err := parseMode(o.fileMode)
+	if err != nil {
+		return usage("--file-mode: %v", err)
+	}
+	var pools []string
+	for _, p := range strings.Split(o.pools, ",") {
+		pools = append(pools, strings.TrimSpace(p))
+	}
+
+	store, err := filestore.New(filestore.Options{
+		Dir: o.dir, RetentionDays: o.retentionDays, MaxBytes: maxBytes, DirMode: dirMode, FileMode: fileMode,
+		Removed: func(pool, day, why string) {
+			fmt.Fprintf(stderr, "gateway-logd: removed %s/%s.jsonl (%s)\n", pool, day, why)
+		},
+	})
+	if err != nil {
+		return usage("%v", err)
+	}
+	defer store.Close()
+	ingest, err := application.NewIngest(store, pools, time.Now)
+	if err != nil {
+		return usage("--pools: %v", err)
+	}
+	conn, err := udp.Listen(o.listen, o.recvBuffer)
+	if err != nil {
+		fmt.Fprintln(stderr, "gateway-logd:", err)
+		return 1
+	}
+	defer conn.Close()
+	fmt.Fprintf(stderr, "gateway-logd: listening on %s, writing under %s, pools %s, %d days, at most %d bytes\n",
+		conn.LocalAddr(), o.dir, strings.Join(pools, ","), o.retentionDays, maxBytes)
+
+	go background(ctx, ingest, stderr)
+	if err := udp.Serve(ctx, conn, ingest.Handle); err != nil {
+		fmt.Fprintln(stderr, "gateway-logd:", err)
+		return 1
+	}
+	reportStats(ingest, stderr, "stopped")
+	return 0
+}
+
+// background 隔一阵清一次旧的、报一次计数。开头先清一次：重启之前停了几天的话，过期的文件这时就该走了。
+func background(ctx context.Context, ingest *application.Ingest, stderr io.Writer) {
+	sweep := func() {
+		if _, err := ingest.Sweep(); err != nil {
+			fmt.Fprintln(stderr, "gateway-logd: sweep:", err)
+		}
+	}
+	sweep()
+	sweepTick, statsTick := time.NewTicker(sweepEvery), time.NewTicker(statsEvery)
+	defer sweepTick.Stop()
+	defer statsTick.Stop()
+	var last application.Stats
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sweepTick.C:
+			sweep()
+		case <-statsTick.C:
+			if now := ingest.Stats(); now.Received != last.Received {
+				reportStats(ingest, stderr, "stats")
+				last = now
+			}
+		}
+	}
+}
+
+func reportStats(ingest *application.Ingest, stderr io.Writer, kind string) {
+	s := ingest.Stats()
+	line, _ := json.Marshal(map[string]any{
+		"gateway_logd": kind, "received": s.Received, "kept": s.Kept, "dropped": s.Dropped,
+		// query_cut 不是 0：网关的访问日志又带上了查询串（ADR-0029 的 remove 丢了）。
+		"query_cut": s.QueryCut, "redacted": s.Redacted,
+	})
+	fmt.Fprintln(stderr, string(line))
+}
+
+func parseMode(s string) (fs.FileMode, error) {
+	n, err := strconv.ParseUint(s, 8, 32)
+	if err != nil || n > 0o777 {
+		return 0, fmt.Errorf("%q is not an octal permission such as 0750", s)
+	}
+	return fs.FileMode(n), nil
+}
+
+func parseSize(s string) (int64, error) {
+	units := []struct {
+		suffix string
+		factor int64
+	}{{"GiB", 1 << 30}, {"MiB", 1 << 20}, {"KiB", 1 << 10}, {"B", 1}}
+	for _, u := range units {
+		if num, ok := strings.CutSuffix(s, u.suffix); ok {
+			n, err := strconv.ParseInt(strings.TrimSpace(num), 10, 64)
+			if err != nil || n <= 0 || n > (1<<62)/u.factor {
+				return 0, fmt.Errorf("%q is not a positive size such as 5GiB", s)
+			}
+			return n * u.factor, nil
+		}
+	}
+	return 0, fmt.Errorf("%q needs a unit: GiB, MiB, KiB or B", s)
+}

@@ -1,0 +1,16 @@
+# 出站池的 gateway-authz 的日志去 gateway-logd（ADR-0031 决策 4）。叠加文件：加在 gateway-authz.yml 之后。
+# 用法、变量、为什么是 UDP，见 logging.yml；这个文件只多一个服务，因为没有 gateway-authz 的池里写它会让 compose 拒绝。
+#
+# 判定的原因在 gateway-authz 写到标准错误的 "egress authorization" 那一行里（reason、decision_id、result、status），
+# gateway-logd 从这一路取，不需要 --audit-log。--audit-log 是容器里的一个 0600 文件：容器的根文件系统只读，要挂一个可写目录，
+# 文件属主是跑 gateway-authz 的账号，logd 读不到它；而它比日志行多的只有方法、路径、耗时，网关的 request 行里已经有。所以
+# 本批没有打开它。要打开时：在 gateway-authz 的 command 末尾加 --audit-log=/audit/authz.jsonl（compose 合并时 command 整份换掉，
+# 见 deploy/compose/observability.yml 的说明）、挂一个对该账号可写的目录到 /audit，并由别的东西把那个文件收进日志目录；logd 没有这条路。
+services:
+  gateway-authz:
+    logging:
+      driver: syslog
+      options:
+        syslog-address: "udp://${GATEWAY_LOGD_ADDR:?see logging.yml}"
+        syslog-format: rfc5424
+        tag: "${GATEWAY_LOG_POOL:?see logging.yml}.gateway-authz"

@@ -50,6 +50,8 @@ type Keeper struct {
 	now        func() time.Time
 	sleep      func(context.Context, time.Duration) error
 	watch      func(Tending)
+	// history 为 nil 表示没给历史：每一眼不读它，指标里也就没有在用的发布。
+	history ports.History
 	// 另外照看的服务（Tend）。others 为 nil 时只看三个常驻的。
 	others ports.Others
 	tended []string
@@ -93,7 +95,10 @@ func (k *Keeper) Tend(others ports.Others, services, pinned []string) error {
 func (k *Keeper) Watch(f func(Tending)) { k.watch = f }
 
 // WithHistory 让看守每一次对账都给发布历史里停在半路的发布补结局（ADR-0013 第 4 条）。要在 Run 之前设。
+//
+// 每一眼也读一次历史，看在用的是哪一条发布（Tending.Active）：发布、回滚是另一个进程写的，只有每一眼读才跟得上。
 func (k *Keeper) WithHistory(history ports.History) *Keeper {
+	k.history = history
 	k.reconciler.WithHistory(history)
 	return k
 }
@@ -141,6 +146,9 @@ type Tending struct {
 	ServicesAfter []domain.Service
 	// Reconciled 是这一次对账的结果；没有对账时为 nil。
 	Reconciled *Result
+	// Active 是历史里编号最大的那条 ACTIVE 的发布，给指标用（ADR-0031 决策 3）。没给历史、历史读不成、
+	// 或者历史里还没有 ACTIVE 的时为 nil：这三样都说不出"在用的是哪一条"，指标里就不给，不留上一次的值。
+	Active *domain.Release
 	// Err：这一次没看成，或者有一步没做成。
 	Err error
 }
@@ -212,6 +220,7 @@ func (k *Keeper) Run(ctx context.Context, report func(Tending)) {
 	for ctx.Err() == nil {
 		due := reconciledAt.IsZero() || !k.now().Before(reconciledAt.Add(k.pace.Reconcile))
 		tending := k.tend(ctx, due, notBefore)
+		tending.Active = k.active(ctx)
 		if ctx.Err() != nil && !tending.Acted() {
 			return // 被叫停了：这一眼没看完，不是池出了事
 		}
@@ -360,6 +369,23 @@ func (k *Keeper) tend(ctx context.Context, due bool, notBefore time.Time) Tendin
 		k.reconcile(ctx, &t)
 	}
 	return t
+}
+
+// active 读历史，返回在用的发布。读不成不是看守的事：返回 nil，指标据此缺项；原因不在这里说，
+// 每一次对账的那一行里本来就有 history_notes。
+func (k *Keeper) active(ctx context.Context) *domain.Release {
+	if k.history == nil || ctx.Err() != nil {
+		return nil
+	}
+	releases, err := k.history.List(ctx)
+	if err != nil {
+		return nil
+	}
+	release, ok := domain.LastActive(releases)
+	if !ok {
+		return nil
+	}
+	return &release
 }
 
 // mark 标出其中网关经出口规则按名字连的那几个。

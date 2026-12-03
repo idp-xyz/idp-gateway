@@ -214,6 +214,16 @@ func (r Release) did(name string) bool {
 	return false
 }
 
+// ActivatedAt 是这一条到 ACTIVE 的时刻；没有到过时为零值。
+func (r Release) ActivatedAt() time.Time {
+	for i := len(r.Steps) - 1; i >= 0; i-- {
+		if r.Steps[i].State == StateActive {
+			return r.Steps[i].At
+		}
+	}
+	return time.Time{}
+}
+
 // Facts 是结局那一行上的事实；没有时为 nil。
 func (r Release) Facts() *StepFacts {
 	for i := len(r.Steps) - 1; i >= 0; i-- {
