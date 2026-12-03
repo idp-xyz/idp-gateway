@@ -12,7 +12,13 @@
 #   install.sh <site.env> limits-export
 #                                    入口池：把限流服务现在生效的限额文件（控制台改过之后它与 LIMITS_FILE 不同）写回 LIMITS_FILE，
 #                                    让这份输入跟上；之后 layout 不再拒绝。见下面 LIMITS_FILE 一段
+#   install.sh <site.env> units <输出目录>
+#                                    生成这个池的两个 systemd 单元（开机的和看守的），叠加文件（含 logging 的）与 --tend 都取自这份 site.env，
+#                                    与 FILES 一致；只生成，不装进 /etc/systemd/system
 #   install.sh <site.env> status
+#   install.sh <ops.env> ops         整机一份的运维控制台（不属于任何池，输入是 ops.env，不是 site.env）：账号、目录、控制台与 gateway-logd 的
+#                                    二进制和页面、池清单、客户端证书、四个单元、登录代理的 compose。见 ops.sh 开头和 README「运维控制台」
+#   install.sh <ops.env> ops-status
 #   install.sh <site.env> fabric     出站池接上 gateway-fabric（site.env 写了 FABRIC_LISTEN 才有）：备份、核对、证书、目录、单元；见 README「接上 gateway-fabric 的池」
 #   install.sh <site.env> fabric-rollback [--accept-open]
 #                                    退回手写快照：恢复登记表、重发布手写快照、把 gateway-fabric 的状态文件挪开
@@ -21,6 +27,11 @@
 #
 # site.env 里：ROOT RUN_USER POOL_NAME CARRIER ISSUER CALLER_HOST CALLERS_LISTEN READBACK_PORT STAGING_PORT KEEPER_METRICS_LISTEN
 #              PDP_UPSTREAM JWKS_URL(可空) EXTRA_COMPOSE(可空，空格分隔的文件名) GATEWAY_IMAGE EGRESS_IMAGE(可空)
+#   LOGD_ADDR  可空。写了（127.0.0.1:端口，与 gateway-logd 的 --listen 一致）就是声明这个池的日志送去 gateway-logd（ADR-0031 决策 4）：
+#              compose 文件列表加 logging.yml 和（入口池）logging-limiter.yml 或（出站池）logging-authz.yml，.env 加 GATEWAY_LOGD_ADDR 与
+#              GATEWAY_LOG_POOL。不写就一项都不加，池与没有这个开关时一字不差。加上它要重建网关、限流服务（或 gateway-authz）的容器，
+#              入口池此时有一次短暂的 503（README「运维控制台」里的量）
+#   LOG_POOL   可空，写了 LOGD_ADDR 时才读：这个池在日志与控制台里的名字，缺省是 POOL_NAME 去掉 idp-gateway-pool- 前缀
 #   FABRIC_*   只出站池。写了 FABRIC_LISTEN 就是声明这个池接 gateway-fabric：另要 FABRIC_TARGET_ID FABRIC_SERVER_NAME FABRIC_IDENTITY
 #              FABRIC_AUTHZ_PORT FABRIC_CLIENT_DIR FABRIC_CLIENT_CSR，CARRIER=sfintl 时还要 FABRIC_SIGNER_REF（每项的意思在 site.env.example）
 #   POOL_NAME  docker compose 的项目名、发布历史里的 --pool、systemd 单元的基名；小写字母、数字、_ -（compose 项目名的写法），至多 64 个字符
@@ -38,6 +49,8 @@
 #              拒绝覆盖它（退出码 3，什么也不动）。两条路：limits-export 把生效的整份写回 LIMITS_FILE，再 layout；
 #              或者明说要丢掉控制台的改动：LAYOUT_FORCE_LIMITS=1 install.sh <site.env> layout。
 set -euo pipefail
+# ops 不属于任何池：它的输入是 ops.env，没有 POOL_NAME、RUN_USER，下面对 site.env 的那些检查都不适用，所以在读 $1 之前分出去。
+case "${2:-}" in ops|ops-status) exec bash "$(dirname "$(readlink -f "$0")")/ops.sh" "$@";; esac
 SITE="$(readlink -f "$1")"; STEP="$2"; . "$SITE"
 HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"     # 安装包的根
 UIDGID="$(id -u "$RUN_USER"):$(id -g "$RUN_USER")"
@@ -56,16 +69,27 @@ case "$KIND" in
         [ -n "${SF_CARRIER_URL:-}" ] && [ -n "${SF_EGRESS_HOST:-}" ] || { echo "site.env：CARRIER=sfintl 时 SF_CARRIER_URL 和 SF_EGRESS_HOST 必填" >&2; exit 2; };;
       *) echo "site.env：CARRIER 必填，wanbexpress 或 sfintl" >&2; exit 2;;
     esac
-    FILES="compose.yml gateway-authz.yml pdp-mtls.yml${JWKS_URL:+ jwks.yml}${SF:+ provider-signer.yml}${EXTRA_COMPOSE:+ $EXTRA_COMPOSE}";;
+    FILES="compose.yml gateway-authz.yml pdp-mtls.yml${JWKS_URL:+ jwks.yml}${SF:+ provider-signer.yml}";;
   ingress)
     [ -z "${CARRIER:-}" ] || { echo "site.env：KIND=ingress 时不要写 CARRIER（入口池不带承运商）" >&2; exit 2; }
     [[ "${INGRESS_SPEC:-}" == /* ]] || { echo "site.env：KIND=ingress 时 INGRESS_SPEC 必填，写入口编译规格的绝对路径" >&2; exit 2; }
     [ -z "${BRIDGE_SPEC:-}" ] || [[ "$BRIDGE_SPEC" == /* ]] || { echo "site.env：BRIDGE_SPEC 要写绝对路径" >&2; exit 2; }
     [[ "${LIMITS_FILE:-}" == /* ]] || { echo "site.env：入口池必须带限流服务（ADR-0031 决策 5：封禁表在它里面，没有它就没有封禁，也没有按调用方的限额），LIMITS_FILE 必填，写限额文件的绝对路径（样子见 deploy/install/limits.example.json）" >&2; exit 2; }
     [[ "${LIMITER_ADMIN_PORT:-}" =~ ^[0-9]{4,5}$ ]] || { echo "site.env：入口池的限流服务有管理接口，LIMITER_ADMIN_PORT 必填：发布在宿主机 127.0.0.1 上的端口，每个池一个，不能与别的池或别的服务重" >&2; exit 2; }
-    FILES="compose.yml${JWKS_URL:+ jwks.yml} ingress-front.yml${BRIDGE_SPEC:+ backend-bridge.yml} gateway-limiter.yml${EXTRA_COMPOSE:+ $EXTRA_COMPOSE}";;
+    FILES="compose.yml${JWKS_URL:+ jwks.yml} ingress-front.yml${BRIDGE_SPEC:+ backend-bridge.yml} gateway-limiter.yml";;
   *) echo "site.env：KIND 是 egress（缺省）或 ingress" >&2; exit 2;;
 esac
+# 日志开关：没写 LOGD_ADDR 就什么都不加（FILES、.env 都与没有这个开关时一样）。logging 的叠加文件排在 EXTRA_COMPOSE 之前、
+# 其余叠加文件之后：它们只往已有的服务上加 logging，不碰 command，先后无所谓，放在这里是让没有开关的池的文件列表保持原样。
+LOGGING=
+if [ -n "${LOGD_ADDR:-}" ]; then
+  [[ "$LOGD_ADDR" =~ ^127\.0\.0\.1:[0-9]{4,5}$ ]] || { echo "site.env：LOGD_ADDR 写成 127.0.0.1:端口（gateway-logd 的 --listen；回环，UDP）" >&2; exit 2; }
+  LOG_POOL="${LOG_POOL:-${POOL_NAME#idp-gateway-pool-}}"
+  [[ "$LOG_POOL" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || { echo "site.env：LOG_POOL 写字母、数字、_ -，以字母或数字开头，至多 64 个字符" >&2; exit 2; }
+  LOGGING=1
+  FILES="$FILES logging.yml $([ "$KIND" = ingress ] && echo logging-limiter.yml || echo logging-authz.yml)"
+fi
+FILES="$FILES${EXTRA_COMPOSE:+ $EXTRA_COMPOSE}"
 # 接 gateway-fabric 的出站池：声明在 site.env，值都由部署填，不给默认；叠加文件排在最后（它要整段重写 gateway-authz 的 command，后到的赢）。
 FABRIC=
 if [ -n "${FABRIC_LISTEN:-}" ]; then
@@ -86,6 +110,12 @@ if [ -n "${FABRIC_LISTEN:-}" ]; then
   FABRIC=1
   FILES="$FILES gateway-authz-fabric${SF:+-sfintl}.yml"
 fi
+# 看守照看哪些服务：units 和 fabric 两步共用。出站池的网关取 gateway-authz 的地址、入口池取限流服务（和桥）的地址，
+# 容器换了地址之后出口规则里还是旧的，所以这些用 --tend-pinned（README「出口的规则」「看守」）。
+if [ "$KIND" = ingress ]; then TEND=(--tend-pinned gateway-limiter ${BRIDGE_SPEC:+--tend-pinned backend-bridge})
+elif [ -n "$SF" ]; then TEND=(--tend-pinned gateway-authz --tend-pinned provider-signer --tend signer --tend pdp-mtls)
+else TEND=(--tend-pinned gateway-authz --tend pdp-mtls); fi
+[ -z "${JWKS_URL:-}" ] || TEND+=(--tend jwks)
 F="$ROOT/fabric"
 SNAPSHOT="$ROOT/control/snapshots/pool.yaml"
 # 入口池：规格与桥的核对（ingresscheck.py 的说明）；规格不对就在 layout、config 里挡下。
@@ -276,7 +306,9 @@ ${SF:+SIGNER_EGRESS_CONFIG=$ROOT/signer/hosts.yaml}
 ${SF:+GATEWAY_AUTHZ_SF_PLAIN_HTTP_HOST=${SF_PLAIN_HTTP_HOST:-}}
 ${JWKS_URL:+JWKS_URL=$JWKS_URL}
 ENV
-    fi; } > "$C/.env" )
+    fi
+    # 日志的两项只在声明了才有，所以不放进上面的 heredoc：那里没写时会留下两个空行，没有开关的池的 .env 就不再一字不差。
+    [ -z "$LOGGING" ] || printf 'GATEWAY_LOGD_ADDR=%s\nGATEWAY_LOG_POOL=%s\n' "$LOGD_ADDR" "$LOG_POOL"; } > "$C/.env" )
   # 属主：跑池的那个账号。CA 私钥只留给 root。
   if [ "$KIND" = ingress ]; then own -R "$RUN_USER:" "$ROOT/pool" "$ROOT/control" "$C" "$ROOT/pki" "$ROOT/bridge-tls" "$ROOT/limiter"
   else own -R "$RUN_USER:" "$ROOT/pool" "$ROOT/authz" "$ROOT/pdp-tls" "$ROOT/control" "$C" "$ROOT/pki"; fi
@@ -440,11 +472,8 @@ fabric)
   python3 -I "$HERE/install/mkfabric.py" unit --pool-name "$POOL_NAME" --root "$ROOT" --user "$RUN_USER" --group "$(id -gn "$RUN_USER")" \
     --listen "$FABRIC_LISTEN" --target-id "$FABRIC_TARGET_ID" --identity "$FABRIC_IDENTITY" --authz-port "$FABRIC_AUTHZ_PORT" \
     --readback-port "$READBACK_PORT" --staging-image "$GATEWAY_IMAGE" --staging-port "$STAGING_PORT" > "$F/units/$POOL_NAME-fabric.service"
-  if [ -n "$SF" ]; then tend=(--tend-pinned gateway-authz --tend-pinned provider-signer --tend signer --tend pdp-mtls)
-  else tend=(--tend-pinned gateway-authz --tend pdp-mtls); fi
-  [ -z "${JWKS_URL:-}" ] || tend+=(--tend jwks)
   set -- $FILES; shift
-  python3 -I "$HERE/install/mkunits.py" "$HERE/compose" "$F/units" --pool-name "$POOL_NAME" --root "$ROOT" "$@" "${tend[@]}" >/dev/null
+  python3 -I "$HERE/install/mkunits.py" "$HERE/compose" "$F/units" --pool-name "$POOL_NAME" --root "$ROOT" "$@" "${TEND[@]}" >/dev/null
   chmod 0644 "$F/units"/*.service
   cat <<MSG
 fabric: 准备好了，池里还什么都没有动。往下：
@@ -504,6 +533,13 @@ limits-export)
   if [ -e "$LIMITS_FILE" ]; then chmod --reference="$LIMITS_FILE" "$new"; chown --reference="$LIMITS_FILE" "$new" 2>/dev/null || true; else chmod 0644 "$new"; fi
   mv -f "$new" "$LIMITS_FILE"
   echo "limits-export: 生效的限额文件（version $(live_limits_version)）写回了 $LIMITS_FILE；layout 之后不再拒绝"
+  ;;
+units)
+  out="${3:?用法：install.sh <site.env> units <输出目录>}"
+  set -- $FILES; shift
+  python3 -I "$HERE/install/mkunits.py" "$HERE/compose" "$out" --pool-name "$POOL_NAME" --root "$ROOT" "$@" "${TEND[@]}"
+  chmod 0644 "$out/$POOL_NAME.service" "$out/$POOL_NAME-keep.service"
+  echo "units: 生成在 $out，不会自己装进 /etc/systemd/system；换单元之前先停看守（README「四、systemd 单元」）"
   ;;
 status)
   compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.ExitCode}}\t{{.Ports}}'

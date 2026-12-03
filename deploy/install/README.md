@@ -10,11 +10,14 @@
 
 | 路径 | 是什么 |
 |---|---|
-| `make-bundle.sh` | 从一个提交的干净导出里编出五个二进制（`gateway-control`、`gateway-authz`、`provider-signer`、`gateway-limiter`、`gateway-fabric`），连同下面的文件和 `deploy/compose`、`deploy/providers` 里的文件装成一个目录（装机包） |
+| `make-bundle.sh` | 从一个提交的干净导出里编出五个池用的二进制，另有运维控制台用的 `gateway-console`、`gateway-logd`（放 `ops/bin/`）和页面（`ops/ui/`，在导出里 `npm ci` 加 `npm run build`，两遍构建逐字节相同）。五个池用的二进制是（`gateway-control`、`gateway-authz`、`provider-signer`、`gateway-limiter`、`gateway-fabric`），连同下面的文件和 `deploy/compose`、`deploy/providers` 里的文件装成一个目录（装机包） |
 | `mkunits.py` | 由 `deploy/compose` 的两个 systemd 单元，给一个命名的池（`--pool-name`）和它的根目录（`--root`）生成带项目名、叠加文件和 `--tend` 的版本，单元名取自池名 |
+| `install/ops.sh`、`install/mkops.py`、`ops.env.example` | 运维控制台（ADR-0031）的整机安装：`install.sh <ops.env> ops`（和 `ops-status`）。账号、目录、二进制与页面、池清单、客户端证书、名单、登录代理的 compose 与密钥、四个单元；`ops.env` 的每项一行说明。见下面「运维控制台」 |
+| `compose/oauth2-proxy.yml`、`oauth2-proxy.yaml`、`nginx-ops-location.example.conf`、`nginx-ops-zone.example.conf` | 控制台前面的登录代理（oauth2-proxy 容器，按摘要锁定）和宿主机 nginx 在 gw 站点上的 `/ops/` 入口。不进池的 `compose/`：在包里放 `ops/` 下 |
+| `compose/logging.yml`、`logging-limiter.yml`、`logging-authz.yml` | 池的日志去 `gateway-logd` 的叠加文件，由 `site.env` 的 `LOGD_ADDR` 开关加进文件列表（下面「运维控制台」的「池里加日志」） |
 | `site.env.example` | `install.sh` 的输入，每项一行说明；例子是万邦速达的池，顺丰国际的池要改哪几项、入口池要加哪几项写在它的注释里 |
 | `nginx-site.example.http`、`nginx-site.example.https` | 宿主机 nginx 的站点：先只有 80 口（certbot 的 webroot 验证和跳转），证书有了之后再接上 443 的那一段；443 这一段一个公网名字，按路径前缀 `/providers/wanbexpress/`、`/providers/sfintl/` 分给两个池的 front |
-| `install/install.sh` | `layout`、`config`、`start`、`status` 四步，接 gateway-fabric 的出站池另有 `fabric`、`fabric-rollback`（见「接上 gateway-fabric 的池」）；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME`、`KIND` 和（出站池的）`CARRIER` 定是哪一个 |
+| `install/install.sh` | `layout`、`config`、`start`、`status` 四步，另有 `units <输出目录>`（由 `site.env` 生成这个池的两个 systemd 单元，叠加文件与 `--tend` 都对得上 `FILES`），接 gateway-fabric 的出站池另有 `fabric`、`fabric-rollback`（见「接上 gateway-fabric 的池」）；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME`、`KIND` 和（出站池的）`CARRIER` 定是哪一个 |
 | `install/ingresscheck.py` | 入口池装之前核对入口编译规格和桥的 `bridge.json`：端口、目录、发布器身份、桥的名字、SNI 和端口都对得上才往下走；入口池必须带限流服务（ADR-0031 决策 5），规格必须有 `pool.limiter` 且三项对得上；每个后端要有 `max_request_body`，核对通过时打印其中最大的；另给桥的证书取 `server_name` 的列表 |
 | `install/mkfront.py`、`mkbridge.py` | 入口池的 front 和同机明文后端前面的桥：从规格和 `bridge.json` 生成 nginx 配置和 compose 叠加文件（两个脚本的说明在各自开头）；front 的请求体上限按后端取自规格的 `max_request_body` |
 | `nginx-site.ingress.example.https`、`bridge.example.json` | 入口池的宿主机 nginx 站点（一个公网名字，整个转给 front）和 `bridge.json` 的样子；入口编译规格的样子见 `contracts/gateway/ingress-compile-spec.example.json` |
@@ -34,7 +37,7 @@
 
 `install.sh` 不让两个池共用任何东西：每个池有自己的二进制副本、compose 目录、池的数据、`authz/` 文件、CA 和证书、`pdp-mtls`、JWKS，自己的 docker compose 项目和自己的一对 systemd 单元，本机口也各不相同。
 
-装机包的布局是 `bin/`、`compose/`、`install/`、`gk/`、`providers/`，外加一行的 `SOURCE` 和 `SHA256SUMS`。`install.sh` 按自己所在的位置找其余的文件。
+装机包的布局是 `bin/`、`compose/`、`install/`、`gk/`、`providers/`、`ops/`（运维控制台：`bin/`、`ui/`、`compose/`、`nginx/`、`ops.env.example`），外加一行的 `SOURCE` 和 `SHA256SUMS`。`install.sh` 按自己所在的位置找其余的文件。
 
 `gk/migrate_model.sh` 里写着那台机器的路径和名字（`GK=/root/idp/idp-gatekeeper`、授权库 `gatekeeper-p22`、login-consent 的容器名、备份目录）。它是那一次跑过什么的记录，要改了再用，不是带参数的工具。
 
@@ -329,6 +332,64 @@
 **测过什么。** 2026-12-02 只对着本机的 Gatekeeper 栈（`tests/integration/gatekeeper/stack.sh`）测过，没有碰生产。测的是：建一个有两个受众的客户端；同名再建被拒绝且客户端个数没变；租户不存在被拒绝；`show`；带 `--old` 的 `rotate`（旧密钥 401、新密钥取得到令牌）；带凭证的 `revoke`（之后取不到令牌）；`--out` 已存在被拒绝且什么也没创建；没有 `ADMIN_API_KEY` 退出码 2；建好之后验证失败时的报告和用 `revoke` 清掉；凭证文件权限 0600；所有输出里找不到客户端密钥和管理密钥。没有测的：对生产 Gatekeeper 跑；经入口池带着这个客户端的令牌打真的应用路由（本机栈没有入口池）；限额的实际数字。
 
 2026-12-03 第一次对着生产跑（所有者对这几次写点了头）：`create` 两次（一个保留给检查当第二个调用方，一个用来测吊销），`revoke` 一次。`--admin-url` 是 login-consent 的根地址；写成带 `/admin/api` 的，脚本现在会说地址不对，不再说租户不存在。吊销之后，已经签发的令牌在网关上还被接受到它过期后约 60 秒（网关离线验令牌），按现在 600 秒的有效期最长约 11 分钟（[ADR-0029](../../docs/adr/ADR-0029.md)）。
+
+## 运维控制台
+
+设计在 [ADR-0031](../../docs/adr/ADR-0031.md)。控制台管运行，不管定义：看每个池是否健康、查请求、立即封禁一个调用方、调限额。入口是 `https://gw.idp.xyz/ops/`，与出站网关同一个来源。**它在开发机上用本机的 Gatekeeper 整套走通过（见 ADR 的「做出来了」，工作包 7）；宿主机上还没有装。** 它不是验收通过。
+
+### 装了什么、在哪里
+
+| 东西 | 是什么 | 谁、什么权限 |
+|---|---|---|
+| `idp-gateway-ops-console.service` | `gateway-console`，听 `127.0.0.1:19100` | 账号 `idp-ops-console`（不在 docker 组）；只读自己的 `etc/`、各池 `pki/` 里的 `*.crt`、日志目录；只有 `console/` 可写 |
+| `idp-gateway-ops-logd.service` | `gateway-logd`，UDP `127.0.0.1:5140`，按池按天写 JSONL，留 14 天、目录上限 `LOG_MAX_SIZE` | 账号 `idp-ops-logd`；只有 `logs/` 可写 |
+| `idp-gateway-ops-jwks.service` | `gateway-control sync-jwks`（ADR-0015），每 15 秒同步 Gatekeeper 的 JWKS 到 `/var/lib/idp-gateway-ops-jwks/jwks.json`（0644） | 临时账号（`DynamicUser`）：控制台只读它，被攻破也改不了验签的密钥 |
+| `idp-gateway-ops-login.service` | oauth2-proxy 容器（compose 项目 `idp-gateway-ops-login`），`network_mode: host`，只听 `127.0.0.1:4180` | root 起 compose；容器不是 root、没有 capability、根文件系统只读 |
+| nginx 的 `location ^~ /ops/` | gw.idp.xyz 站点里加一段（`ops/nginx/`），`/ops/oauth2/` 上 `limit_req` | 宿主机 nginx |
+
+`$OPS_ROOT`（缺省 `/opt/idp-gateway/ops`）下：`bin/`、`ui/`（root）；`etc/roles.json`、`etc/pools.json`（root 写、控制台组可读，`0640 root:idp-ops-console`）；`console/`（`0700`，控制台账号：限流服务管理口的客户端证书与私钥 `0600`，`console-audit.jsonl` `0600`）；`logs/`（`2750 idp-ops-logd:idp-ops-console`，setgid：logd 建的池目录和天文件继承控制台的组，天文件 `0640`）；`login/`（`0700` root：`.env` 没有密钥，`secrets.env` `0600` 有客户端密钥和 cookie 密钥）；`units/`（生成的单元，只生成，不装进 `/etc/systemd/system`）。
+
+池清单由各池的 `site.env` 生成（看守的指标地址、限流服务管理口的端口、日志里的池名）。**控制台只带一张限流服务的客户端证书，而每个池有自己的 CA，所以一台机器上现在只管一个入口池**（`ops` 在列了两个入口池时拒绝）。出站池可以列，总览、请求查询都有；**出站池的撤销和操作封禁今天不通**：装好的出站池没有接 `--revocations` 和 `--revoker-identity`（`deploy/providers/wanbexpress/README.md` 写着「撤销在池里没有接」），控制台的「出站」页答 `revoker_not_configured`。
+
+### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
+
+- 控制台自己验访问令牌：RS256、签发者、受众 `idp-ops-console`（`ops.env` 的 `AUDIENCE`）、`exp`；取 `sub`。令牌放在 oauth2-proxy 发给上游的 `X-Forwarded-Access-Token` 里（`oauth2-proxy.yaml` 的 `injectRequestHeaders`：用 alpha 配置时 `--pass-access-token` **不起作用**，上游收到的头是空的）。控制台不读任何身份头。
+- 受众怎么进令牌：代理的授权请求带 `audience=idp-ops-console`（`oauth2-proxy.yaml` 的 `loginURLParameters`，与 API Fabric 在同一台机器上对同一个 Gatekeeper 的做法相同）。Gatekeeper 的 login-consent 把请求的受众原样放进令牌；Hydra 只放客户端登记过的受众。本机量到：带参数且客户端登记了 → `aud` 恰好是 `["idp-ops-console"]`，RS256，有效期 600 秒，有刷新令牌；不带参数 → `aud` 是 Gatekeeper 的整个 `TOKEN_AUDIENCE` 列表（别的服务的受众也在里面）；带参数而客户端没有登记 → Hydra 拒绝（`Requested audience 'idp-ops-console' has not been whitelisted`）。
+- 会话放 cookie（不要 Redis）：访问令牌加刷新令牌加 ID 令牌拆成两个 cookie（约 4 KB 一个；代理会打一行警告，说超出 4 KB，建议 Redis，不用理它）。`SESSION_REFRESH`（缺省 5 分钟）要短于令牌的 600 秒：本机量到，刷新间隔设成 10 秒时，过了 13 秒的下一个请求让 cookie 的值整个换了，Gatekeeper 的刷新令牌流程通。
+- 代理在 bridge 网络上连不到宿主机回环（本机量到：容器里连 `127.0.0.1:19100` 和 docker0 的网关地址都是 connection refused），所以用 `network_mode: host`；控制台的 `--listen` 只认回环的检查不放。代价写在 `compose/oauth2-proxy.yml` 的开头。
+- **cookie 的属性与 `SameSite=Strict`。** 会话 cookie：`__Secure-idp-ops`（拆开后是 `_0`、`_1`），`Path=/ops/`，`HttpOnly`，`Secure`，`SameSite=Strict`（`__Host-` 要 `Path=/`，与 `/ops/` 冲突，所以用 `__Secure-`）。要做到 Strict 要两处配合，都是量出来的：（1）oauth2-proxy 对它自己的 CSRF cookie 和会话 cookie 只有一个 SameSite 开关；设 `strict`，从 Gatekeeper 跳回 callback 那次跨站导航不带 CSRF cookie，登录失败（`CSRF cookie ... was not found`）。所以代理出 `lax`，nginx 的 `proxy_cookie_flags` 把会话那几个 cookie 改成 `strict`，15 分钟的 CSRF cookie 留 `lax`。（2）Strict 的会话 cookie 也带不进「从 Gatekeeper 跳回来」那一连串导航，包括 callback 之后 302 到 `/ops/` 那一次：代理要是拦着 `/ops/`，登录后回到 `/ops/` 又被拦，转圈（量到：`limit_req` 把它挡成 429）。所以代理放行页面本身（`/ops/`、`/ops/assets/…`、图标，`OAUTH2_PROXY_SKIP_AUTH_ROUTES`，静态壳，里面没有数据），页面在同源的 `/ops/v1/me` 得到 401 之后自己去 `/ops/oauth2/start`（`console/src/App.tsx`；上一次送去之后一直没有登录成功又在 30 秒内得到 401 就不再送，说一句话，免得令牌被控制台拒绝时无限转圈）。`/ops/v1/` 上没有会话是 401（`OAUTH2_PROXY_API_ROUTES`），不是 302。
+- 退出：`https://gw.idp.xyz/ops/oauth2/sign_out?rd=/ops/` 清掉控制台这边的会话（不带 `rd` 会落到 `/`，站点上是 404）；Gatekeeper 那边的登录不归它管（与 Fabric 的门户一样）：本机的 Gatekeeper 上再开 `/ops/` 又出登录页，生产上的会话策略没有量。页面里没有退出的链接。
+- nginx：`add_header` 在一个 location 里只要写了就不再继承 server 级的，所以 HSTS 和 nosniff 在 `/ops/` 里重写；CSP 与控制台自己给页面的同一条；浏览器收到每个头两份（控制台自己也发），值相同。`/ops/oauth2/` 的访问日志用只记路径的格式（`idp_ops_oauth`，`nginx-ops-zone.example.conf`）：站点默认的格式会把 callback 请求行里 Gatekeeper 给的一次性授权码写进 `access.log`。oauth2-proxy 的请求日志关掉（同样的原因，登录和失败的事件仍在）。
+
+### 在 Gatekeeper 上要做的（要所有者当次同意）
+
+控制台不写 Gatekeeper。登记它的网页客户端要对 Gatekeeper 写三次，清单（端点、方法、正文、改变什么、怎么撤销）在 ADR-0031 的「做出来了（工作包 7）」。第一次写给的客户端密钥只出现一次，存进 `OIDC_CLIENT_SECRET_FILE`（0600，仓库之外）；`ops` 要读它，所以登记在先。
+
+### 装的次序和每一步的回退
+
+1. **先在开发机或这台机器的空目录里把包验一遍**：`sha256sum -c SHA256SUMS`；`make-bundle.sh` 的 `ops/` 在。
+2. **Gatekeeper 上登记客户端**（上一节）。回退：见 ADR 里每一步的撤销。
+3. **`install.sh <ops.env> ops`**（要 root）：账号、目录、二进制、页面、池清单、客户端证书（私钥从入口池的 `pki/` 搬进 `console/`）、名单（没有才建）、登录代理的 compose 和密钥、单元。不碰任何池、不碰 nginx、不起任何东西。可重复跑。回退：删 `$OPS_ROOT` 和两个账号。
+4. **各池加日志**（每个池一遍，先出站池再入口池）：`site.env` 写 `LOGD_ADDR=127.0.0.1:5140`（要与 `ops.env` 的 `LOGD_LISTEN` 相同），停看守，`layout`、`start`（`start` 重建网关和限流服务或 `gateway-authz`），`install.sh <site.env> units <目录>` 重做两个单元（叠加文件里多了 logging 的），换进 `/etc/systemd/system/`，`daemon-reload`，起看守。**要先起 `idp-gateway-ops-logd`**：它没起时池照常服务，只是这一段没有请求记录。预期的中断（开发机上用 0.25 秒一次的调用方量到）：入口池 7 个连续的 502 约 1.75 秒（`front` 在网关重建时答的；ADR 写的 503 是限流服务的超时，这里是网关整个重建，所以是 502）；出站池同样 7 个 502 约 1.75 秒。不加 `LOGD_ADDR` 的池，`layout`、`.env`、文件列表与没有这个开关时一字不差。回退：删 `LOGD_ADDR` 一行，同样的步骤再走一遍（回到 docker 的默认日志）。
+   - 入口池先把装机包换成带管理口的这一版：用旧包（`d74c6d1`）装的入口池，`site.env` 加 `LIMITER_ADMIN_PORT`，`layout`、`config`、`start`：只有限流服务被重建，开发机上 0.25 秒一次的调用方看到 1 个 503（约 1 秒，限流服务那一跳的超时）；其余容器、证书、会话密钥都没动，`pki/` 多了 `ops-console` 一对，`limiter/` 多了 `blocks.json`（空）和 `changes.jsonl`。再跑一遍 `layout`、`config`、`start` 不重建任何容器。
+   - **控制台改过限额之后，`layout` 拒绝覆盖**（退出码 3，见上面「限流服务」）：想在控制台改限额之后再给这个池加日志，先 `limits-export`。最省事的次序是日志先于控制台的第一次改动。
+5. **装单元、起服务**：`install $OPS_ROOT/units/idp-gateway-ops-*.service /etc/systemd/system/`；`daemon-reload`；`enable --now` logd、jwks、console、login。回退：`disable --now` 这四个。池照常服务。
+6. **nginx**：`nginx-ops-zone.example.conf` 放 http 级（例如 `/etc/nginx/conf.d/idp-gateway-ops.conf`），`nginx-ops-location.example.conf` 放成 `/etc/nginx/snippets/idp-gateway-ops-location.conf`，在 gw.idp.xyz 的 443 站点里 `/providers/` 之前 `include` 它（`nginx-site.example.https` 里有一行注释掉的），`nginx -t`，`reload`。要 nginx 1.25.1 以上（`proxy_cookie_flags` 要 1.19.3）。回退：去掉 `include`，`reload`；`/providers/…` 不受影响。
+7. **名单**：`$OPS_ROOT/etc/roles.json` 写操作员的 `sub`（仓库所有者一人），控制台马上读到，不用重启。
+
+整套的回退：停四个单元，去掉 nginx 的 `include`；各池照常服务。拿掉封禁功能之前先在控制台里解封所有表项，改过的限额先 `limits-export`（ADR-0031「变更与回退条件」）。
+
+### 加一个查看者、换客户端证书
+
+- **加查看者（或操作员）**：在 Gatekeeper 的管理界面或 `GET /admin/api/users` 查到那个人的 `sub`（用户 id），root 改 `$OPS_ROOT/etc/roles.json`：`{"operators":["<sub>"],"viewers":["<sub>","<sub>"]}`。控制台看到文件变了就重读，不用重启；文件被组或别人可写时控制台拒绝使用。那个人所在的租户要在 Gatekeeper 上给这个应用启用（上面写的第三次写）。不在名单上的人登录了什么也看不到（403）。
+- **换控制台的客户端证书**（一年有效，总览里看得到剩几天）：root 在入口池的 `pki/` 里把旧的 `ops-console.crt` 挪走，跑 `install/mkpki.sh <ROOT>/pki --ingress --limiter`（只补缺的叶子证书，用 CA 私钥；`layout` 也会做同一件事，但控制台改过限额之后它会拒绝），再 `install.sh <ops.env> ops`（把新的一对搬进 `console/`、删掉池里的私钥），`systemctl restart idp-gateway-ops-console`。限流服务认的是 CA，不用重启。开发机上做过一遍，新旧序列号不同，随后的封禁与改限额都通。挪走的旧 `.crt` 记得删。
+- **换 cookie 密钥或客户端密钥**：改 `login/secrets.env`（或 `OIDC_CLIENT_SECRET_FILE` 后重跑 `ops`；cookie 密钥重跑 `ops` 不会换，要换就删掉 `secrets.env` 里那一行），`docker compose -p idp-gateway-ops-login -f oauth2-proxy.yml up -d --force-recreate`；所有会话作废，人要重新登录。
+
+### 量到的、没有验的
+
+- 开发机（非 root，一个账号）：权限靠另一个 uid 的容器核对：控制台组的成员读得到日志天文件、名单、池清单、证书，读不到客户端私钥和 `secrets.env`；组外的 uid 读不到任何一样（`0640`、setgid 目录的继承用真的 `gateway-logd` 验过）。**账号的创建、`chown`、root 下的单元、`DynamicUser` 的 jwks 单元没有验**：开发机上单元装成用户级的 systemd 单元，去掉了 `User=`、`Group=`、`ProtectHome=`、`PrivateTmp=`、`DynamicUser=`，其余的加固项（`ProtectSystem=strict`、`NoNewPrivileges`、`ReadWritePaths`、`RestrictAddressFamilies`、`SystemCallArchitectures` 等）在里面真的生效，三个进程都起得来、写得进自己的目录。
+- 限流服务的 `changes.jsonl` 是 0600、属池的账号（限流服务每次启动都把它收到 0600），控制台读不了：`ops` 只在控制台的账号读得了时才把它写进池清单，否则「修改记录」页只有控制台自己的审计（谁、为什么、改了什么）。
+- 日志里没有令牌和 cookie：开发机上把本次登录的 cookie 值、调用方令牌、客户端密钥、cookie 密钥拿去扫了控制台、logd 的日志文件、控制台的审计、限流服务的改动记录、oauth2-proxy、nginx、看守和池里各容器的日志，没有一处出现；也没有 JWT 形状的串和 `ory_at_`、`ory_rt_`。nginx 站点默认的访问日志里有一次性授权码（`ory_ac_`），所以上面用了只记路径的格式。
 
 ## 为什么一家一个池
 

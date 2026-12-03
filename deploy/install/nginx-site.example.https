@@ -24,6 +24,9 @@ server {
     proxy_read_timeout 15s;
     proxy_send_timeout 15s;
 
+    # 运维控制台（ADR-0031）：同一个来源下的 /ops/。装了控制台才取消注释，文件和 http 级的限速区见 README「运维控制台」。
+    #include /etc/nginx/snippets/idp-gateway-ops-location.conf;
+
     # 万邦速达的池：CALLERS_LISTEN 是 127.0.0.1:28080
     location /providers/wanbexpress/ {
         proxy_pass http://127.0.0.1:28080;

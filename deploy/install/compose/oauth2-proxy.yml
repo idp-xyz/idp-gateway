@@ -1,0 +1,63 @@
+# 运维控制台前面的登录代理（ADR-0031 决策 2、8）：oauth2-proxy 容器，只听宿主机回环，宿主机 nginx 把 /ops/ 转给它，它再转给回环上的控制台。
+# 不是池的叠加文件：它自己一个 compose 项目（idp-gateway-ops-login），由 idp-gateway-ops-login.service 起停，与任何池没有关系；
+# install.sh <ops.env> ops 把它和 oauth2-proxy.yaml 放进 $OPS_ROOT/login/，并写同目录的 .env（没有密钥）和 secrets.env（密钥，0600）。
+#
+# 为什么 network_mode: host（2026-12-03 在开发机上量过，ADR-0031 决策 8 的两个选项）：控制台只听回环，而 bridge 网络上的容器连不到宿主机的
+# 回环（宿主机的 127.0.0.1 不是容器的；量到：容器里连 127.0.0.1:控制台端口是 connection refused）。另一个选项是让控制台听网桥地址，要放宽控制台
+# 的 --listen 只认回环的检查，这一条是对着共用宿主机上任何本机进程的防线，不放。所以代理用宿主机的网络命名空间，自己也只听回环
+# （LOGIN_LISTEN，alpha 配置的 bindAddress），会话放 cookie，没有 Redis。代价：容器看得到宿主机上所有回环端口（看守的指标、限流服务的
+# 管理口、别的池的回读口）。管理口要客户端证书，指标是只读的；容器本身没有 capability、根文件系统只读、不是 root、no-new-privileges，
+# 一个被攻破的代理能连到的，本机上任何一个普通进程也连得到。
+services:
+  login:
+    image: ${LOGIN_IMAGE:?see ops.env.example}
+    restart: unless-stopped
+    network_mode: host
+    command: ["--alpha-config=/etc/oauth2-proxy.yaml"]
+    # OIDC_CLIENT_SECRET 与 OAUTH2_PROXY_COOKIE_SECRET；不放 environment，免得出现在 docker inspect 的非密钥配置里。
+    env_file: [secrets.env]
+    environment:
+      OIDC_ISSUER: ${OIDC_ISSUER:?see ops.env.example}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:?see ops.env.example}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?see ops.env.example}
+      LOGIN_LISTEN: ${LOGIN_LISTEN:?see ops.env.example}
+      CONSOLE_LISTEN: ${CONSOLE_LISTEN:?see ops.env.example}
+      # 前缀与 cookie 的路径：控制台自己认 /ops 前缀，代理不剥它（控制台的 --base-path，页面的 vite base）。
+      OAUTH2_PROXY_PROXY_PREFIX: /ops/oauth2
+      OAUTH2_PROXY_REDIRECT_URL: ${PUBLIC_ORIGIN:?see ops.env.example}/ops/oauth2/callback
+      # 谁能登录由签发方定，谁能看、谁能改由控制台的名单定：这里不按邮箱域筛。
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      # nginx 在同一台宿主机上，从 127.0.0.1 连来，它的 X-Forwarded-* 才可信。
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_TRUSTED_PROXY_IPS: 127.0.0.1/32
+      # 会话 cookie：__Secure- 前缀要求 Secure（__Host- 要求 Path=/，与 /ops/ 冲突，所以不用）；HttpOnly；Path=/ops/。
+      # SameSite：代理对它自己的两种 cookie（登录时那个 15 分钟的 CSRF cookie 和会话）只有一个开关。设成 strict，浏览器从 Gatekeeper 跳回
+      # callback 的那一次跨站导航不带 CSRF cookie，登录失败（2026-12-03 量到：「CSRF cookie ... was not found」）。所以代理出 lax，
+      # 会话那几个 cookie 由宿主机 nginx 的 proxy_cookie_flags 改成 strict（nginx-ops-location.example.conf），CSRF cookie 留 lax。
+      OAUTH2_PROXY_COOKIE_NAME: __Secure-idp-ops
+      OAUTH2_PROXY_COOKIE_PATH: /ops/
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      OAUTH2_PROXY_COOKIE_HTTPONLY: "true"
+      OAUTH2_PROXY_COOKIE_SAMESITE: lax
+      OAUTH2_PROXY_COOKIE_EXPIRE: ${SESSION_EXPIRE:-8h}
+      # 短于访问令牌的有效期：控制台验的是访问令牌，不该收到快到期的。
+      OAUTH2_PROXY_COOKIE_REFRESH: ${SESSION_REFRESH:-5m}
+      # 控制台读的 X-Forwarded-Access-Token 由 oauth2-proxy.yaml 的 injectRequestHeaders 放（用 alpha 配置时 --pass-access-token 不起作用）。
+      # 接口没有会话时答 401，不是 302 到登录页：页面的请求要的是一句「登录过期」，不是 Gatekeeper 的登录页的 HTML。
+      OAUTH2_PROXY_API_ROUTES: ^/ops/v1/
+      # 页面本身（/ops/ 与 /ops/assets/、图标）不要登录：会话 cookie 是 strict，带不进从 Gatekeeper 跳回来的那一连串导航（callback 之后
+      # 的 302 到 /ops/ 也在其中），代理要是拦着 /ops/，登录后回到 /ops/ 又被拦，转圈（2026-12-03 量到，nginx 的 limit_req 把它挡成 429）。
+      # 所以静态壳放行，页面在同源的 /ops/v1/me 得到 401 之后自己去 /ops/oauth2/start（console/src/App.tsx）。壳里没有数据，
+      # 控制台对 /v1/ 的每个请求自己验令牌，这一条放行不放行任何接口。
+      OAUTH2_PROXY_SKIP_AUTH_ROUTES: GET=^/ops/(assets/[A-Za-z0-9._-]+|favicon\.svg)?$$
+      # 请求日志不开：它的每一行带完整的请求地址，callback 那一行里有 Gatekeeper 给的一次性授权码（ory_ac_…，用一次就废，有 PKCE 绑着，
+      # 不是令牌，但没有理由留在日志里）。登录与失败的事件（AuthSuccess、AuthFailure、刷新）仍在，请求本身在宿主机 nginx 的日志里。
+      OAUTH2_PROXY_REQUEST_LOGGING: "false"
+    volumes:
+      - ./oauth2-proxy.yaml:/etc/oauth2-proxy.yaml:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "65532:65532"
+    stop_grace_period: 5s

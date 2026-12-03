@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# 运维控制台（ADR-0031 工作包 7）在一台机器上的安装：整机一份，不属于任何池。由 install.sh 在第二个参数是 ops 或 ops-status 时转来：
+#
+#   install.sh <ops.env> ops          账号、目录、二进制和页面、池清单、客户端证书、名单（没有才建）、登录代理的 compose 和密钥、
+#                                     四个 systemd 单元（只生成在 $OPS_ROOT/units/，不装进 /etc/systemd/system）。可重复跑
+#   install.sh <ops.env> ops-status   各单元、两个监听口、登录代理容器的状态
+#
+# 输入是 ops.env（ops.env.example），其中 POOL_SITE_ENVS 列出本机各池的 site.env：池清单从它们生成（看守的指标地址、限流服务的管理口、
+# 日志里的池名）。它不改任何池：池里加日志的开关是各池 site.env 的 LOGD_ADDR（install.sh 的开头），加上要重建那个池的容器，另走一遍。
+#
+# 要 root 才建账号、改属主；不是 root 时跳过这两样（开发机上演练用，权限的检查另做）。账号一律不在 docker 组：控制台被攻破不该等于 root。
+#
+# 池的目录不放宽：控制台的账号只读每个池 $ROOT/pki/ 里的 *.crt（那个目录是 0755、证书 0644，layout 就是这样做的；私钥 0600 属池的账号，读不到），
+# 所以证书的到期天数总是现在的，不用拷。它的客户端私钥由入口池的 pki 目录「搬」进 $OPS_ROOT/console/（0600，属控制台的账号），池的目录里不再留它。
+set -euo pipefail
+OPSENV="$(readlink -f "$1")"; STEP="$2"; . "$OPSENV"
+HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"     # 安装包的根
+
+need() { for v; do [ -n "${!v:-}" ] || { echo "ops.env：$v 必填" >&2; exit 2; }; done; }
+need OPS_ROOT CONSOLE_USER LOGD_USER PUBLIC_ORIGIN ISSUER JWKS_URL AUDIENCE OIDC_CLIENT_ID OIDC_CLIENT_SECRET_FILE \
+     CONSOLE_LISTEN LOGIN_LISTEN LOGD_LISTEN LOG_RETENTION_DAYS LOG_MAX_SIZE LOGIN_IMAGE POOL_SITE_ENVS
+[[ "$OPS_ROOT" == /* ]] || { echo "ops.env：OPS_ROOT 要写绝对路径" >&2; exit 2; }
+[[ "$PUBLIC_ORIGIN" =~ ^https://[a-z0-9.-]+(:[0-9]{1,5})?$ ]] || { echo "ops.env：PUBLIC_ORIGIN 写成 https://名字（带不带端口都行，没有路径、没有结尾的斜杠）" >&2; exit 2; }
+for v in CONSOLE_LISTEN LOGIN_LISTEN LOGD_LISTEN; do
+  [[ "${!v}" =~ ^127\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]{2,5}$ ]] || { echo "ops.env：$v 写成 127.x.x.x:端口（回环；写成 IP，不写主机名）" >&2; exit 2; }
+done
+[[ "$LOG_RETENTION_DAYS" =~ ^[0-9]{1,3}$ ]] || { echo "ops.env：LOG_RETENTION_DAYS 写天数" >&2; exit 2; }
+[[ "$LOG_MAX_SIZE" =~ ^[0-9]+(GiB|MiB|KiB|B)$ ]] || { echo "ops.env：LOG_MAX_SIZE 写成 5GiB、800MiB 这样" >&2; exit 2; }
+[[ "$LOGIN_IMAGE" == *@sha256:* ]] || { echo "ops.env：LOGIN_IMAGE 要按摘要锁定（名字:标签@sha256:…）" >&2; exit 2; }
+for u in "$CONSOLE_USER" "$LOGD_USER"; do
+  [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "ops.env：账号名 $u 不合格" >&2; exit 2; }
+done
+[ "$CONSOLE_USER" != "$LOGD_USER" ] || { echo "ops.env：控制台与 gateway-logd 要是两个账号（logd 收的是别的进程发来的数据报）" >&2; exit 2; }
+IS_ROOT=; [ "$(id -u)" = 0 ] && IS_ROOT=1
+own() { [ -z "$IS_ROOT" ] || chown "$@"; }
+R="$OPS_ROOT"
+JWKS_FILE="${JWKS_FILE:-/var/lib/idp-gateway-ops-jwks/jwks.json}"
+
+# 每个池读出需要的几项。在子 shell 里读：site.env 是 shell 文件，不能让一个池的值漏到下一个。
+POOLSPECS=(); INGRESS_ROOT=; INGRESS_NAME=; NINGRESS=0; POOLROOTS=(); LOGPOOLS=()
+read_pools() {
+  local f name kind root keeper admin logd
+  for f in $POOL_SITE_ENVS; do
+    [ -s "$f" ] || { echo "POOL_SITE_ENVS：$f 不存在或是空的" >&2; exit 2; }
+    IFS='|' read -r name kind root keeper admin logd < <( . "$f"
+      n="${LOG_POOL:-${POOL_NAME#idp-gateway-pool-}}"
+      echo "$n|${KIND:-egress}|$ROOT|${KEEPER_METRICS_LISTEN:-}|${LIMITER_ADMIN_PORT:-}|${LOGD_ADDR:-}" )
+    [ -n "$root" ] && [ -n "$name" ] || { echo "POOL_SITE_ENVS：$f 读不出 ROOT 和 POOL_NAME" >&2; exit 2; }
+    if [ -n "$logd" ] && [ "$logd" != "$LOGD_LISTEN" ]; then
+      echo "ops.env：$f 的 LOGD_ADDR 是 $logd，与这里的 LOGD_LISTEN（$LOGD_LISTEN）不同：池的日志会发到没有人听的地址" >&2; exit 2
+    fi
+    if [ "$kind" = ingress ]; then NINGRESS=$((NINGRESS+1)); INGRESS_ROOT="$root"; INGRESS_NAME="$name"; fi
+    POOLSPECS+=(--pool "$name|$kind|$root|$keeper|$([ "$kind" = ingress ] && echo "$admin" || true)")
+    POOLROOTS+=("$name=$root"); LOGPOOLS+=("$name")
+    [ "$kind" != ingress ] || [ -n "$admin" ] || { echo "POOL_SITE_ENVS：$f 是入口池，没有 LIMITER_ADMIN_PORT" >&2; exit 2; }
+  done
+  # 控制台只带一张客户端证书，而每个池有自己的 CA、限流服务只认自己 CA 签的客户端证书：两个入口池要两张，现在没有。
+  [ "$NINGRESS" -le 1 ] || { echo "POOL_SITE_ENVS：列了 $NINGRESS 个入口池；控制台现在只带一张限流服务的客户端证书，只能管一个入口池" >&2; exit 2; }
+  local uniq; uniq="$(printf '%s\n' "${LOGPOOLS[@]}" | sort -u | wc -l)"
+  [ "$uniq" = "${#LOGPOOLS[@]}" ] || { echo "POOL_SITE_ENVS：池在日志与控制台里的名字有重复（LOG_POOL）" >&2; exit 2; }
+}
+
+case "$STEP" in
+ops)
+  read_pools
+  for b in ops/bin/gateway-console ops/bin/gateway-logd bin/gateway-control; do
+    [ -x "$HERE/$b" ] || { echo "装机包里没有 $b（包太旧？）" >&2; exit 2; }
+  done
+  [ -s "$HERE/ops/ui/index.html" ] || { echo "装机包里没有 ops/ui（页面）" >&2; exit 2; }
+  [ -s "$OIDC_CLIENT_SECRET_FILE" ] || { echo "ops.env：OIDC_CLIENT_SECRET_FILE $OIDC_CLIENT_SECRET_FILE 不存在或是空的（Gatekeeper 登记这个客户端时给的密钥，0600，放在仓库之外）" >&2; exit 2; }
+  [ -z "$IS_ROOT" ] || [ "$(stat -c %a "$OIDC_CLIENT_SECRET_FILE")" = 600 ] || { echo "ops.env：$OIDC_CLIENT_SECRET_FILE 要是 0600" >&2; exit 2; }
+
+  # 账号：系统账号，没有家目录、没有登录壳，不加进任何组。已有的不动。
+  if [ -n "$IS_ROOT" ]; then
+    for u in "$CONSOLE_USER" "$LOGD_USER"; do
+      id "$u" >/dev/null 2>&1 || { useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$u"; echo "ops: 建了账号 $u"; }
+      if id -nG "$u" | tr ' ' '\n' | grep -qx docker; then echo "ops: $u 在 docker 组里，拒绝：它等于 root" >&2; exit 2; fi
+    done
+  fi
+  CONSOLE_GROUP="$(id -gn "$CONSOLE_USER")"; LOGD_GROUP="$(id -gn "$LOGD_USER")"
+
+  # 目录。logs：属 logd、属组是控制台的组、setgid：logd 建的池目录和天文件继承这个组，天文件 0640（logd 的 --file-mode），控制台读得到，别人读不到。
+  install -d -m 0755 "$R" "$R/bin" "$R/units"
+  install -d -m 0750 "$R/etc"; own "root:$CONSOLE_GROUP" "$R/etc"
+  install -d -m 0700 "$R/console"; own "$CONSOLE_USER:$CONSOLE_GROUP" "$R/console"
+  install -d -m 0700 "$R/login"
+  install -d -m 2750 "$R/logs"; own "$LOGD_USER:$CONSOLE_GROUP" "$R/logs"; chmod 2750 "$R/logs"
+
+  # 二进制和页面。页面整个换：旧的带哈希的资源文件不留。
+  install -m 0755 "$HERE/ops/bin/gateway-console" "$HERE/ops/bin/gateway-logd" "$R/bin/"
+  install -m 0755 "$HERE/bin/gateway-control" "$R/bin/gateway-control"
+  rm -rf "$R/ui.new"; cp -r "$HERE/ops/ui" "$R/ui.new"; find "$R/ui.new" -type d -exec chmod 0755 {} +; find "$R/ui.new" -type f -exec chmod 0644 {} +
+  rm -rf "$R/ui.old"; [ ! -e "$R/ui" ] || mv "$R/ui" "$R/ui.old"; mv "$R/ui.new" "$R/ui"; rm -rf "$R/ui.old"
+
+  # 控制台的账号要读得到每个池的证书（总览算到期天数、验限流服务的服务端证书用 CA）：池的 pki 目录 0755、*.crt 0644。以控制台的账号试一下，
+  # 有人把目录收紧了（0700）就在这里挡下，不等到总览里一片「读不到」。
+  for spec in "${POOLROOTS[@]}"; do
+    root="${spec#*=}"
+    [ -s "$root/pki/ca.crt" ] || { echo "ops: $root/pki/ca.crt 不在：池还没有 layout？" >&2; exit 2; }
+    if [ -n "$IS_ROOT" ]; then runuser -u "$CONSOLE_USER" -- test -r "$root/pki/ca.crt" || { echo "ops: 控制台的账号 $CONSOLE_USER 读不了 $root/pki/ca.crt：pki 目录要 0755、证书 0644（layout 就是这样做的），路径上每一级目录也要能进" >&2; exit 2; }; fi
+  done
+
+  # 限流服务管理口的客户端证书：做在入口池的 pki 里（mkpki.sh --ingress --limiter），私钥搬到控制台的目录。已经搬过、证书没变就不动；
+  # 池的 pki 里有一对新的（换证书：先挪走旧的 .crt，layout 重做）才换。
+  CLIENT_CA=
+  if [ -n "$INGRESS_ROOT" ]; then
+    src="$INGRESS_ROOT/pki"; dst="$R/console"; CLIENT_CA="$src/ca.crt"
+    if [ -s "$src/ops-console.key" ]; then
+      [ -s "$src/ops-console.crt" ] || { echo "ops: $src 里有 ops-console.key 没有 .crt" >&2; exit 2; }
+      install -m 0644 "$src/ops-console.crt" "$dst/ops-console.crt"; own "$CONSOLE_USER:$CONSOLE_GROUP" "$dst/ops-console.crt"
+      ( umask 077; cat "$src/ops-console.key" > "$dst/ops-console.key.new" ); chmod 0600 "$dst/ops-console.key.new"; own "$CONSOLE_USER:$CONSOLE_GROUP" "$dst/ops-console.key.new"
+      mv -f "$dst/ops-console.key.new" "$dst/ops-console.key"
+      rm -f "$src/ops-console.key"
+      echo "ops: 控制台的客户端证书与私钥在 $dst（私钥 0600，属 $CONSOLE_USER），池的 pki 里的私钥已删"
+    elif [ -s "$dst/ops-console.key" ]; then
+      # 已经搬过：池里的证书若比控制台这份新（被重做过却没有私钥，不会有这种事）也不拿来盖。只核对两张证书是同一张。
+      cmp -s "$src/ops-console.crt" "$dst/ops-console.crt" || { echo "ops: $src/ops-console.crt 与 $dst/ops-console.crt 不同，而池里没有对应的私钥：先挪走池里的旧 .crt，跑 layout 重做，再跑 ops" >&2; exit 2; }
+    else
+      echo "ops: 入口池的 $src 里没有 ops-console.key，控制台那边也没有：先对入口池跑 layout（mkpki.sh --ingress --limiter 做它）" >&2; exit 2
+    fi
+    # 私钥与证书对得上，而且证书带的身份就是限流服务认的那个。
+    [ "$(openssl x509 -in "$dst/ops-console.crt" -noout -pubkey)" = "$(openssl pkey -in "$dst/ops-console.key" -pubout)" ] || { echo "ops: ops-console 的私钥与证书对不上" >&2; exit 2; }
+    openssl x509 -in "$dst/ops-console.crt" -noout -ext subjectAltName | grep -q 'URI:spiffe://idp.xyz/ops-console' || { echo "ops: ops-console.crt 的身份不是 spiffe://idp.xyz/ops-console" >&2; exit 2; }
+  fi
+
+  # 名单：root 写、控制台只读；已有的绝不覆盖（它是仓库所有者手改的）。ROLES_SEED 只在第一次用。
+  if [ ! -e "$R/etc/roles.json" ]; then
+    if [ -n "${ROLES_SEED:-}" ]; then cat "$ROLES_SEED" > "$R/etc/roles.json"; else printf '{"operators":[],"viewers":[]}\n' > "$R/etc/roles.json"; fi
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert set(d)<={"operators","viewers"} and all(isinstance(v,list) for v in d.values())' "$R/etc/roles.json" \
+      || { rm -f "$R/etc/roles.json"; echo "ops: ROLES_SEED 要是 {\"operators\":[…],\"viewers\":[…]}" >&2; exit 2; }
+    echo "ops: 建了名单 $R/etc/roles.json（$([ -n "${ROLES_SEED:-}" ] && echo "取自 $ROLES_SEED" || echo "空的：没有人能进")）"
+  fi
+  chmod 0640 "$R/etc/roles.json"; own "root:$CONSOLE_GROUP" "$R/etc/roles.json"
+
+  # 池清单。限流服务的 changes.jsonl 是 0600、属池的账号（限流服务每次启动都把它收到 0600），控制台读不了它：
+  # 读得了才写进清单（以控制台的账号试一下），读不了就不写，改动记录页只有控制台自己的审计。
+  CHANGES=()
+  if [ -n "$INGRESS_ROOT" ] && [ -n "$IS_ROOT" ] && runuser -u "$CONSOLE_USER" -- test -r "$INGRESS_ROOT/limiter/changes.jsonl" 2>/dev/null; then
+    CHANGES=(--changes-file "$INGRESS_ROOT/limiter/changes.jsonl")
+  elif [ -n "$INGRESS_ROOT" ]; then
+    echo "ops: 限流服务的 $INGRESS_ROOT/limiter/changes.jsonl 控制台读不了（0600，属池的账号），改动记录页里没有它；控制台的审计里有每一次改动的谁、为什么" >&2
+  fi
+  python3 -I "$HERE/install/mkops.py" pools --out "$R/etc/pools.json" --logs-dir "$R/logs" "${POOLSPECS[@]}" "${CHANGES[@]}"
+  chmod 0640 "$R/etc/pools.json"; own "root:$CONSOLE_GROUP" "$R/etc/pools.json"
+
+  # 登录代理：compose 与配置从包里拷；.env 没有密钥；secrets.env 有，0600，只有 root 读（docker compose 以起它的账号读）。
+  # 客户端密钥来自 OIDC_CLIENT_SECRET_FILE；cookie 密钥第一次随机做，之后不换（换了所有会话作废）。
+  install -m 0644 "$HERE/ops/compose/oauth2-proxy.yml" "$HERE/ops/compose/oauth2-proxy.yaml" "$R/login/"
+  ( umask 077
+    cat > "$R/login/.env.new" <<ENV
+LOGIN_IMAGE=$LOGIN_IMAGE
+OIDC_ISSUER=$ISSUER
+OIDC_AUDIENCE=$AUDIENCE
+OIDC_CLIENT_ID=$OIDC_CLIENT_ID
+LOGIN_LISTEN=$LOGIN_LISTEN
+CONSOLE_LISTEN=$CONSOLE_LISTEN
+PUBLIC_ORIGIN=$PUBLIC_ORIGIN
+${SESSION_EXPIRE:+SESSION_EXPIRE=$SESSION_EXPIRE}
+${SESSION_REFRESH:+SESSION_REFRESH=$SESSION_REFRESH}
+ENV
+    sed -i '/^$/d' "$R/login/.env.new"; mv -f "$R/login/.env.new" "$R/login/.env"
+    cookie=; [ ! -s "$R/login/secrets.env" ] || cookie="$(sed -n 's/^OAUTH2_PROXY_COOKIE_SECRET=//p' "$R/login/secrets.env")"
+    [ -n "$cookie" ] || cookie="$(openssl rand -hex 16)"
+    # 密钥文件末尾的换行去掉；里面有换行就拒绝。
+    secret="$(cat "$OIDC_CLIENT_SECRET_FILE")"; [[ "$secret" != *$'\n'* ]] || { echo "ops: $OIDC_CLIENT_SECRET_FILE 只能有一行" >&2; exit 2; }
+    printf 'OIDC_CLIENT_SECRET=%s\nOAUTH2_PROXY_COOKIE_SECRET=%s\n' "$secret" "$cookie" > "$R/login/secrets.env.new"
+    mv -f "$R/login/secrets.env.new" "$R/login/secrets.env" )
+  chmod 0644 "$R/login/.env"; chmod 0600 "$R/login/secrets.env"
+
+  # 单元：只生成。装的人对着它们看一遍再装。
+  python3 -I "$HERE/install/mkops.py" units --out-dir "$R/units" --root "$R" \
+    --console-user "$CONSOLE_USER" --console-group "$CONSOLE_GROUP" --logd-user "$LOGD_USER" --logd-group "$LOGD_GROUP" \
+    --public-origin "$PUBLIC_ORIGIN" --issuer "$ISSUER" --audience "$AUDIENCE" --jwks-url "$JWKS_URL" --jwks-file "$JWKS_FILE" \
+    --console-listen "$CONSOLE_LISTEN" --logd-listen "$LOGD_LISTEN" --pools "$(IFS=,; echo "${LOGPOOLS[*]}")" \
+    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${CLIENT_CA:+--client-ca "$CLIENT_CA"}
+  chmod 0644 "$R"/units/*.service
+  cat <<MSG
+ops: $R 就绪。往下（每一步都可以单独回退，见 README「运维控制台」）：
+  1. Gatekeeper 上登记控制台的网页客户端（要所有者当次同意；写的清单在 ADR-0031 做出来了一节），密钥放进 OIDC_CLIENT_SECRET_FILE，再跑一遍 ops
+  2. 各池的 site.env 写 LOGD_ADDR=$LOGD_LISTEN，停看守，layout、start，install.sh <site.env> units 重做单元，起看守（每个池一遍；入口池重建时有一次短暂的 503）
+  3. install $R/units/idp-gateway-ops-*.service /etc/systemd/system/；systemctl daemon-reload；
+     systemctl enable --now idp-gateway-ops-logd idp-gateway-ops-jwks idp-gateway-ops-console idp-gateway-ops-login
+  4. 宿主机 nginx：deploy/install 里 nginx-ops-zone.example.conf 放 http 级，nginx-ops-location.example.conf 放 gw 站点里，nginx -t，reload
+  5. 名单 $R/etc/roles.json 里写操作员的 sub（root 手改，控制台马上读到）
+MSG
+  ;;
+ops-status)
+  read_pools
+  for u in logd jwks console login; do printf '%-28s %s\n' "idp-gateway-ops-$u" "$(systemctl is-active "idp-gateway-ops-$u.service" 2>&1 || true)"; done
+  for spec in "console $CONSOLE_LISTEN" "login $LOGIN_LISTEN"; do
+    n="${spec%% *}"; a="${spec#* }"; printf '%-28s %s\n' "$n 监听 $a" "$(curl -s --noproxy '*' -m 2 -o /dev/null -w '%{http_code}' "http://$a/ops/" || echo 无)"
+  done
+  docker ps --filter name=idp-gateway-ops-login --format 'login 容器：{{.Names}} {{.Status}}' 2>/dev/null || true
+  ;;
+*) echo "未知步骤 $STEP" >&2; exit 2;;
+esac

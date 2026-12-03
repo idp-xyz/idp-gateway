@@ -1,0 +1,45 @@
+# 控制台的登录代理的 alpha 配置（oauth2-proxy 7.15.6）。${NAME} 取自容器的环境（oauth2-proxy.yml）。照 API Fabric 在同一台宿主机上对着
+# 同一个 Gatekeeper 的做法（idp-api-fabric 的 deployments/compose/oauth2-proxy.yaml）：登录请求带 audience，访问令牌才是发给控制台的。
+server:
+  bindAddress: ${LOGIN_LISTEN}
+
+upstreamConfig:
+  upstreams:
+    - id: console
+      path: /
+      uri: http://${CONSOLE_LISTEN}
+
+# 控制台读的是会话的访问令牌（受众是控制台专用的那个），放在 X-Forwarded-Access-Token 里，与 oauth2-proxy 的 --pass-access-token 放的头同名。
+# 用这里的 injectRequestHeaders 而不用那个命令行开关：用 alpha 配置时开关不起作用（2026-12-03 量到：开关设了，上游收到的头是空的）。
+# 浏览器自己带来的同名头会被换掉。Authorization 不放东西。
+injectRequestHeaders:
+  - name: X-Forwarded-Access-Token
+    values:
+      - claimSource:
+          claim: access_token
+
+providers:
+  - id: issuer
+    name: IDP
+    provider: oidc
+    clientID: ${OIDC_CLIENT_ID}
+    clientSecret: ${OIDC_CLIENT_SECRET}
+    # offline_access 要的是会话靠着它刷新的刷新令牌。
+    scope: openid profile email offline_access
+    code_challenge_method: S256
+    skipClaimsFromProfileURL: true
+    # 不带它，访问令牌的受众是 Gatekeeper 的默认列表（TOKEN_AUDIENCE，别的服务的受众也在里面）；带上它，Hydra 只放客户端登记过的受众，
+    # 同意页（login-consent）把请求的受众原样放进令牌。Gatekeeper 一侧：这个客户端的 audience 登记成 [OIDC_AUDIENCE]，只有它。
+    loginURLParameters:
+      - name: audience
+        default:
+          - ${OIDC_AUDIENCE}
+    oidcConfig:
+      issuerURL: ${OIDC_ISSUER}
+      audienceClaims:
+        - aud
+      userIDClaim: sub
+      emailClaim: email
+      # 控制台按 sub 认人，不看邮箱；没验过的邮箱不拒绝登录。
+      insecureAllowUnverifiedEmail: true
+      insecureSkipNonce: false

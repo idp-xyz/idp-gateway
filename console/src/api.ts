@@ -202,6 +202,9 @@ function describe(status: number, body: Record<string, unknown>, text: string): 
   return `HTTP ${status}${parts.length ? "：" + parts.join("；") : ""}`;
 }
 
+// 登录代理（oauth2-proxy，前缀 /ops/oauth2）的入口；rd 是登录之后回到的页面，含 # 之后的部分。
+export const loginUrl = () => BASE + "oauth2/start?rd=" + encodeURIComponent(window.location.pathname + window.location.search + window.location.hash);
+
 export const getMe = () => call<Me>("GET", "me");
 export const getOverview = () => call<Overview>("GET", "overview");
 export const getRequests = (query: Query) => call<RequestResult>("GET", "requests", { query });

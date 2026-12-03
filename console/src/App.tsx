@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getMe, getOverview, type Failure, type Me, type PoolOverview } from "./api";
+import { getMe, getOverview, loginUrl, type Failure, type Me, type PoolOverview } from "./api";
 import { PAGES, hrefOf, useRoute, type Page } from "./router";
 import { ErrorNotice, Notice, type Ctx } from "./ui";
 import { Overview } from "./pages/Overview";
@@ -27,8 +27,32 @@ export function App() {
 
   // 先读 /v1/me：不在名单上（403）或登录过期（401）时，后面的页面一个也不发请求。
   useEffect(() => {
-    void getMe().then((r) => (r.ok ? setMe(r.data) : setMeError(r)));
+    void getMe().then((r) => {
+      if (r.ok) {
+        // 登录成功了：下一次过期要重新计「30 秒内送去过几次」。
+        sessionStorage.removeItem("idp-ops-login-at");
+        setMe(r.data);
+      } else {
+        setMeError(r);
+      }
+    });
   }, []);
+
+  // 没有会话（401）就把浏览器送去登录。页面本身是不要登录的静态壳：会话 cookie 是 SameSite=Strict，带不进「从 Gatekeeper 跳回来」的那一连串
+  // 导航（deploy/install/README.md「运维控制台」，2026-12-03 量到：由代理在 /ops/ 上拦着，登录后回到 /ops/ 又被拦，转圈），
+  // 所以由页面自己在同源的请求得到 401 之后去登录。上一次送去之后一直没有登录成功（/v1/me 没有成功过），又在 30 秒内得到 401，就不再送：
+  // 控制台拒绝一个有效会话的令牌时（受众不对之类），不然会在登录与页面之间无限转圈，这时把话说出来。登录成功一次就清掉这个记号。
+  const [loginLooped, setLoginLooped] = useState(false);
+  useEffect(() => {
+    if (meError?.status !== 401) return;
+    const last = Number(sessionStorage.getItem("idp-ops-login-at") ?? "0");
+    if (Date.now() - last < 30_000) {
+      setLoginLooped(true);
+      return;
+    }
+    sessionStorage.setItem("idp-ops-login-at", String(Date.now()));
+    window.location.assign(loginUrl());
+  }, [meError]);
 
   // 各页的池下拉都从总览取名字与种类；每页自己另读它要的数据。
   useEffect(() => {
@@ -44,8 +68,14 @@ export function App() {
     return (
       <main>
         <h1>idp-gateway 控制台</h1>
-        <ErrorNotice error={meError} />
+        {meError.status === 401 && !loginLooped ? null : <ErrorNotice error={meError} />}
         {meError.status === 403 ? <p>你的账号不在控制台的名单上。请联系仓库所有者。</p> : null}
+        {meError.status === 401 && !loginLooped ? <p role="status">正在转到登录…</p> : null}
+        {meError.status === 401 && loginLooped ? (
+          <p>
+            刚登录过，控制台仍然不接受这个会话的令牌（受众或签发者不对？）。<a href={loginUrl()}>再登录一次</a>，仍然不行请联系仓库所有者。
+          </p>
+        ) : null}
       </main>
     );
   }
