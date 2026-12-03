@@ -1,0 +1,99 @@
+package domain
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"unicode/utf8"
+)
+
+// Role 是名单上的角色。不在名单上的 sub 没有角色（RoleNone），什么都不许看：
+// 日志里有调用方和租户，查看也要点名（ADR-0031 决策 2）。
+type Role string
+
+const (
+	RoleNone     Role = ""
+	RoleViewer   Role = "viewer"
+	RoleOperator Role = "operator"
+)
+
+// CanWrite：只有操作员能改。
+func (r Role) CanWrite() bool { return r == RoleOperator }
+
+// CanRead：查看者和操作员能读。
+func (r Role) CanRead() bool { return r == RoleViewer || r == RoleOperator }
+
+// Roles 是名单。它只由仓库所有者手改，控制台没有改它的口，所以没有「给自己提权」的路。
+type Roles struct {
+	role map[string]Role
+}
+
+// Of 返回 sub 的角色，不在名单上是 RoleNone。
+func (r Roles) Of(sub string) Role { return r.role[sub] }
+
+// Len 是名单上的人数。
+func (r Roles) Len() int { return len(r.role) }
+
+// ParseRoles 严格读名单：{"operators":[sub…],"viewers":[sub…]}。一个 sub 同时在两边是拒绝：
+// 哪一个说了算不该由实现的先后决定。
+func ParseRoles(raw []byte) (Roles, error) {
+	var doc struct {
+		Operators *[]string `json:"operators"`
+		Viewers   *[]string `json:"viewers"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&doc); err != nil {
+		return Roles{}, fmt.Errorf("roles: %w", err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return Roles{}, errors.New("roles: unexpected data after the document")
+	}
+	if doc.Operators == nil || doc.Viewers == nil {
+		return Roles{}, errors.New("roles: operators and viewers are both required (an empty list is fine)")
+	}
+	out := Roles{role: map[string]Role{}}
+	for _, group := range []struct {
+		subs []string
+		role Role
+	}{{*doc.Operators, RoleOperator}, {*doc.Viewers, RoleViewer}} {
+		for _, sub := range group.subs {
+			if err := ValidateSubject(sub); err != nil || !utf8.ValidString(sub) {
+				return Roles{}, fmt.Errorf("roles: bad subject %q", sub)
+			}
+			if _, dup := out.role[sub]; dup {
+				return Roles{}, fmt.Errorf("roles: subject %q is listed more than once", sub)
+			}
+			out.role[sub] = group.role
+		}
+	}
+	return out, nil
+}
+
+// MaxReasonBytes 是改动理由的上限，与限流服务一致。
+const MaxReasonBytes = 512
+
+// ErrBadReason：理由缺、超长、全是空白或带控制字符。
+var ErrBadReason = errors.New("a reason of 1 to 512 bytes without control characters is required")
+
+// ValidateReason 检查理由。它在任何下游调用之前跑。
+func ValidateReason(reason string) error {
+	if reason == "" || len(reason) > MaxReasonBytes || !utf8.ValidString(reason) {
+		return ErrBadReason
+	}
+	blank := true
+	for _, r := range reason {
+		if r < 0x20 || r == 0x7f {
+			return ErrBadReason
+		}
+		if r != ' ' && r != '　' {
+			blank = false
+		}
+	}
+	if blank {
+		return ErrBadReason
+	}
+	return nil
+}

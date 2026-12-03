@@ -1,0 +1,99 @@
+package domain
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+)
+
+// 池的种类。出站池有 gateway-authz 的撤销与封禁，入口池有限流服务的封禁与限额。
+const (
+	KindEgress  = "egress"
+	KindIngress = "ingress"
+)
+
+var poolName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+// Pool 是池清单里的一个池。只放控制台要用到的：每一项都是一个读或改的去处。
+type Pool struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	// KeeperMetricsURL 是看守的指标，回环上的 http。
+	KeeperMetricsURL string `json:"keeper_metrics_url"`
+	// PKIDir 是池的 pki 目录，只读其中的 *.crt（公开部分）。
+	PKIDir string `json:"pki_dir"`
+	// LogRoot 是 gateway-logd 的 --dir：按 <LogRoot>/<池名>/<日>.jsonl 找文件，与 filestore.Scan 的约定一致。
+	LogRoot string `json:"log_root"`
+	// Limiter 只有入口池有。
+	Limiter *LimiterTarget `json:"limiter,omitempty"`
+	// Authz 只有出站池有，没有时用命令行里的 --authz 与 --authz-name。
+	Authz *AuthzTarget `json:"authz,omitempty"`
+}
+
+// LimiterTarget 是限流服务的管理接口。
+type LimiterTarget struct {
+	AdminURL   string `json:"admin_url"`    // https://127.0.0.1:9446
+	ServerName string `json:"server_name"`  // 验服务端证书用的名字
+	CA         string `json:"ca,omitempty"` // 签发限流服务管理口证书的 CA（PEM 文件）；不写则用 --client-ca
+	// ChangesFile 是限流服务状态目录里的 changes.jsonl，控制台只读它给「改动记录」页看。
+	ChangesFile string `json:"changes_file"`
+}
+
+// AuthzTarget 是 gateway-authz 的撤销者口。
+type AuthzTarget struct {
+	Address    string `json:"address"`
+	ServerName string `json:"server_name"`
+}
+
+// ParsePools 严格读池清单（一个 JSON 数组）并检查：名字合法且不重复，种类是两种之一，入口池必须有 limiter。
+func ParsePools(raw []byte) ([]Pool, error) {
+	var pools []Pool
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&pools); err != nil {
+		return nil, fmt.Errorf("pools: %w", err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("pools: unexpected data after the document")
+	}
+	if len(pools) == 0 {
+		return nil, errors.New("pools: at least one pool is required")
+	}
+	seen := map[string]bool{}
+	for _, p := range pools {
+		if !poolName.MatchString(p.Name) {
+			return nil, fmt.Errorf("pools: bad pool name %q", p.Name)
+		}
+		if seen[p.Name] {
+			return nil, fmt.Errorf("pools: %q is listed twice", p.Name)
+		}
+		seen[p.Name] = true
+		switch p.Kind {
+		case KindIngress:
+			l := p.Limiter
+			if l == nil || !strings.HasPrefix(l.AdminURL, "https://") || l.ServerName == "" {
+				return nil, fmt.Errorf("pools: ingress pool %q needs limiter.admin_url (https) and server_name", p.Name)
+			}
+			if p.Authz != nil {
+				return nil, fmt.Errorf("pools: ingress pool %q must not have authz", p.Name)
+			}
+		case KindEgress:
+			if p.Limiter != nil {
+				return nil, fmt.Errorf("pools: egress pool %q must not have limiter", p.Name)
+			}
+			if p.Authz != nil && (p.Authz.Address == "" || p.Authz.ServerName == "") {
+				return nil, fmt.Errorf("pools: egress pool %q: authz needs address and server_name", p.Name)
+			}
+		default:
+			return nil, fmt.Errorf("pools: pool %q: kind must be egress or ingress", p.Name)
+		}
+		if p.KeeperMetricsURL != "" && !strings.HasPrefix(p.KeeperMetricsURL, "http://") {
+			return nil, fmt.Errorf("pools: pool %q: keeper_metrics_url must be http://…", p.Name)
+		}
+	}
+	return pools, nil
+}

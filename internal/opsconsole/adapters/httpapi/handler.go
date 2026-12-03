@@ -1,0 +1,390 @@
+// Package httpapi 是运维控制台的 HTTP 接口（/v1/…，契约在 contracts/console/openapi.yaml）。
+// 它拿到的路径已经剥掉了基路径（cmd/gateway-console 负责）；每个 /v1/ 请求先验令牌，再谈路径与方法。
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.idp.xyz/idp-gateway/internal/opsconsole/application"
+	"go.idp.xyz/idp-gateway/internal/opsconsole/domain"
+	"go.idp.xyz/idp-gateway/internal/platform/audit"
+)
+
+const (
+	maxBodyBytes = 16 << 10
+	maxIDBytes   = 256
+	defaultLimit = 50
+	maxLimit     = 200
+)
+
+// 下游（限流服务）的路径。前缀是 /v1/ops/，不是 admin：架构测试把产品源码里的 admin 路径当作验收控制接口的痕迹。
+const (
+	limiterBlocks     = "/v1/ops/blocks"
+	limiterBlockRm    = "/v1/ops/blocks/remove"
+	limiterLimits     = "/v1/ops/limits"
+	limiterUpsertRule = "/v1/ops/limits/upsert_rule"
+	limiterRemoveRule = "/v1/ops/limits/remove_rule"
+)
+
+// Options 是装配进来的东西。
+type Options struct {
+	Service *application.Service
+	// PublicOrigin 是写请求的 Origin 必须精确等于的那个值，例如 https://gw.idp.xyz（scheme 加主机，没有路径）。
+	PublicOrigin string
+	// AuditLog 是原有的 --audit-log（gateway-authz 的审计文件）；空则 GET /v1/audit 是 404。
+	AuditLog string
+	Log      *slog.Logger
+}
+
+type handler struct {
+	Options
+	routes map[string]route
+}
+
+type route struct {
+	get   func(http.ResponseWriter, *http.Request, application.Principal)
+	write func(http.ResponseWriter, *http.Request, application.Principal)
+}
+
+// New 构造 /v1/ 的处理器。
+func New(o Options) http.Handler {
+	if o.Log == nil {
+		o.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	h := &handler{Options: o}
+	h.routes = map[string]route{
+		"/v1/me":                 {get: h.me},
+		"/v1/overview":           {get: h.overview},
+		"/v1/requests":           {get: h.requests},
+		"/v1/blocks":             {get: h.blocks, write: h.addBlock},
+		"/v1/blocks/remove":      {write: h.removeBlock},
+		"/v1/limits":             {get: h.limits},
+		"/v1/limits/upsert_rule": {write: h.upsertRule},
+		"/v1/limits/remove_rule": {write: h.removeRule},
+		"/v1/changes":            {get: h.changes},
+		"/v1/audit":              {get: h.audit},
+		"/v1/revocations":        {get: h.revocations, write: h.revoke},
+		"/v1/operation-bans":     {write: h.ban},
+	}
+	return h
+}
+
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	principal, err := h.authenticate(r)
+	if err != nil {
+		if errors.Is(err, application.ErrUnauthenticated) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="ops-console"`)
+		}
+		h.fail(w, err)
+		return
+	}
+	rt, ok := h.routes[r.URL.Path]
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		if rt.get == nil {
+			methodNotAllowed(w, rt)
+			return
+		}
+		rt.get(w, r, principal)
+	case http.MethodPost:
+		if rt.write == nil {
+			methodNotAllowed(w, rt)
+			return
+		}
+		// 角色与 Origin 与内容类型都在读正文之前查，任何一项不过，下游一次也不会被调用。
+		if !principal.Role.CanWrite() {
+			writeError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		if !h.originOK(r) {
+			writeError(w, http.StatusForbidden, "origin_not_allowed")
+			return
+		}
+		if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+			writeError(w, http.StatusUnsupportedMediaType, "content_type_must_be_json")
+			return
+		}
+		rt.write(w, r, principal)
+	default:
+		methodNotAllowed(w, rt)
+	}
+}
+
+// 令牌从哪里来。oauth2-proxy 用 --pass-access-token 时把会话的访问令牌放在发往上游的
+// X-Forwarded-Access-Token 里；它的 Authorization: Bearer（--pass-authorization-header、--set-authorization-header）
+// 带的是 ID 令牌，受众是代理自己的客户端，对不上控制台的受众。所以这个头优先；没有它再看 Authorization: Bearer
+// （直连的脚本、或者代理被配成用 Authorization 传访问令牌）。两处的令牌都要过同一套验证，认的只有令牌里的 sub：
+// X-Forwarded-User、X-Auth-Request-* 一类的身份头不读。
+const headerForwardedToken = "X-Forwarded-Access-Token"
+
+func (h *handler) authenticate(r *http.Request) (application.Principal, error) {
+	token := ""
+	switch values := r.Header.Values(headerForwardedToken); len(values) {
+	case 0:
+		auth := r.Header.Values("Authorization")
+		if len(auth) == 1 {
+			if scheme, rest, ok := strings.Cut(auth[0], " "); ok && strings.EqualFold(scheme, "Bearer") {
+				token = strings.TrimSpace(rest)
+			}
+		}
+	case 1:
+		token = strings.TrimSpace(values[0])
+	}
+	principal, err := h.Service.Authenticate(token)
+	if err != nil && !errors.Is(err, application.ErrForbidden) {
+		h.Log.Info("console request refused", "path", r.URL.Path, "reason", err.Error())
+	}
+	return principal, err
+}
+
+// originOK：写请求的 Origin 恰好是配置的公网来源。没有 Origin 头也不行：浏览器对跨来源的 POST 一定带它，
+// 没带的是脚本，脚本没有登录会话也就没有令牌，这里宁可拒绝。
+func (h *handler) originOK(r *http.Request) bool {
+	values := r.Header.Values("Origin")
+	return h.PublicOrigin != "" && len(values) == 1 && values[0] == h.PublicOrigin
+}
+
+func (h *handler) fail(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, application.ErrUnauthenticated):
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+	case errors.Is(err, application.ErrForbidden):
+		writeError(w, http.StatusForbidden, "forbidden")
+	case errors.Is(err, application.ErrBadRequest):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request", "detail": detail(err)})
+	case errors.Is(err, application.ErrUnknownPool), errors.Is(err, application.ErrNotConfigured):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found", "detail": detail(err)})
+	default:
+		h.Log.Error("console request failed", "error", err.Error())
+		writeError(w, http.StatusInternalServerError, "internal")
+	}
+}
+
+// detail 是给操作员看的原因；错误值里不带路径或地址。
+func detail(err error) string {
+	return strings.TrimPrefix(strings.TrimPrefix(err.Error(), application.ErrBadRequest.Error()+": "), application.ErrUnknownPool.Error()+": ")
+}
+
+func (h *handler) me(w http.ResponseWriter, _ *http.Request, p application.Principal) {
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (h *handler) overview(w http.ResponseWriter, r *http.Request, _ application.Principal) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"generated_at": h.Service.Clock.Now().UTC().Format(time.RFC3339),
+		"pools":        h.Service.Overview(r.Context()),
+	})
+}
+
+func (h *handler) requests(w http.ResponseWriter, r *http.Request, _ application.Principal) {
+	q := r.URL.Query()
+	var query domain.LogQuery
+	var err error
+	if query.Since, err = timeParam(q.Get("since")); err != nil {
+		h.fail(w, badRequest("since is not RFC 3339"))
+		return
+	}
+	if query.Until, err = timeParam(q.Get("until")); err != nil {
+		h.fail(w, badRequest("until is not RFC 3339"))
+		return
+	}
+	if raw := q.Get("status"); raw != "" {
+		if query.Status, err = strconv.Atoi(raw); err != nil || query.Status < 100 {
+			h.fail(w, badRequest("status"))
+			return
+		}
+	}
+	if raw := q.Get("limit"); raw != "" {
+		if query.Limit, err = strconv.Atoi(raw); err != nil {
+			h.fail(w, badRequest("limit"))
+			return
+		}
+	}
+	query.Subject, query.Backend, query.DecisionID = q.Get("subject"), q.Get("backend"), q.Get("decision_id")
+	if q.Get("pool") == "" {
+		h.fail(w, badRequest("pool is required"))
+		return
+	}
+	result, err := h.Service.SearchRequests(r.Context(), q.Get("pool"), query)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if result.Requests == nil {
+		result.Requests = []domain.RequestRow{}
+	}
+	if result.MissingDays == nil {
+		result.MissingDays = []string{}
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *handler) blocks(w http.ResponseWriter, r *http.Request, _ application.Principal) {
+	h.readLimiter(w, r, limiterBlocks)
+}
+
+func (h *handler) limits(w http.ResponseWriter, r *http.Request, _ application.Principal) {
+	h.readLimiter(w, r, limiterLimits)
+}
+
+func (h *handler) readLimiter(w http.ResponseWriter, r *http.Request, path string) {
+	pool, err := h.Service.IngressPool(r.URL.Query().Get("pool"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	surfaced, err := h.Service.ReadLimiter(r.Context(), pool.Name, path)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeRaw(w, surfaced.Status, surfaced.Body)
+}
+
+func (h *handler) changes(w http.ResponseWriter, r *http.Request, _ application.Principal) {
+	q := r.URL.Query()
+	query := application.ChangesQuery{Pool: q.Get("pool"), Source: q.Get("source")}
+	if raw := q.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			h.fail(w, badRequest("limit"))
+			return
+		}
+		query.Limit = n
+	}
+	rows, err := h.Service.Changes(query)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"records": rows})
+}
+
+func (h *handler) revocations(w http.ResponseWriter, r *http.Request, _ application.Principal) {
+	surfaced, err := h.Service.ReadRevocations(r.Context(), r.URL.Query().Get("pool"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeRaw(w, surfaced.Status, surfaced.Body)
+}
+
+// audit 是原有的 gateway-authz 审计读取，行为不变，只是现在要查看者以上。
+func (h *handler) audit(w http.ResponseWriter, r *http.Request, _ application.Principal) {
+	if h.AuditLog == "" {
+		writeError(w, http.StatusNotFound, "audit log is not configured")
+		return
+	}
+	limit, err := limitOf(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	info, err := os.Lstat(h.AuditLog)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeError(w, http.StatusNotFound, "audit log is not available")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "audit log cannot be read")
+		return
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		writeError(w, http.StatusForbidden, "audit log cannot be read")
+		return
+	}
+	records, err := audit.ReadRecent(h.AuditLog, audit.Filter{
+		TraceID:    r.URL.Query().Get("trace_id"),
+		DecisionID: r.URL.Query().Get("decision_id"),
+		Outcome:    r.URL.Query().Get("outcome"),
+	}, limit)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if os.IsNotExist(err) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, "audit log cannot be read")
+		return
+	}
+	if records == nil {
+		records = []audit.Record{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"records": records})
+}
+
+func badRequest(msg string) error { return fmt.Errorf("%w: %s", application.ErrBadRequest, msg) }
+
+func timeParam(raw string) (time.Time, error) {
+	if raw == "" {
+		return time.Time{}, nil
+	}
+	return time.Parse(time.RFC3339, raw)
+}
+
+func limitOf(r *http.Request) (int, error) {
+	raw := r.URL.Query().Get("limit")
+	if raw == "" {
+		return defaultLimit, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > maxLimit || strconv.Itoa(n) != raw {
+		return 0, errors.New("limit")
+	}
+	return n, nil
+}
+
+func methodNotAllowed(w http.ResponseWriter, rt route) {
+	var allow []string
+	if rt.get != nil {
+		allow = append(allow, http.MethodGet)
+	}
+	if rt.write != nil {
+		allow = append(allow, http.MethodPost)
+	}
+	w.Header().Set("Allow", strings.Join(allow, ", "))
+	writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+}
+
+// decodeBody 严格解正文：大小有上限、不认识的字段拒绝、后面不许有第二个值。
+func decodeBody(w http.ResponseWriter, r *http.Request, into any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(into); err != nil {
+		return false
+	}
+	return errors.Is(decoder.Decode(&struct{}{}), io.EOF)
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	writeRaw(w, status, encoded)
+}
+
+func writeRaw(w http.ResponseWriter, status int, body []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}

@@ -1,28 +1,261 @@
 openapi: 3.0.3
 info:
-  title: idp-gateway console
-  version: "1.0"
+  title: idp-gateway ops console
+  version: "2.0"
   description: >
-    Loopback BFF for reading an audit JSONL file and for the revocation and
-    operation-ban calls gateway-control already makes. It does not publish
-    routes and it does not roll back a snapshot.
+    Back end of the operations console (docs/adr/ADR-0031.md). It manages the
+    running pools; it does not publish routes, roll back a snapshot, edit a
+    configuration file or touch docker. It changes things only through calls
+    the downstream services already have: the ingress limiter's admin API and
+    gateway-authz's revoker API.
+
+
+    Base path. The console expects the /ops prefix itself and the proxy does not
+    strip it: nginx forwards location ^~ /ops/ unchanged to oauth2-proxy
+    (--proxy-prefix=/ops/oauth2, whose own paths are under /ops/oauth2/ and are
+    answered by the proxy), and the proxy forwards unchanged to the console on
+    loopback. So the paths below are served as /ops/v1/... (the servers entry
+    carries the prefix) and the page as /ops/. Any other path is 404. The
+    listener is loopback only, and loopback is not an identity: every /v1
+    request is authenticated.
+
+
+    Authentication. Every /v1 request needs an access token. oauth2-proxy run
+    with --pass-access-token puts the session's access token in
+    X-Forwarded-Access-Token on the upstream request; the console reads that
+    header first and, when it is absent, Authorization Bearer (its
+    Authorization is the ID token when the proxy sets it, whose audience does
+    not match, so the access-token header wins). The console verifies the
+    token itself - RS256 against a JWKS file, issuer, a console-only audience,
+    exp and nbf with 30 seconds of leeway - and takes sub. No identity header
+    (X-Forwarded-User, X-Auth-Request-*) is read. Roles come from a file kept by
+    the repository owner: a sub that is not on it gets 403 even for reads; a
+    viewer reads; an operator reads and writes.
+
+
+    Writes (POST). Origin must equal the configured public origin exactly
+    (https://gw.idp.xyz), Content-Type must be application/json, and reason is
+    required (1 to 512 bytes, no control characters). Otherwise the answer is
+    403, 415 or 400 and nothing is sent downstream. Every write that reaches a
+    downstream appends one line to console-audit.jsonl (0600): time, sub, role,
+    operation, pool, target, reason, result (ok, refused, failed),
+    downstream_status, ref. The sub, never a request field, is what the limiter
+    receives as by.
+
+
+    Downstream answers. 200, 400, 404, 409 and 422 are passed through with their
+    status and body (409 is a version conflict on limits, 422 a whole table that
+    does not hold together). Any other downstream status, or no answer, is 502
+    with downstream_status and the downstream body. 500 with
+    change_in_effect_console_audit_not_written means the change took effect but
+    the console's audit line could not be written.
+
+
+    Responses carry Cache-Control no-store, X-Content-Type-Options nosniff,
+    X-Frame-Options DENY and a Content-Security-Policy that loads nothing.
 servers:
-  - url: http://127.0.0.1:19100
+  - url: http://127.0.0.1:19100/ops
+security:
+  - bearer: []
 paths:
+  /v1/me:
+    get:
+      summary: Who the token says you are and what the roles file lets you do
+      responses:
+        "200":
+          description: sub and role
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sub, role]
+                properties:
+                  sub: {type: string}
+                  role: {type: string, enum: [viewer, operator]}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /v1/overview:
+    get:
+      summary: Every pool - health, release in force, last reconcile, certificate expiry, limiter summary
+      description: >
+        Read from the keeper's metrics, the pool's pki/*.crt (public parts only)
+        and, for ingress pools, the limiter admin API. A value the source does
+        not give is absent or null - release is null when the keeper has no
+        history - and health says unknown, stale or unreachable instead of
+        reusing an old value.
+      responses:
+        "200":
+          description: One entry per pool
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [generated_at, pools]
+                properties:
+                  generated_at: {type: string, format: date-time}
+                  pools:
+                    type: array
+                    items: {$ref: "#/components/schemas/PoolOverview"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /v1/requests:
+    get:
+      summary: Look up requests in a pool's log files, each joined with the limiter's or gateway-authz's decision
+      description: >
+        Bounded: at most 7 days between since and until (default the last hour),
+        at most 200 rows (default 50), newest first. truncated is true when more
+        matched than were returned. missing_days lists days in the range with no
+        log file (gateway-logd was not listening, or the day expired).
+      parameters:
+        - {in: query, name: pool, required: true, schema: {type: string}}
+        - {in: query, name: since, schema: {type: string, format: date-time}}
+        - {in: query, name: until, schema: {type: string, format: date-time}}
+        - {in: query, name: subject, schema: {type: string, maxLength: 256}}
+        - {in: query, name: backend, schema: {type: string, maxLength: 256}}
+        - {in: query, name: status, schema: {type: integer, minimum: 100, maximum: 599}}
+        - {in: query, name: decision_id, schema: {type: string, maxLength: 256}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        "200":
+          description: Requests
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RequestResult"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool, or the pool has no log directory}
+  /v1/blocks:
+    get:
+      summary: The ingress limiter's block table
+      parameters:
+        - {$ref: "#/components/parameters/pool"}
+      responses:
+        "200":
+          description: The limiter's answer, passed through
+          content:
+            application/json:
+              schema: {type: object}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool}
+        "502": {$ref: "#/components/responses/Downstream"}
+    post:
+      summary: Block a caller (subject) or a tenant, optionally on one backend, effective on the next request
+      description: Operator only. by is the token's sub.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/BlockAdd"}
+      responses:
+        "200": {$ref: "#/components/responses/Changed"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {description: The same target is already blocked}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {description: The limiter refused the entry}
+        "502": {$ref: "#/components/responses/Downstream"}
+  /v1/blocks/remove:
+    post:
+      summary: Lift a block
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/BlockRemove"}
+      responses:
+        "200": {$ref: "#/components/responses/Changed"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: No such block}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "502": {$ref: "#/components/responses/Downstream"}
+  /v1/limits:
+    get:
+      summary: The effective limits table of an ingress pool (version, read_at, buckets, last_load_error, rules)
+      parameters:
+        - {$ref: "#/components/parameters/pool"}
+      responses:
+        "200":
+          description: The limiter's answer, passed through
+          content:
+            application/json:
+              schema: {type: object}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool}
+        "502": {$ref: "#/components/responses/Downstream"}
+  /v1/limits/upsert_rule:
+    post:
+      summary: Add or replace one limit rule. Buckets of the new table start full.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/UpsertRule"}
+      responses:
+        "200": {$ref: "#/components/responses/Changed"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {description: expected_version is not the current version; read the table again and retry}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {description: The table with this rule does not validate; nothing was written}
+        "502": {$ref: "#/components/responses/Downstream"}
+  /v1/limits/remove_rule:
+    post:
+      summary: Remove one limit rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RemoveRule"}
+      responses:
+        "200": {$ref: "#/components/responses/Changed"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: No such rule}
+        "409": {description: expected_version is not the current version}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {description: The table without this rule does not validate; nothing was written}
+        "502": {$ref: "#/components/responses/Downstream"}
+  /v1/changes:
+    get:
+      summary: Change records, newest first - the console's own audit and each ingress limiter's changes.jsonl
+      parameters:
+        - {in: query, name: pool, schema: {type: string}, description: "Only records of this pool"}
+        - {in: query, name: source, schema: {type: string, enum: [console, limiter]}}
+        - {$ref: "#/components/parameters/limit"}
+      responses:
+        "200":
+          description: Records; each has source (console or limiter) and, for the limiter, pool
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [records]
+                properties:
+                  records:
+                    type: array
+                    items: {type: object}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
   /v1/audit:
     get:
-      summary: Recent audit records, newest first
+      summary: Recent gateway-authz audit records, newest first
       parameters:
-        - $ref: "#/components/parameters/limit"
-        - in: query
-          name: trace_id
-          schema: {type: string}
-        - in: query
-          name: decision_id
-          schema: {type: string}
-        - in: query
-          name: outcome
-          schema: {type: string}
+        - {$ref: "#/components/parameters/limit"}
+        - {in: query, name: trace_id, schema: {type: string}}
+        - {in: query, name: decision_id, schema: {type: string}}
+        - {in: query, name: outcome, schema: {type: string}}
       responses:
         "200":
           description: Matching records
@@ -37,20 +270,26 @@ paths:
                     type: array
                     items: {type: object}
         "400": {description: Bad limit}
-        "403": {description: The file is a symlink or readable by others}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {description: Not on the roles list, or the file is a symlink or readable by others}
         "404": {description: No audit file was configured, or it is missing}
   /v1/revocations:
     get:
-      summary: Read the revocation table
+      summary: Read an egress pool's revocation table
+      parameters:
+        - {$ref: "#/components/parameters/pool"}
       responses:
         "200":
           description: The table, or an outcome other than success
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Outcome"}
-        "404": {description: Revoker flags were not configured, or gateway-authz has no revoker}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool, or no revoker is configured for it}
+        "502": {$ref: "#/components/responses/Downstream"}
     post:
-      summary: Revoke or restore one account
+      summary: Revoke or restore one account in an egress pool
       requestBody:
         required: true
         content:
@@ -62,11 +301,16 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Outcome"}
-        "400": {description: The body was refused, or gateway-authz refused it}
-        "404": {description: Revoker flags were not configured}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: No revoker is configured for the pool}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {description: gateway-authz does not know the account}
+        "502": {$ref: "#/components/responses/Downstream"}
   /v1/operation-bans:
     post:
-      summary: Ban or unban one operation
+      summary: Ban or unban one operation in an egress pool
       requestBody:
         required: true
         content:
@@ -78,31 +322,180 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Outcome"}
-        "400": {description: The body was refused}
-        "404": {description: Revoker flags were not configured}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: No revoker is configured for the pool}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {description: gateway-authz does not know the operation}
+        "502": {$ref: "#/components/responses/Downstream"}
 components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: >
+        The user's access token (audience: the console's own). Arrives as
+        X-Forwarded-Access-Token from oauth2-proxy --pass-access-token, or as
+        Authorization Bearer.
   parameters:
     limit:
       in: query
       name: limit
       schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    pool:
+      in: query
+      name: pool
+      description: Pool name; may be left out when exactly one pool of that kind exists
+      schema: {type: string}
+  responses:
+    Unauthenticated:
+      description: No token, or it is expired, for another audience or issuer, or its signature does not verify
+    Forbidden:
+      description: The sub is not on the roles list, the role is viewer on a write, or Origin is not the public origin
+    BadRequest:
+      description: Body or query refused - unknown field, missing or invalid reason (1 to 512 bytes), out-of-range query
+    UnsupportedMedia:
+      description: Content-Type is not application/json
+    Downstream:
+      description: The downstream did not answer, or answered with a status other than 200, 400, 404, 409 and 422
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: {type: string}
+              downstream_status: {type: integer}
+              downstream: {}
+    Changed:
+      description: The change is in effect; the body is the limiter's answer, passed through
+      content:
+        application/json:
+          schema: {type: object}
   schemas:
+    PoolOverview:
+      type: object
+      required: [name, kind, keeper, certificates]
+      properties:
+        name: {type: string}
+        kind: {type: string, enum: [egress, ingress]}
+        keeper:
+          type: object
+          required: [health, release]
+          properties:
+            health: {type: string, enum: [healthy, unhealthy, unknown, stale, unreachable]}
+            condition: {type: string}
+            reconcile_outcome: {type: string}
+            last_reconcile_at: {type: string, format: date-time}
+            last_look_at: {type: string, format: date-time}
+            last_look_failed: {type: boolean}
+            release:
+              nullable: true
+              type: object
+              required: [id, snapshot, activated_at]
+              properties:
+                id: {type: string}
+                snapshot: {type: string}
+                activated_at: {type: string}
+        keeper_error: {type: string}
+        certificates:
+          type: array
+          items:
+            type: object
+            required: [file]
+            properties:
+              file: {type: string}
+              subject: {type: string}
+              not_after: {type: string, format: date-time}
+              days_left: {type: integer}
+              error: {type: string}
+        certificates_error: {type: string}
+        limiter:
+          type: object
+          properties:
+            reachable: {type: boolean}
+            error: {type: string}
+            limits_version: {type: string}
+            rules: {type: integer}
+            buckets: {type: integer}
+            last_load_error: {nullable: true}
+            active_blocks: {type: integer}
+            blocks_older_than_7_days: {type: integer}
+    RequestResult:
+      type: object
+      additionalProperties: false
+      required: [requests, truncated, missing_days]
+      properties:
+        requests:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [gateway, decisions]
+            properties:
+              gateway: {type: object, nullable: true}
+              decisions:
+                type: array
+                items: {type: object}
+        truncated: {type: boolean}
+        missing_days:
+          type: array
+          items: {type: string}
+    BlockAdd:
+      type: object
+      additionalProperties: false
+      required: [kind, value, reason]
+      properties:
+        pool: {type: string}
+        kind: {type: string, enum: [subject, tenant]}
+        value: {type: string, minLength: 1}
+        backend: {type: string}
+        expires_at: {type: string, format: date-time}
+        reason: {type: string, minLength: 1, maxLength: 512}
+    BlockRemove:
+      type: object
+      additionalProperties: false
+      required: [id, reason]
+      properties:
+        pool: {type: string}
+        id: {type: string, minLength: 1, maxLength: 256}
+        reason: {type: string, minLength: 1, maxLength: 512}
+    UpsertRule:
+      type: object
+      additionalProperties: false
+      required: [rule, expected_version, reason]
+      properties:
+        pool: {type: string}
+        rule: {type: object}
+        expected_version: {type: string}
+        reason: {type: string, minLength: 1, maxLength: 512}
+    RemoveRule:
+      type: object
+      additionalProperties: false
+      required: [id, expected_version, reason]
+      properties:
+        pool: {type: string}
+        id: {type: string, minLength: 1, maxLength: 256}
+        expected_version: {type: string}
+        reason: {type: string, minLength: 1, maxLength: 512}
     RevocationChange:
       type: object
       additionalProperties: false
-      required: [account_id, revoked]
+      required: [account_id, revoked, reason]
       properties:
+        pool: {type: string}
         account_id: {type: string, minLength: 1, maxLength: 256}
         revoked: {type: boolean}
-        reason: {type: string, maxLength: 512}
+        reason: {type: string, minLength: 1, maxLength: 512}
     OperationBanChange:
       type: object
       additionalProperties: false
-      required: [operation_id, banned]
+      required: [operation_id, banned, reason]
       properties:
+        pool: {type: string}
         operation_id: {type: string, minLength: 1, maxLength: 256}
         banned: {type: boolean}
-        reason: {type: string, maxLength: 512}
+        reason: {type: string, minLength: 1, maxLength: 512}
     Outcome:
       type: object
       additionalProperties: false

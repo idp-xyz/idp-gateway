@@ -295,3 +295,42 @@ func TestGatewayRoutesUseTheSameCanonicalPathRule(t *testing.T) {
 		}
 	}
 }
+
+// 运维控制台管运行，不管定义（docs/adr/ADR-0031.md）：它的包不导入任何写配置文件的包（发布、看守、限额与封禁的文件存储、
+// JWKS 同步、授权状态），不起子进程（也就碰不了 docker）。控制台要改东西只能经下游已有的、测过的口：
+// 限流服务的管理接口与 gateway-authz 的撤销者口。cmd/gateway-console 是装配处，可以导入的别的上下文只有两处：
+// 撤销者客户端（egressauthz 的 revokerclient，只发 HTTP）和请求日志的读取（gatewaylogs 的 filestore 与 domain，
+// 控制台只调其中的 Scan 与 Join）。
+func TestOpsConsoleDoesNotImportConfigWriters(t *testing.T) {
+	allowedOutside := []string{
+		"internal/egressauthz/adapters/revokerclient",
+		"internal/gatewaylogs/adapters/filestore",
+		"internal/gatewaylogs/domain",
+	}
+	checked := 0
+	for _, file := range sources(t) {
+		if file.test || !(within(file.pkg, "internal/opsconsole") || file.pkg == "cmd/gateway-console") {
+			continue
+		}
+		checked++
+		for _, imported := range file.imports {
+			if imported == "os/exec" {
+				t.Errorf("%s: 控制台不起子进程（也就碰不了 docker）", file.path)
+			}
+			target, isLocal := local(imported)
+			if !isLocal || within(target, "internal/opsconsole") || within(target, "internal/platform") {
+				continue
+			}
+			ok := false
+			for _, allowed := range allowedOutside {
+				ok = ok || (file.pkg == "cmd/gateway-console" && target == allowed)
+			}
+			if !ok {
+				t.Errorf("%s: 控制台导入了 %s：它只能经下游的口改东西，不能直接导入写配置文件的包", file.path, imported)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("没有检查到任何控制台的源文件")
+	}
+}

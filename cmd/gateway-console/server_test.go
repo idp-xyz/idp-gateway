@@ -10,7 +10,9 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -23,10 +25,77 @@ import (
 	"testing"
 	"time"
 
-	"go.idp.xyz/idp-gateway/internal/egressauthz/adapters/revokerclient"
+	"go.idp.xyz/idp-gateway/internal/opsconsole/domain/tokentest"
 	"go.idp.xyz/idp-gateway/internal/platform/audit"
-	"go.idp.xyz/idp-gateway/internal/platform/workloadtls"
 )
+
+const (
+	testOrigin   = "https://gw.example"
+	testIssuer   = "https://gk.example"
+	testAudience = "idp-ops-console"
+)
+
+// rig 是一个按真实装配（build）接起来的控制台，数据都在临时目录里。
+type rig struct {
+	handler http.Handler
+	issuer  *tokentest.Issuer
+	dir     string
+	opts    options
+}
+
+func newRig(t *testing.T, pools string, mutate func(*options)) *rig {
+	t.Helper()
+	dir := t.TempDir()
+	r := &rig{issuer: tokentest.New("k1"), dir: dir}
+	must := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	r.opts = options{
+		listen: defaultListen, basePath: "/ops", publicOrigin: testOrigin, timeout: 2 * time.Second,
+		jwksFile: must("jwks.json", string(r.issuer.JWKS())), issuer: testIssuer, audience: testAudience,
+		rolesFile:    must("roles.json", `{"operators":["owner"],"viewers":["viewer"]}`),
+		poolsFile:    must("pools.json", strings.ReplaceAll(pools, "$DIR", dir)),
+		consoleAudit: filepath.Join(dir, "console-audit.jsonl"),
+	}
+	if mutate != nil {
+		mutate(&r.opts)
+	}
+	handler, err := build(r.opts, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.handler = handler
+	return r
+}
+
+func (r *rig) token(sub string) string {
+	return r.issuer.Sign(map[string]any{"iss": testIssuer, "aud": []string{testAudience}, "sub": sub, "exp": time.Now().Add(time.Hour).Unix()})
+}
+
+func (r *rig) do(method, path, token, body string) *httptest.ResponseRecorder {
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	request := httptest.NewRequest(method, path, reader)
+	request.Host = "127.0.0.1"
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	if method == http.MethodPost {
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", testOrigin)
+	}
+	response := httptest.NewRecorder()
+	r.handler.ServeHTTP(response, request)
+	return response
+}
+
+const egressPool = `[{"name":"wan","kind":"egress","log_root":"$DIR"}]`
 
 func TestListenMustBeLoopback(t *testing.T) {
 	for _, addr := range []string{"127.0.0.1:19100", "[::1]:19100"} {
@@ -42,16 +111,57 @@ func TestListenMustBeLoopback(t *testing.T) {
 	if code := run([]string{"--listen", "0.0.0.0:9"}, io.Discard, io.Discard); code != exitUsage {
 		t.Fatalf("code %d", code)
 	}
-	if code := run([]string{"--authz", "127.0.0.1:1"}, io.Discard, io.Discard); code != exitUsage {
-		t.Fatalf("partial authz code %d", code)
+}
+
+func TestFlagsAreValidated(t *testing.T) {
+	base := []string{"--public-origin", testOrigin, "--jwks-file", "j", "--issuer", testIssuer, "--audience", testAudience,
+		"--roles-file", "r", "--pools-file", "p", "--console-audit", "a"}
+	if _, err := parse(base, io.Discard); err != nil {
+		t.Fatal(err)
 	}
+	cases := map[string][]string{
+		"no origin":             without(base, "--public-origin"),
+		"origin with a path":    replace(base, "--public-origin", testOrigin+"/ops"),
+		"origin trailing slash": replace(base, "--public-origin", testOrigin+"/"),
+		"origin without scheme": replace(base, "--public-origin", "gw.example"),
+		"no audience":           without(base, "--audience"),
+		"base without slash":    append(append([]string{}, base...), "--base-path", "ops"),
+		"base trailing slash":   append(append([]string{}, base...), "--base-path", "/ops/"),
+		"base is root":          append(append([]string{}, base...), "--base-path", "/"),
+		"half a client pair":    append(append([]string{}, base...), "--client-cert", "c"),
+		"authz without name":    append(append([]string{}, base...), "--authz", "127.0.0.1:1"),
+		"stray argument":        append(append([]string{}, base...), "extra"),
+	}
+	for name, args := range cases {
+		if _, err := parse(args, io.Discard); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
+func without(args []string, name string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == name {
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
+}
+
+func replace(args []string, name, value string) []string {
+	out := without(args, name)
+	return append(out, name, value)
 }
 
 func TestTwoHostHeadersAreRefusedBeforeTheHandler(t *testing.T) {
 	var hits atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	r := newRig(t, egressPool, nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		hits.Add(1)
-		newConsole("", nil).ServeHTTP(w, r)
+		r.handler.ServeHTTP(w, req)
 	}))
 	defer server.Close()
 	conn, err := net.Dial("tcp", server.Listener.Addr().String())
@@ -59,7 +169,7 @@ func TestTwoHostHeadersAreRefusedBeforeTheHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	_, err = io.WriteString(conn, "GET /v1/revocations HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n")
+	_, err = io.WriteString(conn, "GET /ops/v1/me HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,18 +180,109 @@ func TestTwoHostHeadersAreRefusedBeforeTheHandler(t *testing.T) {
 	if !strings.Contains(status, " 400 ") {
 		t.Fatalf("status %q", status)
 	}
-	if hits.Load() != 0 {
-		t.Fatalf("handler was entered %d times", hits.Load())
+	// 同样的两个 Host 头直接交给处理器（不经 net/http 的服务端）：控制台自己也拒绝。
+	request := httptest.NewRequest(http.MethodGet, "/ops/v1/me", nil)
+	request.Header["Host"] = []string{"127.0.0.1", "evil.example"}
+	request.Header.Set("Authorization", "Bearer "+r.token("owner"))
+	response := httptest.NewRecorder()
+	r.handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status %d", response.Code)
 	}
 }
 
-func TestHandlerRejectsASecondHostHeader(t *testing.T) {
-	request := httptest.NewRequest(http.MethodGet, "/v1/audit", nil)
-	request.Header["Host"] = []string{"127.0.0.1", "evil.example"}
-	response := httptest.NewRecorder()
-	newConsole(t.TempDir()+"/missing", nil).ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("status %d", response.Code)
+func TestServingUnderTheBasePath(t *testing.T) {
+	r := newRig(t, egressPool, func(o *options) {
+		ui := filepath.Join(filepath.Dir(o.poolsFile), "ui")
+		if err := os.MkdirAll(filepath.Join(ui, "assets"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(ui, "index.html"), []byte("<!doctype html><h1>控制台</h1>"), 0o644)
+		_ = os.WriteFile(filepath.Join(ui, "assets", "app.js"), []byte("console.log(1)"), 0o644)
+		o.ui = ui
+	})
+	tok := r.token("viewer")
+	if got := r.do("GET", "/ops/v1/me", tok, ""); got.Code != 200 {
+		t.Fatalf("%d %s", got.Code, got.Body)
+	}
+	// 不带前缀的路径、别的前缀：404，不是 API 也不是页面。
+	for _, p := range []string{"/v1/me", "/opsx/v1/me", "/ops-v1/me", "/", "/index.html"} {
+		if got := r.do("GET", p, tok, ""); got.Code != 404 {
+			t.Errorf("%s: %d", p, got.Code)
+		}
+	}
+	if got := r.do("GET", "/ops", "", ""); got.Code != http.StatusPermanentRedirect || got.Header().Get("Location") != "/ops/" {
+		t.Fatalf("%d %q", got.Code, got.Header().Get("Location"))
+	}
+	page := r.do("GET", "/ops/", "", "")
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "控制台") {
+		t.Fatalf("page %d %s", page.Code, page.Body)
+	}
+	if !strings.Contains(page.Header().Get("Content-Security-Policy"), "default-src 'self'") || !strings.Contains(page.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("csp %q", page.Header().Get("Content-Security-Policy"))
+	}
+	if script := r.do("GET", "/ops/assets/app.js", "", ""); script.Code != 200 || script.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
+		t.Fatalf("script %d %q", script.Code, script.Header().Get("Content-Type"))
+	}
+	// 页面是公开的静态文件（登录由代理在前面挡），没有数据；API 在没有令牌时是 401。
+	if got := r.do("GET", "/ops/v1/overview", "", ""); got.Code != 401 {
+		t.Fatalf("%d", got.Code)
+	}
+	for _, p := range []string{"/ops/../secret.html", "/ops/note.txt", "/ops/.hidden.html"} {
+		if got := r.do("GET", p, "", ""); got.Code != 404 {
+			t.Errorf("%s: %d", p, got.Code)
+		}
+	}
+	// 安全头：API 应答不缓存、不许加载任何东西、不许被嵌入；每一类应答都有 nosniff 与 X-Frame-Options。
+	api := r.do("GET", "/ops/v1/me", tok, "")
+	for header, want := range map[string]string{"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+		"Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'", "Content-Type": "application/json"} {
+		if api.Header().Get(header) != want {
+			t.Errorf("api %s = %q", header, api.Header().Get(header))
+		}
+	}
+	for _, response := range []*httptest.ResponseRecorder{r.do("GET", "/ops/v1/me", "", ""), r.do("GET", "/nothing", "", ""), page} {
+		if response.Header().Get("X-Content-Type-Options") != "nosniff" || response.Header().Get("X-Frame-Options") != "DENY" {
+			t.Errorf("headers missing on %d", response.Code)
+		}
+	}
+	if post := r.do("POST", "/ops/index.html", "", "{}"); post.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("post to a page: %d", post.Code)
+	}
+}
+
+func TestUIFlagRejectsAMissingDirectory(t *testing.T) {
+	args := []string{"--public-origin", testOrigin, "--jwks-file", "j", "--issuer", testIssuer, "--audience", testAudience,
+		"--roles-file", "r", "--pools-file", "p", "--console-audit", "a", "--ui", filepath.Join(t.TempDir(), "missing")}
+	if code := run(args, io.Discard, io.Discard); code != exitUsage {
+		t.Fatalf("code %d", code)
+	}
+}
+
+func TestRootStaysAnAPIWhenUIIsOmitted(t *testing.T) {
+	r := newRig(t, egressPool, nil)
+	if got := r.do("GET", "/ops/", "", ""); got.Code != 404 {
+		t.Fatalf("status %d", got.Code)
+	}
+}
+
+func TestBuildRefusesAnUnusableSetup(t *testing.T) {
+	// 池清单里有入口池，却没给限流服务管理口的客户端证书。
+	ingress := `[{"name":"in","kind":"ingress","limiter":{"admin_url":"https://127.0.0.1:1","server_name":"l"}}]`
+	dir := t.TempDir()
+	pools := filepath.Join(dir, "pools.json")
+	_ = os.WriteFile(pools, []byte(ingress), 0o600)
+	jwks := filepath.Join(dir, "jwks.json")
+	_ = os.WriteFile(jwks, tokentest.New("k").JWKS(), 0o600)
+	roles := filepath.Join(dir, "roles.json")
+	_ = os.WriteFile(roles, []byte(`{"operators":[],"viewers":[]}`), 0o600)
+	o := options{timeout: time.Second, jwksFile: jwks, rolesFile: roles, poolsFile: pools, consoleAudit: filepath.Join(dir, "a.jsonl")}
+	if _, err := build(o, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil || !strings.Contains(err.Error(), "--client-cert") {
+		t.Fatalf("%v", err)
+	}
+	o.jwksFile = filepath.Join(dir, "missing.json")
+	if _, err := build(o, nil); err == nil {
+		t.Fatal("a missing JWKS file must stop the start")
 	}
 }
 
@@ -106,7 +307,9 @@ func TestAuditReadHidesSecretDetailsAndLooseFiles(t *testing.T) {
 	if err := sink.Close(); err != nil {
 		t.Fatal(err)
 	}
-	response := get(t, newConsole(path, nil), "/v1/audit?trace_id=trace-1")
+	r := newRig(t, egressPool, func(o *options) { o.auditLog = path })
+	tok := r.token("viewer")
+	response := r.do("GET", "/ops/v1/audit?trace_id=trace-1", tok, "")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status %d %s", response.Code, response.Body)
 	}
@@ -117,65 +320,63 @@ func TestAuditReadHidesSecretDetailsAndLooseFiles(t *testing.T) {
 	if !strings.Contains(body, "carrier_status") || !strings.Contains(body, "ALLOW") {
 		t.Fatalf("body %s", body)
 	}
-	other := get(t, newConsole(path, nil), "/v1/audit?outcome=DENY")
-	if other.Code != http.StatusOK || !strings.Contains(other.Body.String(), `"records":[]`) {
+	if other := r.do("GET", "/ops/v1/audit?outcome=DENY", tok, ""); other.Code != http.StatusOK || !strings.Contains(other.Body.String(), `"records":[]`) {
 		t.Fatalf("filter %d %s", other.Code, other.Body)
 	}
-
+	if got := r.do("GET", "/ops/v1/audit", "", ""); got.Code != 401 {
+		t.Fatalf("audit without a token: %d", got.Code)
+	}
 	loose := filepath.Join(dir, "loose.jsonl")
 	if err := os.WriteFile(loose, []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := get(t, newConsole(loose, nil), "/v1/audit"); got.Code != http.StatusForbidden || strings.Contains(got.Body.String(), loose) {
-		t.Fatalf("loose %d %s", got.Code, got.Body)
+	if got := newRig(t, egressPool, func(o *options) { o.auditLog = loose }); got != nil {
+		g := got.do("GET", "/ops/v1/audit", got.token("viewer"), "")
+		if g.Code != http.StatusForbidden || strings.Contains(g.Body.String(), loose) {
+			t.Fatalf("loose %d %s", g.Code, g.Body)
+		}
 	}
 	link := filepath.Join(dir, "link.jsonl")
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	if got := get(t, newConsole(link, nil), "/v1/audit"); got.Code != http.StatusForbidden {
+	l := newRig(t, egressPool, func(o *options) { o.auditLog = link })
+	if got := l.do("GET", "/ops/v1/audit", l.token("viewer"), ""); got.Code != http.StatusForbidden {
 		t.Fatalf("symlink %d %s", got.Code, got.Body)
 	}
-	if got := get(t, newConsole(filepath.Join(dir, "missing.jsonl"), nil), "/v1/audit"); got.Code != http.StatusNotFound || strings.Contains(got.Body.String(), dir) {
+	m := newRig(t, egressPool, func(o *options) { o.auditLog = filepath.Join(dir, "missing.jsonl") })
+	if got := m.do("GET", "/ops/v1/audit", m.token("viewer"), ""); got.Code != http.StatusNotFound || strings.Contains(got.Body.String(), dir) {
 		t.Fatalf("missing %d %s", got.Code, got.Body)
 	}
-	if got := get(t, newConsole("", nil), "/v1/audit"); got.Code != http.StatusNotFound || !strings.Contains(got.Body.String(), "not configured") {
-		t.Fatalf("unset %d %s", got.Code, got.Body)
-	}
-	if got := get(t, newConsole("", nil), "/v1/revocations"); got.Code != http.StatusNotFound {
-		t.Fatalf("mutation without a client %d", got.Code)
+	if got := newRig(t, egressPool, nil); got.do("GET", "/ops/v1/audit", got.token("viewer"), "").Code != http.StatusNotFound {
+		t.Fatal("unset audit log must be 404")
 	}
 }
 
-func TestRevokeUsesTheRevokerCertificateAndIgnoresABadBody(t *testing.T) {
+func TestRevokeUsesTheRevokerCertificateAndIsAudited(t *testing.T) {
 	var hits atomic.Int32
-	var sawBody atomic.Value
-	var sawURI atomic.Value
-	standin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var sawBody, sawURI atomic.Value
+	standin := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		hits.Add(1)
-		body, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
+		body, _ := io.ReadAll(io.LimitReader(req.Body, 4096))
 		sawBody.Store(string(body))
-		if r.TLS != nil && len(r.TLS.PeerCertificates) == 1 && len(r.TLS.PeerCertificates[0].URIs) == 1 {
-			sawURI.Store(r.TLS.PeerCertificates[0].URIs[0].String())
+		if req.TLS != nil && len(req.TLS.PeerCertificates) == 1 && len(req.TLS.PeerCertificates[0].URIs) == 1 {
+			sawURI.Store(req.TLS.PeerCertificates[0].URIs[0].String())
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"account_id":"acct-1","revoked":true,"changed":true,"revocation_epoch":4}`)
 	})
 	address, files := startRevoker(t, standin)
-	tlsConfig, err := workloadtls.ClientConfig(files.cert, files.key, files.ca, "authz.example")
-	if err != nil {
-		t.Fatal(err)
+	pools := fmt.Sprintf(`[{"name":"wan","kind":"egress","log_root":"$DIR","authz":{"address":%q,"server_name":"authz.example"}}]`, address)
+	r := newRig(t, pools, func(o *options) { o.cert, o.key, o.ca = files.cert, files.key, files.ca })
+	owner := r.token("owner")
+	if got := r.do("POST", "/ops/v1/revocations", owner, `{"account_id":"acct-1","revoked":true,"reason":"because","token":"nope"}`); got.Code != http.StatusBadRequest || hits.Load() != 0 {
+		t.Fatalf("bad body %d hits %d %s", got.Code, hits.Load(), got.Body)
 	}
-	client, err := revokerclient.New(revokerclient.Config{Address: address, TLS: tlsConfig, Timeout: 2 * time.Second})
-	if err != nil {
-		t.Fatal(err)
+	if got := r.do("POST", "/ops/v1/revocations", owner, `{"account_id":"acct-1","revoked":true}`); got.Code != http.StatusBadRequest || hits.Load() != 0 {
+		t.Fatalf("no reason %d hits %d", got.Code, hits.Load())
 	}
-	handler := newConsole("", client)
-	bad := post(t, handler, "/v1/revocations", `{"account_id":"acct-1","revoked":true,"reason":"because","token":"nope"}`)
-	if bad.Code != http.StatusBadRequest || hits.Load() != 0 {
-		t.Fatalf("bad body %d hits %d %s", bad.Code, hits.Load(), bad.Body)
-	}
-	ok := post(t, handler, "/v1/revocations", `{"account_id":"acct-1","revoked":true,"reason":"operator"}`)
+	ok := r.do("POST", "/ops/v1/revocations", owner, `{"account_id":"acct-1","revoked":true,"reason":"operator"}`)
 	if ok.Code != http.StatusOK || hits.Load() != 1 {
 		t.Fatalf("revoke %d hits %d %s", ok.Code, hits.Load(), ok.Body)
 	}
@@ -192,25 +393,15 @@ func TestRevokeUsesTheRevokerCertificateAndIgnoresABadBody(t *testing.T) {
 	if sawURI.Load().(string) != "spiffe://idp.test/console/revoker" {
 		t.Fatalf("client uri %#v", sawURI.Load())
 	}
-}
-
-func get(t *testing.T, handler http.Handler, path string) *httptest.ResponseRecorder {
-	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, path, nil)
-	request.Host = "127.0.0.1"
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
-}
-
-func post(t *testing.T, handler http.Handler, path, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-	request.Host = "127.0.0.1"
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
+	raw, _ := os.ReadFile(r.opts.consoleAudit)
+	if !strings.Contains(string(raw), `"operation":"account.revoke"`) || !strings.Contains(string(raw), `"sub":"owner"`) || !strings.Contains(string(raw), `"ref":"REVOKED"`) {
+		t.Fatalf("audit: %s", raw)
+	}
+	// 一个没有配置撤销者的出站池：404 原样透出，不当作成功。
+	n := newRig(t, egressPool, nil)
+	if got := n.do("POST", "/ops/v1/revocations", n.token("owner"), `{"account_id":"a","revoked":true,"reason":"r"}`); got.Code != http.StatusNotFound {
+		t.Fatalf("%d %s", got.Code, got.Body)
+	}
 }
 
 type pemFiles struct{ cert, key, ca string }

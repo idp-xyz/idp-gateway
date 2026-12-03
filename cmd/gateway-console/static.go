@@ -8,17 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-
-	"go.idp.xyz/idp-gateway/internal/egressauthz/adapters/revokerclient"
 )
-
-func handlerFor(auditPath string, client *revokerclient.Client, uiDir string) http.Handler {
-	api := newConsole(auditPath, client)
-	if uiDir == "" {
-		return api
-	}
-	return &uiHandler{api: api, root: uiDir}
-}
 
 func checkUIDir(dir string) error {
 	if strings.ContainsAny(dir, "\r\n") {
@@ -34,20 +24,12 @@ func checkUIDir(dir string) error {
 	return nil
 }
 
+// uiHandler 只服务静态页面；基路径与 /v1/ 的分流在 server 里做。
 type uiHandler struct {
-	api  http.Handler
 	root string
 }
 
 func (h *uiHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if len(r.Header.Values("Host")) > 1 {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	if strings.HasPrefix(r.URL.Path, "/v1/") {
-		h.api.ServeHTTP(w, r)
-		return
-	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
