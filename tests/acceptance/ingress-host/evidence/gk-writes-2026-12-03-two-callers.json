@@ -1,0 +1,70 @@
+{
+  "tool": "p3gk.py (one-off, outside the repository)",
+  "mode": "iso",
+  "finished": "2026-12-03T04:59:22+00:00",
+  "callers": {
+    "caller1": {
+      "token": "8a9cea08fc41"
+    },
+    "caller2": {
+      "token": "243d66e8f2df"
+    }
+  },
+  "items": [
+    {
+      "name": "two distinct callers in one tenant",
+      "expected": "different sub, same tenant_id, both aud ingress-standin",
+      "seen": {
+        "sub_differ": true,
+        "same_tenant": true,
+        "aud1": [
+          "ingress-standin"
+        ],
+        "aud2": [
+          "ingress-standin"
+        ],
+        "token1": "8a9cea08fc41",
+        "token2": "243d66e8f2df"
+      },
+      "verdict": "pass"
+    },
+    {
+      "name": "each caller reaches the backend as itself",
+      "expected": "stand-in sees sub1 for caller 1 and sub2 for caller 2",
+      "seen": {
+        "status": [
+          200,
+          200
+        ],
+        "caller1_is_sub1": true,
+        "caller2_is_sub2": true
+      },
+      "verdict": "pass"
+    },
+    {
+      "name": "per-caller buckets: caller 1 over its limit, caller 2 served meanwhile",
+      "expected": "caller 1 some 429, caller 2 all 200; every DENY is caller 1, per-caller",
+      "seen": {
+        "caller1": {
+          "200": 20,
+          "429": 10
+        },
+        "caller2": [
+          200,
+          200,
+          200,
+          200,
+          200
+        ],
+        "denied_subjects": [
+          "caller1"
+        ],
+        "refused_by": [
+          "per-caller"
+        ]
+      },
+      "verdict": "pass"
+    }
+  ],
+  "note": " Before committing, production Gatekeeper client ids and the tenant id were replaced by placeholders (one per value)."
+}

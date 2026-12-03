@@ -1,0 +1,338 @@
+{
+  "tool": "p3gk.py (one-off, outside the repository)",
+  "mode": "revoke",
+  "finished": "2026-12-03T05:10:56+00:00",
+  "lifetime_s": 600,
+  "polls": [
+    {
+      "s_after_revoke": 0.0,
+      "s_after_exp": -599.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 15.0,
+      "s_after_exp": -584.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 30.0,
+      "s_after_exp": -569.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 45.0,
+      "s_after_exp": -554.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 60.0,
+      "s_after_exp": -539.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 75.0,
+      "s_after_exp": -524.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 90.0,
+      "s_after_exp": -509.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 105.0,
+      "s_after_exp": -494.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 120.1,
+      "s_after_exp": -479.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 135.1,
+      "s_after_exp": -464.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 150.1,
+      "s_after_exp": -449.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 165.1,
+      "s_after_exp": -434.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 180.1,
+      "s_after_exp": -419.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 195.1,
+      "s_after_exp": -404.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 210.1,
+      "s_after_exp": -389.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 225.1,
+      "s_after_exp": -374.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 240.1,
+      "s_after_exp": -359.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 255.1,
+      "s_after_exp": -344.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 270.1,
+      "s_after_exp": -329.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 285.1,
+      "s_after_exp": -314.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 300.1,
+      "s_after_exp": -299.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 315.1,
+      "s_after_exp": -284.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 330.1,
+      "s_after_exp": -269.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 345.1,
+      "s_after_exp": -254.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 360.1,
+      "s_after_exp": -239.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 375.1,
+      "s_after_exp": -224.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 390.1,
+      "s_after_exp": -209.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 405.1,
+      "s_after_exp": -194.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 420.1,
+      "s_after_exp": -179.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 435.1,
+      "s_after_exp": -164.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 450.1,
+      "s_after_exp": -149.0,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 465.2,
+      "s_after_exp": -133.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 480.2,
+      "s_after_exp": -118.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 495.2,
+      "s_after_exp": -103.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 510.2,
+      "s_after_exp": -88.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 525.2,
+      "s_after_exp": -73.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 540.2,
+      "s_after_exp": -58.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 555.2,
+      "s_after_exp": -43.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 570.2,
+      "s_after_exp": -28.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 575.2,
+      "s_after_exp": -23.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 580.2,
+      "s_after_exp": -18.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 585.2,
+      "s_after_exp": -13.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 590.2,
+      "s_after_exp": -8.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 595.2,
+      "s_after_exp": -3.9,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 600.2,
+      "s_after_exp": 1.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 605.2,
+      "s_after_exp": 6.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 610.2,
+      "s_after_exp": 11.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 615.2,
+      "s_after_exp": 16.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 620.2,
+      "s_after_exp": 21.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 625.2,
+      "s_after_exp": 26.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 630.2,
+      "s_after_exp": 31.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 635.2,
+      "s_after_exp": 36.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 640.3,
+      "s_after_exp": 41.1,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 645.3,
+      "s_after_exp": 46.2,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 650.3,
+      "s_after_exp": 51.2,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 655.3,
+      "s_after_exp": 56.2,
+      "status": 200
+    },
+    {
+      "s_after_revoke": 660.3,
+      "s_after_exp": 61.2,
+      "status": 401
+    },
+    {
+      "s_after_revoke": 665.3,
+      "s_after_exp": 66.2,
+      "status": 401
+    }
+  ],
+  "items": [
+    {
+      "name": "the temporary client is served before revocation",
+      "expected": "200",
+      "seen": {
+        "status": 200,
+        "token": "2d7b904f9d42",
+        "lifetime_s": 600
+      },
+      "verdict": "pass"
+    },
+    {
+      "name": "revoke through onboard_client.py",
+      "expected": "exit 0; a new token can no longer be obtained",
+      "seen": {
+        "exit": 0
+      },
+      "verdict": "pass"
+    },
+    {
+      "name": "a new token for the revoked client",
+      "expected": "refused",
+      "seen": {
+        "token_request": "HTTPError 401"
+      },
+      "verdict": "pass"
+    },
+    {
+      "name": "the token issued before revocation keeps working until exp + leeway",
+      "expected": "served after revocation; refused from about exp + 60 s",
+      "seen": {
+        "last_served_s_after_revoke": 655.3,
+        "last_served_s_after_exp": 56.2,
+        "first_401_s_after_exp": 61.2,
+        "polls": 58
+      },
+      "verdict": "pass"
+    }
+  ],
+  "note": " Before committing, production Gatekeeper client ids and the tenant id were replaced by placeholders (one per value)."
+}

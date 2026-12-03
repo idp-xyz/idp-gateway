@@ -1,0 +1,51 @@
+{
+  "tool": "p3gk.py (one-off, outside the repository)",
+  "mode": "total",
+  "finished": "2026-12-03T04:59:31+00:00",
+  "callers": {
+    "caller1": {
+      "token": "130528cc851a"
+    },
+    "caller2": {
+      "token": "34d4caeefab8"
+    }
+  },
+  "items": [
+    {
+      "name": "per-backend total across two callers",
+      "expected": "caller 1: 8 x 200; caller 2: 200 until the backend total (12 per 60 s) is used, then 429; caller 1 then 429; DENY by the backend rule",
+      "seen": {
+        "caller1": [
+          200,
+          200,
+          200,
+          200,
+          200,
+          200,
+          200,
+          200
+        ],
+        "caller2": [
+          200,
+          200,
+          200,
+          200,
+          429,
+          429,
+          429,
+          429
+        ],
+        "caller1_after": 429,
+        "refused_by": [
+          "per-backend-check"
+        ],
+        "denied_subjects": [
+          "caller1",
+          "caller2"
+        ]
+      },
+      "verdict": "pass"
+    }
+  ],
+  "note": " Before committing, production Gatekeeper client ids and the tenant id were replaced by placeholders (one per value)."
+}

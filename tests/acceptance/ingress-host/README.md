@@ -60,6 +60,8 @@ python3 check_ingress.py https://api.idp.xyz \
 
 修了这两处之后（[ADR-0029](../../../docs/adr/ADR-0029.md)，池换到 `d74c6d1` 的包）同日又跑了一次：`evidence/host-2026-12-03b.json`，没有失败项；1.5 MiB 仍由 `front` 答 413，因为替身的 `max_request_body` 写的就是 `1m`。查询串里的标记不再进网关的日志，宿主机 nginx 的 `access.log` 里仍有。
 
+同日，所有者同意之后对生产 Gatekeeper 写了几次（建 `ingress-check-caller-2` 并保留，建再删 `ingress-check-revoke-tmp`），用仓库外的一次性程序看了两个调用方、后端的合计和吊销：`evidence/gk-writes-2026-12-03-*.json`；随后带上第二个调用方又跑了一次本检查：`evidence/host-2026-12-03c.json`，没有失败项。结果写在 [ADR-0029](../../../docs/adr/ADR-0029.md)「要写 Gatekeeper 的那几行」。吊销之后，已经签发的令牌还被接受到它过期后 60 秒左右。
+
 ## 验收行与检查的对应
 
 行 id 是 `acceptance_matrix.csv` 的；别的两张表的行写成 `文件名:id`。"部分"指只覆盖这一行里与入口有关的那一半。
