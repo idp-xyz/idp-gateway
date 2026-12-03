@@ -181,25 +181,31 @@ class Unit(unittest.TestCase):
         self.assertIn('PartOf=p.service', unit)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class FabricClientFromRequest(unittest.TestCase):
-    """mkpki.sh --fabric-client <URI> <证书请求>：只签 Fabric 交来的请求，这边不做客户端私钥。"""
-    URI = 'spiffe://idp.test/fabric/publisher'
+    """mkpki.sh --fabric-client <URI> <证书请求>：只签 Fabric 交来的请求，这边不做客户端私钥；证书的主体与扩展由这边写。"""
+    URI = 'spiffe://idp.xyz/fabric/publisher'
     MKPKI = str(R / 'deploy/install/install/mkpki.sh')
 
-    def request(self, where, *sans):
-        key, csr = where / 'client.key', where / 'client.csr'
-        subprocess.run(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', str(key)],
-                       check=True, capture_output=True)
-        subprocess.run(['openssl', 'req', '-new', '-key', str(key), '-subj', '/CN=fabric-publisher',
-                        '-addext', 'subjectAltName=' + ','.join(sans), '-out', str(csr)], check=True, capture_output=True)
+    @staticmethod
+    def openssl(*args, **kw):
+        return subprocess.run(['openssl', *args], check=True, capture_output=True, **kw)
+
+    def request(self, where, *sans, name='client', subj='/CN=fabric-publisher', key=('EC', 'ec_paramgen_curve:P-256'), extra=()):
+        k, csr = where / (name + '.key'), where / (name + '.csr')
+        opts = ['-pkeyopt', key[1]]
+        self.openssl('genpkey', '-algorithm', key[0], *opts, '-out', str(k))
+        adds = ['-addext', 'subjectAltName=' + ','.join(sans)] if sans else []
+        for e in extra:
+            adds += ['-addext', e]
+        self.openssl('req', '-new', '-key', str(k), '-subj', subj, *adds, '-out', str(csr))
         return csr
 
-    def mkpki(self, directory, *args):
-        return subprocess.run(['bash', self.MKPKI, str(directory), '--fabric-client', self.URI, *args], capture_output=True, text=True)
+    def mkpki(self, directory, *args, uri=None):
+        return subprocess.run(['bash', self.MKPKI, str(directory), '--fabric-client', uri or self.URI, *args], capture_output=True, text=True)
+
+    def pubkey_of(self, path, kind):
+        return self.openssl(*(['x509', '-in'] if kind == 'crt' else ['req', '-in'] if kind == 'csr' else ['pkey', '-pubout', '-in']),
+                            str(path), *(['-noout', '-pubkey'] if kind != 'key' else [])).stdout
 
     def test_signs_the_request_and_makes_no_client_key(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -210,34 +216,166 @@ class FabricClientFromRequest(unittest.TestCase):
             client = tmp / 'client'
             self.assertTrue((client / 'fabric-client.crt').is_file())
             self.assertFalse((client / 'fabric-client.key').exists())
-            shown = subprocess.run(['openssl', 'x509', '-in', str(client / 'fabric-client.crt'), '-noout', '-text'],
-                                   check=True, capture_output=True, text=True).stdout
-            self.assertIn('URI:' + self.URI, shown)
-            self.assertIn('TLS Web Client Authentication', shown)
+            shown = self.openssl('x509', '-in', str(client / 'fabric-client.crt'), '-noout', '-text', text=True).stdout
+            self.assertIn('Subject: CN = fabric-client', shown)
             self.assertIn('Issuer: CN = IDP Gateway Fabric client CA', shown)
-            verified = subprocess.run(['openssl', 'verify', '-CAfile', str(client / 'ca.crt'), str(client / 'fabric-client.crt')],
-                                      capture_output=True, text=True)
+            self.assertRegex(shown, r'X509v3 Subject Alternative Name: *\n *URI:' + re.escape(self.URI) + r'\n')
+            self.assertIn('CA:FALSE', shown)
+            self.assertIn('TLS Web Client Authentication\n', shown)
+            self.assertNotIn('Server Authentication', shown)
+            self.assertEqual(shown.count('X509v3 Extended Key Usage'), 1)
+            self.assertNotIn('DNS:', shown)
+            self.assertEqual(self.pubkey_of(client / 'fabric-client.crt', 'crt'), self.pubkey_of(tmp / 'client.key', 'key'))
+            verified = subprocess.run(['openssl', 'verify', '-purpose', 'sslclient', '-CAfile', str(client / 'ca.crt'),
+                                       str(client / 'fabric-client.crt')], capture_output=True, text=True)
             self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
-            pub = lambda args: subprocess.run(['openssl', *args], check=True, capture_output=True).stdout
-            self.assertEqual(pub(['x509', '-in', str(client / 'fabric-client.crt'), '-noout', '-pubkey']),
-                             pub(['pkey', '-in', str(tmp / 'client.key'), '-pubout']))
-            again = self.mkpki(client, str(csr))
+            dates = self.openssl('x509', '-in', str(client / 'fabric-client.crt'), '-noout', '-startdate', '-enddate', text=True).stdout
+            from datetime import datetime
+            t = [datetime.strptime(l.split('=')[1].strip(), '%b %d %H:%M:%S %Y GMT') for l in dates.splitlines()]
+            self.assertEqual((t[1] - t[0]).days, 365)
+
+    def test_the_subject_and_extensions_are_ours_not_the_requests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            csr = self.request(tmp, 'URI:' + self.URI, subj='/CN=gateway/O=Someone',
+                               extra=('basicConstraints=critical,CA:TRUE', 'keyUsage=keyCertSign,cRLSign', 'extendedKeyUsage=serverAuth,codeSigning'))
+            done = self.mkpki(tmp / 'client', str(csr))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            shown = self.openssl('x509', '-in', str(tmp / 'client' / 'fabric-client.crt'), '-noout', '-text', text=True).stdout
+            self.assertIn('Subject: CN = fabric-client\n', shown)
+            self.assertNotIn('gateway', shown.split('Subject Public Key Info')[0].replace('fabric-client', ''))
+            self.assertIn('CA:FALSE', shown)
+            self.assertNotIn('CA:TRUE', shown)
+            self.assertNotIn('Certificate Sign', shown)
+            self.assertNotIn('Code Signing', shown)
+            self.assertNotIn('Server Authentication', shown)
+            self.assertIn('TLS Web Client Authentication', shown)
+
+    def test_the_same_request_again_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            csr = self.request(tmp, 'URI:' + self.URI)
+            self.assertEqual(self.mkpki(tmp / 'client', str(csr)).returncode, 0)
+            crt = tmp / 'client' / 'fabric-client.crt'
+            before = crt.read_bytes()
+            again = self.mkpki(tmp / 'client', str(csr))
             self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(crt.read_bytes(), before)
+
+    def test_a_changed_request_is_refused_and_the_certificate_stays(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            first = self.request(tmp, 'URI:' + self.URI)
+            self.assertEqual(self.mkpki(tmp / 'client', str(first)).returncode, 0)
+            crt = tmp / 'client' / 'fabric-client.crt'
+            before = crt.read_bytes()
+            second = self.request(tmp, 'URI:' + self.URI, name='new')
+            done = self.mkpki(tmp / 'client', str(second))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('公钥', done.stderr)
+            self.assertIn('fabric-client.crt', done.stderr)
+            self.assertEqual(crt.read_bytes(), before)
+            # 照提示把证书挪开再跑，就签新的请求
+            crt.rename(crt.with_name('fabric-client.crt.old'))
+            self.assertEqual(self.mkpki(tmp / 'client', str(second)).returncode, 0, done.stderr)
+            self.assertEqual(self.pubkey_of(crt, 'crt'), self.pubkey_of(second, 'csr'))
+
+    def test_a_certificate_for_another_identity_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            csr = self.request(tmp, 'URI:' + self.URI)
+            self.assertEqual(self.mkpki(tmp / 'client', str(csr)).returncode, 0)
+            other = 'spiffe://idp.xyz/fabric/other'
+            done = self.mkpki(tmp / 'client', str(self.request(tmp, 'URI:' + other, name='o')), uri=other)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn(self.URI, done.stderr)
+
+    def test_a_locally_made_client_key_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            client = tmp / 'client'
+            client.mkdir()
+            (client / 'fabric-client.key').write_text('left by the old mode\n')
+            done = self.mkpki(client, str(self.request(tmp, 'URI:' + self.URI)))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('fabric-client.key', done.stderr)
+            self.assertFalse((client / 'fabric-client.crt').exists())
+
+    def test_only_ec_p256_requests_are_signed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for key in (('RSA', 'rsa_keygen_bits:2048'), ('RSA', 'rsa_keygen_bits:1024'), ('EC', 'ec_paramgen_curve:P-384')):
+                csr = self.request(tmp, 'URI:' + self.URI, key=key)
+                done = self.mkpki(tmp / 'client', str(csr))
+                self.assertEqual(done.returncode, 1, key)
+                self.assertIn('P-256', done.stderr)
+                self.assertFalse((tmp / 'client' / 'fabric-client.crt').exists(), key)
 
     def test_refuses_a_request_for_another_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            for sans in (('URI:spiffe://idp.test/someone/else',), ('URI:' + self.URI, 'DNS:fabric.example')):
+            for sans in (('URI:spiffe://idp.xyz/someone/else',), ('URI:' + self.URI, 'DNS:fabric.example'), ()):
                 csr = self.request(tmp, *sans)
                 done = self.mkpki(tmp / 'client', str(csr))
                 self.assertEqual(done.returncode, 1, sans)
                 self.assertFalse((tmp / 'client' / 'fabric-client.crt').exists())
 
-    def test_the_request_is_named_by_an_absolute_path(self):
+    def test_the_request_is_required_and_named_by_an_absolute_path(self):
         with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.mkpki(Path(tmp) / 'client').returncode, 2)
             self.assertEqual(self.mkpki(Path(tmp) / 'client', 'client.csr').returncode, 2)
+            self.assertFalse((Path(tmp) / 'client' / 'fabric-client.key').exists())
+        self.assertNotIn('leaf fabric-client', text('deploy/install/install/mkpki.sh'))
 
-    def test_install_passes_it_on_only_when_the_site_names_it(self):
+
+class FabricSiteChecks(unittest.TestCase):
+    """install.sh 的 site.env 检查在任何一步之前就跑，用一个不存在的步骤名跑到它们过完为止。"""
+    INSTALL = str(R / 'deploy/install/install/install.sh')
+
+    def run_install(self, **over):
+        import getpass
+        site = dict(ROOT='/nonexistent/root', RUN_USER=getpass.getuser(), POOL_NAME='p', CARRIER='wanbexpress',
+                    FABRIC_LISTEN='172.20.0.1:29443', FABRIC_TARGET_ID='fabric-target:x1', FABRIC_SERVER_NAME='fabric.p.idp.test',
+                    FABRIC_IDENTITY='spiffe://idp.xyz/fabric/publisher', FABRIC_AUTHZ_PORT='29101', FABRIC_CLIENT_DIR='/nonexistent/fc',
+                    FABRIC_CLIENT_CSR='/nonexistent/client.csr', READBACK_PORT='28443', STAGING_PORT='28082', CALLERS_LISTEN='127.0.0.1:28080',
+                    KEEPER_METRICS_LISTEN='127.0.0.1:9617', ISSUER='https://i.example', CALLER_HOST='g.example', PDP_UPSTREAM='h:3000',
+                    GATEWAY_IMAGE='img', EXTRA_COMPOSE='')
+        site.update(over)
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'site.env'
+            f.write_text(''.join("%s='%s'\n" % kv for kv in site.items() if kv[1] is not None))
+            return subprocess.run(['bash', self.INSTALL, str(f), 'no-such-step'], capture_output=True, text=True)
+
+    def test_the_checks_pass_with_a_new_identity_and_a_request(self):
+        done = self.run_install()
+        self.assertIn('未知步骤', done.stderr)
+
+    def test_the_identity_must_be_in_the_trust_domain_idp_xyz(self):
+        for bad in ('spiffe://idp.test/fabric/publisher', 'spiffe://other.example/fabric/publisher', 'spiffe://idp.xyz.evil/x', 'spiffe://idp.xyz'):
+            done = self.run_install(FABRIC_IDENTITY=bad)
+            self.assertEqual(done.returncode, 2, bad)
+            self.assertIn('idp.xyz', done.stderr)
+            self.assertNotIn('未知步骤', done.stderr)
+
+    def test_the_request_is_required_with_fabric_listen(self):
+        done = self.run_install(FABRIC_CLIENT_CSR=None)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('FABRIC_CLIENT_CSR', done.stderr)
+        done = self.run_install(FABRIC_CLIENT_CSR='relative/client.csr')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('绝对路径', done.stderr)
+
+    def test_the_gateway_fabric_server_leaf_and_the_handover_follow_the_decision(self):
         install = text('deploy/install/install/install.sh')
-        self.assertIn('--fabric-client "$FABRIC_IDENTITY" ${FABRIC_CLIENT_CSR:+"$FABRIC_CLIENT_CSR"}', install)
-        self.assertIn('FABRIC_CLIENT_CSR', text('deploy/install/site.env.example'))
+        self.assertIn('--server-leaf gateway-fabric spiffe://idp.xyz/gateway-fabric ', install)
+        self.assertIn('--fabric-client "$FABRIC_IDENTITY" "$FABRIC_CLIENT_CSR"', install)
+        self.assertNotIn('fabric-client.key', install)
+        self.assertNotIn('idp.test/gateway-fabric', text('deploy/install/install/mkfabric.py'))
+        example = text('deploy/install/site.env.example')
+        self.assertIn('#FABRIC_IDENTITY=spiffe://idp.xyz/fabric/publisher', example)
+        self.assertIn('#FABRIC_CLIENT_CSR=', example)
+        self.assertNotIn('spiffe://idp.test/fabric/publisher', example + text('deploy/install/README.md'))
+
+
+if __name__ == '__main__':
+    unittest.main()

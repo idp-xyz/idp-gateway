@@ -19,7 +19,7 @@
 # site.env 里：ROOT RUN_USER POOL_NAME CARRIER ISSUER CALLER_HOST CALLERS_LISTEN READBACK_PORT STAGING_PORT KEEPER_METRICS_LISTEN
 #              PDP_UPSTREAM JWKS_URL(可空) EXTRA_COMPOSE(可空，空格分隔的文件名) GATEWAY_IMAGE EGRESS_IMAGE(可空)
 #   FABRIC_*   只出站池。写了 FABRIC_LISTEN 就是声明这个池接 gateway-fabric：另要 FABRIC_TARGET_ID FABRIC_SERVER_NAME FABRIC_IDENTITY
-#              FABRIC_AUTHZ_PORT FABRIC_CLIENT_DIR，CARRIER=sfintl 时还要 FABRIC_SIGNER_REF（每项的意思在 site.env.example）
+#              FABRIC_AUTHZ_PORT FABRIC_CLIENT_DIR FABRIC_CLIENT_CSR，CARRIER=sfintl 时还要 FABRIC_SIGNER_REF（每项的意思在 site.env.example）
 #   POOL_NAME  docker compose 的项目名、发布历史里的 --pool、systemd 单元的基名；小写字母、数字、_ -（compose 项目名的写法），至多 64 个字符
 #   CARRIER    wanbexpress 或 sfintl
 #   CARRIER=sfintl 时另要：SF_CARRIER_URL SF_EGRESS_HOST(名字:端口)；SF_PLAIN_HTTP_HOST 可空。CARRIER=wanbexpress 时不读 SF_*
@@ -61,16 +61,17 @@ esac
 FABRIC=
 if [ -n "${FABRIC_LISTEN:-}" ]; then
   [ "$KIND" = egress ] || { echo "site.env：FABRIC_LISTEN 只给出站池" >&2; exit 2; }
-  for v in FABRIC_TARGET_ID FABRIC_SERVER_NAME FABRIC_IDENTITY FABRIC_AUTHZ_PORT FABRIC_CLIENT_DIR; do
+  for v in FABRIC_TARGET_ID FABRIC_SERVER_NAME FABRIC_IDENTITY FABRIC_AUTHZ_PORT FABRIC_CLIENT_DIR FABRIC_CLIENT_CSR; do
     [ -n "${!v:-}" ] || { echo "site.env：写了 FABRIC_LISTEN 就要写 $v" >&2; exit 2; }
   done
   [[ "$FABRIC_LISTEN" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] || { echo "site.env：FABRIC_LISTEN 写成 IPv4地址:端口（Fabric 的 docker 网络的网关地址）" >&2; exit 2; }
   [[ "$FABRIC_TARGET_ID" =~ ^[^[:space:]]{4,160}$ ]] || { echo "site.env：FABRIC_TARGET_ID 4 到 160 个字符，不带空白" >&2; exit 2; }
   [[ "$FABRIC_SERVER_NAME" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { echo "site.env：FABRIC_SERVER_NAME 写成带点的小写域名" >&2; exit 2; }
   [[ "$FABRIC_IDENTITY" =~ ^spiffe://[^[:space:]]+$ ]] || { echo "site.env：FABRIC_IDENTITY 写成 spiffe:// 开头的 URI" >&2; exit 2; }
+  [[ "$FABRIC_IDENTITY" =~ ^spiffe://idp\.xyz/[^[:space:]]+$ ]] || { echo "site.env：FABRIC_IDENTITY 要在信任域 idp.xyz 里（spiffe://idp.xyz/…）：新身份一律用 idp.xyz（2026-12-03 定），旧的 idp.test 只留给池里已有的身份" >&2; exit 2; }
   [[ "$FABRIC_AUTHZ_PORT" =~ ^[0-9]{4,5}$ ]] || { echo "site.env：FABRIC_AUTHZ_PORT 写一个本机端口（每个池不同）" >&2; exit 2; }
   [[ "$FABRIC_CLIENT_DIR" == /* ]] || { echo "site.env：FABRIC_CLIENT_DIR 要写绝对路径" >&2; exit 2; }
-  [ -z "${FABRIC_CLIENT_CSR:-}" ] || [[ "$FABRIC_CLIENT_CSR" == /* ]] || { echo "site.env：FABRIC_CLIENT_CSR 要写绝对路径" >&2; exit 2; }
+  [[ "$FABRIC_CLIENT_CSR" == /* ]] || { echo "site.env：FABRIC_CLIENT_CSR 要写绝对路径（Fabric 用 gateway-csr.sh 做的证书请求）" >&2; exit 2; }
   if [ -n "$SF" ]; then [ -n "${FABRIC_SIGNER_REF:-}" ] || { echo "site.env：CARRIER=sfintl 时要写 FABRIC_SIGNER_REF（signer:…）" >&2; exit 2; }
   else [ -z "${FABRIC_SIGNER_REF:-}" ] || { echo "site.env：只有 CARRIER=sfintl 才写 FABRIC_SIGNER_REF" >&2; exit 2; }; fi
   FABRIC=1
@@ -352,6 +353,7 @@ fabric)
   for f in "$ROOT/authz/policy.json" "$SNAPSHOT" "$ROOT/pki/ca.crt" "$ROOT/pki/ca.key" "$ROOT/pki/publisher.crt"; do [ -s "$f" ] || { echo "fabric: 缺 $f" >&2; exit 2; }; done
   SPEC="$HERE/providers/$CARRIER.compile-spec.json"; LOCKSRC="$HERE/providers/agentgateway.lock.json"
   for f in "$SPEC" "$LOCKSRC" "$HERE/install/mkfabric.py"; do [ -s "$f" ] || { echo "fabric: 装机包里缺 $f" >&2; exit 2; }; done
+  [ -s "$FABRIC_CLIENT_CSR" ] || { echo "fabric: 缺 $FABRIC_CLIENT_CSR（Fabric 用 deployments/compose/gateway-csr.sh 做的证书请求，先从 Fabric 那边拿来）" >&2; exit 2; }
   grep -q '^GATEWAY_AUTHZ_POLICY_DIR=' "$C/.env" || { echo "fabric: $C/.env 里没有 GATEWAY_AUTHZ_POLICY_DIR，先跑 layout（site.env 加了 FABRIC_* 之后 layout 才会写它）" >&2; exit 2; }
   python3 -I -c 'import yaml' 2>/dev/null || { echo "fabric: 核对两份配置要 PyYAML（Ubuntu：apt install python3-yaml）；证明不了相同就不往下切" >&2; exit 2; }
   install -d -m 0755 "$F" "$F/tls" "$F/units"; install -d -m 0700 "$F/backup"
@@ -386,8 +388,8 @@ fabric)
   python3 -I "$HERE/install/mkfabric.py" check --snapshot "$SNAPSHOT" --policy "$ROOT/authz/policy.json" \
     --compiled-gateway "$F/check/gateway.yaml" --compiled-policy "$F/check/policy.json"
   # 4. 证书：Fabric 客户端 CA 与客户端证书在池的目录之外、几个池共用（已有就沿用）；本池的服务端证书用本池的 CA 签。
-  "$HERE/install/mkpki.sh" "$FABRIC_CLIENT_DIR" --fabric-client "$FABRIC_IDENTITY" ${FABRIC_CLIENT_CSR:+"$FABRIC_CLIENT_CSR"}
-  "$HERE/install/mkpki.sh" "$ROOT/pki" --server-leaf gateway-fabric spiffe://idp.test/gateway-fabric "$FABRIC_SERVER_NAME"
+  "$HERE/install/mkpki.sh" "$FABRIC_CLIENT_DIR" --fabric-client "$FABRIC_IDENTITY" "$FABRIC_CLIENT_CSR"
+  "$HERE/install/mkpki.sh" "$ROOT/pki" --server-leaf gateway-fabric spiffe://idp.xyz/gateway-fabric "$FABRIC_SERVER_NAME"
   install -m 0644 "$ROOT/pki/gateway-fabric.crt" "$F/tls/server.crt"; install -m 0600 "$ROOT/pki/gateway-fabric.key" "$F/tls/server.key"
   install -m 0644 "$FABRIC_CLIENT_DIR/ca.crt" "$F/tls/client-ca.crt"
   install -m 0644 "$ROOT/pki/ca.crt" "$F/tls/endpoint-ca.crt"   # Fabric 那边验服务端用：这个池的 CA
@@ -413,8 +415,8 @@ fabric: 准备好了，池里还什么都没有动。往下：
   2. install.sh $SITE start        （gateway-authz 重建一次，挂上策略目录和回环口；发布的是手写快照，此时它与登记表一致）
   3. 把 $F/units/ 里的三个单元换进 /etc/systemd/system/（$POOL_NAME-fabric.service 是新的，另两个是带叠加文件的版本），daemon-reload，
      enable --now $POOL_NAME-fabric.service，再起看守
-  4. 交给 Fabric 团队：地址 $FABRIC_LISTEN、server_name $FABRIC_SERVER_NAME、端点 CA $F/tls/endpoint-ca.crt、
-     客户端证书 $FABRIC_CLIENT_DIR/fabric-client.crt${FABRIC_CLIENT_CSR:+（私钥在 Fabric 那边，没有经过这里）}${FABRIC_CLIENT_CSR:-和私钥 $FABRIC_CLIENT_DIR/fabric-client.key}、target_id $FABRIC_TARGET_ID、$F/pool-base.json 里的目录
+  4. 交给 Fabric 团队：地址 $FABRIC_LISTEN、server_name $FABRIC_SERVER_NAME、端点 CA $F/tls/endpoint-ca.crt（Fabric 存为 secrets/gateway/<gateway_key>-ca.pem）、
+     客户端证书 $FABRIC_CLIENT_DIR/fabric-client.crt（按请求签的，私钥一直在 Fabric 那边；Fabric 存为 secrets/gateway/client.pem）、target_id $FABRIC_TARGET_ID、$F/pool-base.json 里的目录
 MSG
   ;;
 fabric-rollback)

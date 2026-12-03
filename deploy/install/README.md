@@ -202,7 +202,7 @@
 
 **是什么。** `gateway-fabric` 在宿主机上，用池的账号（`RUN_USER`）跑，听 Fabric 的 mTLS；它把目录里的意图编成网关配置，经池的发布器证书发布到池里（热换，网关不重启），再原子换上 gateway-authz 读的登记表并等它报出新版本。一个进程一个池一家承运商；两个池各一个进程、各一个地址。
 
-**site.env。** 写了 `FABRIC_LISTEN` 就是声明这个池接 Fabric，下面几项都要写，没有默认值（说明在 `site.env.example` 末尾）：`FABRIC_LISTEN`（Fabric 的 compose 网络在宿主机上的网关地址加端口，不要 `0.0.0.0`）、`FABRIC_TARGET_ID`（Fabric 登记目标后给的 `fabric-target:…`，所以先在 Fabric 登记、再写）、`FABRIC_SERVER_NAME`（本池 gateway-fabric 服务端证书的 DNS 名，每个池不同，**不要从 `pool.name` 推**：两家的池的 `pool.name` 都是 `egress-test`）、`FABRIC_IDENTITY`（`spiffe://idp.test/fabric/publisher`）、`FABRIC_AUTHZ_PORT`（gateway-authz 在本机回环上的口，每个池不同）、`FABRIC_CLIENT_DIR`（Fabric 客户端 CA 与客户端证书的目录，池的目录之外）；顺丰的池另写 `FABRIC_SIGNER_REF`（`signer:…`）。`layout` 因此多做三件：在 `.env` 里加 `GATEWAY_AUTHZ_POLICY_DIR`、`GATEWAY_AUTHZ_LOOPBACK_PORT`、`GATEWAY_AUTHZ_PUBLISHER_IDENTITY` 三行（`layout` 整份重写 `.env`，再跑一遍字节不变）；建 `$ROOT/authz/policy/`（0700，只放登记表）；第一次把接之前的 `.env` 留在 `$ROOT/fabric/backup/env`。compose 文件里排在最后的是叠加文件 `gateway-authz-fabric.yml`（万邦）或 `gateway-authz-fabric-sfintl.yml`（顺丰）。
+**site.env。** 写了 `FABRIC_LISTEN` 就是声明这个池接 Fabric，下面几项都要写，没有默认值（说明在 `site.env.example` 末尾）：`FABRIC_LISTEN`（Fabric 的 compose 网络在宿主机上的网关地址加端口，不要 `0.0.0.0`）、`FABRIC_TARGET_ID`（Fabric 登记目标后给的 `fabric-target:…`，所以先在 Fabric 登记、再写）、`FABRIC_SERVER_NAME`（本池 gateway-fabric 服务端证书的 DNS 名，每个池不同，**不要从 `pool.name` 推**：两家的池的 `pool.name` 都是 `egress-test`）、`FABRIC_IDENTITY`（`spiffe://idp.xyz/fabric/publisher`；新身份一律在信任域 `idp.xyz`，2026-12-03 定，install.sh 拒绝别的信任域，池里已有的身份与 `*.idp.test` 别名暂时不动）、`FABRIC_AUTHZ_PORT`（gateway-authz 在本机回环上的口，每个池不同）、`FABRIC_CLIENT_DIR`（Fabric 客户端 CA 与客户端证书的目录，池的目录之外）、`FABRIC_CLIENT_CSR`（Fabric 做的证书请求的绝对路径，见下）；顺丰的池另写 `FABRIC_SIGNER_REF`（`signer:…`）。`layout` 因此多做三件：在 `.env` 里加 `GATEWAY_AUTHZ_POLICY_DIR`、`GATEWAY_AUTHZ_LOOPBACK_PORT`、`GATEWAY_AUTHZ_PUBLISHER_IDENTITY` 三行（`layout` 整份重写 `.env`，再跑一遍字节不变）；建 `$ROOT/authz/policy/`（0700，只放登记表）；第一次把接之前的 `.env` 留在 `$ROOT/fabric/backup/env`。compose 文件里排在最后的是叠加文件 `gateway-authz-fabric.yml`（万邦）或 `gateway-authz-fabric-sfintl.yml`（顺丰）。
 
 **为什么要改 gateway-authz 的挂载（两处，只改接了 Fabric 的池）。**
 
@@ -220,7 +220,7 @@
    - `agentgateway` 二进制：从池在用的镜像里取（`docker create` 一个名为 `<POOL_NAME>-agentgateway-extract` 的容器、`docker cp`、删掉），SHA-256 对包里带的 `providers/agentgateway.lock.json`，对不上就不收；放 `$ROOT/fabric/agentgateway`。不放进包：一百来兆，镜像就在机器上，取出来的与池里跑的是同一个文件。
    - `pool-base.json` 和 `bindings.json`：目录取自包里的 `providers/<承运商>.compile-spec.json`，签发者和调用方主机名取自 site.env，租户、客户端、账户取自这个池已有的 `authz/policy.json`（各行必须一样，不一样说明有人手改过，拒绝）。
    - **证明编出来的与现在的相同，不同就停：** 用 `gateway-control compile` 把 pool-base 编成网关配置和登记表（带原生校验），与 `control/snapshots/pool.yaml` 按结构比较（注释、引号、次序不算），登记表与 `authz/policy.json` 逐行比较（`version`、`notes` 不比）。这一步要 PyYAML（Ubuntu：`python3-yaml`），没有就不往下。演练里手改一处快照、手改一行登记表，都被拒绝，什么都没有切。
-   - 证书：Fabric 的客户端 CA 和客户端证书在 `FABRIC_CLIENT_DIR`（`mkpki.sh --fabric-client`，P-256，CA 五年，客户端叶子一年，私钥 0600，只留给 root；已有就沿用，身份对不上就失败），几个池共用，不是任何一个池的 CA；本池的服务端证书由本池的 CA 签（`mkpki.sh --server-leaf`，URI `spiffe://idp.test/gateway-fabric`，DNS 名 `FABRIC_SERVER_NAME`）。放 `$ROOT/fabric/tls/`：`server.{crt,key}`、`client-ca.crt`、`endpoint-ca.crt`（本池 CA，给 Fabric 验服务端用）。
+   - 证书：Fabric 的客户端 CA 和客户端证书在 `FABRIC_CLIENT_DIR`（`mkpki.sh --fabric-client`，P-256，CA 五年，客户端证书一年，CA 私钥 0600，只留给 root；**客户端私钥由 Fabric 自己做，这里只签它的请求**，见「交给 Fabric 团队」），几个池共用，不是任何一个池的 CA；本池的服务端证书由本池的 CA 签（`mkpki.sh --server-leaf`，URI `spiffe://idp.xyz/gateway-fabric`，DNS 名 `FABRIC_SERVER_NAME`）。放 `$ROOT/fabric/tls/`：`server.{crt,key}`、`client-ca.crt`、`endpoint-ca.crt`（本池 CA，给 Fabric 验服务端用）。
    - `$ROOT/fabric/state/`（0700，池的账号），`$ROOT/authz/policy/policy.json`（现在登记表的一份拷贝；已经在就是 gateway-fabric 写过的，不覆盖）。
    - `$ROOT/fabric/units/`：`<POOL_NAME>-fabric.service`（gateway-fabric：池的账号，`After`/`PartOf` 池的开机单元，`Restart=always` 隔 5 秒，因为 Fabric 的网络没起来时绑不上地址），以及池的开机单元和看守按带叠加文件的这一组重做的两个（看守的 `--compose-file` 少了叠加文件，它起回来的 gateway-authz 就是没有策略目录的那个）。只生成，不装进 `/etc/systemd/system/`。
 4. `install.sh <site.env> start`：gateway-authz 重建一次（挂上策略目录和回环口），发布的是手写快照，此时它与登记表一致。演练里这一步调用方每个路由见到 **0.5 秒的 503**（两个 0.25 秒的轮询）。
@@ -244,7 +244,9 @@
 
 **历史里的池名。** 生成的单元给 gateway-fabric 传 `--history-pool <POOL_NAME>`，Fabric 的发布和 `install.sh` 的发布写在 `pool/history` 的同一条历史里，编号接着走，`gateway-control releases/rollback --pool <POOL_NAME>` 与看守看到的是同一条。不传这个参数时 gateway-fabric 用 pool-base 的 `pool.name`（两家都是 `egress-test`）。
 
-**交给 Fabric 团队。** 每个池：地址（`FABRIC_LISTEN`，在 Fabric 的 compose 网络的网关地址上，那个网络的子网要钉死，宿主机防火墙要放行这个口，不对外）、`server_name`（`FABRIC_SERVER_NAME`）、端点 CA（`$ROOT/fabric/tls/endpoint-ca.crt`，本池 CA 的证书，Fabric 的 worker 只按它验服务端）、客户端证书和私钥（`$FABRIC_CLIENT_DIR/fabric-client.{crt,key}`，两个池同一张；私钥要让 worker 的账号读得到，按它们自己的做法拷）、`target_id`（它们给我们的）、`environment` 是 `sandbox`、目录（`$ROOT/fabric/pool-base.json` 里的路由行，由 Fabric 一侧的人贴进门户）、`gateway_generation` 的初值（`$ROOT/fabric/state/state.json` 的 `generation`，新装是 0）、绑定引用（`gatekeeper:wanbexpress-test`；顺丰是 `gatekeeper:sfintl-test` 加 `FABRIC_SIGNER_REF`）。信封里 `upstream_hostname`：万邦是 `api-sbx.wanbexpress.com`，顺丰要写签名器带点的名字 `provider-signer.idp.test`（目录接受 `rewrite_authority`），`upstream_sni` 与它相同。客户端证书一年，到期前重签（`mkpki.sh` 对已有的叶子什么都不做，要重签先删）；没有吊销表，要切断一个身份就改 `--fabric-identity` 重启。
+**Fabric 的客户端证书。** 私钥由 Fabric 自己做，不经过这里：Fabric 在它那边跑 `deployments/compose/gateway-csr.sh spiffe://idp.xyz/fabric/publisher`（P-256，只带这一个 URI），把 `client.csr` 交来，写进 `FABRIC_CLIENT_CSR`；`fabric` 这一步只签它：请求的签名要对、公钥要是 EC P-256、SAN 要恰好是 `FABRIC_IDENTITY`，证书的主体（`CN=fabric-client`）与扩展由这里写，不抄请求里的。同一份请求再跑什么都不做；Fabric 换了私钥（请求的公钥变了）就失败并写明哪里不同，不悄悄重签，确认要换就把 `fabric-client.crt` 挪开再跑。目录里有旧做法留下的 `fabric-client.key` 也失败，先删它和证书。签回的证书交给 Fabric 存为 `secrets/gateway/client.pem`，端点 CA 存为 `secrets/gateway/<gateway_key>-ca.pem`（每个池一份），它们的 `chown`、`chmod` 他们自己做。
+
+**交给 Fabric 团队。** 每个池：地址（`FABRIC_LISTEN`，在 Fabric 的 compose 网络的网关地址上，那个网络的子网要钉死，宿主机防火墙要放行这个口，不对外）、`server_name`（`FABRIC_SERVER_NAME`）、端点 CA（`$ROOT/fabric/tls/endpoint-ca.crt`，本池 CA 的证书，Fabric 的 worker 只按它验服务端；存为 `secrets/gateway/<gateway_key>-ca.pem`）、客户端证书（`$FABRIC_CLIENT_DIR/fabric-client.crt`，两个池同一张；Fabric 存为 `secrets/gateway/client.pem`）、`target_id`（它们给我们的）、`environment` 是 `sandbox`、目录（`$ROOT/fabric/pool-base.json` 里的路由行，由 Fabric 一侧的人贴进门户）、`gateway_generation` 的初值（`$ROOT/fabric/state/state.json` 的 `generation`，新装是 0）、绑定引用（`gatekeeper:wanbexpress-test`；顺丰是 `gatekeeper:sfintl-test` 加 `FABRIC_SIGNER_REF`）。信封里 `upstream_hostname`：万邦是 `api-sbx.wanbexpress.com`，顺丰要写签名器带点的名字 `provider-signer.idp.test`（目录接受 `rewrite_authority`），`upstream_sni` 与它相同。客户端证书一年，到期前重签（把 `fabric-client.crt` 挪开再跑 `fabric`）；没有吊销表，要切断一个身份就改 `--fabric-identity` 重启。
 
 ## 外部客户的接入
 
@@ -338,7 +340,7 @@
 
 接 gateway-fabric 的池另有（上面那一节是在开发机上演练的，没有在真机上做）：
 
-- 演练是非 root、`RUN_USER` 就是跑脚本的人：以 root 跑、池的账号另是一个时的属主与权限（`own`、root 专有的 `ca.key`、`FABRIC_CLIENT_DIR` 的私钥）没有走过；systemd 单元只生成、没有装，看守和 gateway-fabric 都是直接跑单元里的命令行；宿主机防火墙、Fabric 的 docker 网络的子网、真正的 Fabric worker 都没有碰（演练里 worker 是 docker 网络里的 Python 客户端，网络是临时建的）；宿主机上 docker compose 的版本没有核对（叠加文件只用所有 2.x 都有的合并规则）。
+- 演练是非 root、`RUN_USER` 就是跑脚本的人：以 root 跑、池的账号另是一个时的属主与权限（`own`、root 专有的 `ca.key`、`FABRIC_CLIENT_DIR` 的 CA 私钥）没有走过；systemd 单元只生成、没有装，看守和 gateway-fabric 都是直接跑单元里的命令行；宿主机防火墙、Fabric 的 docker 网络的子网、真正的 Fabric worker 都没有碰（演练里 worker 是 docker 网络里的 Python 客户端，网络是临时建的）；宿主机上 docker compose 的版本没有核对（叠加文件只用所有 2.x 都有的合并规则）。
 - 核对要宿主机有 PyYAML；取 agentgateway 要宿主机上有池在用的那个镜像（已经在跑它，所以有）。
 - 单一写入者靠安装脚本的守卫，不靠代码：直接跑 `gateway-control publish` 不受它拦。
 

@@ -2,7 +2,7 @@
 
 2026-12-03
 
-> 这是 claude.ai 上同名文档（https://claude.ai/artifact/Pmfs2fpMj3ekePEgSJnknP）在 2026-12-03 的副本，发给 Fabric 团队的就是那一份。那边以后的修改不会自动同步到这里。
+> 这是 claude.ai 上同名文档（https://claude.ai/artifact/Pmfs2fpMj3ekePEgSJnknP）在 2026-12-03 的副本（含当天晚些时候关于证书请求和 `idp.xyz` 身份的修改），发给 Fabric 团队的就是那一份。那边以后的修改不会自动同步到这里。
 
 入站网关已经上线（`https://api.idp.xyz`）。经 Fabric 发布入站路由是网关的下一步，开工前要先和你们定三件事；在那之前两边都不按入站写代码。
 
@@ -42,12 +42,13 @@
 
 - 网关这边做：
     - 把 `gateway-fabric` 放进网关的装机包；改两个出站池的 `gateway-authz`，让登记表的热换能生效、让发布方读得到 `policy_version`。每个池会因此中断几秒钟。
-    - 为 Fabric 单独建一个客户端 CA，给你们签一张客户端证书（身份 `spiffe://idp.test/fabric/publisher`，有效期一年），两个池的 `gateway-fabric` 都认它。每个池的服务端证书仍由那个池自己的 CA 签，两份 CA 文件一并给你们。
+    - 为 Fabric 单独建一个客户端 CA，签你们交来的证书请求，私钥由你们自己生成、不经过我们（身份 `spiffe://idp.xyz/fabric/publisher`，有效期一年），两个池的 `gateway-fabric` 都认它。每个池的服务端证书仍由那个池自己的 CA 签，两份 CA 文件一并给你们。
     - `gateway-fabric` 监听在你们 `idp-api-fabric_fabric` 网络的网桥网关地址上，只有本机够得着。
     - 整理好每个池的目录行（intent_id、路径、方法、凭证绑定），交给你们录进门户。
     - 接上之后，这两个池只由 `gateway-fabric` 写；网关自己的安装脚本会拒绝再按手写配置发布。
 - 你们那边做：
-    - 在 `compose.yaml` 里加 `fabric-worker` 服务（镜像里已经有这个程序），配 `IDP_FABRIC_GATEWAYS`、客户端证书和私钥。
+    - 用你们的 `gateway-csr.sh spiffe://idp.xyz/fabric/publisher` 生成私钥和证书请求，把 `client.csr` 交给我们，私钥留在你们那边；也请把脚本里的默认身份改成 `spiffe://idp.xyz/fabric/publisher`。新身份一律用 `idp.xyz`，`idp.test` 只留给测试（2026-12-03 定）。我们签好后交回证书和每个池的 CA。
+    - 在 `compose.yaml` 里加 `fabric-worker` 服务（镜像里已经有这个程序）（你们的 PR #104 已经加了），配 `IDP_FABRIC_GATEWAYS`、客户端证书和私钥。
     - 给 `idp-api-fabric_fabric` 网络固定子网（`ipam`），让网桥网关地址不变，并告诉我们是哪个。
     - 在门户里先登记两个网关目标（环境 `sandbox`），把得到的 `fabric-target:…` 告诉我们：`gateway-fabric` 启动时要带它。
 - 第一次激活有一个空窗：刚接上时，池里由 `gateway-fabric` 管的路由是空的；你们一条一条发布，第一条生效时其余路由会暂时 404，直到各自生效。按每条约 10 秒估，万邦约半分钟。两个池现在只有沙箱调用方，我们接受这个空窗，激活的时间提前约好。
