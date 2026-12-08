@@ -180,6 +180,19 @@ class Unit(unittest.TestCase):
         self.assertIn('After=docker.service p.service', unit)
         self.assertIn('PartOf=p.service', unit)
 
+    def test_each_restart_key_is_in_the_section_systemd_reads_it_from(self):
+        unit = mkfabric.UNIT.format(name='p', root='/r', listen='1.2.3.4:5', user='u', group='g', target='t', identity='i', authz_port=1,
+                                    readback=2, image='img', staging_port=3)
+        sections, current = {}, None
+        for line in unit.splitlines():
+            if line.startswith('[') and line.endswith(']'):
+                current = line[1:-1]
+            elif '=' in line and not line.startswith((' ', '#')) and current:
+                sections.setdefault(current, set()).add(line.split('=', 1)[0])
+        self.assertIn('StartLimitIntervalSec', sections['Unit'])
+        self.assertNotIn('StartLimitIntervalSec', sections['Service'])
+        self.assertLessEqual({'Restart', 'RestartSec', 'TimeoutStopSec'}, sections['Service'])
+
 
 class FabricClientFromRequest(unittest.TestCase):
     """mkpki.sh --fabric-client <URI> <证书请求>：只签 Fabric 交来的请求，这边不做客户端私钥；证书的主体与扩展由这边写。"""
