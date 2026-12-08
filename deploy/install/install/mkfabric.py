@@ -172,6 +172,8 @@ Description=IDP Gateway fabric adapter {name} (gateway-fabric)
 Requires=docker.service
 After=docker.service {name}.service
 PartOf={name}.service
+# 不限重试次数要写在 [Unit] 里：写在 [Service] 里 systemd 报 Unknown key 并忽略（2026-12-08 宿主机上见到）。
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -194,7 +196,6 @@ ExecStart={root}/bin/gateway-fabric \\
     --staging-work-dir {root}/control/work --staging-publish 127.0.0.1:{staging_port} --staging-container-port 8443
 Restart=always
 RestartSec=5
-StartLimitIntervalSec=0
 # 收到终止信号时正在跑的发布被取消，池的锁随进程放开；等它收尾，不要立刻杀。
 TimeoutStopSec=30
 
