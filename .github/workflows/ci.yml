@@ -30,7 +30,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          # The Go the bundles are built with, not go.mod's toolchain line (go1.26.5, the minimum
+          # ADR-0009 shares with idp-parcel). deploy/sbom/idp-gateway.cdx.json records this
+          # version and internal/platform/sbom checks it against `go version`; the binaries on
+          # the host report go1.26.8. Change the two together.
+          go-version: "1.26.8"
           # The module has no dependencies, so there is no go.sum to key a cache on.
           cache: false
       - run: go build ./...

@@ -98,9 +98,11 @@ func TestUsageErrorsExitTwoAndWriteNothing(t *testing.T) {
 	}
 }
 
-const (
-	limitLine = `{"time":"2026-12-03T11:28:51.5Z","level":"INFO","msg":"ingress limit","decision_id":"dec-1","status":429,"result":"DENY","reason":"RATE_LIMITED","backend":"b","route_id":"r","subject":"alice","tenant":"t"}`
-	gwLine    = "2026-12-03T11:28:51.6Z\tinfo\trequest listener=l route=default/r-get http.method=GET http.status=429 http.path=\"/v1/items?marker=QMARK&x=1\" tenant_ref=\"t\" subject_ref=\"alice\" limit_decision_id=\"dec-1\""
+// 行里的时刻取「现在前一分钟」：query 按行里的时间筛，写死的日期过了 --since 的窗口测试就坏了（2026-12-03 写的，12-04 起失败）。
+var (
+	lineAt    = time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	limitLine = `{"time":"` + lineAt.Add(500*time.Millisecond).Format("2006-01-02T15:04:05.0Z") + `","level":"INFO","msg":"ingress limit","decision_id":"dec-1","status":429,"result":"DENY","reason":"RATE_LIMITED","backend":"b","route_id":"r","subject":"alice","tenant":"t"}`
+	gwLine    = lineAt.Add(600*time.Millisecond).Format("2006-01-02T15:04:05.0Z") + "\tinfo\trequest listener=l route=default/r-get http.method=GET http.status=429 http.path=\"/v1/items?marker=QMARK&x=1\" tenant_ref=\"t\" subject_ref=\"alice\" limit_decision_id=\"dec-1\""
 )
 
 func send(t *testing.T, addr, tag, text string) {
@@ -110,7 +112,7 @@ func send(t *testing.T, addr, tag, text string) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := conn.Write([]byte("<30>1 2026-12-03T19:28:51+08:00 tops " + tag + " 1 " + tag + " - " + text)); err != nil {
+	if _, err := conn.Write([]byte("<30>1 " + lineAt.Format(time.RFC3339) + " tops " + tag + " 1 " + tag + " - " + text)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -142,7 +144,7 @@ func TestServeWritesTheKeptLinesAndQueryFindsThem(t *testing.T) {
 
 	send(t, addr, "ingress.gateway-limiter", limitLine)
 	send(t, addr, "ingress.agentgateway", gwLine)
-	send(t, addr, "ingress.agentgateway", "2026-12-03T11:28:47Z\tinfo\tagentgateway_app::commands::run\tversion: 1.7.0\t")
+	send(t, addr, "ingress.agentgateway", lineAt.Add(-4*time.Second).Format("2006-01-02T15:04:05Z")+"\tinfo\tagentgateway_app::commands::run\tversion: 1.7.0\t")
 	send(t, addr, "other.agentgateway", gwLine)
 	today := time.Now().UTC().Format("2006-01-02")
 	file := filepath.Join(dir, "ingress", today+".jsonl")
