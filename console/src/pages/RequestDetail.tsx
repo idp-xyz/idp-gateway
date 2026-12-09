@@ -4,6 +4,8 @@ import { forwardRef } from "react";
 import type { RequestRow } from "../api";
 import { hrefOf } from "../router";
 import { fieldsOf, journeyOf, markOf, pick, verdictOf, type PoolKind, type Tone } from "../requestwords";
+import type { useCallerNames } from "../names";
+import { lookup } from "../wording";
 import { Badge, CodeText, CopyButton, Time } from "../ui";
 
 const DOT: Record<Tone, string> = { ok: "✓", warn: "!", alarm: "✕", unknown: "○" };
@@ -13,8 +15,9 @@ export const RequestDetail = forwardRef<HTMLElement, {
   kind: PoolKind;
   pool: string;
   canBlock: boolean;
+  names: ReturnType<typeof useCallerNames>;
   onSearch: (q: string) => void;
-}>(function RequestDetail({ row, kind, pool, canBlock, onSearch }, ref) {
+}>(function RequestDetail({ row, kind, pool, canBlock, names, onSearch }, ref) {
   // 没选中时不占地方：整个列表宽度留给路径
   if (!row) return null;
   const mark = markOf(row, kind);
@@ -24,6 +27,8 @@ export const RequestDetail = forwardRef<HTMLElement, {
   const method = row.gateway?.method ?? "";
   const path = row.gateway?.path ?? "";
   const subject = pick(row, "subject");
+  // 入口池的调用方在名单里就多一行名字（编号那一行照旧，能复制）
+  const named = kind === "ingress" ? names.find(subject) : undefined;
   const backend = pick(row, "backend");
   return (
     <aside id="request-detail" ref={ref} className="panel req-detail" aria-label="请求详情" tabIndex={0}>
@@ -73,6 +78,12 @@ export const RequestDetail = forwardRef<HTMLElement, {
       </section>
 
       <dl className="fields copy-always">
+        {named ? (
+          <div className="kv-row">
+            <dt>名字</dt>
+            <dd>{named.name}{named.tenant_name ? ` · ${named.tenant_name}` : ""} · {lookup("caller_kind", named.kind).text}</dd>
+          </div>
+        ) : null}
         {fields.map((f) => (
           <div key={f.label} className="kv-row">
             <dt>{f.label}</dt>

@@ -320,3 +320,16 @@ table.releases td { vertical-align: middle; }
 .chips-note { margin: calc(-1 * var(--s-2)) 0 0; font-size: var(--fs-sm); }
 .caller-link { display: inline-flex; align-items: center; min-height: var(--target-min); max-width: 100%; }
 .caller-link.clip-fill { white-space: normal; overflow-wrap: anywhere; }
+
+/* 调用方页（ADR-0032 工作包 4）与规则页的用量 */
+.meter-cell { display: inline-flex; align-items: center; gap: var(--s-2); white-space: nowrap; }
+.meter-cell meter { width: 5rem; height: 0.75rem; }
+.num-inline { font-variant-numeric: tabular-nums; font-size: var(--fs-sm); }
+.id-line { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--c-text-2); }
+table.callers td, table.callers th { vertical-align: middle; }
+table.callers td:first-child { max-width: 18rem; }
+table.callers td.num, table.callers th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr.usage-row td { background: var(--c-bg); padding-top: var(--s-1); padding-bottom: var(--s-2); font-size: var(--fs-sm); }
+.usage-list { list-style: none; margin: var(--s-1) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); }
+.usage-list li { display: inline-flex; align-items: center; gap: var(--s-2); min-width: 0; }
+.usage-list .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12rem; }

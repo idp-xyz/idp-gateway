@@ -5,6 +5,7 @@ import { BackendDownCard, CenterPage, DeniedCard, ExpiredCard, Shell, ShellSkele
 import { LoadError, Loading, Notice, TechDetails, type Ctx } from "./ui";
 import { Overview } from "./pages/Overview";
 import { Requests } from "./pages/Requests";
+import { Callers } from "./pages/Callers";
 import { Limits } from "./pages/Limits";
 import { RuleForm } from "./pages/RuleForm";
 import { Pool } from "./pages/Pool";
@@ -128,6 +129,7 @@ export function App() {
         {/* key 让换页时状态重置；页面自己改筛选条件不换 key（route.rev 只在地址被别人改了时变） */}
         {route.page === "overview" ? <Overview key={"overview" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "requests" ? <Requests key={"requests" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
+        {route.page === "callers" ? <Callers key={"callers" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "limits" ? <Limits key={"limits" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "rule" ? <RuleForm key={"rule" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "pool" ? <Pool key={"pool" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}

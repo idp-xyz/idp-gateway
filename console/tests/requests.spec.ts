@@ -262,11 +262,11 @@ test("the search box finds by caller, path, decision id and trace id, and by the
     else await expect(rows(page)).toHaveCount(count);
   };
   await find("load-test", 1); // 调用方
-  await expect(rowOf(page, /load-test-client/)).toBeVisible();
+  await expect(rowOf(page, /压测脚本/)).toBeVisible();
   await find("SKU-1002", 1); // 路径
   await expect(rowOf(page, /SKU-1002/)).toBeVisible();
   await find("dec-5a17cc51-0003", 1); // 判定编号
-  await expect(rowOf(page, /load-test-client/)).toBeVisible();
+  await expect(rowOf(page, /压测脚本/)).toBeVisible();
   await find("myshop-0193", 3); // 租户（两个都是 myshop 商户的请求，加一条被限流的）
   await find("orders-service-prod", 3); // 后端（只在限流服务的行里；三条 myshop 的请求走这个后端）
   await find("没有这个东西", 0);

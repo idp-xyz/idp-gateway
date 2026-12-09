@@ -6,6 +6,7 @@ import { CopyButton, TechDetails } from "./ui";
 export const TITLES: Record<Page, string> = {
   overview: "总览",
   requests: "请求",
+  callers: "调用方",
   limits: "限流与封禁",
   rule: "限流与封禁",
   pool: "池",
@@ -16,7 +17,7 @@ export const TITLES: Record<Page, string> = {
 export const titleOf = (page: Page, params: URLSearchParams) => (page === "rule" ? (params.get("id") ? "修改额度规则" : "添加额度规则") : TITLES[page]);
 
 // 左侧导航：次序固定。「谁能用控制台」在用户那一块里，添加与修改规则算在限流与封禁下面。
-const NAV: Page[] = ["overview", "requests", "limits", "pool", "changes"];
+const NAV: Page[] = ["overview", "requests", "callers", "limits", "pool", "changes"];
 const NO_POOL: Page[] = ["overview", "roles"];
 
 export function SkipLink() {

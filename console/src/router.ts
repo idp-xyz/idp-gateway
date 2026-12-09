@@ -4,13 +4,13 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 // 页面（ADR-0032 工作包 1、2）：总览、请求（出站审计并在里面）、限流与封禁（limits，三个标签）、添加与修改额度规则（limits/rule）、池、修改记录、
 // 谁能用控制台（roles）。旧书签在 LEGACY 里指到新页：#/blocks 是限流与封禁的封禁标签，#/audit 与 #/egress 是请求页的第一个出站池；
 // #/limits 原来是额度，现在没写 tab 时落在额度规则标签，所以原样有效。以后合并页面时在 LEGACY 里加一行，不要删旧名。
-export const PAGES = ["overview", "requests", "limits", "rule", "pool", "changes", "roles"] as const;
+export const PAGES = ["overview", "requests", "callers", "limits", "rule", "pool", "changes", "roles"] as const;
 export type Page = (typeof PAGES)[number];
 export type Route = { page: Page; params: URLSearchParams };
 
 // 地址里的名字；rule 在地址里写成 limits/rule。
 const NAME: Record<Page, string> = {
-  overview: "overview", requests: "requests", limits: "limits", rule: "limits/rule", pool: "pool", changes: "changes", roles: "roles",
+  overview: "overview", requests: "requests", callers: "callers", limits: "limits", rule: "limits/rule", pool: "pool", changes: "changes", roles: "roles",
 };
 const BY_NAME = new Map(PAGES.map((p) => [NAME[p], p] as const));
 

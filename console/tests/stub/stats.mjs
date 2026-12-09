@@ -24,7 +24,7 @@ const MAX_RANGE = 7 * 24 * HOUR + 2 * MINUTE; // 与后端一样多给 2 分钟�
 
 // 池：种类、请求量的基数（每分钟）、后端与份额、拦下的原因。
 const POOLS = {
-  ingress: { kind: "ingress", rate: 90, backends: [["orders", 0.55], ["items", 0.3], ["billing", 0.15]], reasons: [["RATE_LIMITED", 0.7], ["CALLER_BLOCKED", 0.3]], callers: ["3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0", "b41f0d2c-5e6a-4c11-8f93-0a7d6c2e9b15", "9c0e8a47-13d5-4b6f-a2e8-71f4d0c35e69", "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73", "5d2a7f10-c9b4-4e83-9a65-f01e3b8d27c4", null, "service-reporting", "partner-acme", "partner-globex"] },
+  ingress: { kind: "ingress", rate: 90, backends: [["orders", 0.55], ["items", 0.3], ["billing", 0.15]], reasons: [["RATE_LIMITED", 0.7], ["CALLER_BLOCKED", 0.3]], callers: ["3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0", "b41f0d2c-5e6a-4c11-8f93-0a7d6c2e9b15", "9c0e8a47-13d5-4b6f-a2e8-71f4d0c35e69", "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73", "load-test-client", null, "5d2a7f10-c9b4-4e83-9a65-f01e3b8d27c4", "partner-acme", "partner-globex"] },
   wanbexpress: { kind: "egress", rate: 30, backends: [["wanbexpress", 1]], reasons: [["OPERATION_BANNED", 0.5], ["TENANT_NOT_GRANTED", 0.5]], callers: ["acct-wanb-01", "acct-wanb-02", "acct-wanb-03", "acct-wanb-ops"] },
   sfintl: { kind: "egress", rate: 6, backends: [["sfintl", 1]], reasons: [["ACCOUNT_REVOKED", 1]], callers: ["acct-sf-01", "acct-sf-02"] },
 };

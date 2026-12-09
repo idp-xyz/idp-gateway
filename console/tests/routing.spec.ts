@@ -13,8 +13,7 @@ test("the navigation has the final order and the roles link sits with the user",
   await visit(s, "/overview");
   await waitContent(page, "overview");
   const nav = page.locator('nav[aria-label="页面"] a');
-  await expect(nav).toHaveText(["总览", "请求", "限流与封禁", "池", "修改记录"]);
-  await expect(page.getByRole("link", { name: "调用方", exact: true })).toHaveCount(0);
+  await expect(nav).toHaveText(["总览", "请求", "调用方", "限流与封禁", "池", "修改记录"]);
   await expect(page.locator(".side-user").getByRole("link", { name: "谁能用控制台" })).toHaveAttribute("href", "#/roles");
 });
 
@@ -228,7 +227,7 @@ test("'block this caller' in the detail of a request opens the limits page with 
   const s = await start(page, context, "normal");
   await visit(s, "/requests?pool=ingress");
   await waitContent(page, "requests");
-  await page.getByRole("row", { name: /load-test-client/ }).locator(".req-pick").click();
+  await page.getByRole("row", { name: /压测脚本/ }).locator(".req-pick").click();
   await page.getByRole("link", { name: "封禁此调用方…" }).click();
   await settledHeading(page, "限流与封禁");
   await expect(page.getByRole("tab", { name: "封禁" })).toHaveAttribute("aria-selected", "true");

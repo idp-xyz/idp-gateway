@@ -1,6 +1,10 @@
 // 封禁标签：左边是正在拦截的，右边（窄屏时在下面）是新增封禁；解封是一个确认框。照 docs/design/console-v2-prototype/Limits.dc.html。
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { addBlock, getBlocks, removeBlock, type Block, type Failure } from "../../api";
+import { addBlock, getBlocks, getStats, removeBlock, type Block, type Failure } from "../../api";
+import { useCallerNames } from "../../names";
+import { availability, n0 } from "../overview/traffic";
+import { fmtClock } from "../../time";
+import { lookup } from "../../wording";
 import { classifyWrite, type WriteProblem } from "../../writes";
 import { WriteResult } from "../../writeui";
 import { Badge, Field, LoadError, Loading, Modal, Notice, Segmented, Time, Trunc, ago, fromLocalInput, toLocalInput, until, type Ctx } from "../../ui";
@@ -88,6 +92,7 @@ export function BlocksTab({ ctx, pool, params }: { ctx: Ctx; pool: string; param
 }
 
 function BlockTable({ blocks, canWrite, onRemove }: { blocks: Block[]; canWrite: boolean; onRemove: (b: Block) => void }) {
+  const names = useCallerNames();
   return (
     <div className="panel panel-flush table-wrap">
       <table>
@@ -108,10 +113,18 @@ function BlockTable({ blocks, canWrite, onRemove }: { blocks: Block[]; canWrite:
         <tbody>
           {blocks.map((b) => {
             const stale = !b.expired && Date.now() - new Date(b.at).getTime() > WEEK_MS;
+            const named = b.kind === "subject" ? names.find(b.value) : undefined;
             return (
               <tr key={b.id} className={b.expired ? "dim" : undefined}>
                 <td>
-                  <Trunc value={b.value} size="md" copy label="对象" />
+                  {named ? (
+                    <>
+                      <span className="clip-fill" title={`${named.name}（编号 ${b.value}）`}>{named.name}</span>
+                      <span className="cell-sub"><Trunc value={b.value} size="md" copy label="编号" /></span>
+                    </>
+                  ) : (
+                    <Trunc value={b.value} size="md" copy label="对象" />
+                  )}
                   <span className="cell-sub">{KIND_WORD[b.kind] ?? b.kind} · {b.backend ? `只封后端 ${b.backend}` : "所有后端"}</span>
                 </td>
                 <td>
@@ -164,6 +177,27 @@ function AddForm({ pool, initial, onStart, onFinished }: { pool: string; initial
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState("");
+  const names = useCallerNames();
+  const named = kind === "subject" ? names.find(value.trim()) : undefined;
+  // 确认处写出这个调用方最近一小时的请求数（GET /v1/stats 的调用方计数，按整小时）；取不到、不确定就不写，不挡提交
+  const [recent, setRecent] = useState<{ n: number; from: string; to: string } | null>(null);
+  useEffect(() => {
+    setRecent(null);
+    const id = value.trim();
+    if (!confirming || kind !== "subject" || !id) return;
+    let alive = true;
+    void getStats({ pool, since: new Date(Date.now() - 3600_000).toISOString(), callers: 50 }).then((r) => {
+      if (!alive || !r.ok || !availability(r.data).ok) return;
+      const c = r.data.callers;
+      const hit = c.items.find((i) => i.id === id);
+      // 没在列表里：只有名单没有被截断、也没有并进「其它」的时候才能说是 0
+      if (hit) setRecent({ n: hit.requests, from: c.from, to: c.to });
+      else if (!c.truncated && !c.other) setRecent({ n: 0, from: c.from, to: c.to });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [confirming, kind, value, pool]);
 
   const word = KIND_WORD[kind];
   const target = value.trim() ? `${word} ${value.trim()}` : `这个${word}`;
@@ -256,6 +290,12 @@ function AddForm({ pool, initial, onStart, onFinished }: { pool: string; initial
             {word} <strong>{value.trim()}</strong> {only ? `在后端 ${only} 上` : "在所有后端上"}的请求，从下一个起全部被拒绝（403）；已经转给后端、正在进行的请求不会被切断。
           </li>
           <li>{expiryLine}。</li>
+          {named ? <li>名单里它叫 <strong>{named.name}</strong>（{named.tenant_name ? `${named.tenant_name} · ` : ""}{lookup("caller_kind", named.kind).text}）。</li> : null}
+          {recent ? (
+            <li data-testid="recent-count">
+              它最近一小时的请求：<strong>{n0(recent.n)}</strong> 个（按整小时统计，{fmtClock(recent.from)} 到 {fmtClock(recent.to)}）。
+            </li>
+          ) : null}
           <li>理由：{reason.trim()}</li>
         </ul>
         <div className="form-actions">

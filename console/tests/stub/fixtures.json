@@ -3890,19 +3890,19 @@
      "kind": "internal"
     },
     {
-     "subject": "c-parcel-lookup",
-     "name": "Parcel 查询服务",
-     "tenant_name": "内部应用",
-     "kind": "internal"
-    },
-    {
-     "subject": "c-acme-recon",
+     "subject": "b41f0d2c-5e6a-4c11-8f93-0a7d6c2e9b15",
      "name": "Acme 物流对账",
      "tenant_name": "Acme Logistics",
      "kind": "external"
     },
     {
-     "subject": "c-beta-wh",
+     "subject": "9c0e8a47-13d5-4b6f-a2e8-71f4d0c35e69",
+     "name": "Parcel 查询服务",
+     "tenant_name": "内部应用",
+     "kind": "internal"
+    },
+    {
+     "subject": "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73",
      "name": "Beta 仓储",
      "tenant_name": "Beta Warehousing",
      "kind": "external"
@@ -3928,19 +3928,19 @@
      "kind": "internal"
     },
     {
-     "subject": "c-parcel-lookup",
-     "name": "Parcel 查询服务",
-     "tenant_name": "内部应用",
-     "kind": "internal"
-    },
-    {
-     "subject": "c-acme-recon",
+     "subject": "b41f0d2c-5e6a-4c11-8f93-0a7d6c2e9b15",
      "name": "Acme 物流对账",
      "tenant_name": "Acme Logistics",
      "kind": "external"
     },
     {
-     "subject": "c-beta-wh",
+     "subject": "9c0e8a47-13d5-4b6f-a2e8-71f4d0c35e69",
+     "name": "Parcel 查询服务",
+     "tenant_name": "内部应用",
+     "kind": "internal"
+    },
+    {
+     "subject": "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73",
      "name": "Beta 仓储",
      "tenant_name": "Beta Warehousing",
      "kind": "external"
@@ -3991,7 +3991,7 @@
      },
      {
       "key": {
-       "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab"
+       "subject": "b41f0d2c-5e6a-4c11-8f93-0a7d6c2e9b15"
       },
       "remaining": 3.2,
       "capacity": 100,
@@ -3999,19 +3999,27 @@
      },
      {
       "key": {
-       "subject": "7e2d9f10-aa31-4c55-8b0e-7c4d2e19f3a6"
+       "subject": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0"
       },
-      "remaining": 61.5,
+      "remaining": 41.5,
       "capacity": 100,
-      "seconds_to_full": 3.85
+      "seconds_to_full": 5.85
      },
      {
       "key": {
-       "subject": "new-code-caller"
+       "subject": "9c0e8a47-13d5-4b6f-a2e8-71f4d0c35e69"
       },
-      "remaining": 99.0,
+      "remaining": 77.0,
       "capacity": 100,
-      "seconds_to_full": 0.1
+      "seconds_to_full": 2.3
+     },
+     {
+      "key": {
+       "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab"
+      },
+      "remaining": 98.9,
+      "capacity": 100,
+      "seconds_to_full": 0.11
      }
     ]
    },
@@ -4047,7 +4055,7 @@
     "nearest": [
      {
       "key": {
-       "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+       "subject": "b41f0d2c-5e6a-4c11-8f93-0a7d6c2e9b15",
        "backend": "orders-service-prod-eu-west-1"
       },
       "remaining": 2.5,
@@ -4058,5 +4066,5 @@
    }
   ]
  },
- "_comment_limits_usage": "GET /v1/limits/usage for the ingress pool, passed through from the limiter's /v1/ops/limits/usage (internal/ingresslimit/adapters/httpapi/usage.go). One bucket is nearly at its limit (b0b4c5d2... has 3.2 of 100 left) and one has just been emptied (load-test-client, 0 of 100). seconds_to_full is (capacity - remaining) / refill rate. The keys are split by dimension. The egress pools answer 404 no_limiter."
+ "_comment_limits_usage": "GET /v1/limits/usage for the ingress pool, passed through from the limiter's /v1/ops/limits/usage (internal/ingresslimit/adapters/httpapi/usage.go). One bucket is nearly at its limit (b41f0d2c... has 3.2 of 100 left) and one has just been emptied (load-test-client, 0 of 100). seconds_to_full is (capacity - remaining) / refill rate. The keys are split by dimension. The egress pools answer 404 no_limiter."
 }

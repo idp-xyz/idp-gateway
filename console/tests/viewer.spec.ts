@@ -2,7 +2,7 @@
 import { expect, test } from "@playwright/test";
 import { PAGES, expectClean, posts, start, visit, waitContent } from "./helpers";
 
-const READ_ONLY_BUTTONS = /^(查询|查询中…|立即刷新|重试|详情|收起|复制.+|技术细节|(?:全部|成功|被拦下|后端出错|令牌没过|其它)(?:约 ?)?[\d,]*|继续加载更早的|继续查|只看这个调用方|只看这个后端|按 trace id 找|改了什么 #\d+|收起 #\d+|.+（去掉）)$/;
+const READ_ONLY_BUTTONS = /^(查询|查询中…|立即刷新|重试|重新读取|详情|收起|复制.+|技术细节|(?:全部|成功|被拦下|后端出错|令牌没过|其它)(?:约 ?)?[\d,]*|继续加载更早的|继续查|只看这个调用方|只看这个后端|按 trace id 找|改了什么 #\d+|收起 #\d+|.+（去掉）)$/;
 const READ_ONLY_FORMS = ["请求筛选", "修改记录筛选"];
 
 for (const p of PAGES) {
@@ -38,7 +38,7 @@ test("viewer: the request table has no 'block this caller' link either", async (
   await waitContent(page, "requests");
   await expect(page.locator("table.requests")).toBeVisible();
   // 选一行，详情里的操作也是读的：没有「封禁此调用方」
-  await page.getByRole("row", { name: /load-test-client/ }).locator(".req-pick").click();
+  await page.getByRole("row", { name: /压测脚本/ }).locator(".req-pick").click();
   await expect(page.getByRole("complementary", { name: "请求详情" })).toContainText("被封禁");
   await expect(page.getByRole("link", { name: "封禁此调用方" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "封禁此调用方" })).toHaveCount(0);

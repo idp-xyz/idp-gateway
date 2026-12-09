@@ -221,5 +221,15 @@
   "stats_reason": {
     "NO_DECISION": "网关直接拒绝（没有判定）",
     "UNSPECIFIED": "被拦下，判定行里没写原因"
+  },
+  "caller_names_status": {
+    "not_configured": "没有配置名单",
+    "ok": "名单正常",
+    "stale": "名单读不成，用的是旧的一份",
+    "unreadable": "名单读不成，没有可用的"
+  },
+  "caller_kind": {
+    "internal": "内部",
+    "external": "外部"
   }
 }

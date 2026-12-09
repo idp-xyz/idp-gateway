@@ -68,7 +68,7 @@ test("requests: Tab into the list, Enter selects a row, the actions in the detai
   const s = await start(page, context, "normal");
   await visit(s, "/requests?pool=ingress");
   await waitContent(page, "requests");
-  const rowButton = page.getByRole("row", { name: /load-test-client/ }).locator(".req-pick");
+  const rowButton = page.getByRole("row", { name: /压测脚本/ }).locator(".req-pick");
   await tabTo(page, rowButton);
   expect(await focusIsVisible(page)).toBe(true);
   await expect(rowButton).toHaveAttribute("aria-pressed", "false");

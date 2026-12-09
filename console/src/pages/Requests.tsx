@@ -7,6 +7,7 @@ import { REQUEST_CLASSES, getRequests, getStats, type Failure, type RequestClass
 import { getSharedPool, pushParams, updateParams } from "../router";
 import { callerCell, listItems, markOf, missingDayText, noLogsAtAll, pick, rowKey, type PoolKind } from "../requestwords";
 import { Badge, CopyButton, ErrorNotice, Field, LoadError, Loading, Notice, PoolSelect, Segmented, Time, fmtSecond, fromLocalInput, toLocalInput, type Ctx } from "../ui";
+import { useCallerNames } from "../names";
 import { RequestDetail } from "./RequestDetail";
 
 const MAX_RANGE_MS = 7 * 24 * 3600 * 1000;
@@ -109,6 +110,7 @@ type Loaded = {
 };
 
 export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
+  const names = useCallerNames();
   const initial = useRef(condOf(params)).current;
   const kindHint = params.get("kind");
   const [cond, setCond] = useState<Cond>(initial);
@@ -397,7 +399,7 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
                               <td colSpan={5}><span aria-hidden="true">! </span>{missingDayText(it.day)}</td>
                             </tr>
                           ) : (
-                            <Row key={it.key} row={it.row} index={it.index} kind={poolKind} selected={selected === rowKey(it.row)} onPick={() => select(it.row)} />
+                            <Row key={it.key} row={it.row} index={it.index} kind={poolKind} selected={selected === rowKey(it.row)} onPick={() => select(it.row)} names={names} />
                           ),
                         )}
                       </tbody>
@@ -423,7 +425,7 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
                   <p className="muted">已经到这段时间的开头。</p>
                 ) : null}
               </div>
-              <RequestDetail ref={detailRef} row={selectedRow} kind={poolKind} pool={pool} canBlock={canBlock} onSearch={(q) => apply({ q })} />
+              <RequestDetail ref={detailRef} row={selectedRow} kind={poolKind} pool={pool} canBlock={canBlock} names={names} onSearch={(q) => apply({ q })} />
             </div>
           )}
         </>
@@ -432,9 +434,11 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   );
 }
 
-function Row({ row, index, kind, selected, onPick }: { row: RequestRow; index: number; kind: PoolKind; selected: boolean; onPick: () => void }) {
+function Row({ row, index, kind, selected, onPick, names }: { row: RequestRow; index: number; kind: PoolKind; selected: boolean; onPick: () => void; names: ReturnType<typeof useCallerNames> }) {
   const mark = markOf(row, kind);
   const caller = callerCell(row, kind);
+  // 名单里有就写名字，编号放进 title；出站池的是账户，不查
+  const named = kind === "ingress" ? names.find(caller.main) : undefined;
   const method = row.gateway?.method;
   const path = row.gateway?.path ?? "";
   return (
@@ -461,7 +465,7 @@ function Row({ row, index, kind, selected, onPick }: { row: RequestRow; index: n
         ) : null}
       </td>
       <td>
-        <span className="clip-fill" title={caller.main || undefined}>{caller.main || "—"}</span>
+        <span className="clip-fill" title={named ? `${named.name}（编号 ${caller.main}）` : caller.main || undefined}>{named ? named.name : caller.main || "—"}</span>
         {caller.sub ? <span className="cell-sub clip-fill" title={caller.sub}>{caller.sub}</span> : null}
       </td>
       <td className="num">{row.duration_ms !== null && row.duration_ms !== undefined ? `${row.duration_ms.toLocaleString("en-US")} ms` : "—"}</td>

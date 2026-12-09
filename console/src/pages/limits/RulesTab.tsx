@@ -1,6 +1,10 @@
 // 额度规则标签：规则表（上限写成人话）、添加与修改是单独一页（pages/RuleForm.tsx）、删除是一个确认框。
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { getLimits, removeRule, type Failure, type LimitRule, type LimitTable } from "../../api";
+import { Fragment } from "react";
+import { getLimitUsage, getLimits, removeRule, type BucketUsage, type Failure, type LimitRule, type LimitTable, type LimitUsage } from "../../api";
+import { useCallerNames } from "../../names";
+import { Meter } from "../callers/Meter";
+import { fillText } from "../callers/words";
 import { hrefOf } from "../../router";
 import { classifyWrite, type WriteProblem } from "../../writes";
 import { WriteResult } from "../../writeui";
@@ -15,6 +19,10 @@ export function RulesTab({ ctx, pool }: { ctx: Ctx; pool: string }) {
   const [done, setDone] = useState("");
   const [problem, setProblem] = useState<WriteProblem | null>(null);
   const [removing, setRemoving] = useState<LimitRule | null>(null);
+  // 每条规则下面「现在最接近上限的」：限流服务的用量读口，每条规则前 5 个桶；读不到只影响这一块
+  const [usage, setUsage] = useState<LimitUsage | null>(null);
+  const [usageError, setUsageError] = useState<Failure | null>(null);
+  const names = useCallerNames();
 
   const load = useCallback(async () => {
     const r = await getLimits(pool);
@@ -29,6 +37,19 @@ export function RulesTab({ ctx, pool }: { ctx: Ctx; pool: string }) {
   useEffect(() => {
     void load();
   }, [load]);
+  const loadUsage = useCallback(async () => {
+    const r = await getLimitUsage(pool, 5);
+    setUsage(r.ok ? r.data : null);
+    setUsageError(r.ok ? null : r);
+  }, [pool]);
+  useEffect(() => {
+    void loadUsage();
+  }, [loadUsage]);
+  // 桶的键是按维度拆开的：调用方用名字（名单里有的话），别的维度带上名称
+  const who = (key: BucketUsage["key"]) =>
+    Object.entries(key)
+      .map(([dim, v]) => (dim === "subject" ? names.find(v)?.name ?? v : dim === "tenant" ? `租户 ${v}` : dim === "backend" ? `后端 ${v}` : `路由 ${v}`))
+      .join(" · ");
 
   return (
     <>
@@ -71,8 +92,10 @@ export function RulesTab({ ctx, pool }: { ctx: Ctx; pool: string }) {
               <tbody>
                 {table.rules.map((r) => {
                   const t = limitText(r);
+                  const ru = usage?.rules.find((x) => x.rule_id === r.id);
                   return (
-                    <tr key={r.id}>
+                    <Fragment key={r.id}>
+                    <tr>
                       <td><Trunc value={r.id} size="lg" copy label="规则 id" /></td>
                       <td>
                         <span title={whoText(r)}>{whoText(r)}</span>
@@ -93,6 +116,29 @@ export function RulesTab({ ctx, pool }: { ctx: Ctx; pool: string }) {
                         </td>
                       ) : null}
                     </tr>
+                    <tr className="usage-row">
+                      <td colSpan={ctx.canWrite ? 4 : 3}>
+                        <strong>现在最接近上限的：</strong>
+                        {usageError ? (
+                          "读不到（限流服务没有答用量）。"
+                        ) : !usage ? (
+                          "正在读取…"
+                        ) : !ru || ru.nearest.length === 0 ? (
+                          "现在没有在计数的调用方。"
+                        ) : (
+                          <ul className="usage-list">
+                            {ru.nearest.map((b, i) => (
+                              <li key={i}>
+                                <span className="who" title={who(b.key)}>{who(b.key)}</span>
+                                <Meter c={{ rule: r.id, bucket: b }} />
+                                <span className="muted">{fillText(b.seconds_to_full)}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </td>
+                    </tr>
+                    </Fragment>
                   );
                 })}
               </tbody>

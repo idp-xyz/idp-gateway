@@ -209,6 +209,16 @@ class PoolPageWording(unittest.TestCase):
             for code, text in TABLE[section].items():
                 self.assertNotRegex(text, r"[A-Z]{4,}", f"{section}.{code} shows a raw code: {text}")
 
+    # ---- the caller names list (ADR-0032 work package 4): states and kinds ----
+    def test_caller_names_states_and_kinds(self):
+        schemas = OPENAPI["components"]["schemas"]
+        self.assertEqual(sorted(set(schemas["CallerNames"]["properties"]["status"]["enum"]) - table("caller_names_status")), [], "list states without a sentence")
+        self.assertEqual(sorted(set(schemas["CallerName"]["properties"]["kind"]["enum"]) - table("caller_kind")), [], "caller kinds without a word")
+        self.assertEqual(sorted(table("caller_names_status") - set(schemas["CallerNames"]["properties"]["status"]["enum"])), [])
+        for section in ("caller_names_status", "caller_kind"):
+            for code, text in TABLE[section].items():
+                self.assertNotRegex(text, r"[A-Za-z_]{4,}", f"{section}.{code} shows a raw code: {text}")
+
 
 if __name__ == "__main__":
     unittest.main()

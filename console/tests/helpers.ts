@@ -4,13 +4,14 @@ import { randomUUID } from "node:crypto";
 import { expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
 export type Scenario =
-  | "normal" | "viewer" | "empty" | "quiet" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "keeperStale" | "scanLimit" | "missingDay" | "noLogs" | "requestsDown" | "statsGap" | "statsDown" | "statsNone" | "historyDown" | "fabricIdle" | "fabricDown" | "historyMismatch" | "noHistoryPort";
+  | "normal" | "viewer" | "empty" | "quiet" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "keeperStale" | "scanLimit" | "missingDay" | "noLogs" | "requestsDown" | "statsGap" | "statsDown" | "statsNone" | "historyDown" | "fabricIdle" | "fabricDown" | "historyMismatch" | "noHistoryPort" | "callersNone" | "callersStale" | "callersUnreadable" | "callersOld" | "usageDown" | "usageIdle";
 
 // 每一页、每个标签、规则表单页都是一个「视图」：通用的断言（pages.spec、tables.spec、viewer.spec）对每个视图跑一遍。
 // nav 是导航里应该是当前页的那一项；user 为真表示它在用户那一块里（谁能用控制台），不在 nav 里。
 export const PAGES = [
   { id: "overview", hash: "/overview", title: "总览", nav: "总览" },
   { id: "requests", hash: "/requests", title: "请求", nav: "请求" },
+  { id: "callers", hash: "/callers?pool=ingress", title: "调用方", nav: "调用方" },
   { id: "pool", hash: "/pool?pool=ingress", title: "池", nav: "池" },
   { id: "limits-blocks", hash: "/limits?pool=ingress&tab=blocks", title: "限流与封禁", nav: "限流与封禁" },
   { id: "limits-rules", hash: "/limits?pool=ingress&tab=rules", title: "限流与封禁", nav: "限流与封禁" },
@@ -106,6 +107,9 @@ export async function prepare(page: Page, id: PageId) {
       break;
     case "overview":
       await expect(page.getByRole("heading", { name: "需要处理" })).toBeVisible();
+      break;
+    case "callers":
+      await expect(page.locator("table.callers, p.empty, [role=alert]").first()).toBeVisible();
       break;
     case "pool":
       await expect(page.getByRole("heading", { name: "逐项检查" })).toBeVisible();

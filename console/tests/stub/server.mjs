@@ -420,6 +420,9 @@ async function api(req, res, url, scenario) {
 //   callersNone        没有给 --callers-file：status not_configured
 //   callersStale       名单读不成，沿用上一份：status stale，有 error 与 error_at
 //   callersUnreadable  名单读不成，也没有上一份：status unreadable，没有条目
+//   callersOld         名单正常，但是 45 天前生成的
+//   usageIdle          用量读口答「每条规则现在都没有桶」（额度规则页写「现在没有在计数的调用方」）
+//   usageDown          只有用量读口读不到（502 downstream_unreachable），额度表与封禁表照常
 //   limiterDown        限流服务读不到：用量是 502 downstream_unreachable（与额度表、封禁表一样）
 //   empty              用量里每条规则都没有桶
 //   别的情形（含 viewer）：名单 ok，用量是固定数据。出站池没有限流服务：404 no_limiter。
@@ -430,7 +433,10 @@ function workPackage4(req, url, scenario, reply) {
   if (req.method !== "GET") return reply(405, { error: "method_not_allowed" }, { Allow: "GET" });
   if (url.pathname === "/v1/callers/names") {
     const state = { callersNone: "not_configured", callersStale: "stale", callersUnreadable: "unreadable" }[scenario.name] ?? "ok";
-    return reply(200, shifted(fixtures.callers_names[state]));
+    const body = shifted(fixtures.callers_names[state]);
+    // callersOld：名单是 45 天前生成的（页面要提示「名单可能旧了」）
+    if (scenario.name === "callersOld") body.generated_at = new Date(Date.now() - 45 * 24 * 3600_000).toISOString().replace(/\.\d+Z$/, "Z");
+    return reply(200, body);
   }
   const pool = url.searchParams.get("pool") ?? "";
   if (pool && !(pool in POOLS)) return reply(404, { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` });
@@ -441,10 +447,10 @@ function workPackage4(req, url, scenario, reply) {
     perRule = Number(raw);
     if (!/^\d+$/.test(raw) || perRule < 1 || perRule > 50) return reply(400, { error: "bad_request", detail: "per_rule" });
   }
-  if (scenario.name === "limiterDown") return reply(502, { error: "downstream_unreachable" });
+  if (scenario.name === "limiterDown" || scenario.name === "usageDown") return reply(502, { error: "downstream_unreachable" });
   const data = shifted(fixtures.limits_usage);
   for (const rule of data.rules) {
-    if (scenario.name === "empty") Object.assign(rule, { buckets: 0, nearest: [] });
+    if (scenario.name === "empty" || scenario.name === "usageIdle") Object.assign(rule, { buckets: 0, nearest: [] });
     rule.nearest = rule.nearest.slice(0, perRule);
   }
   return reply(200, data);

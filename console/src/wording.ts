@@ -5,7 +5,7 @@ import table from "./wording.json" with { type: "json" };
 import type { AttentionItem, AttentionKind, ChangeEvent, Dimension, LimitRule, PoolOverview } from "./api";
 import { fmtTime, span } from "./time";
 
-export type Section = "limiter_result" | "limiter_reason" | "authz_result" | "authz_reason" | "console_operation" | "console_result" | "keeper_condition" | "reconcile_outcome" | "console_error" | "request_mark" | "verdict_limiter" | "verdict_authz" | "release_state" | "release_command" | "fabric_state" | "route_field" | "path_match" | "stats_reason";
+export type Section = "limiter_result" | "limiter_reason" | "authz_result" | "authz_reason" | "console_operation" | "console_result" | "keeper_condition" | "reconcile_outcome" | "console_error" | "request_mark" | "verdict_limiter" | "verdict_authz" | "release_state" | "release_command" | "fabric_state" | "route_field" | "path_match" | "stats_reason" | "caller_names_status" | "caller_kind";
 export type Looked = { raw: string; text: string; known: boolean };
 
 const sections = table as unknown as Record<Section, Record<string, string>>;

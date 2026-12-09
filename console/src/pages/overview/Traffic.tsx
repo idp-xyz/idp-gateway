@@ -3,6 +3,7 @@
 import { useId } from "react";
 import type { Failure, StatsReport } from "../../api";
 import { hrefOf } from "../../router";
+import { useCallerNames } from "../../names";
 import { Loading, LoadError, Notice, Segmented, Time, fmtClock, fmtShort } from "../../ui";
 import { RANGES, availability, barTitle, barsOf, blockedLine, dataUntil, gapRuns, granularityText, n0, niceMax, pct, ticksOf, type Bar, type RangeId } from "./traffic";
 
@@ -208,6 +209,10 @@ function Callers({ s }: { s: StatsReport }) {
   const down = !availability(s).ok;
   const items = down ? [] : c.items.slice(0, 5);
   const route = (pool: string, id: string) => hrefOf("requests", { pool, q: id });
+  // 名字只对入口池的调用方（subject）有：出站池的是账户，不在名单里
+  const names = useCallerNames();
+  const kindOf = (pool: string) => s.pools.find((p) => p.name === pool)?.kind;
+  const nameOf = (i: { pool: string; id: string | null }) => (kindOf(i.pool) === "ingress" ? names.find(i.id) : undefined);
   return (
     <section className="panel panel-flush" aria-labelledby="callers-h">
       <div className="panel-title">
@@ -234,9 +239,9 @@ function Callers({ s }: { s: StatsReport }) {
                     {i.id === null ? (
                       <span title="令牌里没有调用方，或判定行里没有账户">没有调用方</span>
                     ) : (
-                      <a href={route(i.pool, i.id)} className="clip-fill caller-link" title={`在请求页查 ${i.id}`}>{i.id}</a>
+                      <a href={route(i.pool, i.id)} className="clip-fill caller-link" title={nameOf(i) ? `在请求页查 ${nameOf(i)!.name}（编号 ${i.id}）` : `在请求页查 ${i.id}`}>{nameOf(i)?.name ?? i.id}</a>
                     )}
-                    <span className="cell-sub">{i.pool}{i.subject && i.subject !== i.id ? ` · 发起：${i.subject}` : ""}</span>
+                    <span className="cell-sub">{i.pool}{nameOf(i) ? <> · 编号 <span className="trunc trunc-sm" title={i.id ?? undefined}>{i.id}</span></> : ""}{i.subject && i.subject !== i.id ? ` · 发起：${i.subject}` : ""}</span>
                   </td>
                   <td className="num">{n0(i.requests)}</td>
                   <td className="num">{n0(i.denied)}</td>
@@ -249,7 +254,7 @@ function Callers({ s }: { s: StatsReport }) {
       <div className="panel-note callers-foot muted">
         {!down && c.other && c.other.requests > 0 ? <p>其余调用方共 {n0(c.other.requests)} 个请求（被拦下 {n0(c.other.denied)}）：每小时超过上限的部分并在一起，累计 {n0(c.other.merged_callers)} 个。</p> : null}
         {!down && (c.truncated || c.items.length > 5) ? <p>另有调用方没有列出。</p> : null}
-        <p>名字现在只有编号，名单文件还没有接。{c.changing ? "最近一个小时还没过完，会变。" : ""}</p>
+        <p>名字来自调用方名单，名单里没有的显示编号（去「调用方」页看名单的状态）。{c.changing ? "最近一个小时还没过完，会变。" : ""}</p>
       </div>
     </section>
   );
