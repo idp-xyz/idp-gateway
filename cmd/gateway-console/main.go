@@ -102,7 +102,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
-	handler, err := build(o, log)
+	service, handler, err := assemble(o, log)
 	if err != nil {
 		fmt.Fprintln(stderr, "gateway-console:", err)
 		return exitError
@@ -125,6 +125,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	errc := make(chan error, 1)
 	go func() { errc <- server.Serve(listener) }()
+	go sampleKeepers(ctx, service)
 	select {
 	case err := <-errc:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -143,23 +144,47 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return exitOK
 }
 
+// sampleEvery 是后台抓一次各池看守的间隔。总览的「需要处理」里带 for: 和「一段时间内增加了多少」的几条要靠样本算
+// （internal/opsconsole/application/history.go）；没有人开着页面时也要有样本。只读回环上的指标，不碰别的。
+const sampleEvery = 15 * time.Second
+
+func sampleKeepers(ctx context.Context, service *application.Service) {
+	service.SampleKeepers(ctx)
+	ticker := time.NewTicker(sampleEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			service.SampleKeepers(ctx)
+		}
+	}
+}
+
 // build 把适配器接成处理器。读不成的配置在这里就报错，进程不监听。
 func build(o options, log *slog.Logger) (http.Handler, error) {
+	_, handler, err := assemble(o, log)
+	return handler, err
+}
+
+// assemble 同 build，另把用例集合也给出来：run 要用它隔一阵抓一次看守（sampleEvery）。
+func assemble(o options, log *slog.Logger) (*application.Service, http.Handler, error) {
 	pools, err := readPools(o.poolsFile)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	keys, err := files.OpenKeys(o.jwksFile, log)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	roles, err := files.OpenRoles(o.rolesFile, log)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	journal, err := files.OpenJournal(o.consoleAudit)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ingress := false
 	for _, p := range pools {
@@ -168,17 +193,17 @@ func build(o options, log *slog.Logger) (http.Handler, error) {
 	var limiterClient *limiter.Client
 	if ingress {
 		if o.clientCert == "" || o.clientKey == "" {
-			return nil, errors.New("--client-cert and --client-key are required: the pool list has an ingress pool")
+			return nil, nil, errors.New("--client-cert and --client-key are required: the pool list has an ingress pool")
 		}
 		if limiterClient, err = limiter.New(pools, o.clientCert, o.clientKey, o.clientCA, o.timeout); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	} else {
 		limiterClient, _ = limiter.New(nil, "", "", "", o.timeout)
 	}
 	revoker, err := buildRevokers(o, pools)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	service := application.New(application.Config{
 		Verifier: domain.Verifier{Issuer: o.issuer, Audience: o.audience},
@@ -191,7 +216,7 @@ func build(o options, log *slog.Logger) (http.Handler, error) {
 	if o.ui != "" {
 		s.ui = &uiHandler{root: o.ui}
 	}
-	return s, nil
+	return service, s, nil
 }
 
 // buildRevokers 为每个有操作员口的出站池建客户端：出示控制台的那一张客户端证书（--client-cert，操作员 CA 签的），

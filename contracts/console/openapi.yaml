@@ -94,6 +94,24 @@ paths:
         not give is absent or null - release is null when the keeper has no
         history - and health says unknown, stale or unreachable instead of
         reusing an old value.
+
+
+        attention is the list of things that need handling, computed by the
+        back end (ADR-0032 decision 5): only a stable kind, the pool, a
+        severity and facts - never prose; the page writes the sentence from the
+        kind. One entry per pool per kind. Order: severity action first, then
+        pool name, then kind. Empty array when everything is in order.
+        The eight keeper alert rules (deploy/compose/idp-gateway-pool.rules.yml)
+        are one kind each, with the rule's expression, threshold and for:. The
+        rules that need a duration (for:) or an increase over a window cannot be
+        computed from one scrape, so the console keeps the last hour of keeper
+        scrapes in memory (one every 15 seconds in the background, plus one per
+        request to this path). With too few samples (just started) a condition
+        that is true now is reported with since_is_lower_bound true - the start
+        is the oldest sample, not known to be the real start; a condition seen
+        to start less than its for: ago is not reported yet; an increase that
+        happened before the console had samples and with the keeper not newly
+        started cannot be seen.
       responses:
         "200":
           description: One entry per pool
@@ -102,12 +120,15 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [generated_at, pools]
+                required: [generated_at, pools, attention]
                 properties:
                   generated_at: {type: string, format: date-time}
                   pools:
                     type: array
                     items: {$ref: "#/components/schemas/PoolOverview"}
+                  attention:
+                    type: array
+                    items: {$ref: "#/components/schemas/AttentionItem"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
   /v1/requests:
@@ -237,7 +258,28 @@ paths:
         "502": {$ref: "#/components/responses/Downstream"}
   /v1/changes:
     get:
-      summary: Change records, newest first - the console's own audit and each ingress limiter's change records (read through the limiter's admin API, GET /v1/ops/changes)
+      summary: Change records, newest first - the console's own audit and each ingress limiter's change records (read through the limiter's admin API, GET /v1/ops/changes) - as rows (records) and merged, one event per thing done (events)
+      description: >
+        records lists the two files' rows separately (a block made through the
+        console is two rows); it stays until the page has moved to events and
+        is then removed. events merges them: a console row and a limiter row
+        are one event when the console row's ref equals the limiter row's
+        after.id (add block), before.id (remove block) or version (rule
+        change), the operations correspond (block.add / add_block and so on),
+        the pool is the same, the limiter row's by equals the console row's sub,
+        the reasons are equal and the times are at most 10 seconds apart. A row
+        that could match more than one is paired with the nearest in time,
+        one to one. A console row with result failed whose ref is not usable
+        (a timeout, or a block in effect but not persisted) is paired by the
+        same conditions without the ref, so the limiter row it produced is not
+        called "not via the console". A console row with no partner is an event
+        on its own (a refused or failed change, or an egress revoke or ban); a
+        limiter row with no partner is an event with via_console false (not
+        changed through the console, for example a limits file replaced by an
+        install script). Events whose other row could lie outside the part of
+        the files that was read are left out. With source=console no limiter is
+        asked and events carry the console row only.
+
       parameters:
         - {in: query, name: pool, schema: {type: string}, description: "Only records of this pool"}
         - {in: query, name: source, schema: {type: string, enum: [console, limiter]}}
@@ -250,16 +292,36 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [records]
+                required: [records, events]
                 properties:
                   records:
                     type: array
                     items: {type: object}
+                  events:
+                    type: array
+                    description: One entry per thing done, newest first, at most limit
+                    items: {$ref: "#/components/schemas/ChangeEvent"}
                   unavailable:
                     type: array
                     description: Pools whose limiter did not answer; their records are missing from this page, the rest is complete
                     items: {type: string}
         "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /v1/roles:
+    get:
+      summary: Who is on the roles list and with which role (read only)
+      description: >
+        Every sub on the list with operator or viewer. A viewer reads it too; a
+        sub that is not on the list gets 403. There is nothing to write here:
+        the list is a file the repository owner edits. The answer carries
+        nothing but sub and role - no file path, no other field of the file.
+      responses:
+        "200":
+          description: Operators first, then viewers, each by sub
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RoleList"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
   /v1/audit:
@@ -415,6 +477,121 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Changed"}
   schemas:
+    AttentionItem:
+      type: object
+      additionalProperties: false
+      required: [kind, pool, severity, facts]
+      properties:
+        kind:
+          type: string
+          description: >
+            The stable name of the situation. Conditions, thresholds and for:
+            follow deploy/compose/idp-gateway-pool.rules.yml; critical there is
+            action here, warning is watch. Facts per kind are listed in the
+            description of facts.
+          enum:
+            - keeper_down
+            - keeper_stalled
+            - keeper_look_failing
+            - pool_not_whole
+            - pool_not_confirmed
+            - pool_restart_pending
+            - pool_brought_back
+            - pool_snapshot_put_back
+            - keeper_stale
+            - upstream_unfollowed
+            - tended_service_down
+            - certificate_expiring
+            - certificates_unreadable
+            - limiter_unreachable
+            - limiter_limits_load_failed
+            - blocks_stale
+        pool: {type: string}
+        severity:
+          type: string
+          enum: [action, watch]
+          description: action = needs handling, watch = keep an eye on it
+        since:
+          type: string
+          format: date-time
+          description: When the situation began, as far as the console can tell; absent for kinds read in one go (certificates, blocks, limiter)
+        since_is_lower_bound:
+          type: boolean
+          description: True when since is only the oldest sample the console holds (it was just started, or samples are kept for an hour), so the situation may be older
+        facts:
+          type: object
+          description: >
+            Numbers and names for this kind, an empty object when there are none.
+            keeper_down - last_reachable_at (when the console last read the keeper).
+            keeper_stalled - seconds_since_last_look, threshold_seconds (600), last_look_at.
+            keeper_stale - look_interval_seconds, threshold_looks (5), last_look_at, seconds_since_last_look.
+            keeper_look_failing - none.
+            pool_not_whole - condition (down, orphaned, unknown), busy (a publication holds the pool), unrepaired_attempts.
+            pool_not_confirmed - outcome (UNKNOWN or UNCONFIRMED).
+            pool_restart_pending - last_reconcile_at.
+            pool_brought_back and pool_snapshot_put_back - total (the keeper's counter), window_seconds (900),
+            increase_in_window (as far as the console has samples), basis (increase_in_window, or
+            keeper_started_recently when the keeper started less than 15 minutes ago and the counter is not 0),
+            keeper_started_at.
+            upstream_unfollowed - count (addresses the gateway has not followed).
+            tended_service_down - services (names of the tended services that are not running).
+            certificate_expiring - certificates, an array of file, days_left, expired for every certificate under 30 days, nearest first;
+            severity is action when one is under 7 days or expired, watch otherwise.
+            certificates_unreadable - directory_unreadable (the pki directory could not be read), files (certificate files that could not be parsed).
+            limiter_unreachable - none.
+            limiter_limits_load_failed - limits_version, at (when the limiter failed to read the limits file; it keeps using the previous table).
+            blocks_stale - count (active blocks older than older_than_days), older_than_days (7), active_blocks.
+          additionalProperties: true
+    ChangeEvent:
+      type: object
+      additionalProperties: false
+      required: [time, sub, operation, reason, result, via_console, console_record, limiter_record]
+      properties:
+        time: {type: string, format: date-time, description: The console row's time, or the limiter row's when there is no console row}
+        sub: {type: string, description: Who - the console row's sub, or the limiter row's by when it was not changed through the console}
+        role: {type: string, enum: [viewer, operator], description: Absent when there is no console row}
+        pool: {type: string}
+        operation:
+          type: string
+          enum: [block.add, block.remove, limits.upsert_rule, limits.remove_rule, account.revoke, account.restore, operation.ban, operation.unban, other]
+          description: other is a limiter operation this version does not know; the raw row is in limiter_record
+        target: {type: string}
+        reason: {type: string}
+        result:
+          type: string
+          enum: [ok, refused, failed, forbidden, unknown]
+          description: >
+            ok - done; refused - the downstream said no and nothing changed (for example 409); failed - no certain
+            answer, whether it took effect is for the limiter row or the page to say; forbidden - recorded as not
+            allowed (today a viewer's write is 403 before any downstream call and leaves no audit row, so none exist
+            yet); unknown - a result this version does not know. A limiter row with no console row is ok.
+        via_console:
+          type: boolean
+          description: False when there is only a limiter row - the change was not made through the console
+        before: {description: "The limiter row's before, as written; absent when there is none (refused, failed, egress, or an addition)"}
+        after: {description: "The limiter row's after, as written; absent when there is none"}
+        console_record:
+          nullable: true
+          type: object
+          description: The console's audit row as stored; null when this was not changed through the console
+        limiter_record:
+          nullable: true
+          type: object
+          description: The limiter's changes.jsonl row as the limiter wrote it; null when there is none (refused, failed, egress, an unanswering limiter)
+    RoleList:
+      type: object
+      additionalProperties: false
+      required: [roles]
+      properties:
+        roles:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [sub, role]
+            properties:
+              sub: {type: string}
+              role: {type: string, enum: [operator, viewer]}
     Block:
       type: object
       required: [id, kind, value, reason, by, at, expired]
@@ -519,6 +696,14 @@ components:
               days_left: {type: integer}
               error: {type: string}
         certificates_error: {type: string}
+        nearest_certificate:
+          type: object
+          description: The certificate that expires first among those that could be read; absent when there is none
+          additionalProperties: false
+          required: [file, days_left]
+          properties:
+            file: {type: string}
+            days_left: {type: integer, description: "Whole days, rounded down; negative once expired"}
         limiter:
           type: object
           properties:

@@ -45,7 +45,11 @@
        "not_after": "2026-12-30T08:00:00Z",
        "days_left": 21
       }
-     ]
+     ],
+     "nearest_certificate": {
+      "file": "gateway.crt",
+      "days_left": 21
+     }
     },
     {
      "name": "sfintl",
@@ -82,7 +86,11 @@
        "not_after": "2027-04-08T08:00:00Z",
        "days_left": 120
       }
-     ]
+     ],
+     "nearest_certificate": {
+      "file": "gateway.crt",
+      "days_left": 120
+     }
     },
     {
      "name": "ingress",
@@ -120,6 +128,10 @@
        "days_left": 5
       }
      ],
+     "nearest_certificate": {
+      "file": "gateway-authz.crt",
+      "days_left": 5
+     },
      "limiter": {
       "reachable": true,
       "limits_version": "9f2c4e7a1b63",
@@ -128,6 +140,64 @@
       "last_load_error": null,
       "active_blocks": 3,
       "blocks_older_than_7_days": 1
+     }
+    }
+   ],
+   "attention": [
+    {
+     "kind": "certificate_expiring",
+     "pool": "ingress",
+     "severity": "action",
+     "facts": {
+      "certificates": [
+       {
+        "file": "gateway-authz.crt",
+        "days_left": 5,
+        "expired": false
+       }
+      ]
+     }
+    },
+    {
+     "kind": "blocks_stale",
+     "pool": "ingress",
+     "severity": "watch",
+     "facts": {
+      "count": 1,
+      "older_than_days": 7,
+      "active_blocks": 3
+     }
+    },
+    {
+     "kind": "pool_brought_back",
+     "pool": "sfintl",
+     "severity": "watch",
+     "since": "2026-12-09T07:46:30Z",
+     "facts": {
+      "total": 1,
+      "window_seconds": 900,
+      "increase_in_window": 1,
+      "basis": "increase_in_window",
+      "keeper_started_at": "2026-12-05T08:00:00Z"
+     }
+    },
+    {
+     "kind": "certificate_expiring",
+     "pool": "wanbexpress",
+     "severity": "watch",
+     "facts": {
+      "certificates": [
+       {
+        "file": "gateway-authz.crt",
+        "days_left": 21,
+        "expired": false
+       },
+       {
+        "file": "gateway.crt",
+        "days_left": 21,
+        "expired": false
+       }
+      ]
      }
     }
    ]
@@ -616,6 +686,267 @@
      "reason": "演练",
      "result": "failed",
      "source": "console"
+    },
+    {
+     "time": "2026-12-06T09:30:00Z",
+     "operation": "upsert_rule",
+     "by": "install-script",
+     "reason": "换了新的额度文件",
+     "before": {
+      "id": "default-per-subject",
+      "key_dimensions": [
+       "subject"
+      ],
+      "max_requests": 120,
+      "window_seconds": 60
+     },
+     "after": {
+      "id": "default-per-subject",
+      "key_dimensions": [
+       "subject"
+      ],
+      "max_requests": 100,
+      "window_seconds": 60
+     },
+     "version": "c3a8d05e91f4",
+     "persisted": true,
+     "source": "limiter",
+     "pool": "ingress"
+    }
+   ],
+   "events": [
+    {
+     "time": "2026-12-09T06:00:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "block.add",
+     "target": "subject:load-test-client",
+     "reason": "再封一次",
+     "result": "refused",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-09T06:00:00Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "block.add",
+      "pool": "ingress",
+      "target": "subject:load-test-client",
+      "reason": "再封一次",
+      "result": "refused",
+      "downstream_status": 409,
+      "ref": "already_blocked"
+     },
+     "limiter_record": null
+    },
+    {
+     "time": "2026-12-09T05:00:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "block.add",
+     "target": "subject:load-test-client",
+     "reason": "压测结束后忘记停",
+     "result": "ok",
+     "via_console": true,
+     "after": {
+      "id": "blk_01HZX3Q8M2",
+      "kind": "subject",
+      "value": "load-test-client",
+      "reason": "压测结束后忘记停",
+      "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "at": "2026-12-09T05:00:00Z",
+      "expires_at": "2026-12-10T05:00:00Z"
+     },
+     "console_record": {
+      "time": "2026-12-09T05:00:00Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "block.add",
+      "pool": "ingress",
+      "target": "subject:load-test-client",
+      "reason": "压测结束后忘记停",
+      "result": "ok",
+      "downstream_status": 200,
+      "ref": "blk_01HZX3Q8M2"
+     },
+     "limiter_record": {
+      "time": "2026-12-09T05:00:01Z",
+      "operation": "add_block",
+      "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "reason": "压测结束后忘记停",
+      "before": null,
+      "after": {
+       "id": "blk_01HZX3Q8M2",
+       "kind": "subject",
+       "value": "load-test-client",
+       "reason": "压测结束后忘记停",
+       "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+       "at": "2026-12-09T05:00:00Z",
+       "expires_at": "2026-12-10T05:00:00Z"
+      },
+      "persisted": true
+     }
+    },
+    {
+     "time": "2026-12-08T08:00:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "limits.upsert_rule",
+     "target": "tenant-myshop-0193-per-backend",
+     "reason": "myshop 大促前先把单租户额度压低",
+     "result": "ok",
+     "via_console": true,
+     "before": {
+      "id": "tenant-myshop-0193-per-backend",
+      "key_dimensions": [
+       "subject",
+       "backend"
+      ],
+      "max_requests": 60,
+      "window_seconds": 60,
+      "match": {
+       "tenant": "myshop-0193"
+      }
+     },
+     "after": {
+      "id": "tenant-myshop-0193-per-backend",
+      "key_dimensions": [
+       "subject",
+       "backend"
+      ],
+      "max_requests": 30,
+      "window_seconds": 60,
+      "burst": 10,
+      "match": {
+       "tenant": "myshop-0193"
+      },
+      "replaces": [
+       "default-per-subject"
+      ]
+     },
+     "console_record": {
+      "time": "2026-12-08T08:00:00Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "limits.upsert_rule",
+      "pool": "ingress",
+      "target": "tenant-myshop-0193-per-backend",
+      "reason": "myshop 大促前先把单租户额度压低",
+      "result": "ok",
+      "downstream_status": 200,
+      "ref": "9f2c4e7a1b63"
+     },
+     "limiter_record": {
+      "time": "2026-12-08T08:00:01Z",
+      "operation": "upsert_rule",
+      "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "reason": "myshop 大促前先把单租户额度压低",
+      "before": {
+       "id": "tenant-myshop-0193-per-backend",
+       "key_dimensions": [
+        "subject",
+        "backend"
+       ],
+       "max_requests": 60,
+       "window_seconds": 60,
+       "match": {
+        "tenant": "myshop-0193"
+       }
+      },
+      "after": {
+       "id": "tenant-myshop-0193-per-backend",
+       "key_dimensions": [
+        "subject",
+        "backend"
+       ],
+       "max_requests": 30,
+       "window_seconds": 60,
+       "burst": 10,
+       "match": {
+        "tenant": "myshop-0193"
+       },
+       "replaces": [
+        "default-per-subject"
+       ]
+      },
+      "version": "9f2c4e7a1b63",
+      "persisted": true
+     }
+    },
+    {
+     "time": "2026-12-07T08:00:00Z",
+     "sub": "ops-check",
+     "role": "operator",
+     "pool": "wanbexpress",
+     "operation": "account.revoke",
+     "target": "acct-demo-001",
+     "reason": "演练",
+     "result": "failed",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-07T08:00:00Z",
+      "sub": "ops-check",
+      "role": "operator",
+      "operation": "account.revoke",
+      "pool": "wanbexpress",
+      "target": "acct-demo-001",
+      "reason": "演练",
+      "result": "failed"
+     },
+     "limiter_record": null
+    },
+    {
+     "time": "2026-12-06T09:30:00Z",
+     "sub": "install-script",
+     "pool": "ingress",
+     "operation": "limits.upsert_rule",
+     "target": "default-per-subject",
+     "reason": "换了新的额度文件",
+     "result": "ok",
+     "via_console": false,
+     "before": {
+      "id": "default-per-subject",
+      "key_dimensions": [
+       "subject"
+      ],
+      "max_requests": 120,
+      "window_seconds": 60
+     },
+     "after": {
+      "id": "default-per-subject",
+      "key_dimensions": [
+       "subject"
+      ],
+      "max_requests": 100,
+      "window_seconds": 60
+     },
+     "console_record": null,
+     "limiter_record": {
+      "time": "2026-12-06T09:30:00Z",
+      "operation": "upsert_rule",
+      "by": "install-script",
+      "reason": "换了新的额度文件",
+      "before": {
+       "id": "default-per-subject",
+       "key_dimensions": [
+        "subject"
+       ],
+       "max_requests": 120,
+       "window_seconds": 60
+      },
+      "after": {
+       "id": "default-per-subject",
+       "key_dimensions": [
+        "subject"
+       ],
+       "max_requests": 100,
+       "window_seconds": 60
+      },
+      "version": "c3a8d05e91f4",
+      "persisted": true
+     }
     }
    ]
   },
@@ -685,6 +1016,22 @@
      "banned_at": "2026-12-06T08:00:00Z",
      "banned_by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
      "reason": "承运商接口故障期间先停掉取消"
+    }
+   ]
+  },
+  "/v1/roles": {
+   "roles": [
+    {
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator"
+    },
+    {
+     "sub": "ops-check",
+     "role": "operator"
+    },
+    {
+     "sub": "b81d52c4-0e1f-4a7b-93d6-7f2e6a10c9d3",
+     "role": "viewer"
     }
    ]
   }

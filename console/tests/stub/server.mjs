@@ -54,6 +54,10 @@ function shifted(value, now = Date.now()) {
   );
 }
 
+// 与后端 Attention 的排序一样：要处理在前，同级按池名，再按种类名。
+const bySeverity = (a, b) =>
+  (a.severity === b.severity ? 0 : a.severity === "action" ? -1 : 1) || (a.pool < b.pool ? -1 : a.pool > b.pool ? 1 : 0) || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0);
+
 const POOLS = { wanbexpress: "egress", sfintl: "egress", ingress: "ingress" };
 const log = new Map(); // 编号 -> 请求记录
 
@@ -209,23 +213,33 @@ async function api(req, res, url, scenario) {
       return reply(200, data);
     case "/v1/overview": {
       if (empty) {
+        data.attention = [];
         for (const p of data.pools) {
           p.certificates = [];
+          delete p.nearest_certificate;
           if (p.limiter) Object.assign(p.limiter, { rules: 0, buckets: 0, active_blocks: 0, blocks_older_than_7_days: 0 });
         }
       }
       if (quiet) {
         const l = data.pools.find((p) => p.limiter).limiter;
         Object.assign(l, { buckets: 1, active_blocks: 1, blocks_older_than_7_days: 0 });
+        data.attention = data.attention.filter((a) => a.kind !== "blocks_stale");
       }
       if (scenario.name === "poolDown") {
         const p = data.pools.find((x) => x.name === "sfintl");
         p.keeper = { health: "unreachable", release: null };
         p.keeper_error = 'Get "http://127.0.0.1:19161/metrics": dial tcp 127.0.0.1:19161: connect: connection refused';
+        // 读不到看守时只剩「看守读不到」和不靠看守的项（证书）。
+        data.attention = data.attention.filter((a) => a.pool !== "sfintl" || a.kind === "certificate_expiring");
+        data.attention.push({ kind: "keeper_down", pool: "sfintl", severity: "action", since: shifted("2026-12-09T07:50:00Z"), facts: { last_reachable_at: shifted("2026-12-09T07:49:40Z") } });
+        data.attention.sort(bySeverity);
       }
       if (scenario.name === "limiterDown") {
         const p = data.pools.find((x) => x.limiter);
         p.limiter = { reachable: false, error: "limiter admin API is not answering", rules: 0, buckets: 0, last_load_error: null, active_blocks: 0, blocks_older_than_7_days: 0 };
+        data.attention = data.attention.filter((a) => a.kind !== "blocks_stale");
+        data.attention.push({ kind: "limiter_unreachable", pool: p.name, severity: "action", facts: {} });
+        data.attention.sort(bySeverity);
       }
       return reply(200, data);
     }
@@ -267,13 +281,30 @@ async function api(req, res, url, scenario) {
       if (q("pool")) rows = rows.filter((r) => r.pool === q("pool"));
       if (q("source")) rows = rows.filter((r) => r.source === q("source"));
       rows = rows.slice(0, Number(q("limit") || 50));
-      const body = { records: rows };
+      let events = data.events;
+      if (empty) events = [];
+      if (quiet) events = events.slice(0, 1);
+      if (q("pool")) events = events.filter((e) => e.pool === q("pool"));
+      if (q("source") === "console") events = events.filter((e) => e.console_record);
+      if (q("source") === "limiter") events = events.filter((e) => e.limiter_record);
+      events = events.slice(0, Number(q("limit") || 50));
+      const body = { records: rows, events };
       if (scenario.name === "limiterDown") {
         body.records = rows.filter((r) => r.source === "console");
+        // 限流服务不应答：只剩控制台那一行，配对的事件里限流服务那一边没有了；只有限流服务一行的事件整条没有。
+        body.events = events
+          .filter((e) => e.console_record)
+          .map((e) => {
+            if (!e.limiter_record) return e;
+            const { before, after, ...rest } = e;
+            return { ...rest, limiter_record: null };
+          });
         body.unavailable = ["ingress"];
       }
       return reply(200, body);
     }
+    case "/v1/roles":
+      return reply(200, data);
     case "/v1/audit": {
       let rows = data.records;
       if (empty) rows = [];

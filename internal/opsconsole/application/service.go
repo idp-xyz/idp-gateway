@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
-	"strconv"
 	"sync"
 	"time"
 
@@ -54,12 +52,13 @@ type Config struct {
 // Service 是控制台的用例集合。
 type Service struct {
 	Config
-	pools map[string]domain.Pool
+	pools   map[string]domain.Pool
+	history *history
 }
 
 // New 构造 Service。
 func New(c Config) *Service {
-	s := &Service{Config: c, pools: map[string]domain.Pool{}}
+	s := &Service{Config: c, pools: map[string]domain.Pool{}, history: newHistory()}
 	for _, p := range c.Pools {
 		s.pools[p.Name] = p
 	}
@@ -95,6 +94,9 @@ func (s *Service) Authenticate(token string) (Principal, error) {
 	return p, nil
 }
 
+// RoleList 是名单上的每个人和角色，只读。读它要的权限与别的读一样：查看者以上（Authenticate 已查过）。
+func (s *Service) RoleList() []domain.Member { return s.Roles.Roles().List() }
+
 // Pools 是池清单。
 func (s *Service) Pools() []domain.Pool { return s.Config.Pools }
 
@@ -117,7 +119,15 @@ type PoolOverview struct {
 	KeeperError  string              `json:"keeper_error,omitempty"`
 	Certificates []ports.Certificate `json:"certificates"`
 	CertsError   string              `json:"certificates_error,omitempty"`
-	Limiter      *LimiterSummary     `json:"limiter,omitempty"`
+	// NearestCertificate 是最近到期的那一张（读成了的里面天数最小的）；一张也没有就没有这一项。池表的一行摘要用它。
+	NearestCertificate *NearestCertificate `json:"nearest_certificate,omitempty"`
+	Limiter            *LimiterSummary     `json:"limiter,omitempty"`
+}
+
+// NearestCertificate 是池里最近到期的一张证书。
+type NearestCertificate struct {
+	File     string `json:"file"`
+	DaysLeft int    `json:"days_left"`
 }
 
 // LimiterSummary 是入口池的限流服务此刻的样子。
@@ -130,6 +140,49 @@ type LimiterSummary struct {
 	LastLoadError  any    `json:"last_load_error"`
 	ActiveBlocks   int    `json:"active_blocks"`
 	BlocksOver7Day int    `json:"blocks_older_than_7_days"`
+}
+
+// OverviewReport 是总览的全部：每个池的样子，和「需要处理」的清单。
+type OverviewReport struct {
+	Pools     []PoolOverview
+	Attention []AttentionItem
+}
+
+// Report 看一遍所有池，并算出「需要处理」。这一次对看守的抓取也记进样本（history.go）。
+func (s *Service) Report(ctx context.Context) OverviewReport {
+	pools := s.Overview(ctx)
+	return OverviewReport{Pools: pools, Attention: s.Attention(pools, s.Clock.Now())}
+}
+
+// SampleKeepers 只抓各池的看守并记下样本，不读证书和限流服务。cmd/gateway-console 隔一阵叫它一次，
+// 这样没有人开着页面的时候样本也不断：「持续了多久」靠它们算。
+func (s *Service) SampleKeepers(ctx context.Context) {
+	now := s.Clock.Now()
+	var wg sync.WaitGroup
+	for _, p := range s.Config.Pools {
+		if p.KeeperMetricsURL == "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.readKeeper(ctx, p, now)
+		}()
+	}
+	wg.Wait()
+}
+
+// readKeeper 抓一次看守的指标并记一个样本。
+func (s *Service) readKeeper(ctx context.Context, p domain.Pool, now time.Time) (domain.KeeperStatus, string) {
+	text, err := s.Keeper.Metrics(ctx, p)
+	if err != nil {
+		status := domain.KeeperStatus{Health: domain.HealthUnreachable}
+		s.history.record(p.Name, KeeperSample{At: now, Status: status})
+		return status, err.Error()
+	}
+	status := domain.ParseKeeperMetrics(text, now)
+	s.history.record(p.Name, KeeperSample{At: now, Reachable: true, Status: status})
+	return status, ""
 }
 
 // Overview 一个池一个池地看，彼此并行；一个池的任何一项读不到只影响它自己那一项。
@@ -153,11 +206,8 @@ func (s *Service) overviewOf(ctx context.Context, p domain.Pool, now time.Time) 
 	if p.KeeperMetricsURL == "" {
 		o.Keeper = domain.KeeperStatus{Health: domain.HealthUnknown}
 		o.KeeperError = "no keeper metrics address in the pool list"
-	} else if text, err := s.Keeper.Metrics(ctx, p); err != nil {
-		o.Keeper = domain.KeeperStatus{Health: domain.HealthUnreachable}
-		o.KeeperError = err.Error()
 	} else {
-		o.Keeper = domain.ParseKeeperMetrics(text, now)
+		o.Keeper, o.KeeperError = s.readKeeper(ctx, p, now)
 	}
 	if p.PKIDir != "" {
 		certs, err := s.Certs.Certificates(p.PKIDir, now)
@@ -165,6 +215,11 @@ func (s *Service) overviewOf(ctx context.Context, p domain.Pool, now time.Time) 
 			o.CertsError = err.Error()
 		} else if certs != nil {
 			o.Certificates = certs
+			for _, c := range certs {
+				if c.Error == "" && (o.NearestCertificate == nil || c.DaysLeft < o.NearestCertificate.DaysLeft) {
+					o.NearestCertificate = &NearestCertificate{File: c.File, DaysLeft: c.DaysLeft}
+				}
+			}
 		}
 	}
 	if p.Kind == domain.KindIngress {
@@ -405,94 +460,4 @@ func refOf(body []byte) string {
 		}
 	}
 	return str("version")
-}
-
-// ChangesQuery 是改动记录的查询。
-type ChangesQuery struct {
-	Pool   string // 空：控制台自己的审计加所有入口池的 changes.jsonl
-	Source string // "", "console", "limiter"
-	Limit  int
-}
-
-// Changes 合并读控制台审计与各入口池限流服务的改动记录，新的在前。控制台审计只读文件末尾 Limit 行；
-// 限流服务的记录经它的管理接口读（GET /v1/ops/changes?limit=），文件是 0600、属池的账号，控制台读不了。
-// 总量有界：每个来源至多 Limit 行。某个池的限流服务答不出来时，这个池记入 unavailable，别的来源照常给，
-// 页面不会因为一个池停了就整页打不开。
-func (s *Service) Changes(ctx context.Context, q ChangesQuery) (rows []map[string]any, unavailable []string, err error) {
-	if q.Limit == 0 {
-		q.Limit = DefaultChanges
-	}
-	if q.Limit < 1 || q.Limit > MaxChanges {
-		return nil, nil, fmt.Errorf("%w: limit must be 1 to %d", ErrBadRequest, MaxChanges)
-	}
-	if q.Source != "" && q.Source != "console" && q.Source != "limiter" {
-		return nil, nil, fmt.Errorf("%w: source", ErrBadRequest)
-	}
-	var out []map[string]any
-	if q.Source != "limiter" && q.Pool == "" {
-		rows, err := s.Journal.Recent(s.Journal.ConsoleAuditPath(), q.Limit)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, r := range rows {
-			r["source"] = "console"
-			out = append(out, r)
-		}
-	} else if q.Source != "limiter" {
-		rows, err := s.Journal.Recent(s.Journal.ConsoleAuditPath(), MaxChanges*5)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, r := range rows {
-			if r["pool"] == q.Pool {
-				r["source"] = "console"
-				out = append(out, r)
-			}
-		}
-	}
-	if q.Source != "console" {
-		for _, p := range s.Config.Pools {
-			if p.Limiter == nil || (q.Pool != "" && q.Pool != p.Name) {
-				continue
-			}
-			records, ok := s.limiterChanges(ctx, p.Name, q.Limit)
-			if !ok {
-				unavailable = append(unavailable, p.Name)
-				continue
-			}
-			for _, r := range records {
-				r["source"], r["pool"] = "limiter", p.Name
-				out = append(out, r)
-			}
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool { return timeOf(out[i]).After(timeOf(out[j])) })
-	if len(out) > q.Limit {
-		out = out[:q.Limit]
-	}
-	if out == nil {
-		out = []map[string]any{}
-	}
-	return out, unavailable, nil
-}
-
-// limiterChanges 经管理接口读一个池的改动记录。答不成（连不上、非 200、读不懂）就是 false。
-func (s *Service) limiterChanges(ctx context.Context, pool string, limit int) ([]map[string]any, bool) {
-	reply, err := s.Limiter.Call(ctx, pool, "GET", "/v1/ops/changes?limit="+strconv.Itoa(limit), nil)
-	if err != nil || reply.Status != 200 {
-		return nil, false
-	}
-	var body struct {
-		Records []map[string]any `json:"records"`
-	}
-	if json.Unmarshal(reply.Body, &body) != nil || body.Records == nil {
-		return nil, false
-	}
-	return body.Records, true
-}
-
-func timeOf(row map[string]any) time.Time {
-	s, _ := row["time"].(string)
-	t, _ := time.Parse(time.RFC3339Nano, s)
-	return t
 }

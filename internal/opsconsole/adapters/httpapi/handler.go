@@ -75,6 +75,7 @@ func New(o Options) http.Handler {
 		"/v1/limits/upsert_rule": {write: h.upsertRule},
 		"/v1/limits/remove_rule": {write: h.removeRule},
 		"/v1/changes":            {get: h.changes},
+		"/v1/roles":              {get: h.roles},
 		"/v1/audit":              {get: h.audit},
 		"/v1/revocations":        {get: h.revocations, write: h.revoke},
 		"/v1/operation-bans":     {get: h.bans, write: h.ban},
@@ -197,9 +198,11 @@ func (h *handler) me(w http.ResponseWriter, _ *http.Request, p application.Princ
 }
 
 func (h *handler) overview(w http.ResponseWriter, r *http.Request, _ application.Principal) {
+	report := h.Service.Report(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"generated_at": h.Service.Clock.Now().UTC().Format(time.RFC3339),
-		"pools":        h.Service.Overview(r.Context()),
+		"pools":        report.Pools,
+		"attention":    report.Attention,
 	})
 }
 
@@ -279,16 +282,22 @@ func (h *handler) changes(w http.ResponseWriter, r *http.Request, _ application.
 		}
 		query.Limit = n
 	}
-	rows, unavailable, err := h.Service.Changes(r.Context(), query)
+	result, err := h.Service.Changes(r.Context(), query)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	body := map[string]any{"records": rows}
-	if len(unavailable) > 0 {
-		body["unavailable"] = unavailable
+	body := map[string]any{"records": result.Records, "events": result.Events}
+	if len(result.Unavailable) > 0 {
+		body["unavailable"] = result.Unavailable
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+// roles 给名单上每个人的 sub 和角色。只读：名单只由仓库所有者手改，控制台没有改它的口。读它的权限与别的读一样
+// （查看者以上，不在名单上的在 ServeHTTP 里已经是 403）。应答里只有这两样，没有文件的路径或别的东西。
+func (h *handler) roles(w http.ResponseWriter, _ *http.Request, _ application.Principal) {
+	writeJSON(w, http.StatusOK, map[string]any{"roles": h.Service.RoleList()})
 }
 
 func (h *handler) revocations(w http.ResponseWriter, r *http.Request, _ application.Principal) {

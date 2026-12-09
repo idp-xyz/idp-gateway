@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,38 @@ type KeeperStatus struct {
 	// Release 为 nil：指标里没有发布项（看守没有历史、读不成、还没有 ACTIVE 的发布）。总览把它标成未知，
 	// 而不是显示上一次看到的编号——看守自己就是这么设计的（缺项而不是旧值）。
 	Release *Release `json:"release"`
+	// Signals 是为「需要处理」算规则读的那些项：不进应答（应答里要给人看的在上面），只给控制台自己的规则用。
+	Signals KeeperSignals `json:"-"`
+}
+
+// KeeperSignals 是看守的指标里规则（deploy/compose/idp-gateway-pool.rules.yml）与总览的「需要处理」要的项。
+// 指针表示「指标里没有这一项」：没有不等于 0（Prometheus 里没有这个序列的表达式也不成立）。
+type KeeperSignals struct {
+	// StartedAt：idp_gateway_keeper_start_time_seconds。
+	StartedAt *time.Time
+	// LastLookUnix：idp_gateway_keeper_last_look_timestamp_seconds 原样（秒）。
+	LastLookUnix *float64
+	// LookIntervalSeconds：idp_gateway_keeper_look_interval_seconds，没有是 0。
+	LookIntervalSeconds float64
+	// Whole：idp_gateway_pool_condition{condition="whole"} 是不是 1；没有这个序列是 nil。
+	Whole *bool
+	// Busy：idp_gateway_pool_busy。
+	Busy *bool
+	// UnrepairedAttempts：idp_gateway_pool_unrepaired_attempts。
+	UnrepairedAttempts *int
+	// StartsTotal、SnapshotsPutBackTotal：两个计数。
+	StartsTotal           *float64
+	SnapshotsPutBackTotal *float64
+	// UnfollowedAddresses：idp_gateway_pool_unfollowed_addresses；看守没有照看别的服务时没有这一项。
+	UnfollowedAddresses *int
+	// Tended：idp_gateway_pool_tended_running 每个服务一项，按服务名排序；没有照看别的服务时是空。
+	Tended []TendedService
+}
+
+// TendedService 是看守照看的一个服务（--tend）：最近一眼结束时它的容器是不是都在跑。
+type TendedService struct {
+	Name    string
+	Running bool
 }
 
 type sample struct {
@@ -70,6 +103,7 @@ func ParseKeeperMetrics(text []byte, now time.Time) KeeperStatus {
 		return ""
 	}
 	status := KeeperStatus{Health: HealthUnknown}
+	status.Signals = signalsOf(byName, one)
 	status.Condition = set("idp_gateway_pool_condition", "condition")
 	status.ReconcileOutcome = set("idp_gateway_pool_reconcile_outcome", "outcome")
 	if v, ok := one("idp_gateway_pool_last_reconcile_timestamp_seconds"); ok && v > 0 {
@@ -99,6 +133,49 @@ func ParseKeeperMetrics(text []byte, now time.Time) KeeperStatus {
 		}
 	}
 	return status
+}
+
+func signalsOf(byName map[string][]sample, one func(string) (float64, bool)) KeeperSignals {
+	var sig KeeperSignals
+	if v, ok := one("idp_gateway_keeper_start_time_seconds"); ok && v > 0 {
+		at := time.Unix(int64(v), 0).UTC()
+		sig.StartedAt = &at
+	}
+	if v, ok := one("idp_gateway_keeper_last_look_timestamp_seconds"); ok {
+		sig.LastLookUnix = &v
+	}
+	sig.LookIntervalSeconds, _ = one("idp_gateway_keeper_look_interval_seconds")
+	for _, s := range byName["idp_gateway_pool_condition"] {
+		if s.labels["condition"] == "whole" {
+			whole := s.value == 1
+			sig.Whole = &whole
+		}
+	}
+	if v, ok := one("idp_gateway_pool_busy"); ok {
+		busy := v == 1
+		sig.Busy = &busy
+	}
+	if v, ok := one("idp_gateway_pool_unrepaired_attempts"); ok {
+		n := int(v)
+		sig.UnrepairedAttempts = &n
+	}
+	if v, ok := one("idp_gateway_pool_starts_total"); ok {
+		sig.StartsTotal = &v
+	}
+	if v, ok := one("idp_gateway_pool_snapshots_put_back_total"); ok {
+		sig.SnapshotsPutBackTotal = &v
+	}
+	if v, ok := one("idp_gateway_pool_unfollowed_addresses"); ok {
+		n := int(v)
+		sig.UnfollowedAddresses = &n
+	}
+	for _, s := range byName["idp_gateway_pool_tended_running"] {
+		if name := s.labels["service"]; name != "" {
+			sig.Tended = append(sig.Tended, TendedService{Name: name, Running: s.value == 1})
+		}
+	}
+	sort.Slice(sig.Tended, func(i, j int) bool { return sig.Tended[i].Name < sig.Tended[j].Name })
+	return sig
 }
 
 func parseSample(line string) (name string, labels map[string]string, value float64, ok bool) {

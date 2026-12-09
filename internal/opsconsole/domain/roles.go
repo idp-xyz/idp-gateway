@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"unicode/utf8"
 )
 
@@ -35,6 +36,27 @@ func (r Roles) Of(sub string) Role { return r.role[sub] }
 
 // Len 是名单上的人数。
 func (r Roles) Len() int { return len(r.role) }
+
+// Member 是名单上的一个人。
+type Member struct {
+	Sub  string `json:"sub"`
+	Role Role   `json:"role"`
+}
+
+// List 给出名单上的每个人：操作员在前，同一角色按 sub 排。
+func (r Roles) List() []Member {
+	out := make([]Member, 0, len(r.role))
+	for sub, role := range r.role {
+		out = append(out, Member{Sub: sub, Role: role})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Role != out[j].Role {
+			return out[i].Role == RoleOperator
+		}
+		return out[i].Sub < out[j].Sub
+	})
+	return out
+}
 
 // ParseRoles 严格读名单：{"operators":[sub…],"viewers":[sub…]}。一个 sub 同时在两边是拒绝：
 // 哪一个说了算不该由实现的先后决定。

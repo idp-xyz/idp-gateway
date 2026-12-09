@@ -94,8 +94,11 @@ func (f fakeKeeper) Metrics(_ context.Context, p domain.Pool) ([]byte, error) {
 
 type fakeCerts struct{}
 
+// certDaysLeft 是替身证书还剩几天；试一种不同的情形的测试改它，用完改回来。
+var certDaysLeft = 29
+
 func (fakeCerts) Certificates(dir string, _ time.Time) ([]ports.Certificate, error) {
-	return []ports.Certificate{{File: "gateway.crt", Subject: "gw", NotAfter: "2027-01-01T00:00:00Z", DaysLeft: 29}}, nil
+	return []ports.Certificate{{File: "gateway.crt", Subject: "gw", NotAfter: "2027-01-01T00:00:00Z", DaysLeft: certDaysLeft}}, nil
 }
 
 type fakeLogs struct {
@@ -765,5 +768,152 @@ func TestMethodsAndUnknownPaths(t *testing.T) {
 	}
 	if got := f.do(req{path: "/v1/nope", token: tok}); got.Code != 404 {
 		t.Fatalf("%d", got.Code)
+	}
+}
+
+func TestOverviewCarriesTheAttentionListAndLeavesTheOtherFieldsAlone(t *testing.T) {
+	healthy := "idp_gateway_pool_condition{condition=\"whole\"} 1\nidp_gateway_pool_reconcile_outcome{outcome=\"IN_SYNC\"} 1\n" +
+		"idp_gateway_keeper_last_look_timestamp_seconds 1796299190\nidp_gateway_keeper_look_interval_seconds 10\nidp_gateway_keeper_last_look_failed 0\n"
+	f := newFixture(t, map[string]string{"ingress": healthy, "wan": healthy}) // 两个看守的指标都在，最近一眼在 12-03 12:00 前 10 秒
+	f.limiter.reply = func(method, path string) (ports.Reply, error) {
+		if path == "/v1/ops/limits" {
+			return ports.Reply{Status: 200, Body: []byte(`{"version":"v","buckets":1,"last_load_error":null,"rules":[]}`)}, nil
+		}
+		return ports.Reply{Status: 200, Body: []byte(`{"blocks":[]}`)}, nil
+	}
+	old := certDaysLeft
+	defer func() { certDaysLeft = old }()
+	certDaysLeft = 300
+	got := f.do(req{path: "/v1/overview", token: f.token("viewer")})
+	if !strings.Contains(got.Body.String(), `"attention":[]`) {
+		t.Fatalf("nothing to handle must be an empty array: %s", got.Body)
+	}
+	// 一个池的证书不足 7 天、另一个池的看守连不上。
+	certDaysLeft = 6
+	f2 := newFixture(t, map[string]string{"ingress": healthy}) // wan 的看守没有指标：连不上
+	f2.limiter.reply = f.limiter.reply
+	got = f2.do(req{path: "/v1/overview", token: f2.token("owner")})
+	var body struct {
+		GeneratedAt string `json:"generated_at"`
+		Pools       []struct {
+			Name        string
+			Certificate *struct {
+				File     string
+				DaysLeft int `json:"days_left"`
+			} `json:"nearest_certificate"`
+		}
+		Attention []struct {
+			Kind     string
+			Pool     string
+			Severity string
+			Since    string
+			Facts    map[string]any
+		}
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &body); err != nil || body.GeneratedAt == "" || len(body.Pools) != 2 {
+		t.Fatalf("%v %s", err, got.Body)
+	}
+	if c := body.Pools[0].Certificate; c == nil || c.File != "gateway.crt" || c.DaysLeft != 6 {
+		t.Fatalf("nearest certificate: %+v", body.Pools[0])
+	}
+	var kinds []string
+	for _, a := range body.Attention {
+		kinds = append(kinds, a.Severity+" "+a.Kind+" "+a.Pool)
+		if a.Facts == nil {
+			t.Errorf("facts must be an object: %+v", a)
+		}
+	}
+	want := []string{"action certificate_expiring ingress", "action keeper_down wan"} // 出站池 wan 在这份清单里没有 pki 目录
+	if strings.Join(kinds, ",") != strings.Join(want, ",") {
+		t.Fatalf("attention %v, want %v", kinds, want)
+	}
+	// 后端只给种类和事实，不给话：应答里没有中文。
+	for _, r := range got.Body.String() {
+		if r > 0x2e80 {
+			t.Fatalf("the attention list must carry no prose: %s", got.Body)
+		}
+	}
+}
+
+func TestRolesListIsReadOnlyAndForEveryoneOnTheList(t *testing.T) {
+	f := newFixture(t, nil)
+	for _, sub := range []string{"owner", "viewer"} {
+		got := f.do(req{path: "/v1/roles", token: f.token(sub)})
+		if got.Code != 200 || got.Body.String() != `{"roles":[{"sub":"owner","role":"operator"},{"sub":"viewer","role":"viewer"}]}` {
+			t.Fatalf("%s: %d %s", sub, got.Code, got.Body)
+		}
+		for _, secret := range []string{f.rolesTxt, f.dir, "operators", "viewers", ".json"} {
+			if strings.Contains(got.Body.String(), secret) {
+				t.Fatalf("the answer carries %q: %s", secret, got.Body)
+			}
+		}
+	}
+	// 不在名单上：403，读也不行。没有令牌：401。
+	if got := f.do(req{path: "/v1/roles", token: f.token("stranger")}); got.Code != 403 {
+		t.Fatalf("%d", got.Code)
+	}
+	if got := f.do(req{path: "/v1/roles"}); got.Code != 401 {
+		t.Fatalf("%d", got.Code)
+	}
+	// 没有任何写：POST、DELETE 都是 405，名单文件没变。
+	before, _ := os.ReadFile(f.rolesTxt)
+	for _, method := range []string{"POST", "PUT", "DELETE", "PATCH"} {
+		got := f.do(req{method: method, path: "/v1/roles", token: f.token("owner"), origin: str(origin), body: `{"operators":["x"],"viewers":[]}`})
+		if got.Code != 405 || got.Header().Get("Allow") != "GET" {
+			t.Errorf("%s: %d allow %q", method, got.Code, got.Header().Get("Allow"))
+		}
+	}
+	if after, _ := os.ReadFile(f.rolesTxt); string(after) != string(before) {
+		t.Fatal("the roles file changed")
+	}
+	// 名单改了，读到的跟着变。
+	write(t, f.rolesTxt, `{"operators":["owner","second"],"viewers":[]}`)
+	got := f.do(req{path: "/v1/roles", token: f.token("owner")})
+	if got.Body.String() != `{"roles":[{"sub":"owner","role":"operator"},{"sub":"second","role":"operator"}]}` {
+		t.Fatalf("%s", got.Body)
+	}
+}
+
+func TestChangesEventsMergeAConsoleWriteWithTheLimitersRow(t *testing.T) {
+	f := newFixture(t, nil)
+	f.limiter.reply = func(method, path string) (ports.Reply, error) {
+		switch {
+		case method == "POST" && path == "/v1/ops/blocks":
+			return ports.Reply{Status: 200, Body: []byte(`{"block":{"id":"blk-7"},"in_effect":true,"persisted":true}`)}, nil
+		case method == "GET" && strings.HasPrefix(path, "/v1/ops/changes"):
+			return ports.Reply{Status: 200, Body: []byte(fmt.Sprintf(`{"records":[{"time":%q,"operation":"add_block","by":"owner","reason":"abuse","before":null,`+
+				`"after":{"id":"blk-7","kind":"subject","value":"caller-1"},"persisted":true}]}`, fixedNow.Add(-time.Second).Format(time.RFC3339Nano)))}, nil
+		}
+		return ports.Reply{Status: 200, Body: []byte(`{}`)}, nil
+	}
+	if got := f.do(req{method: "POST", path: "/v1/blocks", body: writes[0].body, token: f.token("owner"), origin: str(origin)}); got.Code != 200 {
+		t.Fatalf("%d %s", got.Code, got.Body)
+	}
+	// 查看者调写口：403，没有审计行，所以也没有事件。
+	if got := f.do(req{method: "POST", path: "/v1/blocks", body: writes[0].body, token: f.token("viewer"), origin: str(origin)}); got.Code != 403 {
+		t.Fatalf("%d", got.Code)
+	}
+	got := f.do(req{path: "/v1/changes", token: f.token("viewer")})
+	var out struct {
+		Records []map[string]any
+		Events  []struct {
+			Sub        string
+			Role       string
+			Pool       string
+			Operation  string
+			Result     string
+			ViaConsole bool `json:"via_console"`
+			After      map[string]any
+			Console    map[string]any `json:"console_record"`
+			Limiter    map[string]any `json:"limiter_record"`
+		}
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &out); err != nil || len(out.Records) != 2 || len(out.Events) != 1 {
+		t.Fatalf("%v records %d events %d: %s", err, len(out.Records), len(out.Events), got.Body)
+	}
+	ev := out.Events[0]
+	if ev.Sub != "owner" || ev.Role != "operator" || ev.Pool != "ingress" || ev.Operation != "block.add" || ev.Result != "ok" || !ev.ViaConsole ||
+		ev.After["id"] != "blk-7" || ev.Console["ref"] != "blk-7" || ev.Limiter["operation"] != "add_block" {
+		t.Fatalf("%+v", ev)
 	}
 }

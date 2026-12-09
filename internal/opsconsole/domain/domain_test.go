@@ -186,3 +186,33 @@ func TestPools(t *testing.T) {
 		}
 	}
 }
+
+func TestKeeperSignals(t *testing.T) {
+	text := `idp_gateway_keeper_start_time_seconds 1796290000.000
+idp_gateway_keeper_look_interval_seconds 5
+idp_gateway_keeper_last_look_timestamp_seconds 1796299190.000
+idp_gateway_pool_condition{condition="whole"} 0
+idp_gateway_pool_condition{condition="down"} 1
+idp_gateway_pool_busy 1
+idp_gateway_pool_unrepaired_attempts 4
+idp_gateway_pool_starts_total 3
+idp_gateway_pool_snapshots_put_back_total 2
+idp_gateway_pool_tended_running{service="sync-jwks",pinned="false"} 0
+idp_gateway_pool_tended_running{service="signer",pinned="true"} 1
+idp_gateway_pool_unfollowed_addresses 2
+`
+	sig := domain.ParseKeeperMetrics([]byte(text), time.Unix(1796299200, 0)).Signals
+	if sig.StartedAt == nil || sig.StartedAt.Unix() != 1796290000 || sig.LastLookUnix == nil || *sig.LastLookUnix != 1796299190 || sig.LookIntervalSeconds != 5 ||
+		sig.Whole == nil || *sig.Whole || sig.Busy == nil || !*sig.Busy || *sig.UnrepairedAttempts != 4 || *sig.StartsTotal != 3 ||
+		*sig.SnapshotsPutBackTotal != 2 || *sig.UnfollowedAddresses != 2 {
+		t.Fatalf("%+v", sig)
+	}
+	if len(sig.Tended) != 2 || sig.Tended[0].Name != "signer" || !sig.Tended[0].Running || sig.Tended[1].Name != "sync-jwks" || sig.Tended[1].Running {
+		t.Fatalf("%+v", sig.Tended)
+	}
+	// 没有的项是 nil，不是 0：没有这个序列的告警表达式不成立。
+	empty := domain.ParseKeeperMetrics([]byte("idp_gateway_keeper_info{project=\"p\"} 1\n"), time.Unix(1796299200, 0)).Signals
+	if empty.Whole != nil || empty.StartsTotal != nil || empty.UnfollowedAddresses != nil || empty.LastLookUnix != nil || len(empty.Tended) != 0 {
+		t.Fatalf("%+v", empty)
+	}
+}

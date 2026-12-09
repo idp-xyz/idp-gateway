@@ -114,6 +114,77 @@ class ConsoleStubFixtures(unittest.TestCase):
             for key in record:
                 self.assertIn(key, allowed, f"{record['source']} change record has '{key}'")
 
+    def test_attention_items_use_the_contract_kinds_and_carry_no_prose(self):
+        item_schema = DOC["components"]["schemas"]["AttentionItem"]
+        pools = {pool["name"] for pool in FIXTURES["get"]["/v1/overview"]["pools"]}
+        order = {"action": 0, "watch": 1}
+        previous = None
+        for item in FIXTURES["get"]["/v1/overview"]["attention"]:
+            for key in item:
+                self.assertIn(key, item_schema["properties"], f"attention field {key}")
+            for key in item_schema["required"]:
+                self.assertIn(key, item, f"attention item lacks {key}")
+            self.assertIn(item["kind"], item_schema["properties"]["kind"]["enum"])
+            self.assertIn(item["severity"], item_schema["properties"]["severity"]["enum"])
+            self.assertIn(item["pool"], pools)
+            self.assertTrue(item["kind"].isascii() and item["severity"].isascii(), "kind and severity are names, not prose")
+            # action first, then pool name, then kind: the order the back end gives
+            key = (order[item["severity"]], item["pool"], item["kind"])
+            if previous is not None:
+                self.assertLessEqual(previous, key)
+            previous = key
+        for pool in FIXTURES["get"]["/v1/overview"]["pools"]:
+            nearest = pool.get("nearest_certificate")
+            if nearest:
+                self.assertEqual(
+                    nearest, min(({"file": c["file"], "days_left": c["days_left"]} for c in pool["certificates"]), key=lambda c: c["days_left"])
+                )
+
+    def test_change_events_are_consistent_with_the_rows_they_merge(self):
+        schema = DOC["components"]["schemas"]["ChangeEvent"]
+        events = FIXTURES["get"]["/v1/changes"]["events"]
+        records = FIXTURES["get"]["/v1/changes"]["records"]
+        raw_console = [{k: v for k, v in r.items() if k != "source"} for r in records if r["source"] == "console"]
+        raw_limiter = [{k: v for k, v in r.items() if k not in ("source", "pool")} for r in records if r["source"] == "limiter"]
+        for event in events:
+            for key in event:
+                self.assertIn(key, schema["properties"], f"event field {key}")
+            for key in schema["required"]:
+                self.assertIn(key, event, f"event lacks {key}")
+            self.assertIn(event["operation"], schema["properties"]["operation"]["enum"])
+            self.assertIn(event["result"], schema["properties"]["result"]["enum"])
+            if event["console_record"] is not None:
+                self.assertIn(event["console_record"], raw_console)
+                self.assertTrue(event["via_console"])
+            else:
+                self.assertFalse(event["via_console"])
+            if event["limiter_record"] is not None:
+                self.assertIn(event["limiter_record"], raw_limiter)
+                self.assertEqual(event.get("before"), event["limiter_record"].get("before") or None)
+                self.assertEqual(event.get("after"), event["limiter_record"].get("after") or None)
+            else:
+                self.assertNotIn("before", event)
+                self.assertNotIn("after", event)
+        # every raw row belongs to exactly one event: one thing is one event
+        for rows, field in ((raw_console, "console_record"), (raw_limiter, "limiter_record")):
+            for row in rows:
+                self.assertEqual(sum(1 for e in events if e[field] == row), 1, row)
+        # newest first
+        times = [e["time"] for e in events]
+        self.assertEqual(times, sorted(times, reverse=True))
+        # the fixture shows each shape the page must handle
+        self.assertTrue(any(e["via_console"] and e["limiter_record"] for e in events), "a merged event")
+        self.assertTrue(any(e["result"] == "refused" and "after" not in e for e in events), "a refused one without after")
+        self.assertTrue(any(not e["via_console"] for e in events), "a limiter-only one")
+
+    def test_roles_fixture_has_the_listed_shape(self):
+        roles = FIXTURES["get"]["/v1/roles"]["roles"]
+        self.assertTrue(roles)
+        for entry in roles:
+            self.assertEqual(set(entry), {"sub", "role"})
+            self.assertIn(entry["role"], ("operator", "viewer"))
+        self.assertIn(FIXTURES["get"]["/v1/me"]["sub"], [r["sub"] for r in roles])
+
     def test_the_me_fixture_matches_the_label_rules(self):
         me = FIXTURES["get"]["/v1/me"]
         self.assertLessEqual(len(me["environment"]), DOC["paths"]["/v1/me"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["environment"]["maxLength"])

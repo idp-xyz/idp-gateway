@@ -40,9 +40,42 @@ export type PoolOverview = {
   keeper_error?: string;
   certificates: Certificate[];
   certificates_error?: string;
+  // 最近到期的那张证书；一张也没读到就没有。
+  nearest_certificate?: { file: string; days_left: number };
   limiter?: LimiterSummary;
 };
-export type Overview = { generated_at: string; pools: PoolOverview[] };
+
+// 「需要处理」：后端只给种类、级别、起点和事实，话由页面按 kind 写（contracts/console/openapi.yaml 的 AttentionItem）。
+export type AttentionKind =
+  | "keeper_down"
+  | "keeper_stalled"
+  | "keeper_look_failing"
+  | "pool_not_whole"
+  | "pool_not_confirmed"
+  | "pool_restart_pending"
+  | "pool_brought_back"
+  | "pool_snapshot_put_back"
+  | "keeper_stale"
+  | "upstream_unfollowed"
+  | "tended_service_down"
+  | "certificate_expiring"
+  | "certificates_unreadable"
+  | "limiter_unreachable"
+  | "limiter_limits_load_failed"
+  | "blocks_stale";
+// action：要处理；watch：要留意。
+export type Severity = "action" | "watch";
+export type AttentionItem = {
+  kind: AttentionKind;
+  pool: string;
+  severity: Severity;
+  since?: string;
+  // 为真：since 只是控制台手里最早的样本，事情可能更早就开始了。
+  since_is_lower_bound?: boolean;
+  // 每一种的键见契约；值是数、字符串、布尔或它们的数组。
+  facts: Record<string, unknown>;
+};
+export type Overview = { generated_at: string; pools: PoolOverview[]; attention: AttentionItem[] };
 
 // 网关行与判定行（gateway-logd 的 Entry）；字段都可能没有。
 export type LogEntry = {
@@ -117,6 +150,40 @@ export type ChangeRecord = {
   after?: unknown;
   version?: string;
 };
+
+// 修改记录合并后的一件事（契约的 ChangeEvent）。before、after 是限流服务那一行里的，没有就没有这个键。
+export type ChangeOperation =
+  | "block.add"
+  | "block.remove"
+  | "limits.upsert_rule"
+  | "limits.remove_rule"
+  | "account.revoke"
+  | "account.restore"
+  | "operation.ban"
+  | "operation.unban"
+  | "other";
+export type ChangeResult = "ok" | "refused" | "failed" | "forbidden" | "unknown";
+export type ChangeEvent = {
+  time: string;
+  sub: string;
+  role?: Role;
+  pool?: string;
+  operation: ChangeOperation;
+  target?: string;
+  reason: string;
+  result: ChangeResult;
+  // 为假：只有限流服务那一行，不是经控制台改的。
+  via_console: boolean;
+  before?: unknown;
+  after?: unknown;
+  console_record: ChangeRecord | null;
+  limiter_record: ChangeRecord | null;
+};
+export type ChangesResult = { records: ChangeRecord[]; events: ChangeEvent[]; unavailable?: string[] };
+
+// 名单上的人：只读。
+export type RoleMember = { sub: string; role: Role };
+export type RoleList = { roles: RoleMember[] };
 
 export type AuditRecord = {
   timestamp?: string;
@@ -248,7 +315,8 @@ export const upsertRule = (body: { pool: string; rule: LimitRule; expected_versi
   call<Record<string, unknown>>("POST", "limits/upsert_rule", { body });
 export const removeRule = (body: { pool: string; id: string; expected_version: string; reason: string }) =>
   call<Record<string, unknown>>("POST", "limits/remove_rule", { body });
-export const getChanges = (query: Query) => call<{ records: ChangeRecord[]; unavailable?: string[] }>("GET", "changes", { query });
+export const getChanges = (query: Query) => call<ChangesResult>("GET", "changes", { query });
+export const getRoles = () => call<RoleList>("GET", "roles");
 export const getAudit = (query: Query) => call<{ records: AuditRecord[] }>("GET", "audit", { query });
 export const getRevocations = (pool: string) => call<Outcome>("GET", "revocations", { query: { pool } });
 export const changeRevocation = (body: { pool: string; account_id: string; revoked: boolean; reason: string }) =>

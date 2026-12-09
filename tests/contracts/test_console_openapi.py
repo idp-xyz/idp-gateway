@@ -33,6 +33,7 @@ class ConsoleOpenAPI(unittest.TestCase):
                 "/v1/limits/upsert_rule",
                 "/v1/limits/remove_rule",
                 "/v1/changes",
+                "/v1/roles",
                 "/v1/audit",
                 "/v1/revocations",
                 "/v1/operation-bans",
@@ -88,6 +89,41 @@ class ConsoleOpenAPI(unittest.TestCase):
         self.assertEqual(params["limit"]["schema"]["maximum"], 200)
         self.assertTrue(params["pool"]["required"])
         self.assertIn("truncated", DOC["components"]["schemas"]["RequestResult"]["required"])
+
+    def test_attention_kinds_are_the_ones_the_back_end_has(self):
+        import re
+
+        source = (Path(__file__).resolve().parents[2] / "internal/opsconsole/application/attention.go").read_text(encoding="utf-8")
+        in_go = set(re.findall(r'Kind\w+\s+Kind\s*=\s*"([a-z_]+)"', source))
+        in_contract = set(DOC["components"]["schemas"]["AttentionItem"]["properties"]["kind"]["enum"])
+        self.assertEqual(in_go, in_contract)
+        self.assertEqual(
+            DOC["components"]["schemas"]["AttentionItem"]["properties"]["severity"]["enum"], ["action", "watch"]
+        )
+
+    def test_the_eight_keeper_rules_each_have_a_kind(self):
+        import re
+
+        rules = (Path(__file__).resolve().parents[2] / "deploy/compose/idp-gateway-pool.rules.yml").read_text(encoding="utf-8")
+        alerts = re.findall(r"alert:\s*(\w+)", rules)
+        self.assertEqual(len(alerts), 8)
+        source = (Path(__file__).resolve().parents[2] / "internal/opsconsole/application/attention.go").read_text(encoding="utf-8")
+        for alert in alerts:
+            self.assertIn(alert, source, f"{alert} is not mapped to an attention kind")
+
+    def test_roles_is_read_only_and_closed(self):
+        self.assertEqual(set(DOC["paths"]["/v1/roles"]), {"get"})
+        schema = DOC["components"]["schemas"]["RoleList"]
+        self.assertIs(schema["additionalProperties"], False)
+        self.assertEqual(set(schema["properties"]["roles"]["items"]["properties"]), {"sub", "role"})
+
+    def test_change_events_are_closed_and_carry_both_raw_rows(self):
+        event = DOC["components"]["schemas"]["ChangeEvent"]
+        self.assertIs(event["additionalProperties"], False)
+        for field in ("console_record", "limiter_record", "via_console", "result", "operation", "sub", "reason"):
+            self.assertIn(field, event["required"])
+        self.assertTrue(event["properties"]["console_record"]["nullable"])
+        self.assertTrue(event["properties"]["limiter_record"]["nullable"])
 
     def test_publish_and_rollback_are_absent(self):
         for path in DOC["paths"]:
