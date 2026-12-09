@@ -1,9 +1,11 @@
-// 池页（ADR-0032 工作包 1，只有「状态」）：用现在读得到的数据。路由、发布历史、上游好不好的表、版本这一轮没有数据，不显示。
+// 池页（ADR-0032 工作包 1 的状态，工作包 5 的路由、发布历史与 Fabric）：用现在读得到的数据。上游好不好的表、版本这一轮没有数据，不显示。
 import { useCallback, useEffect, useState } from "react";
 import { getOverview, type Failure, type Overview as OverviewData, type PoolOverview } from "../api";
 import { hrefOf } from "../router";
 import { buildChecks, CHECK_TEXT, CHECK_TONE, certTone } from "../poolinfo";
 import { attentionText, CERT_USE, heaviest, poolState, POOL_STATE_TEXT, type PoolState } from "../wording";
+import { FabricPanel } from "./pool/Fabric";
+import { PoolReleasesPanels } from "./pool/Releases";
 import { Badge, LoadError, Loading, PoolSelect, TechDetails, Time, Trunc, ago, usePoolChoice, type Ctx, type Tone } from "../ui";
 
 const STATE_TONE: Record<PoolState, Tone> = { ok: "ok", watch: "warn", action: "alarm", unreadable: "unknown" };
@@ -12,12 +14,15 @@ export function Pool({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
   const [pools, name, setName] = usePoolChoice(ctx.pools, "any", params, "pool");
   const [data, setData] = useState<OverviewData | null>(null);
   const [error, setError] = useState<Failure | null>(null);
+  // 每读一次总览加一：路由、发布历史、Fabric 这几块跟着再读（「立即刷新」是整页刷新）
+  const [rev, setRev] = useState(0);
 
   const load = useCallback(async () => {
     const r = await getOverview();
     if (r.ok) {
       setError(null);
       setData(r.data);
+      setRev((n) => n + 1);
     } else {
       setError(r);
     }
@@ -39,12 +44,12 @@ export function Pool({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
       <LoadError what="池的状态" error={error} onRetry={() => void load()} />
       {!data && !error ? <Loading label="正在读取池的状态" lines={4} /> : null}
       {data && !pool && name ? <p className="empty">总览里没有池 {name}。</p> : null}
-      {data && pool ? <PoolStatus pool={pool} data={data} /> : null}
+      {data && pool ? <PoolStatus pool={pool} data={data} rev={rev} /> : null}
     </div>
   );
 }
 
-function PoolStatus({ pool, data }: { pool: PoolOverview; data: OverviewData }) {
+function PoolStatus({ pool, data, rev }: { pool: PoolOverview; data: OverviewData; rev: number }) {
   const state = poolState(pool, data.attention);
   const top = heaviest(pool.name, data.attention);
   const checks = buildChecks(pool, data.attention);
@@ -90,6 +95,8 @@ function PoolStatus({ pool, data }: { pool: PoolOverview; data: OverviewData }) 
         <Certificates pool={pool} />
         {pool.kind === "ingress" ? <LimiterPanel pool={pool} /> : null}
       </div>
+      <PoolReleasesPanels key={`releases-${pool.name}`} pool={pool} rev={rev} />
+      {pool.kind === "egress" ? <FabricPanel key={`fabric-${pool.name}`} pool={pool} rev={rev} /> : null}
       {pool.keeper_error ? <TechDetails>{pool.keeper_error}</TechDetails> : null}
       <details className="tech">
         <summary>原始记录</summary>

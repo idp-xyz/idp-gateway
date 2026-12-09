@@ -1,4 +1,4 @@
-// 池页（这一轮只有「状态」）：逐项检查、证书逐张、入口池的限流服务；路由、发布历史没有数据，不显示。
+// 池页的「状态」：逐项检查、证书逐张、入口池的限流服务。路由、发布历史、Fabric 在 poolreleases.spec.ts。
 import { expect, test } from "@playwright/test";
 import { expectClean, shot, start, visit, waitContent } from "./helpers";
 
@@ -22,9 +22,9 @@ test("ingress: the checks, each one of good / careful / bad / don't-know with a 
   await expect(page.locator(".checks")).not.toContainText("IN_SYNC");
   await expect(page.locator("[data-check=reconcile] .check-text")).toHaveAttribute("title", "IN_SYNC");
   await expect(page.locator("[data-check=containers] .check-text")).toHaveAttribute("title", "whole");
-  // 没有数据的东西不显示，也没有「敬请期待」
+  // 没有数据的东西不显示，也没有「敬请期待」（路由与发布历史有数据了，见 poolreleases.spec.ts）
   await expect(page.getByRole("tab")).toHaveCount(0);
-  for (const word of ["路由", "发布历史", "敬请期待", "请求/分", "转到哪里"]) await expect(page.getByText(word)).toHaveCount(0);
+  for (const word of ["敬请期待", "请求/分", "转到哪里"]) await expect(page.getByText(word)).toHaveCount(0);
   // 原始记录收在折叠里
   await page.getByText("原始记录").click();
   await expect(page.locator("details pre")).toContainText('"reconcile_outcome": "IN_SYNC"');
@@ -78,5 +78,6 @@ test("stale keeper data: what only the keeper knows is 'don't know', with the la
   await expect(page.locator("[data-check=containers]")).toContainText("三个常驻容器都在跑"); // 最后一次看到的
   await expect(page.locator("[data-check=certs]")).toHaveAttribute("data-state", "good"); // 读文件，不靠看守
   await shot(page, "pool", "light", 1440, "keeperStale");
-  await expectClean(s);
+  // sfintl 的看守口读不到：路由与发布历史两块各说一遍「读不到」，浏览器为 502 记的 "Failed to load resource" 放过
+  await expectClean(s, { networkNoise: true });
 });

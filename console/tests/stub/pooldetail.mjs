@@ -7,6 +7,7 @@
 //   historyDown   看守读不到历史（503 history_unavailable，控制台把它整理成 502 downstream_error）
 //   fabricIdle    Fabric 的状态口通，但还没有收到过任何发布意图
 //   fabricDown    Fabric 的状态口读不到（502 downstream_unreachable）
+//   noHistoryPort 池清单里没有写看守的操作员口：三个读口都答 configured:false
 // 没有情形的话：入口池和万邦池读得到；万邦池由 Fabric 发布（有 Fabric 状态），入口池和顺丰池由人发布（Fabric 状态是「没有配」）；
 // 顺丰池的看守读不到（502 downstream_unreachable）。
 
@@ -62,6 +63,7 @@ export function poolDetail(fixtures, scenario, route, params, shifted) {
   }
 
   // 以下三个读口都经看守的操作员口。
+  if (scenario === "noHistoryPort") return { status: 200, body: { pool, configured: false } };
   if (pool === "sfintl") return { status: 502, body: { error: "downstream_unreachable" } };
   if (scenario === "historyDown") return downstreamError(503, { error: "history_unavailable", detail: "the release history could not be read" });
   const list = detail.releases[pool];

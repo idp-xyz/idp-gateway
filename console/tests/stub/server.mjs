@@ -33,6 +33,7 @@
 //   historyDown 正常，但看守读不到发布历史（池页的发布列表、路由、差别：502 downstream_error，下游 503 history_unavailable）
 //   fabricIdle  正常，但 Fabric 的状态口还没有收到过任何发布意图
 //   fabricDown  正常，但 Fabric 的状态口读不到（502 downstream_unreachable）
+//   historyMismatch 正常，但看守报告万邦池在跑的快照与发布历史里最后生效的那一条的不一致
 //
 // 写操作的几个固定的触发（理由写成这几个词；形状照 internal/opsconsole 的 Surface 与 Mutate 写出来的，见 console/src/writes.ts）：
 //   dup（封禁的值）           409 already_blocked
@@ -304,6 +305,11 @@ async function api(req, res, url, scenario) {
           );
         }
         data.attention.sort(bySeverity);
+      }
+      if (scenario.name === "historyMismatch") {
+        // 看守报告池里在跑的快照，与发布历史里最后生效的那一条的不是同一份（pool_detail 里万邦池 #12 是 0848…）
+        const p = data.pools.find((x) => x.name === "wanbexpress");
+        p.keeper.release = { ...p.keeper.release, snapshot: "c0ffee" + p.keeper.release.snapshot.slice(6) };
       }
       if (scenario.name === "limiterDown") {
         const p = data.pools.find((x) => x.limiter);

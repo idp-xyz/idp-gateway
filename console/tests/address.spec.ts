@@ -52,7 +52,8 @@ test("pool: the address decides the pool, a change of the address is followed, t
   await go(page, "#/pool?pool=wanbexpress");
   await expect(pool).toHaveValue("wanbexpress");
   await stays(page, "#/pool?pool=wanbexpress");
-  await expectClean(s);
+  // 这个测试走过 sfintl：它的看守口读不到，浏览器为每个 502 记一行 "Failed to load resource"
+  await expectClean(s, { networkNoise: true });
 });
 
 test("pool: a link that only changes the parameters, while already on the pool page", async ({ page, context }) => {

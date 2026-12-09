@@ -172,5 +172,50 @@
     "PUBLISHER_WORKLOAD_UNAUTHENTICATED": "出站被拒绝：读登记表版本的证书身份不对。",
     "AMBIGUOUS_TRUSTED_CONTEXT": "出站被拒绝：网关送来的身份头重复或互相矛盾。请求没有转给承运商。",
     "AMBIGUOUS_ACCOUNT_REQUEST": "出站被拒绝：请求里申请账户的头重复或互相矛盾。请求没有转给承运商。"
+  },
+  "release_state": {
+    "STAGED": "刚开始，池还没有被动过",
+    "APPLYING": "正在换上",
+    "OBSERVING": "换上了，等网关报告",
+    "ACTIVE": "生效中",
+    "FAILED": "没有生效",
+    "UNKNOWN": "结果不明，等对账",
+    "OVERTAKEN": "没有结局，被后来的发布越过",
+    "SUPERSEDED": "已被取代"
+  },
+  "release_command": {
+    "publish": "发布",
+    "restart": "重启",
+    "rollback": "回滚"
+  },
+  "fabric_state": {
+    "DRAFT": "已收下，还没开始",
+    "VALIDATED": "已校验",
+    "APPROVED": "已批准",
+    "STAGED": "离线加载通过，池还没有被动过",
+    "APPLYING": "正在换上",
+    "OBSERVING": "换上了，等网关报告",
+    "ACTIVE": "已生效",
+    "REJECTED": "被拒绝，池没有被动过",
+    "CANCELED": "已取消",
+    "FAILED": "没有生效",
+    "PARTIAL": "只做了一部分，等对账",
+    "UNKNOWN": "结果不明，等对账",
+    "SUPERSEDED": "已被后来的发布取代",
+    "WITHDRAW_REQUESTED": "已要求撤下",
+    "REVOKING": "正在撤下",
+    "REVOKED": "已撤下"
+  },
+  "route_field": {
+    "method": "方法",
+    "path": "路径",
+    "backend": "后端",
+    "timeout": "超时"
+  },
+  "path_match": {
+    "exact": "精确",
+    "prefix": "前缀",
+    "template": "模板",
+    "regex": "正则"
   }
 }

@@ -179,5 +179,36 @@ class Wording(unittest.TestCase):
                 self.assertNotEqual(text, code, f"{section}.{code} just repeats its code")
 
 
+class PoolPageWording(unittest.TestCase):
+    """The pool page's release history and Fabric block (ADR-0032 work package 5): every word the back ends can send has a sentence."""
+
+    def words(self, path, pattern):
+        found = set(re.findall(pattern, go(path), re.MULTILINE))
+        self.assertTrue(found, f"found nothing in {path}: the pattern no longer matches")
+        return found
+
+    def test_release_states_commands_and_fabric_states(self):
+        states = self.words("internal/gatewayconfig/domain/release.go", r'^\s*State\w+\s+ReleaseState\s*=\s*"([A-Z]+)"')
+        self.assertEqual(sorted(states - table("release_state")), [], "release states without a sentence")
+        commands = self.words("cmd/gateway-control/main.go", r'^\s*command(?:Publish|Restart|Rollback)\s*=\s*"([a-z]+)"')
+        self.assertEqual(sorted(commands - table("release_command")), [])
+        self.assertEqual(sorted(set(OPENAPI["components"]["schemas"]["ReleaseView"]["properties"]["command"]["enum"]) - table("release_command")), [])
+        fabric = self.words("internal/fabricpub/domain/state.go", r'^\s*State\w+\s+ReleaseState\s*=\s*"([A-Z_]+)"')
+        self.assertEqual(len(fabric), 16)
+        self.assertEqual(sorted(fabric - table("fabric_state")), [], "Fabric states without a sentence")
+        self.assertEqual(sorted(table("fabric_state") - fabric), [], "a sentence for a Fabric state that does not exist")
+
+    def test_route_fields_and_path_kinds(self):
+        fields = self.words("internal/gatewayconfig/domain/routes.go", r'^\s*Field\w+\s*=\s*"([a-z]+)"')
+        self.assertEqual(sorted(fields - table("route_field")), [])
+        kinds = self.words("internal/gatewayconfig/domain/routes.go", r'^\s*Path\w+\s*=\s*"([a-z]+)"')
+        self.assertEqual(sorted(kinds - table("path_match")), [])
+
+    def test_the_page_never_shows_an_internal_code_as_the_words_for_a_state(self):
+        for section in ("release_state", "release_command", "fabric_state"):
+            for code, text in TABLE[section].items():
+                self.assertNotRegex(text, r"[A-Z]{4,}", f"{section}.{code} shows a raw code: {text}")
+
+
 if __name__ == "__main__":
     unittest.main()

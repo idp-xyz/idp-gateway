@@ -259,3 +259,20 @@ tr.missing-row td, tr.missing-row:hover td { background: var(--c-warn-bg); color
 .fields dt { color: var(--c-text-2); }
 .fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1); }
 .req-actions { gap: var(--s-2); }
+
+/* ---- 池页：路由、发布历史、Fabric（ADR-0032 工作包 5） ---- */
+/* 路径、名字、后端这类长值在表里折行，不省略也不横向滚：要读全 */
+td.wrap, th.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 7rem; }
+td.wrap .cell-sub { display: block; }
+.panel-flush > p.panel-note { margin: 0; }
+.panel-flush > .panel-note + .panel-note, .panel-flush > .panel-note + .table-wrap { border-top: 1px solid var(--c-line-soft); }
+.panel-flush > .panel-note > p { margin: 0 0 var(--s-1); }
+.panel-flush > .panel-note > .cell-sub, .panel-note .cell-sub { margin-top: var(--s-1); }
+table.releases td { vertical-align: middle; }
+.diff { display: flex; flex-direction: column; gap: var(--s-3); padding: var(--s-1) 0; }
+.diff p { margin: 0; }
+.diff-h { font-size: var(--fs-sm); font-weight: 600; margin: 0 0 var(--s-1); }
+.diff-list, .diff-list ul { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: var(--s-1); }
+.diff-list li { overflow-wrap: anywhere; }
+/* 展开的差别在表的横向滚动框里：钉在左边、宽度不超过屏幕，窄屏时不用跟着表一起滚才读得到 */
+.detail-box { position: sticky; left: 0; width: min(calc(100vw - 4.5rem), 60rem); white-space: normal; overflow-wrap: anywhere; }
