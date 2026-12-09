@@ -82,6 +82,8 @@ func New(o Options) http.Handler {
 		"/v1/audit":              {get: h.audit},
 		"/v1/revocations":        {get: h.revocations, write: h.revoke},
 		"/v1/operation-bans":     {get: h.bans, write: h.ban},
+		"/v1/callers/names":      {get: h.callerNames},
+		"/v1/limits/usage":       {get: h.limitsUsage},
 	}
 	h.addPoolDetailRoutes()
 	return h

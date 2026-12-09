@@ -169,6 +169,10 @@ async function api(req, res, url, scenario) {
     return reply(403, { error: "forbidden", sub: fixtures.get["/v1/me"].sub });
   }
   if (scenario.name === "slow" && req.method === "GET") await sleep(1500);
+  if (url.pathname in WP4_ROUTES) {
+    bucket.push(record);
+    return workPackage4(req, url, scenario, reply);
+  }
 
   const route = url.pathname.replace(/^\/v1/, "/v1");
   // 池页的四个读口（pooldetail.mjs）：固定数据在 fixtures.json 的 pool_detail 里，不在 get 里
@@ -408,6 +412,42 @@ async function api(req, res, url, scenario) {
     default:
       return reply(404, { error: "not_found" });
   }
+}
+
+// ---- ADR-0032 工作包 4：调用方名单与限流服务的用量（固定数据在 fixtures.json 的 callers_names 与 limits_usage） ----
+//
+// 情形（cookie idp_stub 的值）：
+//   callersNone        没有给 --callers-file：status not_configured
+//   callersStale       名单读不成，沿用上一份：status stale，有 error 与 error_at
+//   callersUnreadable  名单读不成，也没有上一份：status unreadable，没有条目
+//   limiterDown        限流服务读不到：用量是 502 downstream_unreachable（与额度表、封禁表一样）
+//   empty              用量里每条规则都没有桶
+//   别的情形（含 viewer）：名单 ok，用量是固定数据。出站池没有限流服务：404 no_limiter。
+// 写方法是 405（Allow: GET），与真的处理器一样。
+const WP4_ROUTES = { "/v1/callers/names": true, "/v1/limits/usage": true };
+
+function workPackage4(req, url, scenario, reply) {
+  if (req.method !== "GET") return reply(405, { error: "method_not_allowed" }, { Allow: "GET" });
+  if (url.pathname === "/v1/callers/names") {
+    const state = { callersNone: "not_configured", callersStale: "stale", callersUnreadable: "unreadable" }[scenario.name] ?? "ok";
+    return reply(200, shifted(fixtures.callers_names[state]));
+  }
+  const pool = url.searchParams.get("pool") ?? "";
+  if (pool && !(pool in POOLS)) return reply(404, { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` });
+  if (pool && POOLS[pool] === "egress") return reply(404, { error: "no_limiter", detail: "this pool has no limiter" });
+  const raw = url.searchParams.get("per_rule");
+  let perRule = 10;
+  if (raw !== null) {
+    perRule = Number(raw);
+    if (!/^\d+$/.test(raw) || perRule < 1 || perRule > 50) return reply(400, { error: "bad_request", detail: "per_rule" });
+  }
+  if (scenario.name === "limiterDown") return reply(502, { error: "downstream_unreachable" });
+  const data = shifted(fixtures.limits_usage);
+  for (const rule of data.rules) {
+    if (scenario.name === "empty") Object.assign(rule, { buckets: 0, nearest: [] });
+    rule.nearest = rule.nearest.slice(0, perRule);
+  }
+  return reply(200, data);
 }
 
 const server = http.createServer(async (req, res) => {

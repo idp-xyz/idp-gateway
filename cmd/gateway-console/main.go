@@ -79,6 +79,7 @@ type options struct {
 
 	jwksFile, issuer, audience string
 	rolesFile, poolsFile       string
+	callersFile                string
 	consoleAudit               string
 
 	clientCert, clientKey, clientCA string
@@ -216,6 +217,7 @@ func assemble(o options, log *slog.Logger) (*application.Service, http.Handler, 
 		Pools:    pools, Keys: keys, Roles: roles,
 		Keeper: keeper.New(keeperTimeout), Certs: files.Certs{}, Logs: logReader{}, Stats: statsReader{}, LogStaleAfter: o.logStaleAfter,
 		Limiter: limiterClient, Revoker: revoker, Journal: journal, Clock: files.SystemClock{}, Log: log,
+		Callers: files.OpenCallers(o.callersFile, log),
 	})
 	api := httpapi.New(httpapi.Options{Service: service, PublicOrigin: o.publicOrigin, AuditLog: o.auditLog, EnvironmentLabel: o.envLabel, Log: log, PoolDetail: detail})
 	s := &server{api: api, base: o.basePath}
@@ -294,6 +296,7 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	flags.StringVar(&o.audience, "audience", "", "令牌的 aud 里必须有它：一个只给控制台的受众，不与网关的受众共用")
 	flags.StringVar(&o.rolesFile, "roles-file", "", "角色名单（JSON，operators 与 viewers 按 sub），变了就重读；不许组或其他人可写")
 	flags.StringVar(&o.poolsFile, "pools-file", "", "池清单（JSON 数组）")
+	flags.StringVar(&o.callersFile, "callers-file", "", "调用方名单（JSON，onboard_client.py export-callers 导出），可选：不给就是没有名单；变了就重读，读不成沿用上一份；不许组或其他人可写")
 	flags.StringVar(&o.consoleAudit, "console-audit", "", "控制台自己的审计文件 console-audit.jsonl，追加，0600")
 	flags.StringVar(&o.clientCert, "client-cert", "", "操作员客户端证书（运维控制台客户端 CA 签的，身份 spiffe://idp.xyz/ops-console）：访问各池限流服务的管理口和 gateway-authz 的操作员口")
 	flags.StringVar(&o.clientKey, "client-key", "", "上面证书的私钥")

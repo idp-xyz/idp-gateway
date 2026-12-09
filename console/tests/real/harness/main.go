@@ -7,7 +7,7 @@
 //
 //	harness --repo <仓库根> --public-port 19300 --control-port 19301
 //
-// 控制口（只在回环）：GET /ready、GET /info、GET /file?name=…、POST /keeper、POST /traffic、POST /logs、POST /console/restart、POST /cert。
+// 控制口（只在回环）：GET /ready、GET /info、GET /file?name=…、POST /keeper、POST /traffic、POST /logs、POST /console/restart、POST /cert、POST /callers（写调用方名单文件）。
 // 只给测试用；控制台本身看不到它。
 package main
 
@@ -313,7 +313,9 @@ func (h *harness) run(ctx context.Context) (err error) {
 		"--issuer", issuer, "--audience", audience, "--jwks-file", filepath.Join(h.root, "jwks.json"), "--roles-file", filepath.Join(h.root, "roles.json"),
 		"--pools-file", filepath.Join(h.root, "pools.json"), "--console-audit", filepath.Join(h.root, "console-audit.jsonl"),
 		"--audit-log", filepath.Join(h.root, "authz", "audit.jsonl"), "--environment-label", envLabel, "--log-stale-after", "10s",
-		"--client-cert", filepath.Join(h.root, "console.crt"), "--client-key", filepath.Join(h.root, "console.key")}
+		"--client-cert", filepath.Join(h.root, "console.crt"), "--client-key", filepath.Join(h.root, "console.key"),
+		// 名单文件一开始不存在（读口说 unreadable）；测试经控制口 POST /callers 写它。
+		"--callers-file", filepath.Join(h.root, "callers.json")}
 	if err := h.startConsole(); err != nil {
 		return err
 	}
@@ -615,6 +617,29 @@ func (h *harness) control() http.Handler {
 			return
 		}
 		reply(w, 200, map[string]bool{"damaged": true})
+	})
+	// 调用方名单文件（ADR-0032 工作包 4）：{"text":"…"} 照原样写进去（0640，原地写：测试要写坏它），{"remove":true} 删掉它。
+	mux.HandleFunc("/callers", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Text   string
+			Remove bool
+		}
+		if err := decode(r, &b); err != nil {
+			bad(w, err)
+			return
+		}
+		path := filepath.Join(h.root, "callers.json")
+		if b.Remove {
+			_ = os.Remove(path)
+			reply(w, 200, map[string]bool{"removed": true})
+			return
+		}
+		if err := os.WriteFile(path, []byte(b.Text), 0o640); err != nil {
+			reply(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		_ = os.Chmod(path, 0o640)
+		reply(w, 200, map[string]int{"bytes": len(b.Text)})
 	})
 	mux.HandleFunc("/console/restart", func(w http.ResponseWriter, _ *http.Request) {
 		h.mu.Lock()

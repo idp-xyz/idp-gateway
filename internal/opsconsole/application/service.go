@@ -51,6 +51,8 @@ type Config struct {
 	Journal       ports.Journal
 	Clock         ports.Clock
 	Log           *slog.Logger
+	// Callers 是调用方名单（ADR-0032 决策 7）；nil 是没有配。
+	Callers ports.CallerSource
 }
 
 // Service 是控制台的用例集合。

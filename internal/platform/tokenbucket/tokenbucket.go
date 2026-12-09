@@ -92,6 +92,7 @@ type compiled struct {
 }
 
 type bucket struct {
+	rule     int // 建桶时命中的规则下标；只给 Usage 读，扣费不看它
 	tokens   float64
 	updated  time.Time
 	lastUsed time.Time
@@ -149,7 +150,7 @@ func (t *Table) ChargeReport(now time.Time, hits []Hit) (allowed bool, retryAfte
 	refused := -1
 	for _, hit := range hits {
 		rule := &t.rules[hit.Rule]
-		b := t.bucket(now, rule, hit.Key)
+		b := t.bucket(now, rule, hit.Rule, hit.Key)
 		b.refill(now, rule.capacity, rule.rate)
 		b.lastUsed = now
 		if b.tokens < 1-tokenEpsilon {
@@ -176,10 +177,10 @@ func (t *Table) ChargeReport(now time.Time, hits []Hit) (allowed bool, retryAfte
 	return true, 0, -1
 }
 
-func (t *Table) bucket(now time.Time, rule *compiled, key string) *bucket {
+func (t *Table) bucket(now time.Time, rule *compiled, index int, key string) *bucket {
 	b := t.buckets[key]
 	if b == nil {
-		b = &bucket{tokens: rule.capacity, updated: now, lastUsed: now}
+		b = &bucket{rule: index, tokens: rule.capacity, updated: now, lastUsed: now}
 		t.buckets[key] = b
 	}
 	return b

@@ -10,14 +10,17 @@
         --out 新凭证文件 [--old 旧凭证文件]
     ADMIN_API_KEY=... onboard_client.py revoke --admin-url URL --tenant-id ID --client-id CID \\
         [--token-url URL --credentials 凭证文件]
+    ADMIN_API_KEY=... onboard_client.py export-callers --admin-url URL --tenant ID=租户名:internal|external \\
+        [--tenant ...] --out 名单文件
 
 管理密钥只从环境变量 ADMIN_API_KEY 读，不收参数，不打印。客户端密钥只在创建（或轮换）时由 Gatekeeper 返回一次，
 只写进 --out 指的文件（权限 0600，独占创建，文件已存在就拒绝），报告里不出现。
 
-每一次运行都是对 Gatekeeper 的写。不建租户：租户不存在就拒绝。不重试：一次失败就停下并说明现在留下了什么。
+除 list、show、export-callers 之外，每一次运行都是对 Gatekeeper 的写。export-callers 只读 Gatekeeper：对每个给定的租户读一次
+客户端列表，写出运维控制台的调用方名单（ADR-0032 决策 7；原子写，权限 0640，覆盖旧的名单）。不建租户：租户不存在就拒绝。不重试：一次失败就停下并说明现在留下了什么。
 退出码：0 成功；2 用法错误或前置条件不满足（什么也没改）；1 某一步失败（报告里写明现状）。
 """
-import argparse, base64, json, os, re, sys, urllib.error, urllib.parse, urllib.request
+import argparse, base64, json, os, re, sys, tempfile, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
 TIMEOUT = 15
@@ -287,6 +290,69 @@ def cmd_revoke(a, adm):
         say('没有给 --token-url 与 --credentials，删除后没有验证。')
 
 
+CALLER_TEXT_MAX = 128  # 与控制台名单文件的校验一致（internal/opsconsole/domain/callers.go）
+CALLER_SUBJECT_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')
+
+
+def plain_text(s, min_len):
+    """名字与租户名：长度在范围内、没有控制字符（控制台严格校验，不合格整份拒绝）。"""
+    return (isinstance(s, str) and min_len <= len(s.encode()) <= CALLER_TEXT_MAX
+            and not any(ord(ch) < 0x20 or 0x7f <= ord(ch) < 0xa0 for ch in s))
+
+
+def parse_tenant_spec(spec):
+    """ID=名字:internal|external -> (id, 名字, kind)。名字里可以有冒号，kind 取最后一个冒号之后。"""
+    tid, eq, rest = spec.partition('=')
+    name, colon, kind = rest.rpartition(':')
+    if not eq or not colon or not ID_RE.match(tid) or kind not in ('internal', 'external') or not plain_text(name, 1):
+        raise Refused(f'--tenant {spec!r} 不合格：要写成 ID=租户名:internal 或 ID=租户名:external；什么也没改。')
+    return tid, name, kind
+
+
+def write_atomic(path, text, mode=0o640):
+    """写临时文件、改名：读的一方看到的不是旧的全份就是新的全份。权限不受 umask 影响。"""
+    d = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix='.callers-', dir=d)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, 'w') as f:
+            f.write(text); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
+
+
+def cmd_export_callers(a, adm):
+    specs = [parse_tenant_spec(t) for t in a.tenant]
+    ids = [s[0] for s in specs]
+    if len(set(ids)) != len(ids): raise Refused('--tenant 里同一个租户给了两次；什么也没改。')
+    out = os.path.abspath(a.out)
+    if os.path.lexists(out) and (os.path.islink(out) or not os.path.isfile(out)):
+        raise Refused(f'--out {a.out} 已经存在而且不是普通文件；什么也没改。')
+    if not os.path.isdir(os.path.dirname(out)):
+        raise Refused(f'--out 所在的目录不存在：{os.path.dirname(out)}；什么也没改。')
+    callers, seen, skipped = [], {}, []
+    for tid, tname, kind in specs:  # 先全读完再写：任何一个租户读不成，旧文件原样留着
+        require_tenant(adm, tid)
+        for c in sorted(list_clients(adm, tid), key=lambda c: str(c.get('client_id'))):
+            cid, name = c.get('client_id'), c.get('name')
+            if not (isinstance(cid, str) and CALLER_SUBJECT_RE.match(cid) and plain_text(name, 1)):
+                skipped.append(f'{tid}/{str(cid)[:40]}')
+                continue
+            if cid in seen:
+                raise Failed(f'客户端 {cid} 同时在租户 {seen[cid]} 和 {tid} 下；没有写文件。')
+            seen[cid] = tid
+            callers.append({'subject': cid, 'name': name, 'tenant_name': tname, 'kind': kind})
+    if len(callers) > 5000: raise Failed('客户端超过 5000 个，控制台不收；没有写文件。')
+    doc = {'version': 1, 'generated_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'callers': callers}
+    write_atomic(a.out, json.dumps(doc, indent=1, ensure_ascii=False) + '\n')
+    say(f'读了 {len(specs)} 个租户，写出 {len(callers)} 个调用方到 {a.out}（权限 0640；组属主要另行设成控制台的组）。')
+    if skipped:
+        say(f'跳过 {len(skipped)} 个名字或 id 不合格的客户端（控制台会拒绝整份）：{", ".join(skipped)}')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest='cmd', required=True)
@@ -308,6 +374,11 @@ def main():
     s.add_argument('--old', help='旧凭证文件；给了就验证旧密钥已被拒绝')
     s = add('revoke', '删除客户端', token=True, token_required=False, cid=True)
     s.add_argument('--credentials', help='凭证文件；给了（并给 --token-url）就验证删除后取不到令牌')
+    s = sub.add_parser('export-callers', help='读各租户的客户端列表，写出控制台的调用方名单（只读 Gatekeeper）',
+                       description='读各租户的客户端列表，写出控制台的调用方名单（只读 Gatekeeper）')
+    s.add_argument('--admin-url', required=True, help='Gatekeeper login-consent 的地址，不含 /admin/api')
+    s.add_argument('--tenant', required=True, action='append', help='ID=租户名:internal 或 ID=租户名:external；可重复，每个租户读一次')
+    s.add_argument('--out', required=True, help='名单文件；原子写，0640，覆盖旧的')
     a = p.parse_args()
     for name in ('tenant_id', 'client_id'):
         v = getattr(a, name, None)
@@ -322,7 +393,8 @@ def main():
     _secrets.append(key)
     adm = Admin(a.admin_url, key)
     try:
-        {'create': cmd_create, 'list': cmd_list, 'show': cmd_show, 'rotate': cmd_rotate, 'revoke': cmd_revoke}[a.cmd](a, adm)
+        {'create': cmd_create, 'list': cmd_list, 'show': cmd_show, 'rotate': cmd_rotate, 'revoke': cmd_revoke,
+         'export-callers': cmd_export_callers}[a.cmd](a, adm)
     except Refused as e:
         say(f'拒绝：{redact(str(e))}'); return 2
     except Failed as e:

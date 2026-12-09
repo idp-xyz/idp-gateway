@@ -658,6 +658,46 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {description: Unknown pool}
         "502": {$ref: "#/components/responses/Downstream"}
+  /v1/callers/names:
+    get:
+      summary: The caller names list (subject to name, tenant name, internal or external) and its state (ADR-0032 decision 7)
+      description: >
+        Read from the file given to --callers-file, which onboard_client.py export-callers writes. The console
+        re-reads it when its size or modification time changes; a file that cannot be read leaves the previous list
+        in use and says so (status stale, loaded_at is when the list in use was read). Without a file the status is
+        not_configured. A subject that is not on the list is shown by its id; the list is names, not authorization.
+        A viewer reads it too.
+      responses:
+        "200":
+          description: The list in use and its state
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CallerNames"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /v1/limits/usage:
+    get:
+      summary: Per rule, the buckets nearest their limit in an ingress pool (ADR-0032 decision 8)
+      description: >
+        Passed through from the limiter's management port. Remaining is computed under the bucket lock without
+        writing anything: min(capacity, tokens + elapsed seconds x rate). An egress pool has no limiter (404 no_limiter).
+      parameters:
+        - {$ref: "#/components/parameters/pool"}
+        - in: query
+          name: per_rule
+          description: How many buckets per rule at most; the limiter's default is 10
+          schema: {type: integer, minimum: 1, maximum: 50}
+      responses:
+        "200":
+          description: The limiter's answer, passed through
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LimitUsage"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool, or an egress pool (error no_limiter - it has no limiter)}
+        "502": {$ref: "#/components/responses/Downstream"}
 components:
   securitySchemes:
     bearer:
@@ -1404,3 +1444,71 @@ components:
               operation_id: {type: string}
               method: {type: string}
               logical_path: {type: string}
+    CallerNames:
+      type: object
+      additionalProperties: false
+      required: [status, generated_at, loaded_at, count, callers]
+      properties:
+        status:
+          type: string
+          enum: [not_configured, ok, stale, unreadable]
+          description: >
+            not_configured - no --callers-file; ok - the last read worked and is in use; stale - the last read
+            failed and the previous list is in use; unreadable - the last read failed and there was no previous list.
+        generated_at: {type: string, format: date-time, nullable: true, description: "generated_at of the list in use, as the export wrote it"}
+        loaded_at: {type: string, format: date-time, nullable: true, description: When the console read the list in use}
+        count: {type: integer, minimum: 0, maximum: 5000}
+        callers:
+          type: array
+          items: {$ref: "#/components/schemas/CallerName"}
+        error: {type: string, description: "Why the last read failed (stale, unreadable); never a path"}
+        error_at: {type: string, format: date-time}
+    CallerName:
+      type: object
+      additionalProperties: false
+      required: [subject, name, tenant_name, kind]
+      properties:
+        subject: {type: string, description: The client id; it is the subject in the logs}
+        name: {type: string, minLength: 1, maxLength: 128}
+        tenant_name: {type: string, maxLength: 128}
+        kind: {type: string, enum: [internal, external]}
+    LimitUsage:
+      type: object
+      additionalProperties: false
+      required: [version, read_at, rules]
+      properties:
+        version: {type: string}
+        read_at: {type: string, format: date-time}
+        rules:
+          type: array
+          items: {$ref: "#/components/schemas/RuleUsage"}
+    RuleUsage:
+      type: object
+      additionalProperties: false
+      required: [rule_id, key_dimensions, max_requests, window_seconds, buckets, nearest]
+      properties:
+        rule_id: {type: string}
+        key_dimensions:
+          type: array
+          items: {type: string, enum: [backend, subject, tenant, route]}
+        max_requests: {type: integer}
+        window_seconds: {type: integer}
+        burst: {type: integer}
+        buckets: {type: integer, minimum: 0, description: How many buckets the rule has now}
+        nearest:
+          type: array
+          maxItems: 50
+          description: Fewest remaining first
+          items: {$ref: "#/components/schemas/BucketUsage"}
+    BucketUsage:
+      type: object
+      additionalProperties: false
+      required: [key, remaining, capacity, seconds_to_full]
+      properties:
+        key:
+          type: object
+          description: The bucket key split by dimension (only the rule's own dimensions)
+          additionalProperties: {type: string}
+        remaining: {type: number, minimum: 0}
+        capacity: {type: number}
+        seconds_to_full: {type: number, minimum: 0, description: At the current refill rate; 0 when full}

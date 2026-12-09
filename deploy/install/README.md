@@ -185,6 +185,7 @@
 | `POST /v1/ops/blocks` | 封：`{kind, value, backend?, expires_at?, reason, by}`；同一个对象已被封答 409 |
 | `POST /v1/ops/blocks/remove` | 解封：`{id, reason, by}` |
 | `GET /v1/ops/limits` | 此刻生效的整张表、`version`、什么时候读成的（`read_at`）、上一次读不成的原因（`last_load_error`）、桶数 |
+| `GET /v1/ops/limits/usage?per_rule=N` | 只读（写方法 405）：每条规则此刻最接近上限的至多 N 个桶（缺省 10，最多 50）：键按维度拆开、`remaining`、`capacity`、`seconds_to_full`，另有每条规则的桶数。读它不改任何桶 |
 | `POST /v1/ops/limits/upsert_rule` | `{rule, expected_version, reason, by}`：同 id 原地换，没有就加；`expected_version` 对不上答 409 与现在的 `current_version`；合并后的整份过读文件同一个校验，不过答 422，文件不动 |
 | `POST /v1/ops/limits/remove_rule` | `{id, expected_version, reason, by}` |
 | `GET /v1/ops/changes?limit=` | 改动记录的最后 `limit` 行（缺省 50，1 到 200），新的在前，每行是 `changes.jsonl` 里的那一行原样；文件仍是 0600，控制台经这个口读，不读文件 |

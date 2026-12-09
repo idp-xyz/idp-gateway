@@ -3864,5 +3864,194 @@
     ]
    }
   }
- }
+ },
+ "callers_names": {
+  "ok": {
+   "status": "ok",
+   "generated_at": "2026-12-09T06:00:00Z",
+   "loaded_at": "2026-12-09T06:00:05Z",
+   "count": 5,
+   "callers": [
+    {
+     "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+     "name": "MyShop 订单系统",
+     "tenant_name": "MyShop 商城",
+     "kind": "external"
+    },
+    {
+     "subject": "load-test-client",
+     "name": "压测脚本",
+     "tenant_name": "运维组",
+     "kind": "internal"
+    },
+    {
+     "subject": "c-parcel-lookup",
+     "name": "Parcel 查询服务",
+     "tenant_name": "内部应用",
+     "kind": "internal"
+    },
+    {
+     "subject": "c-acme-recon",
+     "name": "Acme 物流对账",
+     "tenant_name": "Acme Logistics",
+     "kind": "external"
+    },
+    {
+     "subject": "c-beta-wh",
+     "name": "Beta 仓储",
+     "tenant_name": "Beta Warehousing",
+     "kind": "external"
+    }
+   ]
+  },
+  "stale": {
+   "status": "stale",
+   "generated_at": "2026-12-08T06:00:00Z",
+   "loaded_at": "2026-12-09T06:00:05Z",
+   "count": 5,
+   "callers": [
+    {
+     "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+     "name": "MyShop 订单系统",
+     "tenant_name": "MyShop 商城",
+     "kind": "external"
+    },
+    {
+     "subject": "load-test-client",
+     "name": "压测脚本",
+     "tenant_name": "运维组",
+     "kind": "internal"
+    },
+    {
+     "subject": "c-parcel-lookup",
+     "name": "Parcel 查询服务",
+     "tenant_name": "内部应用",
+     "kind": "internal"
+    },
+    {
+     "subject": "c-acme-recon",
+     "name": "Acme 物流对账",
+     "tenant_name": "Acme Logistics",
+     "kind": "external"
+    },
+    {
+     "subject": "c-beta-wh",
+     "name": "Beta 仓储",
+     "tenant_name": "Beta Warehousing",
+     "kind": "external"
+    }
+   ],
+   "error": "callers: invalid character '}' looking for beginning of object key string",
+   "error_at": "2026-12-09T07:30:00Z"
+  },
+  "unreadable": {
+   "status": "unreadable",
+   "generated_at": null,
+   "loaded_at": null,
+   "count": 0,
+   "callers": [],
+   "error": "the file does not exist",
+   "error_at": "2026-12-09T07:30:00Z"
+  },
+  "not_configured": {
+   "status": "not_configured",
+   "generated_at": null,
+   "loaded_at": null,
+   "count": 0,
+   "callers": []
+  }
+ },
+ "_comment_callers_names": "GET /v1/callers/names in the four states the real handler gives (handler: internal/opsconsole/adapters/httpapi/callers.go). ok has no error fields; stale keeps the previous list (loaded_at is when that list was read, error says why the newer file did not load, no path); unreadable has no list at all. The names deliberately leave out two subjects that appear in the request fixtures (7e2d9f10-..., new-code-caller) so the page has to show a bare id.",
+ "limits_usage": {
+  "version": "9f2c4e7a1b63",
+  "read_at": "2026-12-09T07:59:58Z",
+  "rules": [
+   {
+    "rule_id": "default-per-subject",
+    "key_dimensions": [
+     "subject"
+    ],
+    "max_requests": 600,
+    "window_seconds": 60,
+    "burst": 100,
+    "buckets": 24,
+    "nearest": [
+     {
+      "key": {
+       "subject": "load-test-client"
+      },
+      "remaining": 0.0,
+      "capacity": 100,
+      "seconds_to_full": 10.0
+     },
+     {
+      "key": {
+       "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab"
+      },
+      "remaining": 3.2,
+      "capacity": 100,
+      "seconds_to_full": 9.68
+     },
+     {
+      "key": {
+       "subject": "7e2d9f10-aa31-4c55-8b0e-7c4d2e19f3a6"
+      },
+      "remaining": 61.5,
+      "capacity": 100,
+      "seconds_to_full": 3.85
+     },
+     {
+      "key": {
+       "subject": "new-code-caller"
+      },
+      "remaining": 99.0,
+      "capacity": 100,
+      "seconds_to_full": 0.1
+     }
+    ]
+   },
+   {
+    "rule_id": "per-backend",
+    "key_dimensions": [
+     "backend"
+    ],
+    "max_requests": 5000,
+    "window_seconds": 60,
+    "buckets": 1,
+    "nearest": [
+     {
+      "key": {
+       "backend": "orders-service-prod-eu-west-1"
+      },
+      "remaining": 1180.4,
+      "capacity": 5000,
+      "seconds_to_full": 45.8352
+     }
+    ]
+   },
+   {
+    "rule_id": "tenant-myshop-0193-per-backend",
+    "key_dimensions": [
+     "subject",
+     "backend"
+    ],
+    "max_requests": 30,
+    "window_seconds": 60,
+    "burst": 10,
+    "buckets": 17,
+    "nearest": [
+     {
+      "key": {
+       "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+       "backend": "orders-service-prod-eu-west-1"
+      },
+      "remaining": 2.5,
+      "capacity": 10,
+      "seconds_to_full": 15.0
+     }
+    ]
+   }
+  ]
+ },
+ "_comment_limits_usage": "GET /v1/limits/usage for the ingress pool, passed through from the limiter's /v1/ops/limits/usage (internal/ingresslimit/adapters/httpapi/usage.go). One bucket is nearly at its limit (b0b4c5d2... has 3.2 of 100 left) and one has just been emptied (load-test-client, 0 of 100). seconds_to_full is (capacity - remaining) / refill rate. The keys are split by dimension. The egress pools answer 404 no_limiter."
 }

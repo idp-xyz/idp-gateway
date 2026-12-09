@@ -43,6 +43,8 @@ class ConsoleOpenAPI(unittest.TestCase):
                 "/v1/pools/release-routes",
                 "/v1/pools/release-diff",
                 "/v1/pools/fabric",
+                "/v1/callers/names",
+                "/v1/limits/usage",
             },
         )
 
@@ -206,6 +208,31 @@ class ConsoleOpenAPI(unittest.TestCase):
             self.assertNotIn("publish", path)
             self.assertNotIn("/v1/routes", path)
             self.assertNotIn("/admin", path)
+
+    def test_caller_names_and_usage_are_read_only_closed_and_bounded(self):
+        for path in ("/v1/callers/names", "/v1/limits/usage"):
+            self.assertEqual(set(DOC["paths"][path]), {"get"}, path)
+        schemas = DOC["components"]["schemas"]
+        for name in ("CallerNames", "CallerName", "LimitUsage", "RuleUsage", "BucketUsage"):
+            self.assertIs(schemas[name]["additionalProperties"], False, name)
+        self.assertEqual(schemas["CallerNames"]["properties"]["count"]["maximum"], 5000)
+        self.assertEqual(schemas["CallerName"]["properties"]["name"]["maxLength"], 128)
+        self.assertEqual(schemas["CallerName"]["properties"]["kind"]["enum"], ["internal", "external"])
+        self.assertEqual(schemas["RuleUsage"]["properties"]["nearest"]["maxItems"], 50)
+        params = {p.get("name"): p for p in DOC["paths"]["/v1/limits/usage"]["get"]["parameters"] if "name" in p}
+        self.assertEqual(params["per_rule"]["schema"]["maximum"], 50)
+        self.assertIn("404", DOC["paths"]["/v1/limits/usage"]["get"]["responses"])
+        self.assertIn("502", DOC["paths"]["/v1/limits/usage"]["get"]["responses"])
+
+    def test_the_caller_list_limits_are_the_back_ends(self):
+        import re
+
+        root = Path(__file__).resolve().parents[2]
+        go = (root / "internal/opsconsole/domain/callers.go").read_text(encoding="utf-8")
+        self.assertEqual(int(re.search(r"MaxCallers\s*=\s*(\d+)", go).group(1)), 5000)
+        self.assertEqual(int(re.search(r"MaxCallerText\s*=\s*(\d+)", go).group(1)), 128)
+        limiter = (root / "internal/platform/tokenbucket/usage.go").read_text(encoding="utf-8")
+        self.assertEqual(int(re.search(r"MaxUsagePerRule\s*=\s*(\d+)", limiter).group(1)), 50)
 
 
 class PoolDetailReads(unittest.TestCase):

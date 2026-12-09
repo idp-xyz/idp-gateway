@@ -83,6 +83,12 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.readLimits(w)
+	case PathAdminUsage:
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, http.MethodGet)
+			return
+		}
+		a.readUsage(w, r)
 	case PathAdminChanges:
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w, http.MethodGet)

@@ -22,6 +22,10 @@ AUDIT_GO = (ROOT / "internal/platform/audit/audit.go")
 POOL_DETAIL_PATHS = {"/v1/pools/releases", "/v1/pools/release-routes", "/v1/pools/release-diff", "/v1/pools/fabric"}
 
 
+# Paths whose fixed answers sit under their own top-level keys (added after the "get" table, ADR-0032 work package 4).
+EXTRA_GET_FIXTURES = {"/v1/callers/names": "callers_names", "/v1/limits/usage": "limits_usage"}
+
+
 def resolve(schema):
     while "$ref" in schema:
         node = DOC
@@ -52,7 +56,7 @@ class ConsoleStubFixtures(unittest.TestCase):
             if "get" in item and path in POOL_DETAIL_PATHS:
                 continue  # pool_detail answers these (see PoolDetailFixtures)
             if "get" in item:
-                self.assertIn(path, FIXTURES["get"], f"no fixture for GET {path}")
+                self.assertTrue(path in FIXTURES["get"] or path in EXTRA_GET_FIXTURES, f"no fixture for GET {path}")
             if "post" in item:
                 self.assertIn(path, FIXTURES["post"], f"no fixture for POST {path}")
 
@@ -228,6 +232,79 @@ class ConsoleStubFixtures(unittest.TestCase):
     def test_the_me_fixture_matches_the_label_rules(self):
         me = FIXTURES["get"]["/v1/me"]
         self.assertLessEqual(len(me["environment"]), DOC["paths"]["/v1/me"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["environment"]["maxLength"])
+
+    # ---- ADR-0032 work package 4: caller names and limiter usage ----
+
+    def check_closed(self, schema_name, body, where):
+        schema = DOC["components"]["schemas"][schema_name]
+        for key in body:
+            self.assertIn(key, schema["properties"], f"{where}: '{key}' is not in {schema_name}")
+        for key in schema.get("required", []):
+            self.assertIn(key, body, f"{where}: required '{key}' is missing from {schema_name}")
+
+    def test_caller_names_fixtures_follow_the_contract_and_the_handler(self):
+        states = FIXTURES["callers_names"]
+        self.assertEqual(set(states), {"ok", "stale", "unreadable", "not_configured"})
+        enum = DOC["components"]["schemas"]["CallerNames"]["properties"]["status"]["enum"]
+        go = (ROOT / "internal/opsconsole/domain/callers.go").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r'Callers\w+\s*=\s*"([a-z_]+)"', go)), set(enum))
+        for name, body in states.items():
+            self.check_closed("CallerNames", body, name)
+            self.assertEqual(body["status"], name)
+            self.assertEqual(body["count"], len(body["callers"]))
+            for caller in body["callers"]:
+                self.check_closed("CallerName", caller, name)
+                self.assertIn(caller["kind"], ("internal", "external"))
+        self.assertNotIn("error", states["ok"])
+        self.assertTrue(states["stale"]["error"] and states["stale"]["loaded_at"] and states["stale"]["callers"])
+        self.assertEqual(states["unreadable"]["callers"], [])
+        self.assertNotIn("/", states["stale"]["error"].replace("looking for", ""), "the reason carries no path")
+        # the list has both kinds and leaves out subjects that the request fixtures mention
+        kinds = {c["kind"] for c in states["ok"]["callers"]}
+        self.assertEqual(kinds, {"internal", "external"})
+        listed = {c["subject"] for c in states["ok"]["callers"]}
+        seen = set()
+        for row in FIXTURES["get"]["/v1/requests"]["requests"]:
+            for line in [row["gateway"]] + row["decisions"]:
+                if line and line.get("subject"):
+                    seen.add(line["subject"])
+        self.assertTrue(seen - listed, "some subject in the requests is missing from the names")
+        self.assertTrue(seen & listed, "some subject in the requests is on the names list")
+
+    def test_usage_fixture_follows_the_contract_and_the_limits_fixture(self):
+        usage = FIXTURES["limits_usage"]
+        self.check_closed("LimitUsage", usage, "usage")
+        table = FIXTURES["get"]["/v1/limits"]
+        self.assertEqual(usage["version"], table["version"])
+        by_id = {r["id"]: r for r in table["rules"]}
+        self.assertEqual({r["rule_id"] for r in usage["rules"]}, set(by_id))
+        for rule in usage["rules"]:
+            self.check_closed("RuleUsage", rule, rule["rule_id"])
+            spec = by_id[rule["rule_id"]]
+            for key in ("max_requests", "window_seconds", "key_dimensions"):
+                self.assertEqual(rule[key], spec[key])
+            self.assertEqual(rule.get("burst"), spec.get("burst"))
+            capacity = spec.get("burst") or spec["max_requests"]
+            rate = spec["max_requests"] / spec["window_seconds"]
+            self.assertLessEqual(len(rule["nearest"]), rule["buckets"])
+            remaining = [b["remaining"] for b in rule["nearest"]]
+            self.assertEqual(remaining, sorted(remaining), "fewest remaining first")
+            for bucket in rule["nearest"]:
+                self.check_closed("BucketUsage", bucket, rule["rule_id"])
+                self.assertEqual(set(bucket["key"]), set(spec["key_dimensions"]))
+                self.assertEqual(bucket["capacity"], capacity)
+                self.assertLessEqual(bucket["remaining"], capacity)
+                self.assertAlmostEqual(bucket["seconds_to_full"], (capacity - bucket["remaining"]) / rate, places=3)
+        all_buckets = [b for r in usage["rules"] for b in r["nearest"]]
+        self.assertTrue(any(b["remaining"] == 0 for b in all_buckets), "one bucket has just been emptied")
+        self.assertTrue(any(0 < b["remaining"] <= 0.05 * b["capacity"] for b in all_buckets), "one bucket is nearly at its limit")
+
+    def test_usage_fixture_matches_what_the_limiter_writes(self):
+        go = (ROOT / "internal/ingresslimit/adapters/httpapi/usage.go").read_text(encoding="utf-8")
+        for key in DOC["components"]["schemas"]["BucketUsage"]["properties"]:
+            self.assertIn(f'"{key}"', go)
+        for key in DOC["components"]["schemas"]["RuleUsage"]["properties"]:
+            self.assertIn(f'"{key}"', go)
 
 
 class PoolDetailFixtures(unittest.TestCase):

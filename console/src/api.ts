@@ -501,3 +501,33 @@ export const getReleaseRoutes = (pool: string, release: number) =>
 export const getReleaseDiff = (pool: string, release: number, against?: number) =>
   call<ReleaseDiff | PortNotConfigured>("GET", "pools/release-diff", { query: against ? { pool, release, against } : { pool, release } });
 export const getFabricStatus = (pool: string) => call<FabricStatus | PortNotConfigured>("GET", "pools/fabric", { query: { pool } });
+// ---- ADR-0032 工作包 4：调用方名单与限流服务的用量（页面下一轮接上） ----
+export type CallerKind = "internal" | "external";
+export type CallerName = { subject: string; name: string; tenant_name: string; kind: CallerKind };
+// not_configured 没有给名单文件；ok 用的是最近读成的；stale 最近一次读不成、用的是上一份（loaded_at 是那一份读成的时间）；
+// unreadable 读不成而且没有上一份。
+export type CallerNamesStatus = "not_configured" | "ok" | "stale" | "unreadable";
+export type CallerNames = {
+  status: CallerNamesStatus;
+  generated_at: string | null;
+  loaded_at: string | null;
+  count: number;
+  callers: CallerName[];
+  error?: string;
+  error_at?: string;
+};
+export type BucketUsage = { key: Record<string, string>; remaining: number; capacity: number; seconds_to_full: number };
+export type RuleUsage = {
+  rule_id: string;
+  key_dimensions: string[];
+  max_requests: number;
+  window_seconds: number;
+  burst?: number;
+  buckets: number;
+  nearest: BucketUsage[];
+};
+export type LimitUsage = { version: string; read_at: string; rules: RuleUsage[] };
+export const getCallerNames = () => call<CallerNames>("GET", "callers/names");
+// 出站池没有限流服务：404，正文的 error 是 no_limiter。perRule 不给就是限流服务的缺省（10），最多 50。
+export const getLimitUsage = (pool: string, perRule?: number) =>
+  call<LimitUsage>("GET", "limits/usage", { query: perRule === undefined ? { pool } : { pool, per_rule: String(perRule) } });
