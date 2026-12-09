@@ -170,6 +170,11 @@ test.describe("change events in words", () => {
     expect(describeEvent(ev({ result: "ok" })).note).toBeUndefined();
     expect(describeEvent(ev({ result: "refused", target: "a" })).what).toMatch(/^想封禁/);
   });
+  test("a pool rollback: where to, and which release is the new one when it went through", () => {
+    expect(describeEvent(ev({ operation: "pool.rollback", target: "19", console_record: { ref: "22" } })).what).toBe("把池回滚到了发布 #19（发布历史里新的一条是 #22）");
+    expect(describeEvent(ev({ operation: "pool.rollback", target: "19", result: "refused", console_record: { ref: "busy" } })).what).toBe("想把池回滚到发布 #19");
+    expect(describeEvent(ev({ operation: "pool.rollback", target: "19", result: "refused", console_record: { ref: "busy" } })).note?.text).toBe("没有执行：池正被另一次发布、回滚或看守的对账占着，什么也没有做");
+  });
   test("the egress operations", () => {
     expect(describeEvent(ev({ operation: "account.revoke", target: "acct-1" })).what).toBe("停用了账户 acct-1");
     expect(describeEvent(ev({ operation: "operation.unban", target: "cancelOrder" })).what).toBe("恢复了操作 cancelOrder");

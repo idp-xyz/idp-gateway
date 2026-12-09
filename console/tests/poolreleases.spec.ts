@@ -45,8 +45,8 @@ test("ingress (published by hand): the routes in use, with the variable noted; t
   await expect(row(19)).toContainText("已被取代");
   await expect(row(18)).toContainText("—"); // 没有备注
   await expect(history).not.toContainText("Fabric 发布");
-  // 没有回滚，也没有别的写
-  await expect(page.getByRole("button", { name: /回滚/ })).toHaveCount(0);
+  // 回滚的按钮只在到过生效、又不是在用的两条（19、18）上；回滚的全部过程在 poolrollback.spec.ts
+  await expect(page.getByRole("button", { name: /回滚/ })).toHaveCount(2);
   await expect(page.getByRole("link", { name: /回滚/ })).toHaveCount(0);
   // 入口池没有 Fabric 一块
   await expect(page.locator("[data-block=fabric]")).toHaveCount(0);
@@ -87,7 +87,7 @@ test("wanbexpress (published by Fabric): every release is marked, and the Fabric
   const s = await open(page, context, "wanbexpress");
   const history = page.locator("[data-block=history]");
   await expect(history.locator("tbody tr[data-release]")).toHaveCount(4);
-  await expect(history.getByText("Fabric 发布")).toHaveCount(4);
+  await expect(history.locator("tbody").getByText("Fabric 发布")).toHaveCount(4);
   await expect(history.locator('tr[data-release="12"]')).toContainText("生效中");
   await expect(history.locator('tr[data-release="11"]')).toContainText("没有生效");
   const routes = page.locator("[data-block=routes]");

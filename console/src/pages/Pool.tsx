@@ -44,12 +44,12 @@ export function Pool({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
       <LoadError what="池的状态" error={error} onRetry={() => void load()} />
       {!data && !error ? <Loading label="正在读取池的状态" lines={4} /> : null}
       {data && !pool && name ? <p className="empty">总览里没有池 {name}。</p> : null}
-      {data && pool ? <PoolStatus pool={pool} data={data} rev={rev} /> : null}
+      {data && pool ? <PoolStatus pool={pool} data={data} rev={rev} canWrite={ctx.canWrite} sub={ctx.sub} /> : null}
     </div>
   );
 }
 
-function PoolStatus({ pool, data, rev }: { pool: PoolOverview; data: OverviewData; rev: number }) {
+function PoolStatus({ pool, data, rev, canWrite, sub }: { pool: PoolOverview; data: OverviewData; rev: number; canWrite: boolean; sub: string }) {
   const state = poolState(pool, data.attention);
   const top = heaviest(pool.name, data.attention);
   const checks = buildChecks(pool, data.attention);
@@ -95,7 +95,7 @@ function PoolStatus({ pool, data, rev }: { pool: PoolOverview; data: OverviewDat
         <Certificates pool={pool} />
         {pool.kind === "ingress" ? <LimiterPanel pool={pool} /> : null}
       </div>
-      <PoolReleasesPanels key={`releases-${pool.name}`} pool={pool} rev={rev} />
+      <PoolReleasesPanels key={`releases-${pool.name}`} pool={pool} rev={rev} canWrite={canWrite} sub={sub} />
       {pool.kind === "egress" ? <FabricPanel key={`fabric-${pool.name}`} pool={pool} rev={rev} /> : null}
       {pool.keeper_error ? <TechDetails>{pool.keeper_error}</TechDetails> : null}
       <details className="tech">

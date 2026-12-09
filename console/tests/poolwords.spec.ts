@@ -63,3 +63,58 @@ test("Fabric states are words and the tone follows how it ended", () => {
   expect(fabricTone({ state: "REJECTED", terminal: true })).toBe("alarm");
   expect(fabricTone({ state: "PARTIAL", terminal: false })).toBe("warn");
 });
+
+// ---- 池回滚的话（src/pages/pool/rollbackwords.ts）----
+import type { Failure, PoolRollbackDone } from "../src/api";
+import { classifyRollback, noteBytes, reasonRoom } from "../src/pages/pool/rollbackwords";
+
+const failure = (status: number, body: Record<string, unknown>): Failure => ({ ok: false, status, message: `HTTP ${status}`, body });
+const doneBody = (over: Partial<PoolRollbackDone> = {}): PoolRollbackDone => ({ result: "done", outcome: "ACTIVE", release: 7, rolled_back_to: 3, snapshot: "a", snapshot_id: "a", observed_digest: "d", history_complete: true, ...over });
+
+test.describe("rollback outcomes in words", () => {
+  test("the reason has to fit the history note with the signed-in name: bytes, not characters", () => {
+    expect(noteBytes("op", "")).toBe("ops-console (op): ".length);
+    expect(reasonRoom("op")).toBe(512 - "ops-console (op): ".length);
+    expect(noteBytes("op", "回")).toBe("ops-console (op): ".length + 3);
+  });
+  test("done, with and without the last history line", () => {
+    const ok = classifyRollback({ ok: true, status: 200, data: doneBody() }, 3);
+    expect(ok).toMatchObject({ kind: "done", tone: "ok", reload: true });
+    expect(ok.text).toContain("#7");
+    const partial = classifyRollback({ ok: true, status: 200, data: doneBody({ outcome: "ACTIVE_NOT_RECORDED", history_complete: false }) }, 3);
+    expect(partial).toMatchObject({ kind: "done_unrecorded", tone: "warn" });
+    expect(partial.text + partial.todo).toContain("对账会补上");
+  });
+  test("untouched, put back, current changed, unknown and audit missing are five different things", () => {
+    const untouched = classifyRollback(failure(422, { result: "rejected", error: "never_active", pool_touched: false }), 3);
+    expect(untouched.kind).toBe("untouched");
+    expect(untouched.text).toContain("池没有被动过");
+    const back = classifyRollback(failure(422, { result: "rejected", error: "not_effective", pool_touched: true, release: 8 }), 3);
+    expect(back.kind).toBe("not_effective");
+    expect(back.text).not.toContain("池没有被动过");
+    expect(back.text).toContain("#8");
+    expect(classifyRollback(failure(409, { result: "rejected", error: "current_changed", current: 9, pool_touched: false }), 3)).toMatchObject({ kind: "current_changed", reload: true, moveFocus: true });
+    for (const f of [failure(502, { error: "downstream_unreachable" }), failure(502, { error: "downstream_error", downstream_status: 500, downstream: { result: "unknown" } }), failure(502, { error: "downstream_error", downstream_status: 503, downstream: null }), failure(0, {})]) {
+      const o = classifyRollback(f, 3);
+      expect(o.kind).toBe("unknown");
+      expect(o.title).toBe("不知道回滚做成没有");
+      expect(o.text).not.toContain("失败");
+    }
+    const missing = classifyRollback(failure(500, { error: "change_in_effect_console_audit_not_written", downstream: { result: "done", release: 7, rolled_back_to: 3 } }), 3);
+    expect(missing.kind).toBe("audit_missing");
+    expect(missing.text).toContain("#7");
+  });
+  test("a restart-needing kind lists the settings; a code the table does not know is kept and marked", () => {
+    const restart = classifyRollback(failure(422, { result: "rejected", error: "restart_required", pool_touched: false, restart: ["a", "b"] }), 3);
+    expect(restart.items).toEqual(["a", "b"]);
+    expect(restart.todo).toContain("gateway-control rollback");
+    expect(classifyRollback(failure(422, { result: "rejected", error: "brand_new", pool_touched: false }), 3).unknownCode).toBe("brand_new");
+  });
+  test("too long a reason, from the keeper's code or the console's own 400", () => {
+    for (const f of [failure(400, { result: "rejected", error: "reason_too_long" }), failure(400, { error: "bad_request", detail: "the reason is too long to be written into the release history" })]) {
+      const o = classifyRollback(f, 3);
+      expect(o.kind).toBe("invalid");
+      expect(o.text).toContain("理由太长");
+    }
+  });
+});

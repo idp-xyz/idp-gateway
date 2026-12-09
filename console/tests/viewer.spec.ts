@@ -19,7 +19,7 @@ for (const p of PAGES) {
     const names = await page.getByRole("button").and(page.locator(":not(.req-pick)")).evaluateAll((els) => els.map((e) => (e.getAttribute("aria-label") ?? e.textContent ?? "").trim()));
     for (const n of names) expect(n, `button "${n}"`).toMatch(READ_ONLY_BUTTONS);
     // 写的入口一个也没有
-    for (const text of ["封禁…", "解封…", "添加规则", "修改…", "删除…", "停用…", "恢复…", "确认", "保存规则…"]) {
+    for (const text of ["封禁…", "解封…", "添加规则", "修改…", "删除…", "停用…", "恢复…", "确认", "保存规则…", "回滚到这一版…"]) {
       await expect(page.getByRole("button", { name: text }), text).toHaveCount(0);
     }
     await expect(page.getByRole("link", { name: "封禁此调用方" })).toHaveCount(0);

@@ -14,6 +14,7 @@
 //   wanbexpress（Fabric）    422 fabric_published，什么也没发
 //   noHistoryPort 情形        422 not_configured，什么也没发
 //   sfintl（看守读不到）       502 downstream_unreachable
+//   理由 slow-keeper          做成，但慢 1.5 秒
 //   理由 busy                 409 busy
 //   理由 keeper-off           404 rollback_disabled（情形 rollbackOff 也是，那时发布列表的 rollback_enabled 为假）
 //   理由 not-effective        422 not_effective（pool_touched 为真）

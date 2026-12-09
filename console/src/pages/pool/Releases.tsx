@@ -1,84 +1,54 @@
 // 池页的「路由」和「发布历史」（ADR-0032 工作包 5 的页面；数据来自看守的操作员口，控制台只读）。
 // 状态：加载中是骨架；池清单里没有配看守的口是一句平常的话（不是错误）；读不到（502）是「读不到」加重试；
-// 历史里最后生效的那一条的快照与看守报告的不一致时明说，不悄悄显示其中一个。没有回滚按钮（工作包 6）。
-import { useEffect, useState } from "react";
+// 历史里最后生效的那一条的快照与看守报告的不一致时明说，不悄悄显示其中一个。
+// 回滚（工作包 6）：到过 ACTIVE 又不是在用的那一条有一个按钮，只给操作员、人手发布的池、看守开了回滚的开关的池；确认框在 Rollback.tsx。
+import { useRef, useState } from "react";
 import {
+  getFabricStatus,
   getPoolReleases,
   getReleaseDiff,
   getReleaseRoutes,
-  isNotConfigured,
-  type Failure,
+  type FabricStatus,
   type PoolOverview,
-  type PortNotConfigured,
-  type Result,
   type PoolReleases,
   type ReleaseDiff,
   type ReleaseRoutes,
   type ReleaseView,
   type SnapshotRoute,
 } from "../../api";
-import { Badge, CopyButton, LoadError, Notice, Time, Trunc } from "../../ui";
-import { checkSnapshot, commandText, dash, fieldChanges, hasTemplate, matchText, publishedByFabric, releaseStateText, releaseTone, routeLine, timeoutText } from "./words";
-
-type Load<T> = { kind: "loading" } | { kind: "none" } | { kind: "error"; failure: Failure } | { kind: "ok"; data: T };
-
-// 读一个口：没配（configured:false）、读不到、读到了。rev 变了就再读（页面上的「立即刷新」）；再读的时候旧数据留着，不闪回骨架。
-function useRead<T extends object>(read: () => Promise<Result<T | PortNotConfigured>>, deps: unknown[], enabled = true): [Load<T>, () => void] {
-  const [state, setState] = useState<Load<T>>({ kind: "loading" });
-  const [again, setAgain] = useState(0);
-  useEffect(() => {
-    if (!enabled) return;
-    let current = true;
-    setState((prev) => (prev.kind === "ok" ? prev : { kind: "loading" }));
-    void read().then((r) => {
-      if (!current) return;
-      if (!r.ok) setState({ kind: "error", failure: r });
-      else if (isNotConfigured(r.data)) setState({ kind: "none" });
-      else setState({ kind: "ok", data: r.data });
-    });
-    return () => {
-      current = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, again, enabled]);
-  return [state, () => setAgain((n) => n + 1)];
-}
-
-// 读不到：照现有的「读不到……」加重试；看守说它读不到历史时，多说一句是为什么。
-function ReadFailed({ what, failure, onRetry }: { what: string; failure: Failure; onRetry: () => void }) {
-  const downstream = failure.body.downstream as { error?: string } | undefined;
-  return (
-    <div className="stack panel-note">
-      <LoadError what={what} error={failure} onRetry={onRetry} />
-      {downstream?.error === "history_unavailable" ? <p className="muted">看守说它读不到这个池的发布历史（没有给历史目录，或者历史读不成样子）。</p> : null}
-    </div>
-  );
-}
-
-// 骨架：框架先出来，数据到了再填。放在已经有标题的面板里，所以不再套一层面板。
-function Skeleton({ label }: { label: string }) {
-  return (
-    <div className="panel-note" aria-busy="true">
-      <p className="sr-only" role="status">{label}</p>
-      <div aria-hidden="true">
-        <span className="skeleton pct-60" />
-        <span className="skeleton pct-90" />
-        <span className="skeleton pct-40" />
-      </div>
-    </div>
-  );
-}
+import { Badge, CopyButton, Notice, Time, Trunc } from "../../ui";
+import { DiffLists, diffTotal } from "./Diff";
+import { RollbackDialog, RollbackOutcomeNotice } from "./Rollback";
+import { ReadFailed, Skeleton, useRead, type Load } from "./read";
+import type { RollbackOutcome } from "./rollbackwords";
+import { checkSnapshot, commandText, dash, hasTemplate, matchText, publishedByFabric, releaseStateText, releaseTone, timeoutText } from "./words";
 
 const NO_PORT = "这个池没有配发布历史的读口（池清单里没有写看守的操作员口），所以这里读不到它的路由和发布历史。";
 
-export function PoolReleasesPanels({ pool, rev }: { pool: PoolOverview; rev: number }) {
+// 回滚给不给：fabric（池由 Fabric 发布，只能看）、unsure（读不到 Fabric 状态，说不准）、checking（还在读）、
+// off（看守没开开关）、viewer（不是操作员：不给，也不多说）、ready（给）。
+export type RollbackMode = "fabric" | "unsure" | "checking" | "off" | "viewer" | "ready";
+
+export function PoolReleasesPanels({ pool, rev, canWrite, sub }: { pool: PoolOverview; rev: number; canWrite: boolean; sub: string }) {
   const [list, retryList] = useRead<PoolReleases>(() => getPoolReleases(pool.name), [pool.name, rev]);
   const current = list.kind === "ok" ? list.data.current : null;
   const [routes, retryRoutes] = useRead<ReleaseRoutes>(() => getReleaseRoutes(pool.name, current ?? 0), [pool.name, current, rev], current !== null);
+  // 这个池是不是由 Fabric 发布：出站池读一下 Fabric 状态口（没配就是人手发布）；历史里在用的那一条是 Fabric 发的也算。
+  const [fabric] = useRead<FabricStatus>(() => getFabricStatus(pool.name), [pool.name, rev], pool.kind === "egress" && list.kind === "ok");
+  const currentRelease = list.kind === "ok" ? list.data.releases.find((r) => r.number === current) : undefined;
+  let mode: RollbackMode;
+  if (list.kind !== "ok") mode = "viewer";
+  else if (currentRelease && publishedByFabric(currentRelease)) mode = "fabric";
+  else if (pool.kind === "egress" && fabric.kind === "loading") mode = "checking";
+  else if (pool.kind === "egress" && fabric.kind === "ok") mode = "fabric";
+  else if (pool.kind === "egress" && fabric.kind === "error") mode = "unsure";
+  else if (!canWrite) mode = "viewer";
+  else if (!list.data.rollback_enabled) mode = "off";
+  else mode = "ready";
   return (
     <>
       <RoutesPanel pool={pool} list={list} routes={routes} current={current} retryList={retryList} retryRoutes={retryRoutes} />
-      <HistoryPanel pool={pool} list={list} retry={retryList} />
+      <HistoryPanel pool={pool} list={list} retry={retryList} mode={mode} canWrite={canWrite} sub={sub} />
     </>
   );
 }
@@ -173,7 +143,22 @@ function RouteTable({ routes }: { routes: SnapshotRoute[] }) {
 
 // ---- 发布历史 ----
 
-function HistoryPanel({ pool, list, retry }: { pool: PoolOverview; list: Load<PoolReleases>; retry: () => void }) {
+function HistoryPanel({ pool, list, retry, mode, canWrite, sub }: { pool: PoolOverview; list: Load<PoolReleases>; retry: () => void; mode: RollbackMode; canWrite: boolean; sub: string }) {
+  const [target, setTarget] = useState<ReleaseView | null>(null);
+  const [outcome, setOutcome] = useState<RollbackOutcome | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const ready = mode === "ready";
+  const currentNumber = list.kind === "ok" ? list.data.current : null;
+  const currentRelease = list.kind === "ok" ? list.data.releases.find((r) => r.number === currentNumber) : undefined;
+
+  function finished(o: RollbackOutcome) {
+    setTarget(null);
+    setOutcome(o);
+    if (o.reload) retry();
+    // 框关的时候浏览器把焦点还给打开它的按钮；做成了、在用的变了的时候那个按钮已经没有了（或马上没有），焦点改放到结局这一条上
+    if (o.moveFocus) requestAnimationFrame(() => box.current?.focus());
+  }
+
   let body;
   if (list.kind === "loading") body = <Skeleton label="正在读取发布历史" />;
   else if (list.kind === "none") body = <p className="panel-note muted" data-state="not-configured">{NO_PORT}</p>;
@@ -203,11 +188,12 @@ function HistoryPanel({ pool, list, retry }: { pool: PoolOverview; list: Load<Po
             </thead>
             <tbody>
               {list.data.releases.map((r) => (
-                <ReleaseRow key={r.number} pool={pool.name} release={r} />
+                <ReleaseRow key={r.number} pool={pool.name} release={r} rollback={ready ? { enabled: r.recorded_state === "ACTIVE" && !r.current && currentNumber !== null, start: () => { setOutcome(null); setTarget(r); } } : undefined} />
               ))}
             </tbody>
           </table>
         </div>
+        <RollbackNote mode={mode} canWrite={canWrite} />
       </>
     );
   return (
@@ -216,12 +202,30 @@ function HistoryPanel({ pool, list, retry }: { pool: PoolOverview; list: Load<Po
         <h2 id="history-h">发布历史</h2>
         <small>新的在前。「谁」和备注是发布的进程与操作员自己写的，没有人核实。</small>
       </div>
+      {outcome ? <RollbackOutcomeNotice outcome={outcome} onReload={retry} boxRef={box} /> : null}
       {body}
+      <RollbackDialog pool={pool} target={target} current={currentNumber !== null ? { number: currentNumber, release: currentRelease } : null} sub={sub} onClose={() => setTarget(null)} onOutcome={finished} />
     </section>
   );
 }
 
-function ReleaseRow({ pool, release: r }: { pool: string; release: ReleaseView }) {
+// 历史下面那一句：回滚是什么样的，或者为什么这里不给。
+function RollbackNote({ mode, canWrite }: { mode: RollbackMode; canWrite: boolean }) {
+  switch (mode) {
+    case "ready":
+      return <p className="panel-note muted" data-rollback-note="ready">回滚会先列出要增、删、改的路由，填了理由、确认之后才做。</p>;
+    case "fabric":
+      return <p className="panel-note muted" data-rollback-note="fabric">这个池由 API Fabric 发布，回滚在 Fabric 里做，这里只能看。</p>;
+    case "off":
+      return <p className="panel-note muted" data-rollback-note="off">这个池的看守没有打开回滚，所以这里不给回滚的按钮；回滚要在服务器上用 gateway-control rollback 命令做。</p>;
+    case "unsure":
+      return canWrite ? <p className="panel-note muted" data-rollback-note="unsure">读不到 Fabric 的状态，不能确定这个池是不是由 Fabric 发布的，所以这里先不给回滚的按钮。</p> : null;
+    default:
+      return null;
+  }
+}
+
+function ReleaseRow({ pool, release: r, rollback }: { pool: string; release: ReleaseView; rollback?: { enabled: boolean; start: () => void } }) {
   const [open, setOpen] = useState(false);
   const fabric = publishedByFabric(r);
   const panelId = `diff-${r.number}`;
@@ -247,6 +251,14 @@ function ReleaseRow({ pool, release: r }: { pool: string; release: ReleaseView }
             {open ? "收起" : "改了什么"}
             <span className="sr-only"> #{r.number}</span>
           </button>
+          {rollback?.enabled ? (
+            <span className="cell-sub">
+              <button type="button" className="btn btn-sm" onClick={rollback.start}>
+                回滚到这一版…
+                <span className="sr-only"> #{r.number}</span>
+              </button>
+            </span>
+          ) : null}
         </td>
       </tr>
       {open ? (
@@ -271,53 +283,14 @@ function ReleaseChanges({ pool, release }: { pool: string; release: ReleaseView 
   if (diff.kind === "error") return <ReadFailed what="这一条改了什么" failure={diff.failure} onRetry={retry} />;
   const d = diff.data;
   if (d.against === null || d.diff === null) return <p className="muted" data-diff="first">这是第一条：它之前没有生效过的发布，没有东西可比。</p>;
-  const { added, removed, changed } = d.diff;
-  const same = added.length + removed.length + changed.length === 0;
+  const same = diffTotal(d.diff) === 0;
   return (
     <div className="diff" data-diff="compared">
       <p className="muted">
         与前一条生效的发布 #{d.against} 比{release.state === "FAILED" ? "（这一条没有生效，下面是它想做的改动）" : ""}：
       </p>
       {same ? <p>路由没有变化。</p> : null}
-      {added.length ? (
-        <div>
-          <h3 className="diff-h">增了 {added.length} 条</h3>
-          <ul className="diff-list" data-kind="added">
-            {added.map((r) => (
-              <li key={r.name}><strong>{r.name}</strong> <span className="mono">{routeLine(r)}</span></li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {removed.length ? (
-        <div>
-          <h3 className="diff-h">删了 {removed.length} 条</h3>
-          <ul className="diff-list" data-kind="removed">
-            {removed.map((r) => (
-              <li key={r.name}><strong>{r.name}</strong> <span className="mono">{routeLine(r)}</span></li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {changed.length ? (
-        <div>
-          <h3 className="diff-h">改了 {changed.length} 条</h3>
-          <ul className="diff-list" data-kind="changed">
-            {changed.map((c) => (
-              <li key={c.name}>
-                <strong>{c.name}</strong>
-                <ul>
-                  {fieldChanges(c).map((f) => (
-                    <li key={f.field} data-field={f.field}>
-                      {f.label}：<span className="mono">{f.before}</span> 改成 <span className="mono">{f.after}</span>
-                    </li>
-                  ))}
-                </ul>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
+      <DiffLists diff={d.diff} />
     </div>
   );
 }

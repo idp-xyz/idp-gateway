@@ -50,7 +50,7 @@ test("wanbexpress: the real Fabric port has received nothing yet, three releases
   await expect(fabric.locator("[data-fabric=idle]")).toContainText("还没有收到过发布");
   const history = page.locator("[data-block=history]");
   await expect(history.locator("tbody tr[data-release]")).toHaveCount(4);
-  await expect(history.getByText("Fabric 发布")).toHaveCount(3);
+  await expect(history.locator("tbody").getByText("Fabric 发布")).toHaveCount(3);
   await expect(history.locator('tr[data-release="4"]')).toContainText("回滚到 #1");
   await expect(history.locator('tr[data-release="4"]')).toContainText("back to 1");
   await expect(history.locator('tr[data-release="3"]')).toContainText("没有生效");

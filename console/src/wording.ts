@@ -346,6 +346,12 @@ export function describeEvent(ev: ChangeEvent): EventText {
     case "operation.unban":
       what = `${want("恢复了", "想恢复")}操作 ${target}`;
       break;
+    case "pool.rollback": {
+      // target 是要回到的发布编号；做成时审计行的 ref 是新的发布编号
+      const made = done ? str(ev.console_record?.ref) : undefined;
+      what = `${want("把池回滚到了", "想把池回滚到")}发布 #${target}${made ? `（发布历史里新的一条是 #${made}）` : ""}`;
+      break;
+    }
     default: {
       const op = str(ev.limiter_record?.operation);
       what = `改了一项设置${op ? `（限流服务的操作 ${op}）` : ""}`;

@@ -36,6 +36,7 @@
 //   historyMismatch 正常，但看守报告万邦池在跑的快照与发布历史里最后生效的那一条的不一致
 //
 // 写操作的几个固定的触发（理由写成这几个词；形状照 internal/opsconsole 的 Surface 与 Mutate 写出来的，见 console/src/writes.ts）：
+//   rollbackOff 池的看守没有打开回滚的开关（pooldetail.mjs）
 //   池回滚的几种结果见 rollback.mjs 开头（做成之后发布列表真的多一条 rollback）
 //   dup（封禁的值）           409 already_blocked
 //   stale-test                409 version_conflict（额度表）
@@ -211,6 +212,8 @@ async function api(req, res, url, scenario) {
     const b = record.body ?? {};
     // 池回滚（rollback.mjs）：理由与别的检查在那里，应答是几种固定结果，做成之后池页的读口跟着变。
     if (route === "/v1/pools/rollback") {
+      // 理由写成 slow-keeper：看守做得慢（页面要把控制键灰掉、不让第二次提交）
+      if (b.reason === "slow-keeper") await sleep(1500);
       const out = rollback(fixtures, scenario, b, rolledBack, shifted);
       return reply(out.status, out.body);
     }
