@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>没有数据</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+a{color:#2449C9}a:hover{color:#16308F}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-weight:500;font-size:12px;color:#5B6472;padding:10px 12px;border-bottom:1px solid #E3E6EB;white-space:nowrap}
+td{padding:12px;border-bottom:1px solid #EEF0F3;font-size:14px;white-space:nowrap}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background: #F4F5F7; color: #16191F; font-family: Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; font-size: 14px; line-height: 1.5">
+<nav aria-label="页面" style="flex: 1 1 232px; box-sizing: border-box; background: #141821; color: #C9D1DC; padding: 20px 14px; display: flex; flex-direction: column; gap: 20px">
+<div style="padding: 0 8px">
+<div style="font-size: 16px; font-weight: 700; color: #FFFFFF">IDP Gateway</div>
+<div style="font-size: 12px; color: #9AA5B4">运维控制台</div>
+</div>
+<div style="margin: 0 8px; padding: 8px 10px; border-radius: 8px; background: #2A2210; color: #FFD27A; font-size: 12px; font-weight: 500">沙箱环境 · gw.idp.xyz</div>
+<div style="display: flex; flex-direction: column; gap: 2px">
+<a href="Main.dc.html" aria-current="page" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; background: #26304A; color: #FFFFFF; font-weight: 600; text-decoration: none">总览</a>
+<a href="Requests.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">请求排查</a>
+<a href="Callers.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">调用方</a>
+<a href="Limits.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">限流与封禁</a>
+<a href="Pool.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">池</a>
+<a href="Changes.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">修改记录</a>
+</div>
+<div style="margin-top: auto; padding: 12px 8px 0; border-top: 1px solid #2A3140; font-size: 12px">
+<div style="color: #FFFFFF; font-weight: 500">zhongsunqiao@idp.xyz</div>
+<div style="display: flex; justify-content: space-between; color: #9AA5B4"><span>操作员</span><a href="#top" style="color: #9AA5B4">退出登录</a></div>
+</div>
+</nav>
+<main id="top" style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 16px"><div>
+<h1 style="margin: 0; font-size: 22px; font-weight: 700">总览</h1>
+<div style="color: #5B6472; font-size: 13px">最近 1 小时 · <span style="background: #ECEEF2; color: #3D4654; padding: 1px 8px; border-radius: 999px; font-size: 12px">示例数据</span></div>
+</div>
+<div role="status" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 12px 16px; border-radius: 10px; background: #FFF1D6; color: #8A4B00"><div style="flex: 1 1 420px; min-width: 0"><span style="font-weight: 700">ingress 从 11:00 起没有数据（12 分钟）。</span> 日志收集没有收到这个池的记录。下面 ingress 的数字停在 11:00，不代表没有流量。</div><a href="Pool.dc.html" style="font-weight: 600; color: #8A4B00">看这个池</a></div>
+<section style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 16px 18px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 12px"><h2 style="margin: 0; font-size: 15px; font-weight: 600">ingress 每分钟请求量</h2><span style="font-size: 12px; color: #5B6472">数据到 11:00</span></div>
+<div role="img" aria-label="每分钟请求量，11:00 之后没有数据" style="display: flex; align-items: stretch; gap: 3px; height: 150px; border-bottom: 1px solid #E3E6EB">
+<sc-for list="{{ bars }}" as="b" hint-placeholder-count="30">
+<div style="flex: 1 1 0; display: flex; flex-direction: column; justify-content: flex-end"><div style="height: {{ b.h }}; background: #2449C9"></div></div>
+</sc-for>
+<div style="flex: 8 1 0; display: flex; align-items: center; justify-content: center; border: 2px dashed #CDD2DA; border-bottom: 0; border-radius: 6px 6px 0 0; color: #5B6472; font-size: 13px">没有数据</div>
+</div>
+<div style="display: flex; justify-content: space-between; font-size: 12px; color: #5B6472; margin-top: 6px"><span>10:12</span><span>10:32</span><span>10:52</span><span>11:12</span></div>
+</section>
+<section style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px;">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600; padding: 14px 18px 6px">池</h2>
+<div style="overflow-x: auto"><table>
+<thead><tr><th scope="col">池</th><th scope="col">状态</th><th scope="col">请求/分</th><th scope="col">说明</th></tr></thead>
+<tbody>
+<tr><td><span style="font-weight: 600">ingress</span> <span style="color: #5B6472; font-size: 12px">入口</span></td><td><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #E3F4EA; color: #0F6B3D">健康</span></td><td><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #ECEEF2; color: #3D4654">没有数据</span></td><td style="color: #5B6472">11:00 之后没有收到记录。池本身的检查都通过</td></tr>
+<tr><td><span style="font-weight: 600">wanbexpress</span> <span style="color: #5B6472; font-size: 12px">出站</span></td><td><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #E3F4EA; color: #0F6B3D">健康</span></td><td style="font-variant-numeric: tabular-nums">86</td><td style="color: #5B6472">数据到 11:12:30</td></tr>
+<tr><td><span style="font-weight: 600">sfintl</span> <span style="color: #5B6472; font-size: 12px">出站</span></td><td><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #E3F4EA; color: #0F6B3D">健康</span></td><td style="font-variant-numeric: tabular-nums">0</td><td style="color: #5B6472">这 1 小时确实没有请求。数据到 11:12:30</td></tr>
+</tbody></table></div>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { bars: [38,42,40,45,41,39,44,47,43,40,42,46,48,44,41,43,45,47,50,52,49,46,48,55,52,49,47,45,46,44].map(function (v) { return { h: v + '%' }; }) };
+}
+}
+</script>
+</body>
+</html>

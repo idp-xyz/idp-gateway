@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>限流与封禁</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+a{color:#2449C9}a:hover{color:#16308F}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-weight:500;font-size:12px;color:#5B6472;padding:10px 12px;border-bottom:1px solid #E3E6EB;white-space:nowrap}
+td{padding:12px;border-bottom:1px solid #EEF0F3;font-size:14px;white-space:nowrap}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background: #F4F5F7; color: #16191F; font-family: Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; font-size: 14px; line-height: 1.5">
+<nav aria-label="页面" style="flex: 1 1 232px; box-sizing: border-box; background: #141821; color: #C9D1DC; padding: 20px 14px; display: flex; flex-direction: column; gap: 20px">
+<div style="padding: 0 8px">
+<div style="font-size: 16px; font-weight: 700; color: #FFFFFF">IDP Gateway</div>
+<div style="font-size: 12px; color: #9AA5B4">运维控制台</div>
+</div>
+<div style="margin: 0 8px; padding: 8px 10px; border-radius: 8px; background: #2A2210; color: #FFD27A; font-size: 12px; font-weight: 500">沙箱环境 · gw.idp.xyz</div>
+<div style="display: flex; flex-direction: column; gap: 2px">
+<a href="Main.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">总览</a>
+<a href="Requests.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">请求排查</a>
+<a href="Callers.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">调用方</a>
+<a href="Limits.dc.html" aria-current="page" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; background: #26304A; color: #FFFFFF; font-weight: 600; text-decoration: none">限流与封禁</a>
+<a href="Pool.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">池</a>
+<a href="Changes.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">修改记录</a>
+</div>
+<div style="margin-top: auto; padding: 12px 8px 0; border-top: 1px solid #2A3140; font-size: 12px">
+<div style="color: #FFFFFF; font-weight: 500">zhongsunqiao@idp.xyz</div>
+<div style="display: flex; justify-content: space-between; color: #9AA5B4"><span>操作员</span><a href="#top" style="color: #9AA5B4">退出登录</a></div>
+</div>
+</nav>
+<main id="top" style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<div>
+<h1 style="margin: 0; font-size: 22px; font-weight: 700">限流与封禁</h1>
+<div style="color: #5B6472; font-size: 13px">改动从下一个请求起生效，每一次都记进修改记录 · <span style="background: #ECEEF2; color: #3D4654; padding: 1px 8px; border-radius: 999px; font-size: 12px">示例数据</span></div>
+</div>
+<label style="display: flex; align-items: center; gap: 8px; color: #5B6472; font-size: 13px">池
+<select style="height: 44px; padding: 0 10px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit"><option>ingress（入口）</option><option>wanbexpress（出站）</option><option>sfintl（出站）</option></select>
+</label>
+</div>
+
+<div role="tablist" aria-label="分类" style="display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid #E3E6EB">
+<sc-for list="{{ tabs }}" as="t" hint-placeholder-count="3">
+<button type="button" role="tab" aria-selected="{{ t.on }}" onClick="{{ t.pick }}" style="height: 44px; padding: 0 16px; border: 0; border-bottom: 3px solid {{ t.line }}; background: none; color: {{ t.fg }}; font: inherit; font-weight: {{ t.weight }}; cursor: pointer">{{ t.label }} <span style="color: #5B6472; font-weight: 400; font-variant-numeric: tabular-nums">{{ t.count }}</span></button>
+</sc-for>
+</div>
+
+<sc-if value="{{ showBlocks }}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start">
+<section style="flex: 3 1 560px; min-width: 0; background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600; padding: 14px 18px 6px">正在拦截的</h2>
+<div style="overflow-x: auto">
+<table>
+<thead><tr><th scope="col">对象</th><th scope="col">理由</th><th scope="col">到期</th><th scope="col"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">操作</span></th></tr></thead>
+<tbody>
+<sc-for list="{{ blocks }}" as="b" hint-placeholder-count="3">
+<tr>
+<td><span style="font-size: 12px; color: #5B6472">{{ b.kind }}</span> <span style="font-weight: 600">{{ b.name }}</span><div style="font-size: 12px; color: #5B6472">{{ b.scope }} · {{ b.id }}</div></td>
+<td style="white-space: normal; min-width: 200px">{{ b.reason }}<div style="font-size: 12px; color: #5B6472">{{ b.by }} · {{ b.ago }}</div></td>
+<td style="color: {{ b.expColor }}; font-weight: {{ b.expWeight }}">{{ b.expires }}</td>
+<td style="text-align: right"><button type="button" style="height: 44px; padding: 0 14px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; cursor: pointer">解封…</button></td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+<p style="margin: 0; padding: 12px 18px; color: #5B6472; font-size: 13px">封了超过 7 天的会标出来，提醒回头看一眼还要不要封。已过期的 1 条不再拦截，<a href="#top">查看</a>。</p>
+</section>
+
+<form aria-labelledby="add-h" style="flex: 1 1 340px; min-width: 0; box-sizing: border-box; background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 14px">
+<h2 id="add-h" style="margin: 0; font-size: 15px; font-weight: 600">新增封禁</h2>
+<div>
+<div style="font-size: 13px; color: #5B6472; margin-bottom: 6px">封谁</div>
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid #CDD2DA; border-radius: 8px">
+<div style="min-width: 0"><span style="font-size: 12px; color: #5B6472">调用方</span> <span style="font-weight: 600">partner-erp-a</span><div style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: #5B6472; overflow-wrap: anywhere">b83e5d17-91c4-4f2b-8e6a-0d3c7a5f1e22</div></div>
+<button type="button" style="flex: none; height: 36px; padding: 0 12px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; font-size: 13px; cursor: pointer">换一个</button>
+</div>
+</div>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #5B6472">范围
+<select style="height: 44px; padding: 0 10px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit"><option>所有后端</option><option>只封 myshop</option></select>
+</label>
+<div>
+<div id="exp-l" style="font-size: 13px; color: #5B6472; margin-bottom: 6px">多久之后自动解封</div>
+<div role="group" aria-labelledby="exp-l" style="display: flex; flex-wrap: wrap; background: #E7EAEF; border-radius: 8px; padding: 3px">
+<sc-for list="{{ expiries }}" as="e" hint-placeholder-count="4">
+<button type="button" aria-pressed="{{ e.on }}" onClick="{{ e.pick }}" style="flex: 1 1 auto; height: 38px; padding: 0 10px; border: 0; border-radius: 6px; background: {{ e.bg }}; color: #16191F; font: inherit; font-weight: {{ e.weight }}; cursor: pointer">{{ e.label }}</button>
+</sc-for>
+</div>
+</div>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #5B6472">理由（必填，会记进修改记录）
+<textarea rows="2" style="box-sizing: border-box; width: 100%; padding: 10px 12px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; resize: vertical">2 秒内超过 20 次，疑似脚本失控，已联系对方</textarea>
+</label>
+<div role="status" style="padding: 12px 14px; border-radius: 8px; background: #FDE7E7; color: #7A1013; font-size: 13px">
+<div style="font-weight: 600; margin-bottom: 4px">点「封禁」之后会发生什么</div>
+<ul style="margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px">
+<li>partner-erp-a 的请求从下一个起全部被拒绝（403）。</li>
+<li>最近 1 小时它发了 3,902 个请求，其中 96 个已经被限流。</li>
+<li>正在进行的请求不会被切断。</li>
+<li>{{ expiryLine }}</li>
+</ul>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button type="button" style="height: 44px; padding: 0 18px; border: 1px solid #A4161A; border-radius: 8px; background: #A4161A; color: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">封禁 partner-erp-a</button>
+<button type="button" style="height: 44px; padding: 0 14px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; cursor: pointer">取消</button>
+</div>
+</form>
+</div>
+</sc-if>
+
+<sc-if value="{{ showRules }}" hint-placeholder-val="{{ false }}">
+<section style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 18px">
+<div style="color: #5B6472; font-size: 13px">现在生效的是版本 <span style="font-family: 'JetBrains Mono', ui-monospace, monospace; color: #16191F">4be1c09a</span> · 6 小时前由 zhongsunqiao 修改 · <span style="color: #0F6B3D; font-weight: 600">读取正常</span></div>
+<button type="button" style="height: 44px; padding: 0 16px; border: 1px solid #2449C9; border-radius: 8px; background: #2449C9; color: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">添加规则</button>
+</div>
+<div style="overflow-x: auto">
+<table>
+<thead><tr><th scope="col">规则</th><th scope="col">对谁生效</th><th scope="col">上限</th><th scope="col">现在最接近上限的</th><th scope="col"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">操作</span></th></tr></thead>
+<tbody>
+<sc-for list="{{ rules }}" as="r" hint-placeholder-count="6">
+<tr>
+<td><span style="font-weight: 600">{{ r.name }}</span><div style="font-size: 12px; color: #5B6472">{{ r.note }}</div></td>
+<td>{{ r.who }}</td>
+<td><span style="font-weight: 600; font-variant-numeric: tabular-nums">{{ r.rate }}</span><div style="font-size: 12px; color: #5B6472">{{ r.burst }}</div></td>
+<td>
+<div style="display: flex; align-items: center; gap: 8px">
+<div style="width: 96px; height: 8px; border-radius: 4px; background: #E7EAEF; overflow: hidden"><div style="width: {{ r.use }}; height: 100%; background: {{ r.bar }}"></div></div>
+<span style="font-size: 13px; color: {{ r.useColor }}; font-weight: {{ r.useWeight }}">{{ r.useText }}</span>
+</div>
+</td>
+<td style="text-align: right"><button type="button" style="height: 44px; padding: 0 14px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; cursor: pointer">修改…</button></td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+<p style="margin: 0; padding: 12px 18px; color: #5B6472; font-size: 13px">改任何一条规则都会让所有计数重新开始：正在被限速的调用方会马上重新有一整份额度。</p>
+</section>
+</sc-if>
+
+<sc-if value="{{ showRevoked }}" hint-placeholder-val="{{ false }}">
+<section style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 18px">
+<div style="color: #5B6472; font-size: 13px">出站池上停用一个承运商账户，或者停用一个操作。池：wanbexpress</div>
+<button type="button" style="height: 44px; padding: 0 14px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; cursor: pointer">停用账户或操作…</button>
+</div>
+<div style="overflow-x: auto">
+<table>
+<thead><tr><th scope="col">停用的是</th><th scope="col">原因</th><th scope="col">谁、何时</th><th scope="col"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">操作</span></th></tr></thead>
+<tbody>
+<tr><td><span style="font-size: 12px; color: #5B6472">账户</span> <span style="font-weight: 600">wanb-old-partner</span></td><td>合作终止</td><td>zhongsunqiao<div style="font-size: 12px; color: #5B6472">6 天前</div></td><td style="text-align: right"><button type="button" style="height: 44px; padding: 0 14px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; cursor: pointer">恢复…</button></td></tr>
+<tr><td><span style="font-size: 12px; color: #5B6472">操作</span> <span style="font-weight: 600">删除包裹</span> <span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: #5B6472">parcels.delete</span></td><td>承运商通知删除接口维护</td><td>zhongsunqiao<div style="font-size: 12px; color: #5B6472">1 天前</div></td><td style="text-align: right"><button type="button" style="height: 44px; padding: 0 14px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; cursor: pointer">恢复…</button></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</sc-if>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+renderVals() {
+var self = this; var st = this.state || {};
+var tab = st.tab || 'blocks'; var exp = st.exp || '24h';
+var tabs = [['blocks', '封禁', 3], ['rules', '额度规则', 6], ['revoked', '出站停用', 2]].map(function (t) {
+var on = t[0] === tab;
+return { label: t[1], count: t[2], on: on ? 'true' : 'false', line: on ? '#2449C9' : 'transparent', fg: on ? '#16191F' : '#3D4654', weight: on ? 600 : 400, pick: function () { self.setState({ tab: t[0] }); } };
+});
+var lines = { '1h': '1 小时后自动解封。', '24h': '24 小时后自动解封。', '7d': '7 天后自动解封。', never: '不会自动解封，要有人手动解封。' };
+var expiries = [['1h', '1 小时'], ['24h', '24 小时'], ['7d', '7 天'], ['never', '不自动解封']].map(function (e) {
+var on = e[0] === exp;
+return { label: e[1], on: on ? 'true' : 'false', bg: on ? '#FFFFFF' : 'transparent', weight: on ? 600 : 400, pick: function () { self.setState({ exp: e[0] }); } };
+});
+var blocks = [
+{ kind: '调用方', name: 'load-test-client', id: 'load-test-client', scope: '所有后端', reason: '压测结束后忘记停', by: 'zhongsunqiao', ago: '3 小时前', expires: '21 小时后', expColor: '#16191F', expWeight: 400 },
+{ kind: '租户', name: 'myshop 商户 0193', id: 't-0193af2c', scope: '所有后端', reason: '欠费停用，财务 11-28 通知', by: 'zhongsunqiao', ago: '10 天前', expires: '不到期 · 已超 7 天', expColor: '#8A4B00', expWeight: 600 },
+{ kind: '调用方', name: 'check-revoke-tmp', id: 'check-revoke-tmp', scope: '只封 standin', reason: '演练', by: 'ops-check', ago: '2 天前', expires: '明天 11:12', expColor: '#16191F', expWeight: 400 }
+];
+function rule(name, note, who, rate, burst, use, text) {
+var hot = use >= 90;
+return { name: name, note: note, who: who, rate: rate, burst: burst, use: use + '%', useText: text, bar: hot ? '#E8843C' : '#2449C9', useColor: hot ? '#8A4B00' : '#5B6472', useWeight: hot ? 600 : 400 };
+}
+var rules = [
+rule('每个调用方', '默认规则', '所有调用方，按后端分别计', '每秒 10 次', '最多连发 20 次', 96, 'partner-erp-a 96%'),
+rule('每个后端的总量', '保护后端', '每个后端', '每秒 200 次', '最多连发 400 次', 31, 'myshop 31%'),
+rule('每个租户', '默认规则', '所有租户，按后端分别计', '每秒 60 次', '最多连发 120 次', 44, 'myshop 商户 0193 44%'),
+rule('myshop 下单接口', '写操作单独限', '后端 myshop 的每个调用方、每条路由', '每秒 5 次', '最多连发 5 次', 20, 'myshop-web 20%'),
+rule('慢速合作方', '替代「每个调用方」', '调用方 myshop-web', '每秒 2 次', '最多连发 2 次', 50, 'myshop-web 50%'),
+rule('standin 放开', '巡检用', '后端 standin', '每秒 50 次', '最多连发 50 次', 2, '2%')
+];
+return { tabs: tabs, expiries: expiries, expiryLine: lines[exp], blocks: blocks, rules: rules, showBlocks: tab === 'blocks', showRules: tab === 'rules', showRevoked: tab === 'revoked' };
+}
+}
+</script>
+</body>
+</html>

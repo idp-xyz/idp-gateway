@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>添加额度规则</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+a{color:#2449C9}a:hover{color:#16308F}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-weight:500;font-size:12px;color:#5B6472;padding:10px 12px;border-bottom:1px solid #E3E6EB;white-space:nowrap}
+td{padding:12px;border-bottom:1px solid #EEF0F3;font-size:14px;white-space:nowrap}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background: #F4F5F7; color: #16191F; font-family: Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; font-size: 14px; line-height: 1.5">
+<nav aria-label="页面" style="flex: 1 1 232px; box-sizing: border-box; background: #141821; color: #C9D1DC; padding: 20px 14px; display: flex; flex-direction: column; gap: 20px">
+<div style="padding: 0 8px">
+<div style="font-size: 16px; font-weight: 700; color: #FFFFFF">IDP Gateway</div>
+<div style="font-size: 12px; color: #9AA5B4">运维控制台</div>
+</div>
+<div style="margin: 0 8px; padding: 8px 10px; border-radius: 8px; background: #2A2210; color: #FFD27A; font-size: 12px; font-weight: 500">沙箱环境 · gw.idp.xyz</div>
+<div style="display: flex; flex-direction: column; gap: 2px">
+<a href="Main.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">总览</a>
+<a href="Requests.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">请求排查</a>
+<a href="Callers.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">调用方</a>
+<a href="Limits.dc.html" aria-current="page" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; background: #26304A; color: #FFFFFF; font-weight: 600; text-decoration: none">限流与封禁</a>
+<a href="Pool.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">池</a>
+<a href="Changes.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">修改记录</a>
+</div>
+<div style="margin-top: auto; padding: 12px 8px 0; border-top: 1px solid #2A3140; font-size: 12px">
+<div style="color: #FFFFFF; font-weight: 500">zhongsunqiao@idp.xyz</div>
+<div style="display: flex; justify-content: space-between; color: #9AA5B4"><span>操作员</span><a href="#top" style="color: #9AA5B4">退出登录</a></div>
+</div>
+</nav>
+<main id="top" style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 16px">
+<div>
+<div style="font-size: 13px; color: #5B6472"><a href="Limits.dc.html">限流与封禁</a> / 额度规则 / 添加</div>
+<h1 style="margin: 4px 0 0; font-size: 22px; font-weight: 700">添加额度规则</h1>
+<div style="color: #5B6472; font-size: 13px">池 ingress · 从上到下填，右边随时写着保存之后会怎样 · <span style="background: #ECEEF2; color: #3D4654; padding: 1px 8px; border-radius: 999px; font-size: 12px">示例数据</span></div>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start">
+<form aria-label="额度规则" style="flex: 3 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+
+<section aria-labelledby="s1" style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 16px 18px">
+<h2 id="s1" style="margin: 0 0 4px; font-size: 15px; font-weight: 600">1　这条规则管谁</h2>
+<div role="group" aria-labelledby="s1" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-top: 10px">
+<sc-for list="{{ scopes }}" as="s" hint-placeholder-count="4">
+<button type="button" aria-pressed="{{ s.on }}" onClick="{{ s.pick }}" style="text-align: left; padding: 12px 14px; border-radius: 10px; border: 2px solid {{ s.border }}; background: {{ s.bg }}; color: #16191F; font: inherit; cursor: pointer"><span style="display: block; font-weight: 600">{{ s.label }}</span><span style="display: block; font-size: 12px; color: #5B6472">{{ s.note }}</span></button>
+</sc-for>
+</div>
+<sc-if value="{{ needsTarget }}" hint-placeholder-val="{{ true }}">
+<div style="margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid #CDD2DA; border-radius: 8px">
+<div style="flex: 1 1 240px; min-width: 0"><span style="font-size: 12px; color: #5B6472">{{ targetKind }}</span> <span style="font-weight: 600">{{ targetName }}</span><div style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: #5B6472; overflow-wrap: anywhere">{{ targetId }}</div></div>
+<button type="button" style="flex: none; height: 36px; padding: 0 12px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; font-size: 13px; cursor: pointer">换一个</button>
+</div>
+</sc-if>
+</section>
+
+<section aria-labelledby="s2" style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 16px 18px">
+<h2 id="s2" style="margin: 0 0 4px; font-size: 15px; font-weight: 600">2　上限是多少</h2>
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px">
+<label for="win" style="color: #16191F">每</label><input id="win" type="number" defaultValue="1" min="1" style="height: 44px; box-sizing: border-box; padding: 0 12px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; width: 72px"><span>秒最多</span>
+<label for="max" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">最多几次</label><input id="max" type="number" defaultValue="2" min="1" style="height: 44px; box-sizing: border-box; padding: 0 12px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; width: 88px"><span>次，</span>
+<label for="burst">一下子最多连发</label><input id="burst" type="number" defaultValue="2" min="1" style="height: 44px; box-sizing: border-box; padding: 0 12px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; width: 88px"><span>次</span>
+</div>
+<p style="margin: 8px 0 0; font-size: 13px; color: #5B6472">相当于每分钟 120 次。“连发”是攒着没用的额度一次能用掉多少，不能比前面那个数大。</p>
+</section>
+
+<section aria-labelledby="s3" style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 16px 18px">
+<h2 id="s3" style="margin: 0 0 4px; font-size: 15px; font-weight: 600">3　额度怎么分</h2>
+<p style="margin: 0 0 10px; font-size: 13px; color: #5B6472">勾上的每一项各有自己的一份额度，不勾就是大家共用一份。</p>
+<div style="display: flex; flex-direction: column; gap: 2px">
+<sc-for list="{{ splits }}" as="k" hint-placeholder-count="4">
+<label style="display: flex; align-items: center; gap: 10px; min-height: 44px"><input type="checkbox" checked="{{ k.checked }}" onChange="{{ k.toggle }}" style="width: 20px; height: 20px; margin: 0"><span><span style="font-weight: 600">{{ k.label }}</span> <span style="font-size: 13px; color: #5B6472">{{ k.note }}</span></span></label>
+</sc-for>
+</div>
+</section>
+
+<section aria-labelledby="s4" style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 16px 18px">
+<h2 id="s4" style="margin: 0 0 4px; font-size: 15px; font-weight: 600">4　和现有规则的关系</h2>
+<label style="display: flex; align-items: flex-start; gap: 10px; min-height: 44px; margin-top: 8px"><input type="checkbox" checked="{{ replaces }}" onChange="{{ toggleReplaces }}" style="width: 20px; height: 20px; margin: 2px 0 0"><span><span style="font-weight: 600">对它管的对象，取代“每个调用方”那条规则（现在每秒 10 次）</span><span style="display: block; font-size: 13px; color: #5B6472">不取代的话两条都算，谁先到上限谁拦。新规则比旧的宽时，必须取代才起作用。</span></span></label>
+</section>
+
+<section aria-labelledby="s5" style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 16px 18px">
+<h2 id="s5" style="margin: 0 0 8px; font-size: 15px; font-weight: 600">5　名字和理由</h2>
+<div style="display: flex; flex-wrap: wrap; gap: 12px">
+<label style="flex: 1 1 220px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #5B6472">规则的名字<input type="text" value="{{ ruleName }}" style="height: 44px; box-sizing: border-box; padding: 0 12px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px"></label>
+<label style="flex: 2 1 320px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #5B6472">理由（必填，会记进修改记录）<input type="text" defaultValue="合作方要求降速，邮件 12-08" style="height: 44px; box-sizing: border-box; padding: 0 12px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit;"></label>
+</div>
+</section>
+</form>
+
+<aside aria-labelledby="pv" style="flex: 2 1 340px; min-width: 0; box-sizing: border-box; background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 14px">
+<h2 id="pv" style="margin: 0; font-size: 15px; font-weight: 600">保存之后会怎样</h2>
+<div role="status" style="padding: 12px 14px; border-radius: 8px; background: #E8EDFB; color: #16308F; font-size: 14px; font-weight: 600">{{ headline }}</div>
+<ul style="margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13px">
+<sc-for list="{{ effects }}" as="e" hint-placeholder-count="3">
+<li style="color: {{ e.color }}">{{ e.text }}</li>
+</sc-for>
+</ul>
+<div style="padding: 10px 12px; border-radius: 8px; background: #FFF1D6; color: #8A4B00; font-size: 13px">保存任何一条规则都会让所有计数重新开始：正在被限速的调用方会马上重新有一整份额度。</div>
+<div style="font-size: 13px; color: #5B6472">基于版本 <span style="font-family: 'JetBrains Mono', ui-monospace, monospace; color: #16191F">4be1c09a</span>。保存时如果别人刚改过，会让你对照新的表再改一次，不会把别人的改动盖掉。</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button type="button" style="height: 44px; padding: 0 18px; border: 1px solid #2449C9; border-radius: 8px; background: #2449C9; color: #FFFFFF; font: inherit; font-weight: 600; cursor: pointer">保存规则</button>
+<a href="Limits.dc.html" style="display: inline-flex; align-items: center; height: 44px; box-sizing: border-box; padding: 0 14px; border: 1px solid #CDD2DA; border-radius: 8px; color: #16191F; text-decoration: none">取消</a>
+</div>
+<details style="font-size: 13px"><summary style="cursor: pointer; color: #5B6472; padding: 6px 0">写进额度文件的原样</summary>
+<pre style="margin: 6px 0 0; padding: 10px 12px; border-radius: 8px; background: #F4F5F7; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; overflow-x: auto; white-space: pre-wrap">{{ raw }}</pre>
+</details>
+</aside>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1160}}'>
+class Component extends DCLogic {
+renderVals() {
+var self = this; var st = this.state || {};
+var scope = st.scope || 'caller';
+var replaces = st.replaces == null ? true : st.replaces;
+var split = st.split || { backend: true, subject: true, tenant: false, route: false };
+var defs = {
+all: { label: '所有调用方', note: '一条共用的规则', kind: '', name: '', id: '', who: '所有调用方', rule: 'shared-new' },
+caller: { label: '只管一个调用方', note: '给某个客户单独调', kind: '调用方', name: 'partner-erp-a', id: 'b83e5d17-91c4-4f2b-8e6a-0d3c7a5f1e22', who: 'partner-erp-a', rule: 'caller-partner-erp-a' },
+tenant: { label: '只管一个租户', note: '这个租户下所有调用方', kind: '租户', name: '合作方 A', id: 't-7e21c4d0', who: '租户“合作方 A”', rule: 'tenant-partner-a' },
+backend: { label: '只管一个后端', note: '保护某个应用', kind: '后端', name: 'myshop', id: '入口池 ingress 后面的应用', who: '调 myshop 的请求', rule: 'backend-myshop' }
+};
+var scopes = ['all', 'caller', 'tenant', 'backend'].map(function (k) {
+var on = k === scope;
+return { label: defs[k].label, note: defs[k].note, on: on ? 'true' : 'false', border: on ? '#2449C9' : '#E3E6EB', bg: on ? '#EEF2FF' : '#FFFFFF', pick: function () { self.setState({ scope: k }); } };
+});
+var d = defs[scope];
+var splitDefs = [['backend', '每个后端', '各有一份'], ['subject', '每个调用方', '各有一份'], ['tenant', '每个租户', '各有一份'], ['route', '每条路由', '各有一份，适合单独限某个写接口']];
+var splits = splitDefs.map(function (s) {
+return { label: s[0] === 'backend' ? '每个后端' : s[1], note: s[2], checked: !!split[s[0]], toggle: function () { var n = Object.assign({}, split); n[s[0]] = !n[s[0]]; self.setState({ split: n }); } };
+});
+var parts = splitDefs.filter(function (s) { return split[s[0]]; }).map(function (s) { return s[1]; });
+var share = parts.length ? parts.join('、') + '各有一份额度' : '所有请求共用一份额度';
+var headline = d.who + '：每秒最多 2 次，一下子最多连发 2 次';
+var effects = [{ text: share + '。', color: '#16191F' }];
+if (scope === 'all') effects.push({ text: '这是共用规则，对所有调用方生效。', color: '#16191F' });
+else effects.push({ text: '只对' + d.who + '生效，其他的不变。', color: '#16191F' });
+if (replaces) effects.push({ text: '对' + d.who + '，原来“每个调用方”的每秒 10 次不再适用，以这条为准。', color: '#16191F' });
+else effects.push({ text: '原来“每个调用方”的每秒 10 次仍然同时生效。这条更严，所以实际上限是每秒 2 次。', color: '#16191F' });
+if (scope === 'caller') effects.push({ text: 'partner-erp-a 最近 1 小时最高到过每秒 9.6 次：保存之后它会有相当一部分请求被限流。', color: '#8A4B00' });
+var match = scope === 'all' ? '' : ', "match": {"' + { caller: 'subject', tenant: 'tenant', backend: 'backend' }[scope] + '": "…"}';
+var keys = splitDefs.filter(function (s) { return split[s[0]]; }).map(function (s) { return '"' + s[0] + '"'; }).join(', ');
+var raw = '{"id": "' + d.rule + '", "key_dimensions": [' + keys + '], "max_requests": 2, "window_seconds": 1, "burst": 2' + match + (replaces ? ', "replaces": ["per-subject-default"]' : '') + '}';
+return { scopes: scopes, needsTarget: scope !== 'all', targetKind: d.kind, targetName: d.name, targetId: d.id, splits: splits, replaces: replaces, toggleReplaces: function () { self.setState({ replaces: !replaces }); }, ruleName: d.rule, headline: headline, effects: effects, raw: raw };
+}
+}
+</script>
+</body>
+</html>

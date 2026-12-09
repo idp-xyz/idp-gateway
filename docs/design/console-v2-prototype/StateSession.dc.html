@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>登录过期与不在名单上</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+a{color:#2449C9}a:hover{color:#16308F}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-weight:500;font-size:12px;color:#5B6472;padding:10px 12px;border-bottom:1px solid #E3E6EB;white-space:nowrap}
+td{padding:12px;border-bottom:1px solid #EEF0F3;font-size:14px;white-space:nowrap}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background: #F4F5F7; color: #16191F; font-family: Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; font-size: 14px; line-height: 1.5">
+<main style="flex: 1 1 100%; box-sizing: border-box; min-height: 100vh; padding: 48px 32px; display: flex; flex-wrap: wrap; gap: 24px; align-items: center; justify-content: center">
+<section aria-labelledby="exp-h" style="flex: 1 1 360px; max-width: 460px; box-sizing: border-box; background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 28px; display: flex; flex-direction: column; gap: 12px">
+<div style="font-size: 13px; color: #5B6472">IDP Gateway 运维控制台 · 沙箱环境</div>
+<h1 id="exp-h" style="margin: 0; font-size: 22px; font-weight: 700">登录已过期</h1>
+<p style="margin: 0; color: #3D4654">你有一阵没有操作了。重新登录之后会回到刚才那一页，填到一半的内容还留着。</p>
+<a href="Main.dc.html" style="display: inline-flex; align-items: center; justify-content: center; height: 44px; padding: 0 18px; border-radius: 8px; background: #2449C9; color: #FFFFFF; font-weight: 600; text-decoration: none">重新登录</a>
+</section>
+<section aria-labelledby="deny-h" style="flex: 1 1 360px; max-width: 460px; box-sizing: border-box; background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 28px; display: flex; flex-direction: column; gap: 12px">
+<div style="font-size: 13px; color: #5B6472">IDP Gateway 运维控制台 · 沙箱环境</div>
+<h1 id="deny-h" style="margin: 0; font-size: 22px; font-weight: 700">这个账号不在名单上</h1>
+<p style="margin: 0; color: #3D4654">你已经登录了，但控制台的名单里没有这个账号，所以什么都看不到。</p>
+<div style="padding: 10px 12px; border-radius: 8px; background: #F4F5F7"><div style="font-size: 12px; color: #5B6472">你的账号</div><div style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px; overflow-wrap: anywhere">3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0</div></div>
+<p style="margin: 0; color: #3D4654">要用控制台，把上面这个账号发给 zhongsunqiao，由他加进名单。</p>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button type="button" style="height: 44px; padding: 0 14px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; cursor: pointer">复制账号</button>
+<a href="Main.dc.html" style="display: inline-flex; align-items: center; height: 44px; box-sizing: border-box; padding: 0 14px; border: 1px solid #CDD2DA; border-radius: 8px; color: #16191F; text-decoration: none">换一个账号登录</a>
+</div>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

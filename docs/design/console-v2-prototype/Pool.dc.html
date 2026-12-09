@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>池</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+a{color:#2449C9}a:hover{color:#16308F}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-weight:500;font-size:12px;color:#5B6472;padding:10px 12px;border-bottom:1px solid #E3E6EB;white-space:nowrap}
+td{padding:12px;border-bottom:1px solid #EEF0F3;font-size:14px;white-space:nowrap}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background: #F4F5F7; color: #16191F; font-family: Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; font-size: 14px; line-height: 1.5">
+<nav aria-label="页面" style="flex: 1 1 232px; box-sizing: border-box; background: #141821; color: #C9D1DC; padding: 20px 14px; display: flex; flex-direction: column; gap: 20px">
+<div style="padding: 0 8px">
+<div style="font-size: 16px; font-weight: 700; color: #FFFFFF">IDP Gateway</div>
+<div style="font-size: 12px; color: #9AA5B4">运维控制台</div>
+</div>
+<div style="margin: 0 8px; padding: 8px 10px; border-radius: 8px; background: #2A2210; color: #FFD27A; font-size: 12px; font-weight: 500">沙箱环境 · gw.idp.xyz</div>
+<div style="display: flex; flex-direction: column; gap: 2px">
+<a href="Main.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">总览</a>
+<a href="Requests.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">请求排查</a>
+<a href="Callers.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">调用方</a>
+<a href="Limits.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">限流与封禁</a>
+<a href="Pool.dc.html" aria-current="page" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; background: #26304A; color: #FFFFFF; font-weight: 600; text-decoration: none">池</a>
+<a href="Changes.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">修改记录</a>
+</div>
+<div style="margin-top: auto; padding: 12px 8px 0; border-top: 1px solid #2A3140; font-size: 12px">
+<div style="color: #FFFFFF; font-weight: 500">zhongsunqiao@idp.xyz</div>
+<div style="display: flex; justify-content: space-between; color: #9AA5B4"><span>操作员</span><a href="#top" style="color: #9AA5B4">退出登录</a></div>
+</div>
+</nav>
+<main id="top" style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<div>
+<h1 style="margin: 0; font-size: 22px; font-weight: 700">池</h1>
+<div style="color: #5B6472; font-size: 13px">一个池的全部情况：现在好不好、里面有哪些路由、是怎么变成这样的 · <span style="background: #ECEEF2; color: #3D4654; padding: 1px 8px; border-radius: 999px; font-size: 12px">示例数据</span></div>
+</div>
+<div role="group" aria-label="池" style="display: flex; flex-wrap: wrap; background: #E7EAEF; border-radius: 8px; padding: 3px">
+<sc-for list="{{ poolTabs }}" as="p" hint-placeholder-count="3">
+<button type="button" aria-pressed="{{ p.on }}" onClick="{{ p.pick }}" style="height: 38px; padding: 0 14px; border: 0; border-radius: 6px; background: {{ p.bg }}; color: #16191F; font: inherit; font-weight: {{ p.weight }}; cursor: pointer">{{ p.label }}</button>
+</sc-for>
+</div>
+</div>
+
+<section aria-label="现状" style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 16px 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px">
+<span style="font-size: 13px; font-weight: 700; padding: 4px 12px; border-radius: 999px; background: {{ head.bg }}; color: {{ head.fg }}">{{ head.badge }}</span>
+<div style="flex: 1 1 420px; min-width: 0"><div style="font-weight: 600">{{ head.title }}</div><div style="color: #5B6472; font-size: 13px">{{ head.detail }}</div></div>
+<div style="color: #5B6472; font-size: 13px">{{ head.fresh }}</div>
+</section>
+
+<div role="tablist" aria-label="分类" style="display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid #E3E6EB">
+<sc-for list="{{ tabs }}" as="t" hint-placeholder-count="3">
+<button type="button" role="tab" aria-selected="{{ t.on }}" onClick="{{ t.pick }}" style="height: 44px; padding: 0 16px; border: 0; border-bottom: 3px solid {{ t.line }}; background: none; color: {{ t.fg }}; font: inherit; font-weight: {{ t.weight }}; cursor: pointer">{{ t.label }}</button>
+</sc-for>
+</div>
+
+<sc-if value="{{ showStatus }}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start">
+<section aria-labelledby="chk-h" style="flex: 3 1 480px; min-width: 0; background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px;">
+<h2 id="chk-h" style="margin: 0; font-size: 15px; font-weight: 600; padding: 14px 18px 8px">逐项检查</h2>
+<ul style="list-style: none; margin: 0; padding: 0">
+<sc-for list="{{ checks }}" as="c" hint-placeholder-count="8">
+<li style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 10px 18px; border-top: 1px solid #EEF0F3">
+<span style="flex: none; width: 44px; text-align: center; font-size: 12px; font-weight: 600; padding: 1px 0; border-radius: 6px; background: {{ c.bg }}; color: {{ c.fg }}">{{ c.mark }}</span>
+<span style="flex: 0 0 132px; font-weight: 600">{{ c.name }}</span>
+<span style="flex: 1 1 260px; min-width: 0; color: {{ c.textColor }}">{{ c.text }}</span>
+</li>
+</sc-for>
+</ul>
+</section>
+
+<div style="flex: 2 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+<section aria-labelledby="up-h" style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px;">
+<h2 id="up-h" style="margin: 0; font-size: 15px; font-weight: 600; padding: 14px 18px 6px">转到哪里，那边好不好</h2>
+<div style="overflow-x: auto">
+<table>
+<thead><tr><th scope="col">后端</th><th scope="col" style="text-align: right">请求/分</th><th scope="col" style="text-align: right">出错</th><th scope="col" style="text-align: right">P95</th></tr></thead>
+<tbody>
+<sc-for list="{{ upstreams }}" as="u" hint-placeholder-count="2">
+<tr><td><span style="font-weight: 600">{{ u.name }}</span><div style="font-size: 12px; color: {{ u.noteColor }}">{{ u.note }}</div></td><td style="font-variant-numeric: tabular-nums; text-align: right">{{ u.rpm }}</td><td style="font-variant-numeric: tabular-nums; text-align: right; color: {{ u.errColor }}; font-weight: {{ u.errWeight }}">{{ u.err }}</td><td style="font-variant-numeric: tabular-nums; text-align: right">{{ u.p95 }}</td></tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+</section>
+<section aria-labelledby="cert-h" style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px;">
+<h2 id="cert-h" style="margin: 0; font-size: 15px; font-weight: 600; padding: 14px 18px 6px">证书</h2>
+<div style="overflow-x: auto">
+<table>
+<thead><tr><th scope="col">用来做什么</th><th scope="col">到期</th><th scope="col" style="text-align: right">还剩</th></tr></thead>
+<tbody>
+<sc-for list="{{ certs }}" as="k" hint-placeholder-count="4">
+<tr><td><span style="font-weight: 600">{{ k.use }}</span><div style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: #5B6472">{{ k.file }}</div></td><td style="font-variant-numeric: tabular-nums">{{ k.until }}</td><td style="text-align: right"><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: {{ k.bg }}; color: {{ k.fg }}">{{ k.left }}</span></td></tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+</section>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ showRoutes }}" hint-placeholder-val="{{ false }}">
+<section style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px;">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; padding: 14px 18px 6px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">在用的这一版里的路由</h2>
+<span style="color: #5B6472; font-size: 13px">只读。改路由要重新发布，不在这里改。</span>
+</div>
+<div style="overflow-x: auto">
+<table>
+<thead><tr><th scope="col">路由</th><th scope="col">请求</th><th scope="col">转到</th><th scope="col" style="text-align: right">超时</th></tr></thead>
+<tbody>
+<sc-for list="{{ routes }}" as="r" hint-placeholder-count="6">
+<tr><td style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px">{{ r.id }}</td><td><span style="font-weight: 600; font-size: 12px; color: #3D4654">{{ r.method }}</span> <span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px">{{ r.path }}</span></td><td>{{ r.backend }}</td><td style="font-variant-numeric: tabular-nums; text-align: right">{{ r.timeout }}</td></tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+</section>
+</sc-if>
+
+<sc-if value="{{ showHistory }}" hint-placeholder-val="{{ false }}">
+<section aria-labelledby="hist-h" style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 16px 18px">
+<h2 id="hist-h" style="margin: 0 0 10px; font-size: 15px; font-weight: 600">发布历史</h2>
+<ol style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column">
+<sc-for list="{{ history }}" as="h" hint-placeholder-count="4">
+<li style="display: flex; gap: 12px; padding: 0 0 14px">
+<span aria-hidden="true" style="flex: none; width: 10px; height: 10px; margin-top: 6px; border-radius: 50%; background: {{ h.dot }}"></span>
+<div style="flex: 1; min-width: 0">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px"><span style="font-weight: 700">{{ h.num }}</span><span style="font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: {{ h.bg }}; color: {{ h.fg }}">{{ h.state }}</span><span style="color: #5B6472; font-size: 12px">{{ h.when }}</span></div>
+<div style="font-size: 13px">{{ h.what }}</div>
+<div style="font-size: 12px; color: #5B6472">{{ h.by }}</div>
+<sc-if value="{{ h.canRollback }}" hint-placeholder-val="{{ false }}">
+<button type="button" style="margin-top: 8px; height: 36px; padding: 0 12px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit; font-size: 13px; cursor: pointer">回滚到这一版…</button>
+</sc-if>
+</div>
+</li>
+</sc-for>
+</ol>
+<p style="margin: 0; color: #5B6472; font-size: 13px">{{ rollbackNote }}</p>
+</section>
+</sc-if>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1040}}'>
+class Component extends DCLogic {
+renderVals() {
+var self = this; var st = this.state || {}; var pool = st.pool || 'sfintl'; var tab = st.tab || 'status';
+var OK = { bg: '#E3F4EA', fg: '#0F6B3D' }, WARN = { bg: '#FFF1D6', fg: '#8A4B00' }, BAD = { bg: '#FDE7E7', fg: '#A4161A' }, IDLE = { bg: '#ECEEF2', fg: '#3D4654' };
+function card(label, value, tone, badge, note) { return { label: label, value: value, bg: tone.bg, fg: tone.fg, badge: badge, note: note }; }
+function route(name, id, method, path, backend, timeout, count) { return { name: name, id: id, method: method, path: path, backend: backend, timeout: timeout, count: count }; }
+function rel(num, tone, state, when, what, by, canRollback) { return { num: num, bg: tone.bg, fg: tone.fg, dot: tone.fg, state: state, when: when, what: what, by: by, canRollback: !!canRollback }; }
+var pools = {
+ingress: {
+cards: [card('在用的发布', '#21', OK, '生效中', '5 天前生效 · 快照 9f2c41d7'), card('和网关实际跑的对比', '一致', OK, '41 秒前核对', '看守每分钟核对一次，对不上会自动放回这一版'), card('Fabric', '未接入', IDLE, '手工发布', '这个池的路由由人用命令发布')],
+routes: [route('查订单的运单', 'myshop-orders-shipments-get', 'GET', '/myshop/v1/orders/{id}/shipments', 'myshop', '9 秒', '4,120'), route('订单列表', 'myshop-orders-list', 'GET', '/myshop/v1/orders', 'myshop', '9 秒', '2,884'), route('下单', 'myshop-orders-create', 'POST', '/myshop/v1/orders', 'myshop', '9 秒', '611'), route('商品列表', 'myshop-products-list', 'GET', '/myshop/v1/products', 'myshop', '9 秒', '3,402'), route('默认地址', 'myshop-customers-address', 'GET', '/myshop/v1/customers/{id}/addresses/default', 'myshop', '9 秒', '1,153'), route('巡检回声', 'standin-echo', 'GET', '/standin/echo', 'standin', '2 秒', '310')],
+history: [rel('#21', OK, '生效中', '5 天前', '加了 2 条路由：默认地址、商品列表', 'zhongsunqiao · 手工发布'), rel('#20', IDLE, '已被取代', '6 天前', '下单的超时从 5 秒改成 9 秒', 'zhongsunqiao · 手工发布', true), rel('#19', BAD, '没有生效', '6 天前', '网关加载后报告的内容对不上，已自动退回 #18', 'zhongsunqiao · 手工发布'), rel('#18', IDLE, '已被取代', '7 天前', '第一版：订单三条路由和巡检', 'zhongsunqiao · 手工发布')] },
+wanbexpress: {
+cards: [card('在用的发布', '#12', OK, '生效中', '1 天前生效 · 快照 3ad07c1e'), card('和网关实际跑的对比', '一致', OK, '38 秒前核对', '看守每分钟核对一次，对不上会自动放回这一版'), card('Fabric', '已连接', OK, '2 分钟前同步', '这个池的路由由 API Fabric 发布，目标 wanbexpress-test')],
+routes: [route('验证授权', 'wanbexpress-whoami-get', 'GET', '/providers/wanbexpress/v1/whoami', '万邦沙箱', '9 秒', '212'), route('创建包裹', 'wanbexpress-parcels-create', 'POST', '/providers/wanbexpress/v1/parcels', '万邦沙箱', '9 秒', '388'), route('查询包裹', 'wanbexpress-parcels-get', 'GET', '/providers/wanbexpress/v1/parcels/{code}', '万邦沙箱', '9 秒', '571'), route('删除包裹', 'wanbexpress-parcels-delete', 'DELETE', '/providers/wanbexpress/v1/parcels/{code}', '万邦沙箱', '9 秒', '33')],
+history: [rel('#12', OK, '生效中', '1 天前', '改由 Fabric 发布，四条路由内容不变', 'API Fabric · 发布单 rel-0042'), rel('#11', IDLE, '已被取代', '5 天前', '给四条路由加上访问日志里的调用方', 'zhongsunqiao · 手工发布', true), rel('#10', IDLE, '已被取代', '12 天前', '删除包裹的路由只许 DELETE', 'zhongsunqiao · 手工发布')] },
+sfintl: {
+cards: [card('在用的发布', '#3', OK, '生效中', '5 天前生效 · 快照 b71e9d04'), card('和网关实际跑的对比', '不知道', BAD, '看守失联 14 分钟', '最后一次核对是 10:58，那时一致。之后没有人在看'), card('Fabric', '未接入', IDLE, '手工发布', '这个池的路由由人用命令发布')],
+routes: [route('下单', 'sfintl-orders-create', 'POST', '/providers/sfintl/v1/orders', '顺丰国际沙箱', '9 秒', '40'), route('查询运单', 'sfintl-orders-get', 'GET', '/providers/sfintl/v1/orders/{no}', '顺丰国际沙箱', '9 秒', '655'), route('取消运单', 'sfintl-orders-cancel', 'POST', '/providers/sfintl/v1/orders/{no}/cancel', '顺丰国际沙箱', '9 秒', '12')],
+history: [rel('#3', OK, '生效中', '5 天前', '加了取消运单', 'zhongsunqiao · 手工发布'), rel('#2', IDLE, '已被取代', '6 天前', '查询运单的路径改成带运单号', 'zhongsunqiao · 手工发布', true), rel('#1', IDLE, '已被取代', '7 天前', '第一版：下单和查询', 'zhongsunqiao · 手工发布')] }
+};
+
+function chk(tone, mark, name, text) { return { bg: tone.bg, fg: tone.fg, mark: mark, name: name, text: text, textColor: tone === OK ? '#5B6472' : tone.fg }; }
+function up(name, note, rpm, err, p95, bad) { return { name: name, note: note, noteColor: bad ? '#A4161A' : '#5B6472', rpm: rpm, err: err, errColor: bad ? '#A4161A' : '#16191F', errWeight: bad ? 600 : 400, p95: p95 }; }
+function cert(use, file, until, days) { var t = days < 7 ? BAD : days < 30 ? WARN : OK; return { use: use, file: file, until: until, left: days + ' 天', bg: t.bg, fg: t.fg }; }
+var extra = {
+ingress: {
+head: { tone: OK, badge: '正常', title: '八项检查都通过', detail: '最近 1 小时 6,580 个请求，0.6% 出错', fresh: '数据到 11:12:30' },
+checks: [chk(OK, '好', '容器', '6 个都在运行'), chk(OK, '好', '看守', '4 秒前看过一眼，每 5 秒看一次'), chk(OK, '好', '配置', '网关跑的就是发布的 #21，41 秒前核对'), chk(OK, '好', '重启', '没有等着做的重启'), chk(OK, '好', '上游地址', 'myshop、standin 的地址都没有变'), chk(OK, '好', '验令牌的公钥', '2 把，3 分钟前同步成功'), chk(OK, '好', '限流服务', '在应答，额度文件读取正常'), chk(OK, '好', '日志', '2 秒前收到最后一条')],
+upstreams: [up('myshop', '应用', '104', '0.7%', '190 ms'), up('standin', '巡检用的替身', '6', '0%', '9 ms')],
+certs: [cert('网关对外', 'gateway.crt', '2027-11-29', 355), cert('限流服务', 'gateway-limiter.crt', '2027-11-29', 355), cert('公网入口 api.idp.xyz', '宿主机 nginx', '2027-02-18', 71)] },
+wanbexpress: {
+head: { tone: WARN, badge: '要留意', title: '发布器的证书 21 天后到期', detail: '到期后不能再发布新配置，已经生效的不受影响。其余七项通过', fresh: '数据到 11:12:30' },
+checks: [chk(OK, '好', '容器', '8 个都在运行'), chk(OK, '好', '看守', '3 秒前看过一眼'), chk(OK, '好', '配置', '网关跑的就是发布的 #12，38 秒前核对'), chk(OK, '好', '重启', '没有等着做的重启'), chk(OK, '好', '上游地址', '万邦沙箱的 2 个地址都没有变'), chk(OK, '好', '验令牌的公钥', '2 把，3 分钟前同步成功'), chk(OK, '好', 'Fabric', '已连接，2 分钟前同步'), chk(OK, '好', '日志', '5 秒前收到最后一条')],
+upstreams: [up('万邦沙箱', '承运商 · api-sbx.wanbexpress.com', '86', '0.2%', '240 ms')],
+certs: [cert('网关', 'gateway.crt', '2027-11-29', 355), cert('授权服务', 'gateway-authz.crt', '2027-11-29', 355), cert('发布器', 'publisher.crt', '2026-12-30', 21), cert('公网入口 gw.idp.xyz', '宿主机 nginx', '2027-02-18', 71)] },
+sfintl: {
+head: { tone: BAD, badge: '要处理', title: '看守已经 14 分钟没有查看这个池', detail: '池本身可能还在正常转发，但现在出了问题不会自动恢复，下面标“不知道”的几项也没人在核对', fresh: '看守的数据停在 10:58:37' },
+checks: [chk(BAD, '坏', '看守', '14 分钟没有查看。连接它的指标端口被拒，进程可能停了'), chk(IDLE, '不知道', '容器', '最后一次看到是 7 个都在运行（10:58）'), chk(IDLE, '不知道', '配置', '最后一次核对是一致的（10:58）'), chk(IDLE, '不知道', '上游地址', '最后一次看到没有变（10:58）'), chk(BAD, '坏', '证书', '授权服务的证书 5 天后到期，到期后出站请求全部被拒'), chk(WARN, '注意', '承运商', '顺丰国际沙箱最近 10 分钟有 18% 的请求超时，熔断还没有断开'), chk(OK, '好', '验令牌的公钥', '2 把，3 分钟前同步成功'), chk(OK, '好', '日志', '8 秒前收到最后一条')],
+upstreams: [up('顺丰国际沙箱', '承运商 · 最近 10 分钟超时变多', '12', '18%', '8,900 ms', true)],
+certs: [cert('网关', 'gateway.crt', '2027-11-29', 355), cert('授权服务', 'gateway-authz.crt', '2026-12-14', 5), cert('签名器', 'signer.crt', '2027-11-29', 355), cert('公网入口 gw.idp.xyz', '宿主机 nginx', '2027-02-18', 71)] }
+};
+var poolTabs = [['ingress', 'ingress（入口）'], ['wanbexpress', 'wanbexpress（出站）'], ['sfintl', 'sfintl（出站）']].map(function (p) {
+var on = p[0] === pool;
+return { label: p[1], on: on ? 'true' : 'false', bg: on ? '#FFFFFF' : 'transparent', weight: on ? 600 : 400, pick: function () { self.setState({ pool: p[0] }); } };
+});
+var tabs = [['status', '状态'], ['routes', '路由'], ['history', '发布历史']].map(function (t) {
+var on = t[0] === tab;
+return { label: t[1], on: on ? 'true' : 'false', line: on ? '#2449C9' : 'transparent', fg: on ? '#16191F' : '#3D4654', weight: on ? 600 : 400, pick: function () { self.setState({ tab: t[0] }); } };
+});
+var cur = pools[pool], ex = extra[pool];
+var head = { bg: ex.head.tone.bg, fg: ex.head.tone.fg, badge: ex.head.badge, title: ex.head.title, detail: ex.head.detail, fresh: ex.head.fresh };
+var rollbackNote = pool === 'wanbexpress' ? '这个池由 API Fabric 发布，回滚在 Fabric 里做，这里只能看。' : '回滚会先列出要增、删、改的路由，填了理由、确认之后才做。';
+var history = cur.history.map(function (h) { return Object.assign({}, h, { canRollback: h.canRollback && pool !== 'wanbexpress' }); });
+return { poolTabs: poolTabs, tabs: tabs, head: head, checks: ex.checks, upstreams: ex.upstreams, certs: ex.certs, routes: cur.routes, history: history, rollbackNote: rollbackNote, showStatus: tab === 'status', showRoutes: tab === 'routes', showHistory: tab === 'history' };
+}
+}
+</script>
+</body>
+</html>

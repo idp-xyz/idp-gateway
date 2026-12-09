@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>后端出错</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+a{color:#2449C9}a:hover{color:#16308F}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-weight:500;font-size:12px;color:#5B6472;padding:10px 12px;border-bottom:1px solid #E3E6EB;white-space:nowrap}
+td{padding:12px;border-bottom:1px solid #EEF0F3;font-size:14px;white-space:nowrap}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background: #F4F5F7; color: #16191F; font-family: Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; font-size: 14px; line-height: 1.5">
+<nav aria-label="页面" style="flex: 1 1 232px; box-sizing: border-box; background: #141821; color: #C9D1DC; padding: 20px 14px; display: flex; flex-direction: column; gap: 20px">
+<div style="padding: 0 8px">
+<div style="font-size: 16px; font-weight: 700; color: #FFFFFF">IDP Gateway</div>
+<div style="font-size: 12px; color: #9AA5B4">运维控制台</div>
+</div>
+<div style="margin: 0 8px; padding: 8px 10px; border-radius: 8px; background: #2A2210; color: #FFD27A; font-size: 12px; font-weight: 500">沙箱环境 · gw.idp.xyz</div>
+<div style="display: flex; flex-direction: column; gap: 2px">
+<a href="Main.dc.html" aria-current="page" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; background: #26304A; color: #FFFFFF; font-weight: 600; text-decoration: none">总览</a>
+<a href="Requests.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">请求排查</a>
+<a href="Callers.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">调用方</a>
+<a href="Limits.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">限流与封禁</a>
+<a href="Pool.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">池</a>
+<a href="Changes.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">修改记录</a>
+</div>
+<div style="margin-top: auto; padding: 12px 8px 0; border-top: 1px solid #2A3140; font-size: 12px">
+<div style="color: #FFFFFF; font-weight: 500">zhongsunqiao@idp.xyz</div>
+<div style="display: flex; justify-content: space-between; color: #9AA5B4"><span>操作员</span><a href="#top" style="color: #9AA5B4">退出登录</a></div>
+</div>
+</nav>
+<main id="top" style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 16px"><div>
+<h1 style="margin: 0; font-size: 22px; font-weight: 700">总览</h1>
+<div style="color: #5B6472; font-size: 13px">最近 1 小时 · <span style="background: #ECEEF2; color: #3D4654; padding: 1px 8px; border-radius: 999px; font-size: 12px">示例数据</span></div>
+</div>
+<div role="status" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 12px 16px; border-radius: 10px; background: #FDE7E7; color: #7A1013"><div style="flex: 1 1 420px; min-width: 0"><span style="font-weight: 700">读不到 sfintl 的状态。</span> 控制台连不上这个池的看守，另外两个池照常显示。每 30 秒会自动再试一次。</div><button type="button" style="flex: none; height: 44px; padding: 0 16px; border: 1px solid #7A1013; border-radius: 8px; background: #FFFFFF; color: #7A1013; font: inherit; font-weight: 600; cursor: pointer">重试</button></div>
+<details style="font-size: 13px; color: #5B6472"><summary style="cursor: pointer; padding: 4px 0">技术细节</summary><div style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; padding: 8px 12px; border-radius: 8px; background: #ECEEF2; color: #3D4654">11:12:31 连接 sfintl 的看守被拒（connection refused）· 已经连续失败 3 次</div></details>
+<section style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px;">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600; padding: 14px 18px 6px">池</h2>
+<div style="overflow-x: auto"><table>
+<thead><tr><th scope="col">池</th><th scope="col">状态</th><th scope="col">在用的发布</th><th scope="col">请求/分</th><th scope="col">出错</th><th scope="col">证书最近到期</th></tr></thead>
+<tbody>
+<tr><td><span style="font-weight: 600">wanbexpress</span> <span style="color: #5B6472; font-size: 12px">出站</span></td><td><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #E3F4EA; color: #0F6B3D">健康</span></td><td>#12</td><td>86</td><td>0.2%</td><td>21 天</td></tr>
+<tr><td><span style="font-weight: 600">sfintl</span> <span style="color: #5B6472; font-size: 12px">出站</span></td><td><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #FDE7E7; color: #A4161A">读不到</span></td><td style="color: #5B6472">读不到</td><td>12</td><td>0%</td><td style="color: #5B6472">读不到</td></tr>
+<tr><td><span style="font-weight: 600">ingress</span> <span style="color: #5B6472; font-size: 12px">入口</span></td><td><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #E3F4EA; color: #0F6B3D">健康</span></td><td>#21</td><td>110</td><td>0.6%</td><td>355 天</td></tr>
+</tbody></table></div>
+<p style="margin: 0; padding: 12px 18px; color: #5B6472; font-size: 13px">sfintl 的请求量和出错来自日志，还读得到；状态、发布和证书来自看守，读不到。同一件事只说一遍，放在最上面。</p>
+</section>
+<div role="status" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 12px 16px; border-radius: 10px; background: #ECEEF2; color: #3D4654"><div style="flex: 1 1 420px; min-width: 0"><span style="font-weight: 700">整个控制台都没有应答的时候：</span> 页面留着最后一次读到的内容（11:12:02），每个数字旁边标“可能过时”，连上之后自动换新。</div></div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>修改记录</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+a{color:#2449C9}a:hover{color:#16308F}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-weight:500;font-size:12px;color:#5B6472;padding:10px 12px;border-bottom:1px solid #E3E6EB;white-space:nowrap}
+td{padding:12px;border-bottom:1px solid #EEF0F3;font-size:14px;white-space:nowrap}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background: #F4F5F7; color: #16191F; font-family: Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; font-size: 14px; line-height: 1.5">
+<nav aria-label="页面" style="flex: 1 1 232px; box-sizing: border-box; background: #141821; color: #C9D1DC; padding: 20px 14px; display: flex; flex-direction: column; gap: 20px">
+<div style="padding: 0 8px">
+<div style="font-size: 16px; font-weight: 700; color: #FFFFFF">IDP Gateway</div>
+<div style="font-size: 12px; color: #9AA5B4">运维控制台</div>
+</div>
+<div style="margin: 0 8px; padding: 8px 10px; border-radius: 8px; background: #2A2210; color: #FFD27A; font-size: 12px; font-weight: 500">沙箱环境 · gw.idp.xyz</div>
+<div style="display: flex; flex-direction: column; gap: 2px">
+<a href="Main.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">总览</a>
+<a href="Requests.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">请求排查</a>
+<a href="Callers.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">调用方</a>
+<a href="Limits.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">限流与封禁</a>
+<a href="Pool.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">池</a>
+<a href="Changes.dc.html" aria-current="page" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; background: #26304A; color: #FFFFFF; font-weight: 600; text-decoration: none">修改记录</a>
+</div>
+<div style="margin-top: auto; padding: 12px 8px 0; border-top: 1px solid #2A3140; font-size: 12px">
+<div style="color: #FFFFFF; font-weight: 500">zhongsunqiao@idp.xyz</div>
+<div style="display: flex; justify-content: space-between; color: #9AA5B4"><span>操作员</span><a href="#top" style="color: #9AA5B4">退出登录</a></div>
+</div>
+</nav>
+<main id="top" style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 16px">
+<div>
+<h1 style="margin: 0; font-size: 22px; font-weight: 700">修改记录</h1>
+<div style="color: #5B6472; font-size: 13px">谁在什么时候改了什么、为什么。没改成的也记着。记录不能改也不能删 · <span style="background: #ECEEF2; color: #3D4654; padding: 1px 8px; border-radius: 999px; font-size: 12px">示例数据</span></div>
+</div>
+
+<form aria-label="筛选" style="display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center">
+<sc-for list="{{ chips }}" as="c" hint-placeholder-count="5">
+<button type="button" aria-pressed="{{ c.pressed }}" onClick="{{ c.pick }}" style="height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid {{ c.border }}; background: {{ c.bg }}; color: {{ c.fg }}; font: inherit; font-size: 13px; font-weight: {{ c.weight }}; cursor: pointer">{{ c.label }} <span style="font-variant-numeric: tabular-nums">{{ c.count }}</span></button>
+</sc-for>
+<label style="margin-left: auto; display: flex; align-items: center; gap: 8px; color: #5B6472; font-size: 13px">池
+<select style="height: 44px; padding: 0 10px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit"><option>全部</option><option>ingress（入口）</option><option>wanbexpress（出站）</option><option>sfintl（出站）</option></select>
+</label>
+<label style="display: flex; align-items: center; gap: 8px; color: #5B6472; font-size: 13px">谁
+<select style="height: 44px; padding: 0 10px; border: 1px solid #CDD2DA; border-radius: 8px; background: #FFFFFF; color: #16191F; font: inherit"><option>所有人</option><option>zhongsunqiao</option><option>API Fabric</option><option>ops-check</option></select>
+</label>
+</form>
+
+<sc-for list="{{ days }}" as="d" hint-placeholder-count="3">
+<section style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px;">
+<h2 style="margin: 0; padding: 12px 18px; font-size: 13px; font-weight: 600; color: #5B6472; border-bottom: 1px solid #EEF0F3">{{ d.label }}</h2>
+<ol style="list-style: none; margin: 0; padding: 0">
+<sc-for list="{{ d.items }}" as="x" hint-placeholder-count="2">
+<li style="display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 14px 18px; border-bottom: 1px solid #EEF0F3">
+<div style="flex: none; width: 48px; color: #5B6472; font-variant-numeric: tabular-nums">{{ x.time }}</div>
+<div style="flex: 1 1 420px; min-width: 0">
+<div><span style="color: #5B6472">{{ x.who }}</span> <span style="font-weight: 600">{{ x.what }}</span></div>
+<sc-if value="{{ x.hasDiff }}" hint-placeholder-val="{{ false }}">
+<div style="margin-top: 4px; font-size: 13px"><span style="padding: 1px 8px; border-radius: 6px; background: #F4F5F7; color: #5B6472; text-decoration: line-through">{{ x.before }}</span> <span aria-hidden="true" style="color: #5B6472">→</span><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">改成</span> <span style="padding: 1px 8px; border-radius: 6px; background: #E8EDFB; color: #16308F; font-weight: 600">{{ x.after }}</span></div>
+</sc-if>
+<div style="margin-top: 4px; font-size: 13px; color: #5B6472">{{ x.reason }}</div>
+</div>
+<div style="flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px">
+<span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: {{ x.bg }}; color: {{ x.fg }}">{{ x.result }}</span>
+<span style="font-size: 12px; color: #5B6472">{{ x.pool }}</span>
+</div>
+</li>
+</sc-for>
+</ol>
+</section>
+</sc-for>
+<div style="color: #5B6472; font-size: 13px">更早的记录保留 180 天，<a href="#top">继续加载</a></div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1160}}'>
+class Component extends DCLogic {
+renderVals() {
+var self = this; var st = this.state || {}; var filter = st.filter || 'all';
+var OK = { bg: '#E3F4EA', fg: '#0F6B3D' }, WARN = { bg: '#FFF1D6', fg: '#8A4B00' }, IDLE = { bg: '#ECEEF2', fg: '#3D4654' };
+function rec(day, time, type, who, what, reason, pool, tone, result, before, after) {
+return { day: day, time: time, type: type, who: who, what: what, reason: reason, pool: pool, bg: tone.bg, fg: tone.fg, result: result, hasDiff: !!before, before: before || '', after: after || '' };
+}
+var data = [
+rec('今天 · 12 月 9 日', '08:12', 'block', 'zhongsunqiao', '封禁了调用方 load-test-client（所有后端，24 小时后自动解封）', '理由：压测结束后忘记停', 'ingress', OK, '已生效'),
+rec('今天 · 12 月 9 日', '05:12', 'limit', 'zhongsunqiao', '改了额度规则「慢速合作方」', '理由：合作方要求降速 · 改完之后的额度版本是 4be1c09a', 'ingress', OK, '已生效', '每秒 5 次', '每秒 2 次'),
+rec('昨天 · 12 月 8 日', '16:40', 'release', 'API Fabric', '发布了 #12', '改由 Fabric 发布，四条路由内容不变 · 发布单 rel-0042', 'wanbexpress', OK, '已生效'),
+rec('昨天 · 12 月 8 日', '11:12', 'revoke', 'zhongsunqiao', '想停用账户 wanb-sandbox', '理由：演练 · 没有执行，因为这个账户当时已经是停用的', 'wanbexpress', WARN, '没有执行'),
+rec('昨天 · 12 月 8 日', '10:05', 'revoke', 'zhongsunqiao', '停用了操作「删除包裹」', '理由：承运商通知删除接口维护', 'wanbexpress', OK, '已生效'),
+rec('12 月 7 日', '11:12', 'limit', 'viewer@idp.xyz', '想删除额度规则「standin 放开」', '理由：不再需要 · 被拒绝，因为查看者不能修改', 'ingress', IDLE, '没有权限'),
+rec('12 月 7 日', '09:30', 'block', 'ops-check', '封禁了调用方 check-revoke-tmp（只封 standin，到 12 月 10 日）', '理由：演练', 'ingress', OK, '已生效'),
+rec('11 月 29 日', '14:02', 'block', 'zhongsunqiao', '封禁了租户 myshop 商户 0193（所有后端，不自动解封）', '理由：欠费停用，财务 11-28 通知', 'ingress', OK, '已生效')
+];
+var shown = data.filter(function (r) { return filter === 'all' || r.type === filter; });
+var days = []; var index = {};
+shown.forEach(function (r) {
+if (index[r.day] == null) { index[r.day] = days.length; days.push({ label: r.day, items: [] }); }
+days[index[r.day]].items.push(r);
+});
+var chips = [['all', '全部'], ['block', '封禁'], ['limit', '额度'], ['revoke', '出站停用'], ['release', '发布']].map(function (c) {
+var on = c[0] === filter;
+var n = c[0] === 'all' ? data.length : data.filter(function (r) { return r.type === c[0]; }).length;
+return { label: c[1], count: n, pressed: on ? 'true' : 'false', bg: on ? '#16191F' : '#FFFFFF', fg: on ? '#FFFFFF' : '#3D4654', border: on ? '#16191F' : '#CDD2DA', weight: on ? 600 : 400, pick: function () { self.setState({ filter: c[0] }); } };
+});
+return { days: days, chips: chips };
+}
+}
+</script>
+</body>
+</html>

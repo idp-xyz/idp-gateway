@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>只有部分数据</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+a{color:#2449C9}a:hover{color:#16308F}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-weight:500;font-size:12px;color:#5B6472;padding:10px 12px;border-bottom:1px solid #E3E6EB;white-space:nowrap}
+td{padding:12px;border-bottom:1px solid #EEF0F3;font-size:14px;white-space:nowrap}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background: #F4F5F7; color: #16191F; font-family: Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; font-size: 14px; line-height: 1.5">
+<nav aria-label="页面" style="flex: 1 1 232px; box-sizing: border-box; background: #141821; color: #C9D1DC; padding: 20px 14px; display: flex; flex-direction: column; gap: 20px">
+<div style="padding: 0 8px">
+<div style="font-size: 16px; font-weight: 700; color: #FFFFFF">IDP Gateway</div>
+<div style="font-size: 12px; color: #9AA5B4">运维控制台</div>
+</div>
+<div style="margin: 0 8px; padding: 8px 10px; border-radius: 8px; background: #2A2210; color: #FFD27A; font-size: 12px; font-weight: 500">沙箱环境 · gw.idp.xyz</div>
+<div style="display: flex; flex-direction: column; gap: 2px">
+<a href="Main.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">总览</a>
+<a href="Requests.dc.html" aria-current="page" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; background: #26304A; color: #FFFFFF; font-weight: 600; text-decoration: none">请求排查</a>
+<a href="Callers.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">调用方</a>
+<a href="Limits.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">限流与封禁</a>
+<a href="Pool.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">池</a>
+<a href="Changes.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">修改记录</a>
+</div>
+<div style="margin-top: auto; padding: 12px 8px 0; border-top: 1px solid #2A3140; font-size: 12px">
+<div style="color: #FFFFFF; font-weight: 500">zhongsunqiao@idp.xyz</div>
+<div style="display: flex; justify-content: space-between; color: #9AA5B4"><span>操作员</span><a href="#top" style="color: #9AA5B4">退出登录</a></div>
+</div>
+</nav>
+<main id="top" style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 16px"><div>
+<h1 style="margin: 0; font-size: 22px; font-weight: 700">请求排查</h1>
+<div style="color: #5B6472; font-size: 13px">调用方 partner-erp-a · 最近 7 天 · <span style="background: #ECEEF2; color: #3D4654; padding: 1px 8px; border-radius: 999px; font-size: 12px">示例数据</span></div>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start">
+<section style="flex: 3 1 520px; min-width: 0; background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px;">
+<div style="overflow-x: auto"><table>
+<thead><tr><th scope="col">时间</th><th scope="col">请求</th><th scope="col">结果</th><th scope="col">调用方</th></tr></thead>
+<tbody>
+<tr><td colspan="4" style="background: #F4F5F7; color: #5B6472; font-size: 13px; white-space: normal">今天 · 12 月 9 日</td></tr><tr><td style="color: #5B6472; font-variant-numeric: tabular-nums">11:10:26</td><td><span style="font-weight: 600; font-size: 12px; color: #3D4654">GET</span> <span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px">/myshop/v1/customers/55021/addresses/default</span></td><td><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #FFF1D6; color: #8A4B00">429 被限流</span></td><td>partner-erp-a</td></tr><tr><td style="color: #5B6472; font-variant-numeric: tabular-nums">11:09:02</td><td><span style="font-weight: 600; font-size: 12px; color: #3D4654">GET</span> <span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px">/myshop/v1/orders</span></td><td><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #E3F4EA; color: #0F6B3D">200</span></td><td>partner-erp-a</td></tr><tr><td colspan="4" style="background: #F4F5F7; color: #5B6472; font-size: 13px; white-space: normal">12 月 7 日</td></tr><tr><td style="color: #5B6472; font-variant-numeric: tabular-nums">18:44:10</td><td><span style="font-weight: 600; font-size: 12px; color: #3D4654">POST</span> <span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px">/myshop/v1/orders</span></td><td><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #E3F4EA; color: #0F6B3D">200</span></td><td>partner-erp-a</td></tr><tr><td colspan="4" style="background: #FFF1D6; color: #8A4B00; font-weight: 600; font-size: 13px; white-space: normal">12 月 6 日这一天没有日志：那天日志收集停过。这一天的请求查不到，不代表没有请求。</td></tr><tr><td colspan="4" style="background: #F4F5F7; color: #5B6472; font-size: 13px; white-space: normal">12 月 5 日</td></tr><tr><td style="color: #5B6472; font-variant-numeric: tabular-nums">09:12:55</td><td><span style="font-weight: 600; font-size: 12px; color: #3D4654">GET</span> <span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px">/myshop/v1/orders</span></td><td><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #E3F4EA; color: #0F6B3D">200</span></td><td>partner-erp-a</td></tr>
+</tbody></table></div>
+</section>
+<aside style="flex: 1 1 300px; min-width: 0; box-sizing: border-box; background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 12px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">partner-erp-a</h2>
+<dl style="margin: 0; display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px 12px; font-size: 13px">
+<dt style="color: #5B6472">请求</dt><dd style="margin: 0">3,902（最近 1 小时）</dd>
+<dt style="color: #5B6472">额度使用</dt><dd style="margin: 0"><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #ECEEF2; color: #3D4654">读不到</span><div style="color: #5B6472; margin-top: 4px">限流服务没有应答。它是不是在拦人，以请求列表里的结果为准。</div></dd>
+<dt style="color: #5B6472">名字</dt><dd style="margin: 0">partner-erp-a</dd>
+</dl>
+</aside>
+</div>
+<p style="margin: 0; color: #5B6472; font-size: 13px">缺哪一块，就在那一块的位置上说，并说清楚缺的意思。别的照常显示。</p>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":760}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

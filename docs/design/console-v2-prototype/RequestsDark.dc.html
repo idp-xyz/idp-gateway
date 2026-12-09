@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>请求排查（深色）</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+a{color:#7AA2FF}a:hover{color:#A9C1FF}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-weight:500;font-size:12px;color:#A0A8B4;padding:10px 12px;border-bottom:1px solid #2A2F38;white-space:nowrap}
+td{padding:12px;border-bottom:1px solid #22262E;font-size:14px;white-space:nowrap}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 100vh; background: #0F1115; color: #E8EAED; font-family: Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; font-size: 14px; line-height: 1.5">
+<nav aria-label="页面" style="flex: 1 1 232px; box-sizing: border-box; background: #0B0D11; color: #C9D1DC; padding: 20px 14px; display: flex; flex-direction: column; gap: 20px">
+<div style="padding: 0 8px">
+<div style="font-size: 16px; font-weight: 700; color: #FFFFFF">IDP Gateway</div>
+<div style="font-size: 12px; color: #9AA5B4">运维控制台</div>
+</div>
+<div style="margin: 0 8px; padding: 8px 10px; border-radius: 8px; background: #2A2210; color: #FFD27A; font-size: 12px; font-weight: 500">沙箱环境 · gw.idp.xyz</div>
+<div style="display: flex; flex-direction: column; gap: 2px">
+<a href="Main.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">总览</a>
+<a href="Requests.dc.html" aria-current="page" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; background: #1E2740; color: #FFFFFF; font-weight: 600; text-decoration: none">请求排查</a>
+<a href="Callers.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">调用方</a>
+<a href="Limits.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">限流与封禁</a>
+<a href="Pool.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">池</a>
+<a href="Changes.dc.html" style="display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 8px; color: #C9D1DC; text-decoration: none">修改记录</a>
+</div>
+<div style="margin-top: auto; padding: 12px 8px 0; border-top: 1px solid #22262E; font-size: 12px">
+<div style="color: #FFFFFF; font-weight: 500">zhongsunqiao@idp.xyz</div>
+<div style="display: flex; justify-content: space-between; color: #9AA5B4"><span>操作员</span><a href="#top" style="color: #9AA5B4">退出登录</a></div>
+</div>
+</nav>
+<main id="top" style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 16px">
+<div>
+<h1 style="margin: 0; font-size: 22px; font-weight: 700">请求排查</h1>
+<div style="color: #A0A8B4; font-size: 13px">打开就是最近的请求，不用先点查询 · <span style="background: #262B33; color: #C2C8D0; padding: 1px 8px; border-radius: 999px; font-size: 12px">示例数据 · 深色</span></div>
+</div>
+
+<form aria-label="筛选" style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: #181B21; border: 1px solid #2A2F38; border-radius: 12px; padding: 12px 14px">
+<label style="display: flex; align-items: center; gap: 8px; color: #A0A8B4; font-size: 13px">池
+<select style="height: 44px; padding: 0 10px; border: 1px solid #3A404B; border-radius: 8px; background: #181B21; color: #E8EAED; font: inherit"><option>ingress（入口）</option><option>wanbexpress（出站）</option><option>sfintl（出站）</option></select>
+</label>
+<label style="flex: 1 1 280px; min-width: 0; display: flex">
+<span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">搜索</span>
+<input type="search" placeholder="调用方、路径、判定编号或 trace id" style="flex: 1; min-width: 0; height: 44px; box-sizing: border-box; padding: 0 12px; border: 1px solid #3A404B; border-radius: 8px; background: #181B21; color: #E8EAED; font: inherit">
+</label>
+<div role="group" aria-label="时间范围" style="display: flex; background: #262B33; border-radius: 8px; padding: 3px">
+<button type="button" style="height: 38px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent; color: #C2C8D0; font: inherit; cursor: pointer">15 分钟</button>
+<button type="button" aria-pressed="true" style="height: 38px; padding: 0 12px; border: 0; border-radius: 6px; background: #3A404B; color: #F1F3F5; font: inherit; font-weight: 600; cursor: pointer; box-shadow: 0 1px 2px rgba(22,25,31,0.12)">1 小时</button>
+<button type="button" style="height: 38px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent; color: #C2C8D0; font: inherit; cursor: pointer">24 小时</button>
+<button type="button" style="height: 38px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent; color: #C2C8D0; font: inherit; cursor: pointer">自定义</button>
+</div>
+</form>
+
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+<sc-for list="{{ chips }}" as="c" hint-placeholder-count="5">
+<button type="button" aria-pressed="{{ c.pressed }}" onClick="{{ c.pick }}" style="height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid {{ c.border }}; background: {{ c.bg }}; color: {{ c.fg }}; font: inherit; font-size: 13px; font-weight: {{ c.weight }}; cursor: pointer">{{ c.label }} <span style="font-variant-numeric: tabular-nums">{{ c.count }}</span></button>
+</sc-for>
+<span style="margin-left: auto; color: #A0A8B4; font-size: 13px">新的在前 · 还有更早的 2,304 条，<a href="#top">继续加载</a></span>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start">
+<section style="flex: 3 1 560px; min-width: 0; background: #181B21; border: 1px solid #2A2F38; border-radius: 12px">
+<div style="overflow-x: auto">
+<table>
+<thead><tr><th scope="col">时间</th><th scope="col">请求</th><th scope="col">结果</th><th scope="col">调用方</th><th scope="col" style="text-align: right">耗时</th></tr></thead>
+<tbody>
+<sc-for list="{{ rows }}" as="r" hint-placeholder-count="8">
+<tr style="background: {{ r.rowBg }}">
+<td style="font-variant-numeric: tabular-nums; color: #A0A8B4; box-shadow: inset 3px 0 0 {{ r.mark }}">{{ r.time }}</td>
+<td><button type="button" onClick="{{ r.pick }}" aria-pressed="{{ r.selected }}" style="display: block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: none; padding: 6px 0; font: inherit; color: #E8EAED; cursor: pointer; text-align: left"><span style="font-weight: 600; font-size: 12px; color: #C2C8D0">{{ r.method }}</span> <span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px">{{ r.path }}</span></button></td>
+<td><span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: {{ r.sbg }}; color: {{ r.sfg }}">{{ r.badge }}</span></td>
+<td><span style="display: inline-block; max-width: 160px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom">{{ r.caller }}</span></td>
+<td style="font-variant-numeric: tabular-nums; text-align: right">{{ r.dur }}</td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+</section>
+
+<aside aria-label="请求详情" style="flex: 1 1 340px; min-width: 0; background: #181B21; border: 1px solid #2A2F38; border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 16px">
+<div>
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+<span style="font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: {{ sel.sbg }}; color: {{ sel.sfg }}">{{ sel.badge }}</span>
+<span style="color: #A0A8B4; font-size: 13px">{{ sel.fullTime }}</span>
+</div>
+<h2 style="margin: 6px 0 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere"><span style="color: #C2C8D0">{{ sel.method }}</span> <span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-weight: 500">{{ sel.path }}</span></h2>
+<p style="margin: 8px 0 0; padding: 10px 12px; border-radius: 8px; background: {{ sel.sbg }}; color: {{ sel.sfg }}; font-size: 13px">{{ sel.summary }}</p>
+</div>
+
+<div>
+<h3 style="margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #A0A8B4">这个请求经过了什么</h3>
+<ol style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column">
+<sc-for list="{{ sel.steps }}" as="s" hint-placeholder-count="5">
+<li style="display: flex; gap: 12px; padding: 0 0 12px">
+<span aria-hidden="true" style="flex: none; width: 10px; height: 10px; margin-top: 6px; border-radius: 50%; background: {{ s.dot }}"></span>
+<div style="flex: 1; min-width: 0">
+<div style="display: flex; justify-content: space-between; gap: 8px"><span style="font-weight: 600">{{ s.label }}</span><span style="color: #A0A8B4; font-size: 12px; font-variant-numeric: tabular-nums">{{ s.ms }}</span></div>
+<div style="color: #A0A8B4; font-size: 13px">{{ s.detail }}</div>
+</div>
+</li>
+</sc-for>
+</ol>
+</div>
+
+<dl style="margin: 0; display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px 12px; font-size: 13px">
+<dt style="color: #A0A8B4">调用方</dt><dd style="margin: 0"><span style="font-weight: 600">{{ sel.caller }}</span><div style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: #A0A8B4; overflow-wrap: anywhere">{{ sel.subject }}</div></dd>
+<dt style="color: #A0A8B4">租户</dt><dd style="margin: 0">{{ sel.tenant }}</dd>
+<dt style="color: #A0A8B4">后端与路由</dt><dd style="margin: 0">{{ sel.route }}</dd>
+<dt style="color: #A0A8B4">判定编号</dt><dd style="margin: 0; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px">{{ sel.decisionId }}</dd>
+<dt style="color: #A0A8B4">trace id</dt><dd style="margin: 0; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere">{{ sel.trace }}</dd>
+</dl>
+
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button type="button" style="height: 44px; padding: 0 14px; border: 1px solid #3A404B; border-radius: 8px; background: #181B21; color: #E8EAED; font: inherit; cursor: pointer">只看这个调用方</button>
+<button type="button" style="height: 44px; padding: 0 14px; border: 1px solid #3A404B; border-radius: 8px; background: #181B21; color: #E8EAED; font: inherit; cursor: pointer">复制判定编号</button>
+<a href="Limits.dc.html" style="display: inline-flex; align-items: center; height: 44px; box-sizing: border-box; padding: 0 14px; border: 1px solid #FF9A9E; border-radius: 8px; color: #FF9A9E; font-weight: 500; text-decoration: none">封禁此调用方…</a>
+</div>
+<details style="font-size: 13px"><summary style="cursor: pointer; color: #A0A8B4; padding: 6px 0">原始记录（JSON）</summary>
+<pre style="margin: 6px 0 0; padding: 10px 12px; border-radius: 8px; background: #0F1115; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; overflow-x: auto">{{ sel.raw }}</pre>
+</details>
+</aside>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1120}}'>
+class Component extends DCLogic {
+renderVals() {
+var self = this;
+var st = this.state || {};
+var picked = st.picked == null ? 3 : st.picked;
+var filter = st.filter || 'all';
+var OK = { sbg: '#12301F', sfg: '#7BD8A2' }, WARN = { sbg: '#3A2C08', sfg: '#F5C56B' }, BAD = { sbg: '#3F1518', sfg: '#FF9A9E' };
+var G = '#7BD8A2', GRAY = '#9AA5B4', O = '#F0935A', RED = '#FF9A9E';
+function step(label, detail, ms, dot) { return { label: label, detail: detail, ms: ms, dot: dot }; }
+var data = [
+{ time: '11:12:17', method: 'GET', path: '/myshop/v1/orders/8842190/shipments', status: 200, kind: 'ok', caller: 'myshop-web', subject: '7c1f0a52-3b6e-4d0a-9a51-2f6d8c1e9b40', dur: '42 ms', decision: '放行', summary: '正常：后端 38 毫秒应答。', steps: [step('网关收到请求', 'api.idp.xyz', '0 ms', G), step('令牌有效', '调用方 myshop-web', '1 ms', G), step('限流判定：放行', '每个调用方 20 次/2 秒，已用 7', '1 ms', G), step('转发给 myshop', '应答 200', '38 ms', G)] },
+{ time: '11:11:40', method: 'POST', path: '/myshop/v1/products?page=3&size=50', status: 200, kind: 'ok', caller: 'partner-erp-a', subject: 'b83e5d17-91c4-4f2b-8e6a-0d3c7a5f1e22', dur: '118 ms', decision: '放行', summary: '正常：后端 113 毫秒应答。', steps: [step('网关收到请求', 'api.idp.xyz', '0 ms', G), step('令牌有效', '调用方 partner-erp-a', '1 ms', G), step('限流判定：放行', '已用 19，快到上限', '1 ms', O), step('转发给 myshop', '应答 200', '113 ms', G)] },
+{ time: '11:11:03', method: 'GET', path: '/standin/echo', status: 200, kind: 'ok', caller: 'ingress-check-caller-2', subject: 'ingress-check-caller-2', dur: '9 ms', decision: '放行', summary: '正常：巡检请求。', steps: [step('网关收到请求', 'api.idp.xyz', '0 ms', G), step('令牌有效', '调用方 ingress-check-caller-2', '1 ms', G), step('限流判定：放行', '', '1 ms', G), step('转发给 standin', '应答 200', '6 ms', G)] },
+{ time: '11:10:26', method: 'GET', path: '/myshop/v1/customers/55021/addresses/default', status: 429, kind: 'blocked', caller: 'partner-erp-a', subject: 'b83e5d17-91c4-4f2b-8e6a-0d3c7a5f1e22', dur: '1 ms', decision: '被限流', summary: '被限流：这个调用方 2 秒内发了 20 次以上，超过「每个调用方」规则。请求没有转给后端。', steps: [step('网关收到请求', 'api.idp.xyz', '0 ms', G), step('令牌有效', '调用方 partner-erp-a', '1 ms', G), step('限流判定：拒绝', '规则「每个调用方」20 次/2 秒，桶已空', '1 ms', O), step('没有转发给后端', '网关直接应答 429', '', GRAY)] },
+{ time: '11:09:49', method: 'DELETE', path: '/myshop/v1/orders', status: 200, kind: 'ok', caller: 'myshop-web', subject: '7c1f0a52-3b6e-4d0a-9a51-2f6d8c1e9b40', dur: '233 ms', decision: '放行', summary: '正常：后端 229 毫秒应答。', steps: [step('网关收到请求', 'api.idp.xyz', '0 ms', G), step('令牌有效', '调用方 myshop-web', '1 ms', G), step('限流判定：放行', '', '1 ms', G), step('转发给 myshop', '应答 200', '229 ms', G)] },
+{ time: '11:09:12', method: 'GET', path: '/myshop/v1/orders/8842190/shipments', status: 403, kind: 'blocked', caller: 'load-test-client', subject: 'load-test-client', dur: '2 ms', decision: '已封禁', summary: '被封禁：这个调用方在 3 小时前被封，理由「压测结束后忘记停」。请求没有转给后端。', steps: [step('网关收到请求', 'api.idp.xyz', '0 ms', G), step('令牌有效', '调用方 load-test-client', '1 ms', G), step('封禁名单：命中', '封禁人 zhongsunqiao，3 小时前', '1 ms', RED), step('没有转发给后端', '网关直接应答 403', '', GRAY)] },
+{ time: '11:07:58', method: 'GET', path: '/myshop/v1/products/1182', status: 502, kind: 'err', caller: 'fabric-debug-console', subject: 'fabric-debug-console', dur: '9,003 ms', decision: '放行', summary: '后端出错：myshop 9 秒没有应答，网关应答 502。写操作的话结果未知。', steps: [step('网关收到请求', 'api.idp.xyz', '0 ms', G), step('令牌有效', '调用方 fabric-debug-console', '1 ms', G), step('限流判定：放行', '', '1 ms', G), step('转发给 myshop', '9 秒没有应答，超时', '9,000 ms', RED)] },
+{ time: '11:06:07', method: 'GET', path: '/myshop/v1/orders/8842190/shipments', status: 401, kind: 'warn', caller: '未知', subject: '令牌无效，认不出调用方', dur: '1 ms', decision: '令牌无效', summary: '令牌无效：签名验证没有通过。没有走到限流，也没有转给后端。', steps: [step('网关收到请求', 'api.idp.xyz', '0 ms', G), step('令牌无效', '签名验证没有通过', '1 ms', O), step('没有转发给后端', '网关直接应答 401', '', GRAY)] }
+];
+var tone = { ok: OK, blocked: WARN, warn: WARN, err: BAD };
+var match = { all: function () { return true; }, ok: function (d) { return d.kind === 'ok'; }, blocked: function (d) { return d.kind === 'blocked'; }, err: function (d) { return d.kind === 'err'; }, auth: function (d) { return d.kind === 'warn'; } };
+var rows = data.map(function (d, i) {
+var t = tone[d.kind]; var selected = i === picked;
+return { time: d.time, method: d.method, path: d.path, badge: d.kind === 'ok' ? String(d.status) : d.status + ' ' + d.decision, sbg: t.sbg, sfg: t.sfg, caller: d.caller, dur: d.dur, rowBg: selected ? '#1E2740' : '#181B21', mark: selected ? '#7AA2FF' : 'transparent', selected: selected ? 'true' : 'false', keep: match[filter](d),
+pick: function () { self.setState({ picked: i }); } };
+}).filter(function (r) { return r.keep; });
+var d = data[picked], t = tone[d.kind];
+var sel = { badge: d.kind === 'ok' ? String(d.status) : d.status + ' ' + d.decision, sbg: t.sbg, sfg: t.sfg, fullTime: '2026-12-09 ' + d.time, method: d.method, path: d.path, summary: d.summary, steps: d.steps, caller: d.caller, subject: d.subject,
+tenant: d.kind === 'warn' ? '未知' : 't-0193af2c（myshop 商户）', route: 'myshop · orders-get', decisionId: 'ld-1023' + picked, trace: '4bf92f3577b34da6a3ce929d0e0e473' + picked,
+raw: '{ "status": ' + d.status + ', "method": "' + d.method + '", "duration_ms": "' + d.dur + '", … }' };
+var defs = [['all', '全部', 2318], ['ok', '成功', 2181], ['blocked', '被拦下', 96], ['err', '后端出错', 38], ['auth', '令牌无效', 3]];
+var chips = defs.map(function (c) {
+var on = c[0] === filter;
+return { label: c[1], count: c[2].toLocaleString('en-US'), pressed: on ? 'true' : 'false', bg: on ? '#E8EAED' : '#181B21', fg: on ? '#0F1115' : '#C2C8D0', border: on ? '#E8EAED' : '#3A404B', weight: on ? 600 : 400,
+pick: function () { self.setState({ filter: c[0] }); } };
+});
+return { rows: rows, sel: sel, chips: chips };
+}
+}
+</script>
+</body>
+</html>
