@@ -20,6 +20,8 @@
 //   denied      不在名单上：所有 /v1 都是 403（正文是 {"error":"forbidden","sub":…}，和真的一样）
 //   allAttention 正常，但总览的「需要处理」十六种各有一项（fixtures.json 的 attention_all）
 //   slow        正常，但每个 GET 慢 1.5 秒（看加载中的占位）
+//   scanLimit   正常，但请求查询带条件（class、q、调用方……）时每次只读 4 行就停下，给 scan_limit_reached 与游标（真的后端的上限是 50 万行）
+//   missingDay  正常，但请求查询的 missing_days 是昨天
 //   noEnv       正常，但 /v1/me 没有 environment（启动时没给 --environment-label）
 //   evilEnv     正常，但 environment 是一段 HTML（真的后端不会放行这样的值；页面要当文本显示）
 //
@@ -37,6 +39,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { derive, search as searchRequests } from "./requests.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = new Map();
@@ -287,14 +290,8 @@ async function api(req, res, url, scenario) {
       let rows = POOLS[pool] === "egress" ? shifted(fixtures.requests_egress) : data.requests;
       if (empty) rows = [];
       if (quiet) rows = rows.slice(0, 1);
-      if (q("subject")) rows = rows.filter((r) => (r.gateway?.subject ?? r.decisions[0]?.subject) === q("subject"));
-      if (q("decision_id")) rows = rows.filter((r) => (r.gateway?.decision_id ?? r.decisions[0]?.decision_id) === q("decision_id"));
-      if (q("status")) rows = rows.filter((r) => String(r.gateway?.status ?? r.decisions[0]?.status) === q("status"));
-      // 后端只在限流服务的行里（真的网关行没有 backend）
-      if (q("backend")) rows = rows.filter((r) => (r.decisions[0] ?? r.gateway).backend === q("backend"));
-      const limit = Number(q("limit") || 50);
-      const truncated = rows.length > limit;
-      return reply(200, { requests: rows.slice(0, limit), truncated, missing_days: [] });
+      const out = searchRequests(rows.map(derive), url.searchParams, scenario.name, pool);
+      return reply(out.status, out.body);
     }
     case "/v1/blocks":
     case "/v1/limits": {

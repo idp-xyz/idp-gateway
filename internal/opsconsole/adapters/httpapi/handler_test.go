@@ -104,13 +104,14 @@ func (fakeCerts) Certificates(dir string, _ time.Time) ([]ports.Certificate, err
 type fakeLogs struct {
 	mu    sync.Mutex
 	calls []domain.LogQuery
+	next  *domain.PageResume // 不空时每次都说「还有更早的」
 }
 
 func (f *fakeLogs) Search(_ context.Context, _ domain.Pool, q domain.LogQuery) (domain.RequestResult, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, q)
 	f.mu.Unlock()
-	return domain.RequestResult{}, nil
+	return domain.RequestResult{Next: f.next}, nil
 }
 
 type fixture struct {
@@ -675,6 +676,54 @@ func TestRequestLookupBounds(t *testing.T) {
 	got := f.do(req{path: "/v1/requests?pool=ingress", token: tok})
 	if json.Unmarshal(got.Body.Bytes(), &out) != nil || out.Requests == nil || out.Missing == nil {
 		t.Fatalf("empty result must have arrays, not null: %s", got.Body)
+	}
+}
+
+func TestRequestLookupPagingClassAndSearchParameters(t *testing.T) {
+	f := newFixture(t, nil)
+	tok := f.token("viewer")
+	f.logs.next = &domain.PageResume{Day: "2026-12-03", Off: 1234, Ts: "2026-12-03T11:00:00Z"}
+	got := f.do(req{path: "/v1/requests?pool=ingress&page_size=7&class=blocked&q=%20caller-1%20", token: tok})
+	if got.Code != 200 {
+		t.Fatalf("%d %s", got.Code, got.Body)
+	}
+	q := f.logs.calls[len(f.logs.calls)-1]
+	if q.Limit != 7 || q.Class != "blocked" || q.Q != "caller-1" {
+		t.Fatalf("%+v", q)
+	}
+	var out struct {
+		Truncated  bool   `json:"truncated"`
+		NextCursor string `json:"next_cursor"`
+		Scan       *bool  `json:"scan_limit_reached"`
+	}
+	if json.Unmarshal(got.Body.Bytes(), &out) != nil || out.NextCursor == "" || !out.Truncated || out.Scan == nil {
+		t.Fatalf("%s", got.Body)
+	}
+	// 游标原样带回来：时间范围取游标里的，条件要一样。
+	again := f.do(req{path: "/v1/requests?pool=ingress&page_size=7&class=blocked&q=caller-1&cursor=" + out.NextCursor, token: tok})
+	if again.Code != 200 {
+		t.Fatalf("%d %s", again.Code, again.Body)
+	}
+	if r := f.logs.calls[len(f.logs.calls)-1].Resume; r == nil || r.Day != "2026-12-03" || r.Off != 1234 {
+		t.Fatalf("%+v", f.logs.calls[len(f.logs.calls)-1])
+	}
+	f.logs.next = nil
+	calls := len(f.logs.calls)
+	for path, want := range map[string]int{
+		"/v1/requests?pool=ingress&page_size=201":                                              400,
+		"/v1/requests?pool=ingress&page_size=x":                                                400,
+		"/v1/requests?pool=ingress&class=fine":                                                 400,
+		"/v1/requests?pool=ingress&q=" + strings.Repeat("a", 129):                              400,
+		"/v1/requests?pool=ingress&cursor=garbage":                                             400,
+		"/v1/requests?pool=ingress&class=ok&cursor=" + out.NextCursor:                          400, // 游标是为另一组条件做的
+		"/v1/requests?pool=ingress&page_size=7&class=blocked&q=other&cursor=" + out.NextCursor: 400,
+	} {
+		if g := f.do(req{path: path, token: tok}); g.Code != want {
+			t.Errorf("%s: %d %s", path, g.Code, g.Body)
+		}
+	}
+	if len(f.logs.calls) != calls {
+		t.Error("the log reader was called for a refused query")
 	}
 }
 

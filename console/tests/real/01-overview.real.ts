@@ -9,11 +9,11 @@ type Item = { kind: string; pool: string; severity: string; since?: string; sinc
 const attention = async (request: import("@playwright/test").APIRequestContext) => (await apiGet<{ attention: Item[] }>(request, "/overview")).body.attention;
 const kinds = (items: Item[]) => items.map((i) => `${i.pool}:${i.kind}`).sort();
 
-// 控制台把两次相隔不到 5 秒的抓取并成一次（internal/opsconsole/application/history.go 的 historyMinGap）：
-// 要让「先是好的、后来坏了」在样本里看得出来，坏之前先抓一次、等过这段间隔。
+// 「先是好的、后来坏了」：坏之前先抓一次好的，隔开一秒，让两个样本的时刻分得开。
+// （控制台以前把相隔不到 5 秒的两次抓取并成一次，起点会被推到现在；2026-12-10 改了，见 history.go 与 history_test.go。）
 async function healthySampleThenWait(request: import("@playwright/test").APIRequestContext) {
   await attention(request);
-  await sleep(5500);
+  await sleep(1100);
 }
 
 test.afterEach(async ({ request }) => {
@@ -194,8 +194,7 @@ test("keeper unreachable for a full minute: reported with a seen start ('from', 
   while (Date.now() - started < 100_000) {
     item = (await attention(request)).find((i) => i.kind === "keeper_down");
     if (item) break;
-    // 轮询要慢过 5 秒：控制台把相隔不到 5 秒的两次抓取并成一次（后一次顶替前一次），轮询得更勤，
-    // 「读不到」这一段的起点就被一次次顶到现在，永远满不了一分钟（见交回的说明里的后端问题 1）。
+    // 这一条是慢轮询（7 秒一次）；快轮询的在下一条。
     await sleep(7000);
   }
   expect(item, "keeper_down appeared").toBeTruthy();
@@ -210,3 +209,65 @@ test("keeper unreachable for a full minute: reported with a seen start ('from', 
   await expect(row).not.toContainText("至少从");
   await expectClean(s, { networkNoise: true });
 });
+
+test("keeper unreachable, the overview read every 3 seconds: reported after about a minute, and the start is when it really began", async ({ page, context, request }) => {
+  test.setTimeout(150_000);
+  const s = await begin(page, context);
+  await healthySampleThenWait(request);
+  const broke = Date.now();
+  await setKeeper(request, "ingress", "unreachable");
+  let item: Item | undefined;
+  let polls = 0;
+  while (Date.now() - broke < 100_000) {
+    polls++;
+    item = (await attention(request)).find((i) => i.kind === "keeper_down");
+    if (item) break;
+    await sleep(3000);
+  }
+  expect(item, "keeper_down appeared").toBeTruthy();
+  const waited = (Date.now() - broke) / 1000;
+  console.log(`keeper_down (polled every 3 s, ${polls} polls) appeared after ${waited.toFixed(0)} s; since=${item!.since} lower_bound=${item!.since_is_lower_bound ?? false}`);
+  expect(waited).toBeGreaterThanOrEqual(55);
+  expect(waited).toBeLessThan(75);
+  expect(item!.since_is_lower_bound).toBeFalsy();
+  // 起点是真正坏的那一刻（误差不超过一次轮询的间隔，加上时间戳只写到秒）
+  const since = Date.parse(item!.since!);
+  expect(since).toBeGreaterThanOrEqual(broke - 1000);
+  expect(since).toBeLessThanOrEqual(broke + 4000);
+  await visit(s, "/overview");
+  await waitContent(page, "overview");
+  await expect(page.locator('li.attn[data-kind="keeper_down"]')).toContainText(/从 \d{4}-/);
+  await expect(page.locator('li.attn[data-kind="keeper_down"]')).not.toContainText("至少从");
+  await expectClean(s, { networkNoise: true });
+});
+
+// 三种带持续时间、上一轮没有逐个走过的看守状态：这一眼没看成（2 分钟）、对账没确认（5 分钟）、要重启（5 分钟）。
+// 不真等：刚出现不报；控制台重启之后样本只剩坏的，报成「至少从…起」。
+for (const c of [
+  { state: "look_failing", kind: "keeper_look_failing", severity: "watch", text: "没看成" },
+  { state: "not_confirmed", kind: "pool_not_confirmed", severity: "action", text: "确认" },
+  { state: "restart_pending", kind: "pool_restart_pending", severity: "watch", text: "重启" },
+] as const) {
+  test(`${c.state}: not reported when it has just appeared; after a console restart reported as 'at least from'`, async ({ page, context, request }) => {
+    const s = await begin(page, context);
+    await healthySampleThenWait(request);
+    await setKeeper(request, "ingress", c.state);
+    await attention(request);
+    await sleep(1100);
+    expect(kinds(await attention(request)), "just appeared").not.toContain(`ingress:${c.kind}`);
+    await control(request, "/console/restart", {});
+    const item = (await attention(request)).find((i) => i.kind === c.kind && i.pool === "ingress");
+    expect(item, `${c.kind} after the restart`).toBeTruthy();
+    expect(item!.since_is_lower_bound).toBe(true);
+    expect(item!.severity).toBe(c.severity);
+    await visit(s, "/overview");
+    await waitContent(page, "overview");
+    const row = page.locator(`li.attn[data-kind="${c.kind}"]`);
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText("ingress");
+    await expect(row).toContainText(/至少从 \d{4}-\d\d-\d\d \d\d:\d\d:\d\d 起/);
+    await expect(row).toContainText(c.text);
+    await expect(page.locator("main")).not.toContainText(c.kind);
+    await expectClean(s);
+  });
+}

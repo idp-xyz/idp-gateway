@@ -224,13 +224,17 @@ func (h *handler) requests(w http.ResponseWriter, r *http.Request, _ application
 			return
 		}
 	}
-	if raw := q.Get("limit"); raw != "" {
-		if query.Limit, err = strconv.Atoi(raw); err != nil {
-			h.fail(w, badRequest("limit"))
-			return
+	// page_size 是每页条数；limit 是它原来的名字（页面还在用），两个都给时 page_size 为准。
+	for _, name := range []string{"limit", "page_size"} {
+		if raw := q.Get(name); raw != "" {
+			if query.Limit, err = strconv.Atoi(raw); err != nil {
+				h.fail(w, badRequest(name))
+				return
+			}
 		}
 	}
 	query.Subject, query.Backend, query.DecisionID = q.Get("subject"), q.Get("backend"), q.Get("decision_id")
+	query.Class, query.Q, query.Cursor = q.Get("class"), q.Get("q"), q.Get("cursor")
 	if q.Get("pool") == "" {
 		h.fail(w, badRequest("pool is required"))
 		return

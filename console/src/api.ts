@@ -97,8 +97,44 @@ export type LogEntry = {
   error?: string;
   [key: string]: unknown;
 };
-export type RequestRow = { gateway: LogEntry | null; decisions: LogEntry[] };
-export type RequestResult = { requests: RequestRow[]; truncated: boolean; missing_days: string[] };
+// 结果类别、判定规则见 contracts/console/openapi.yaml 的 GET /v1/requests。
+export type RequestClass = "ok" | "blocked" | "upstream_error" | "unauthenticated" | "other";
+export const REQUEST_CLASSES: RequestClass[] = ["ok", "blocked", "upstream_error", "unauthenticated", "other"];
+export type RequestRow = {
+  // null：只有判定行，没有对应的网关行。
+  gateway: LogEntry | null;
+  decisions: LogEntry[];
+  at: string;
+  class: RequestClass;
+  forwarded: "yes" | "no" | "unknown";
+  // 只有网关行有总耗时；没有就是 null，不编。
+  duration_ms: number | null;
+  trace_id: string | null;
+};
+export type RequestResult = {
+  requests: RequestRow[];
+  truncated: boolean;
+  // 日期 YYYY-MM-DD（UTC），从早到晚，整个范围的，不只这一页。
+  missing_days: string[];
+  // 没有就是没有更早的了。
+  next_cursor?: string;
+  // 读够了上限（50 万行）才停：这一页可能不满，用 next_cursor 接着读。
+  scan_limit_reached: boolean;
+  scanned_lines: number;
+};
+export type RequestQuery = {
+  pool: string;
+  since?: string;
+  until?: string;
+  subject?: string;
+  backend?: string;
+  status?: number;
+  decision_id?: string;
+  class?: RequestClass;
+  q?: string;
+  page_size?: number;
+  cursor?: string;
+};
 
 export type Block = {
   id: string;
@@ -306,6 +342,8 @@ export const signOutUrl = () => BASE + "oauth2/sign_out?rd=" + encodeURIComponen
 export const getMe = () => call<Me>("GET", "me");
 export const getOverview = () => call<Overview>("GET", "overview");
 export const getRequests = (query: Query) => call<RequestResult>("GET", "requests", { query });
+// 翻页：第一页不带 cursor，之后每页带上一页的 next_cursor（since、until 与别的条件不变，可以不再给 since 与 until）。
+export const getRequestPage = (query: RequestQuery) => call<RequestResult>("GET", "requests", { query });
 export const getBlocks = (pool: string) => call<BlockList>("GET", "blocks", { query: { pool } });
 export const addBlock = (body: { pool: string; kind: string; value: string; backend?: string; expires_at?: string; reason: string }) =>
   call<Record<string, unknown>>("POST", "blocks", { body });

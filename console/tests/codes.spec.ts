@@ -31,7 +31,7 @@ test("requests on an egress pool: the rows are the ones gateway-authz and the ga
   await visit(s, "/requests?pool=wanbexpress");
   await waitContent(page, "requests");
   const table = page.locator("table.requests");
-  await expect(table.locator("tbody tr")).toHaveCount(3);
+  await expect(table.locator("tbody tr")).toHaveCount(5);
   await expect(table).toContainText("放行");
   await expect(table).toContainText("账户在授权范围内");
   await expect(table).toContainText("账户已被停用");

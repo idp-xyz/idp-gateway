@@ -71,6 +71,8 @@ type call struct {
 	Path      string `json:"path"`
 	// Environment 只给出站的判定用，缺省 TEST。
 	Environment string `json:"environment"`
+	// Traceparent 只给出站的判定用：带上就是 ExtAuthZ 请求带着这个头，gateway-authz 的行会记它；不带就没有。
+	Traceparent string `json:"traceparent"`
 	Count       int    `json:"count"`
 }
 
@@ -103,11 +105,15 @@ func (c *caller) egress(s *syslogSender, k call) (callResult, error) {
 		route, method, path = "carrier-cancel", "POST", "/p/cancel/1"
 	}
 	method = or(k.Method, method)
-	status, header, err := c.do(c.authzAddr, c.authzTLS, "/v1/extauthz/check", map[string]string{
+	headers := map[string]string{
 		"x-idp-verified-subject": or(k.Subject, "svc"), "x-idp-verified-tenant": or(k.Tenant, "t1"), "x-idp-verified-env": "TEST",
 		"x-idp-route-id": route, "x-idp-provider-id": "carrier", "x-idp-operation-id": op, "x-idp-environment": or(k.Environment, "TEST"),
 		"x-idp-method": method, "x-idp-path": path,
-	})
+	}
+	if k.Traceparent != "" {
+		headers["traceparent"] = k.Traceparent
+	}
+	status, header, err := c.do(c.authzAddr, c.authzTLS, "/v1/extauthz/check", headers)
 	if err != nil {
 		return callResult{}, err
 	}

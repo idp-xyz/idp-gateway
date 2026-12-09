@@ -83,7 +83,7 @@ func TestRequestLookupJoinsTheGatewayLineWithTheDecisionLine(t *testing.T) {
 	}
 	// 条数上限：只给最新的，并说明被略去了。
 	two := search(func(q *domain.LogQuery) { q.Limit = 2 })
-	if len(two.Requests) != 2 || !two.Truncated || two.Requests[1].Gateway["decision_id"] != "d2" {
+	if len(two.Requests) != 2 || two.Next == nil || two.Requests[1].Gateway["decision_id"] != "d2" {
 		t.Fatalf("limit: %+v", two)
 	}
 	// 按 decision_id 找：不限来源，两行都在。

@@ -1,0 +1,310 @@
+{
+ "_comment": "Rules of GET /v1/requests (class, forwarded) as examples. cmd/gateway-console/rows_test.go and console/tests/stub/rules.test.mjs both run every case, so the real back end and the stub back end cannot disagree. A gateway object is the gateway-logd line (source agentgateway); a decision is a limiter or gateway-authz line.",
+ "rows": [
+  {
+   "name": "2xx with an allowing decision",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 200
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS"
+    }
+   ],
+   "class": "ok",
+   "forwarded": "yes"
+  },
+  {
+   "name": "3xx",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 302
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS"
+    }
+   ],
+   "class": "ok",
+   "forwarded": "yes"
+  },
+  {
+   "name": "2xx on a route without a decision",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 200
+   },
+   "decisions": [],
+   "class": "ok",
+   "forwarded": "unknown"
+  },
+  {
+   "name": "rate limited",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 429
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "DENY",
+     "reason": "RATE_LIMITED"
+    }
+   ],
+   "class": "blocked",
+   "forwarded": "no"
+  },
+  {
+   "name": "caller blocked",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 403
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "DENY",
+     "reason": "CALLER_BLOCKED"
+    }
+   ],
+   "class": "blocked",
+   "forwarded": "no"
+  },
+  {
+   "name": "egress denied",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 403
+   },
+   "decisions": [
+    {
+     "source": "gateway-authz",
+     "result": "DENY",
+     "reason": "ACCOUNT_REVOKED"
+    }
+   ],
+   "class": "blocked",
+   "forwarded": "no"
+  },
+  {
+   "name": "denied, and only the decision line exists",
+   "gateway": null,
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "DENY",
+     "reason": "RATE_LIMITED"
+    }
+   ],
+   "class": "blocked",
+   "forwarded": "no"
+  },
+  {
+   "name": "denied wins over a 2xx",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 200
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "DENY",
+     "reason": "RATE_LIMITED"
+    }
+   ],
+   "class": "blocked",
+   "forwarded": "no"
+  },
+  {
+   "name": "one allow and one deny",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 403
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS"
+    },
+    {
+     "source": "gateway-limiter",
+     "result": "DENY",
+     "reason": "RATE_LIMITED"
+    }
+   ],
+   "class": "blocked",
+   "forwarded": "no"
+  },
+  {
+   "name": "backend 502 after an allow",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 502
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS"
+    }
+   ],
+   "class": "upstream_error",
+   "forwarded": "yes"
+  },
+  {
+   "name": "backend 504 after an allow",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 504
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS"
+    }
+   ],
+   "class": "upstream_error",
+   "forwarded": "yes"
+  },
+  {
+   "name": "egress: carrier 504 after an allow",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 504
+   },
+   "decisions": [
+    {
+     "source": "gateway-authz",
+     "result": "ALLOW",
+     "reason": "ACTIVE_ACCOUNT_GRANT"
+    }
+   ],
+   "class": "upstream_error",
+   "forwarded": "yes"
+  },
+  {
+   "name": "5xx without a decision line is not the backend's",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 500
+   },
+   "decisions": [],
+   "class": "other",
+   "forwarded": "unknown"
+  },
+  {
+   "name": "401 before any decision",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 401
+   },
+   "decisions": [],
+   "class": "unauthenticated",
+   "forwarded": "unknown"
+  },
+  {
+   "name": "403 before any decision",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 403
+   },
+   "decisions": [],
+   "class": "unauthenticated",
+   "forwarded": "unknown"
+  },
+  {
+   "name": "the token carries no caller",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 403
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "DENY",
+     "reason": "UNAUTHENTICATED"
+    }
+   ],
+   "class": "unauthenticated",
+   "forwarded": "no"
+  },
+  {
+   "name": "a backend 403 after an allow is the backend's answer",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 403
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS"
+    }
+   ],
+   "class": "other",
+   "forwarded": "yes"
+  },
+  {
+   "name": "404 with no matching route",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 404
+   },
+   "decisions": [],
+   "class": "other",
+   "forwarded": "unknown"
+  },
+  {
+   "name": "backend 400",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 400
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS"
+    }
+   ],
+   "class": "other",
+   "forwarded": "yes"
+  },
+  {
+   "name": "only an allowing decision line",
+   "gateway": null,
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS"
+    }
+   ],
+   "class": "other",
+   "forwarded": "unknown"
+  },
+  {
+   "name": "a result that is not known",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 200
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "MAYBE",
+     "reason": ""
+    }
+   ],
+   "class": "other",
+   "forwarded": "unknown"
+  }
+ ]
+}

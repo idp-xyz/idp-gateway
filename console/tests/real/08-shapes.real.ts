@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type APIRequestContext } from "@playwright/test";
+import { derive } from "../stub/requests.mjs";
 import { apiGet, apiPost, control, resetKeepers, setKeeper, traffic } from "./support";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
@@ -131,7 +132,7 @@ async function exercise(request: APIRequestContext, seen: Record<string, unknown
   ]);
   await sleep(800);
   await get("requests", "/requests?pool=ingress&limit=200");
-  // 只有判定行的（没有网关行）只在按判定编号查时才会出现（cmd/gateway-console/logs.go 第一趟只在网关行里找）
+  // 只有判定行的（没有网关行）现在在普通查询里也出现；按判定编号查照旧
   await get("requests", "/requests?pool=ingress&decision_id=dec-shape-orphan");
   await get("requests", "/requests?pool=ingress&decision_id=dec-shape-refused");
   await get("requests", "/requests?pool=wanbexpress&limit=200");
@@ -174,7 +175,7 @@ test("the real answers have the stub's shape: every difference is listed and exp
     const stub: Shape = new Map();
     const fixed = isPost ? fixtures.post[`/v1/${name.slice(5)}`] : fixtures.get[key];
     // 请求：入口池的行与出站池的行是两份固定数据
-    merge(stub, name === "requests" ? { ...fixed, requests: [...fixed.requests, ...fixtures.requests_egress] } : fixed);
+    merge(stub, name === "requests" ? { ...fixed, requests: [...fixed.requests, ...fixtures.requests_egress].map(derive) } : fixed);
     const lines = diff(stub, real);
     if (name === "overview") {
       const realItems = (list as any[]).flatMap((o) => o.attention);

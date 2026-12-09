@@ -29,9 +29,6 @@
   "ONLY_REAL $.removed.backend string": "stub answers one fixed block; the real answer echoes the block asked for (backend only when one was asked, expires_at only when one was given). The page reads none of it.",
   "OPTIONAL $.removed.expires_at stub=always real=sometimes": "stub answers one fixed block; the real answer echoes the block asked for (backend only when one was asked, expires_at only when one was given). The page reads none of it."
  },
- "/v1/requests": {
-  "OPTIONAL $.requests[].gateway.decision_id stub=always real=sometimes": "the real gateway line has no decision_id when the request never reached the limiter (a 404 with no matching route, decisions is []); no stub row is like that, the page's 'no decision line' wording is checked by tests/real/05-requests.real.ts"
- },
  "/v1/audit": {
   "OPTIONAL $.records[].revocation_epoch stub=always real=sometimes": "the real audit line leaves revocation_epoch out while the epoch is still 0 (omitempty), i.e. the first decisions before any stop or restore; the stub's rows are all later"
  },

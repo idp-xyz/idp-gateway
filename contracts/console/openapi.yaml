@@ -133,21 +133,79 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
   /v1/requests:
     get:
-      summary: Look up requests in a pool's log files, each joined with the limiter's or gateway-authz's decision
+      summary: Look up requests in a pool's log files, newest first, a page at a time; each joined with the limiter's or gateway-authz's decision
       description: >
-        Bounded: at most 7 days between since and until (default the last hour),
-        at most 200 rows (default 50), newest first. truncated is true when more
-        matched than were returned. missing_days lists days in the range with no
-        log file (gateway-logd was not listening, or the day expired).
+        A request is the gateway's log line plus the decision lines (the limiter's in an ingress pool, gateway-authz's
+        in an egress pool) with the same decision id. A decision line with no gateway line is a request too, with
+        gateway null: the decision really happened, the gateway line is not (yet) in the files. An egress row therefore
+        carries gateway-authz's own fields (result, reason, account, operation_id, policy_version, trace id ...) in
+        its decisions, and a decision-only row shows up in the ordinary query, not only when asked for by decision id.
+        Decision lines without a decision id cannot be joined to anything and are not requests.
+
+
+        Bounded: at most 7 days between since and until (default the last hour); a page is page_size rows (default
+        50, at most 200; limit is the old name of page_size and works the same). Order: newest first, by the order in
+        which gateway-logd received the lines (the position in the day file, a total order; rows with the same ts have
+        a fixed order). That can differ from the ts order only by the clock difference between two services.
+        The time range is by ts: a request is in the range when its gateway line (without one: its decision line)
+        has a ts in [since, until).
+
+
+        Paging: when there are older rows, next_cursor is set (truncated is then true); pass it back as cursor, with
+        the same pool and filters (since and until may be left out, they are taken from the cursor; if given they must
+        be the cursor's). A cursor made for other filters is a 400. Walking the cursors to the end gives exactly the
+        rows one unpaged query would give, in the same order; lines written while paging are after the cursor and never
+        appear in later pages, and a row that was on a page does not come again.
+
+
+        Cost bound: a filter that matches rarely (class, q, subject, backend, status) has to decode every line in the
+        range until the page is full. One request decodes at most 500000 lines (a day of a million lines takes about
+        3 seconds to decode, so about 1.5 seconds per request at the bound). When it stops for that reason,
+        scan_limit_reached is true, the page may have fewer rows than page_size (even none), and next_cursor continues
+        where it stopped. scanned_lines says how many lines were decoded. Without any filter a page decodes a few
+        thousand lines, whatever the page number.
+
+
+        Result class (class; asked for with the class parameter, given on every row). Decided from these fields only:
+        gateway.status, whether there are decision lines, and decisions[].result and decisions[].reason. The first
+        rule that fits wins.
+
+        1. Some decision line has result DENY: unauthenticated if every denying line has reason UNAUTHENTICATED (the
+        token carried no caller), otherwise blocked (rate limited, caller blocked, egress authorization refused,
+        and the gateway's own workload identity not accepted by the decision service).
+
+        2. No decision line, gateway status 401 or 403: unauthenticated (refused before any decision).
+
+        3. Gateway status 500 to 599, at least one decision line, all of them ALLOW: upstream_error (allowed,
+        forwarded, and the backend or carrier failed or timed out).
+
+        4. Gateway status 200 to 399 and the decision lines, if any, all ALLOW: ok.
+
+        5. Everything else: other (a 404 for no matching route, a 4xx the backend answered, a 5xx with no decision
+        line, a request with only a decision line and ALLOW, a result the console does not know).
+
+        The five classes are disjoint and together are all rows.
       parameters:
         - {in: query, name: pool, required: true, schema: {type: string}}
         - {in: query, name: since, schema: {type: string, format: date-time}}
         - {in: query, name: until, schema: {type: string, format: date-time}}
-        - {in: query, name: subject, schema: {type: string, maxLength: 256}}
-        - {in: query, name: backend, schema: {type: string, maxLength: 256}}
-        - {in: query, name: status, schema: {type: integer, minimum: 100, maximum: 599}}
+        - {in: query, name: subject, description: "Caller. Matches when any line of the request has exactly this subject.", schema: {type: string, maxLength: 256}}
+        - {in: query, name: backend, description: "Matches when any line of the request has exactly this backend (only the limiter's lines have one).", schema: {type: string, maxLength: 256}}
+        - {in: query, name: status, description: "The gateway line's status; for a request without a gateway line, the last decision line's.", schema: {type: integer, minimum: 100, maximum: 599}}
         - {in: query, name: decision_id, schema: {type: string, maxLength: 256}}
-        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {in: query, name: class, schema: {$ref: "#/components/schemas/RequestClass"}}
+        - in: query
+          name: q
+          description: >
+            One search box. Case-insensitive substring (not a regular expression, no wildcards, not whole words),
+            at most 128 bytes after trimming, no control characters. A request matches when any of its lines has
+            one of these fields containing it: subject (the caller), tenant, path, backend, decision_id, account,
+            operation_id, or the trace id (the 32 hex characters in the decision line's traceparent, not the whole
+            traceparent).
+          schema: {type: string, maxLength: 128}
+        - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {in: query, name: limit, description: "The old name of page_size; if both are given page_size wins.", schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {in: query, name: cursor, description: "next_cursor of the previous page. Opaque.", schema: {type: string, maxLength: 512}}
       responses:
         "200":
           description: Requests
@@ -715,26 +773,62 @@ components:
             last_load_error: {nullable: true}
             active_blocks: {type: integer}
             blocks_older_than_7_days: {type: integer}
+    RequestClass:
+      type: string
+      enum: [ok, blocked, upstream_error, unauthenticated, other]
+      description: See GET /v1/requests for the rules.
+    RequestRow:
+      type: object
+      additionalProperties: false
+      required: [gateway, decisions, at, class, forwarded, duration_ms, trace_id]
+      properties:
+        gateway:
+          type: object
+          nullable: true
+          description: >
+            The gateway's request line as gateway-logd wrote it (no backend, no trace id). null: there is no gateway
+            line for this request (only decision lines): the decision happened, but the gateway line is not in the files.
+        decisions:
+          type: array
+          description: The decision lines, oldest first, as gateway-logd wrote them. In an egress pool these are gateway-authz's lines (result, reason, account, operation_id, provider_id, environment, policy_version, revocation_epoch, traceparent ...).
+          items: {type: object}
+        at: {type: string, format: date-time, description: "The gateway line's ts; without one, the first decision line's"}
+        class: {$ref: "#/components/schemas/RequestClass"}
+        forwarded:
+          type: string
+          enum: [yes, no, unknown]
+          description: >
+            Whether the request was handed on to the backend or carrier. no: some decision line is DENY (the gateway
+            does not forward after a denial; the black-box suite checks this). yes: there is at least one decision line,
+            all are ALLOW, and the gateway line has a status. unknown: anything else (only decision lines; only a
+            gateway line).
+        duration_ms:
+          type: integer
+          nullable: true
+          description: >
+            Total time, only from the gateway line's duration_ms. null when there is none: no gateway line, or the line has
+            no duration_ms (gateway-logd leaves out 0, so a request under 1 ms has none either). No other step has a
+            time; nothing is made up.
+        trace_id:
+          type: string
+          nullable: true
+          description: The 32 hex characters of the trace id in a decision line's traceparent (only gateway-authz writes one, and only when the ExtAuthZ request carried it); null otherwise.
     RequestResult:
       type: object
       additionalProperties: false
-      required: [requests, truncated, missing_days]
+      required: [requests, truncated, missing_days, scan_limit_reached, scanned_lines]
       properties:
         requests:
           type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [gateway, decisions]
-            properties:
-              gateway: {type: object, nullable: true}
-              decisions:
-                type: array
-                items: {type: object}
-        truncated: {type: boolean}
+          items: {$ref: "#/components/schemas/RequestRow"}
+        truncated: {type: boolean, description: "True when next_cursor is set: there are older rows, or the scan stopped at its bound."}
         missing_days:
           type: array
+          description: Days (YYYY-MM-DD, UTC), oldest first, in the range with no log file; the whole range, not just this page. Put "no log on this day" at the matching place in the list.
           items: {type: string}
+        next_cursor: {type: string, description: "Pass back as cursor for the next (older) page. Absent: nothing older."}
+        scan_limit_reached: {type: boolean, description: "The request stopped after decoding 500000 lines; the page may be short; use next_cursor."}
+        scanned_lines: {type: integer, description: Lines decoded by this request}
     BlockAdd:
       type: object
       additionalProperties: false

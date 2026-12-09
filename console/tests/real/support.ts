@@ -38,7 +38,7 @@ export const resetKeepers = async (request: APIRequestContext) => {
   await control(request, "/cert", { days: 0 });
 };
 
-export type Call = { pool?: string; subject?: string; tenant?: string; backend?: string; route?: string; operation?: string; method?: string; environment?: string; count?: number };
+export type Call = { pool?: string; subject?: string; tenant?: string; backend?: string; route?: string; operation?: string; method?: string; environment?: string; traceparent?: string; path?: string; count?: number };
 export type Judged = { status: number; decision_id: string; reason: string };
 export const traffic = (request: APIRequestContext, calls: Call[]) => control<Judged[]>(request, "/traffic", calls);
 
@@ -68,8 +68,6 @@ export async function begin(page: Page, context: BrowserContext, who: Who = "ope
 }
 
 export async function visit(s: Session, hash: string) {
-  // 先离开：只改 hash 的跳转不重新挂载页面，页面里「池」的选择不会跟着新地址走（见交回的说明里的页面问题）
-  await s.page.goto("about:blank");
   await s.page.goto(`/ops/#${hash.startsWith("#") ? hash.slice(1) : hash}`);
 }
 

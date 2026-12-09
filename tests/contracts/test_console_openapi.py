@@ -1,5 +1,6 @@
 """The console OpenAPI: a closed, authenticated contract for operating the pools."""
 
+import json
 import unittest
 from pathlib import Path
 
@@ -89,6 +90,40 @@ class ConsoleOpenAPI(unittest.TestCase):
         self.assertEqual(params["limit"]["schema"]["maximum"], 200)
         self.assertTrue(params["pool"]["required"])
         self.assertIn("truncated", DOC["components"]["schemas"]["RequestResult"]["required"])
+
+    def test_request_lookup_pages_filters_and_searches(self):
+        params = {p["name"]: p for p in DOC["paths"]["/v1/requests"]["get"]["parameters"]}
+        for name in ("cursor", "page_size", "class", "q", "limit", "subject", "backend", "status", "decision_id", "since", "until"):
+            self.assertIn(name, params)
+        self.assertEqual(params["page_size"]["schema"]["maximum"], 200)
+        self.assertEqual(params["page_size"]["schema"]["default"], 50)
+        self.assertEqual(params["q"]["schema"]["maxLength"], 128)
+        self.assertEqual(params["class"]["schema"], {"$ref": "#/components/schemas/RequestClass"})
+        result = DOC["components"]["schemas"]["RequestResult"]
+        for name in ("next_cursor", "scan_limit_reached", "scanned_lines", "missing_days", "truncated"):
+            self.assertIn(name, result["properties"])
+        self.assertNotIn("next_cursor", result["required"], "no cursor means nothing older")
+
+    def test_request_classes_and_row_fields_are_the_back_ends(self):
+        import re
+
+        root = Path(__file__).resolve().parents[2]
+        source = (root / "internal/opsconsole/domain/requests.go").read_text(encoding="utf-8")
+        in_go = re.findall(r'Class\w+\s*=\s*"([a-z_]+)"', source)
+        self.assertEqual(sorted(in_go), sorted(DOC["components"]["schemas"]["RequestClass"]["enum"]))
+        self.assertEqual(len(in_go), 5)
+        row = DOC["components"]["schemas"]["RequestRow"]
+        self.assertIs(row["additionalProperties"], False)
+        self.assertEqual(set(row["required"]), set(row["properties"]))
+        body = source[source.index("type RequestRow struct"): source.index("type RequestResult struct")]
+        self.assertEqual(set(re.findall(r'`json:"([a-z_]+)"`', body)), set(row["properties"]))
+        body = source[source.index("type RequestResult struct"): source.index("// ErrBadQuery")]
+        names = set(re.findall(r'`json:"([a-z_]+)[,"]', body))
+        self.assertEqual(names, set(DOC["components"]["schemas"]["RequestResult"]["properties"]))
+        # the rule cases the real back end and the stub both run cover every class
+        cases = json.loads((root / "contracts/console/request-rules.json").read_text(encoding="utf-8"))["rows"]
+        self.assertEqual({c["class"] for c in cases}, set(in_go))
+        self.assertEqual({c["forwarded"] for c in cases}, {"yes", "no", "unknown"})
 
     def test_attention_kinds_are_the_ones_the_back_end_has(self):
         import re

@@ -547,6 +547,36 @@
      ]
     },
     {
+     "gateway": {
+      "ts": "2026-12-09T07:54:30.000123Z",
+      "pool": "ingress",
+      "source": "agentgateway",
+      "event": "request",
+      "level": "info",
+      "listener": "https",
+      "status": 401,
+      "method": "GET",
+      "path": "/api/v2/merchants/0193/orders",
+      "duration_ms": 1
+     },
+     "decisions": []
+    },
+    {
+     "gateway": {
+      "ts": "2026-12-09T07:53:00.000123Z",
+      "pool": "ingress",
+      "source": "agentgateway",
+      "event": "request",
+      "level": "info",
+      "listener": "https",
+      "status": 404,
+      "method": "GET",
+      "path": "/api/v2/does/not/exist",
+      "duration_ms": 1
+     },
+     "decisions": []
+    },
+    {
      "gateway": null,
      "decisions": [
       {
@@ -604,7 +634,9 @@
     }
    ],
    "truncated": false,
-   "missing_days": []
+   "missing_days": [],
+   "scan_limit_reached": false,
+   "scanned_lines": 0
   },
   "/v1/blocks": {
    "blocks": [
@@ -1530,6 +1562,7 @@
      "reason": "ACTIVE_ACCOUNT_GRANT",
      "policy_version": "p-17",
      "span_id": "11d33efc2208b4c3",
+     "parent_span_id": "00f067aa0ba902b7",
      "caller": "spiffe://idp.test/egress/agentgateway",
      "route_id": "route-createOrder",
      "revocation_epoch": 4
@@ -1982,7 +2015,8 @@
      "reason": "ACTIVE_ACCOUNT_GRANT",
      "policy_version": "p-17",
      "revocation_epoch": 4,
-     "account": "acct-wanb-0042"
+     "account": "acct-wanb-0042",
+     "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
     }
    ]
   },
@@ -2030,6 +2064,49 @@
   },
   {
    "gateway": {
+    "ts": "2026-12-09T07:57:50.000123Z",
+    "pool": "wanbexpress",
+    "source": "agentgateway",
+    "event": "request",
+    "level": "info",
+    "listener": "https",
+    "status": 504,
+    "decision_id": "dec-b6589fc6ab0d",
+    "authz_decision_id": "dec-b6589fc6ab0d",
+    "tenant": "acme",
+    "route": "default/wanb-create",
+    "method": "POST",
+    "path": "/v1/orders",
+    "duration_ms": 30003
+   },
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:57:50.000123Z",
+     "pool": "wanbexpress",
+     "source": "gateway-authz",
+     "event": "egress authorization",
+     "level": "info",
+     "status": 200,
+     "decision_id": "dec-b6589fc6ab0d",
+     "tenant": "acme",
+     "subject": "svc",
+     "route": "wanb-create",
+     "endpoint": "/v1/extauthz/check",
+     "caller": "spiffe://idp.test/egress/agentgateway",
+     "provider_id": "wanbexpress",
+     "operation_id": "createOrder",
+     "environment": "prod",
+     "result": "ALLOW",
+     "reason": "ACTIVE_ACCOUNT_GRANT",
+     "policy_version": "p-17",
+     "revocation_epoch": 4,
+     "account": "acct-wanb-0042",
+     "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    }
+   ]
+  },
+  {
+   "gateway": {
     "ts": "2026-12-09T07:57:10.000123Z",
     "pool": "wanbexpress",
     "source": "agentgateway",
@@ -2068,7 +2145,35 @@
      "revocation_epoch": 4
     }
    ]
+  },
+  {
+   "gateway": null,
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:56:30.000123Z",
+     "pool": "wanbexpress",
+     "source": "gateway-authz",
+     "event": "egress authorization",
+     "level": "info",
+     "status": 403,
+     "decision_id": "dec-ac3478d69a3c",
+     "tenant": "acme",
+     "subject": "svc",
+     "route": "wanb-cancel",
+     "endpoint": "/v1/extauthz/check",
+     "caller": "spiffe://idp.test/egress/agentgateway",
+     "provider_id": "wanbexpress",
+     "operation_id": "order.cancel",
+     "environment": "prod",
+     "result": "DENY",
+     "reason": "OPERATION_BANNED",
+     "policy_version": "p-17",
+     "revocation_epoch": 4,
+     "account": "acct-wanb-0042",
+     "traceparent": "00-9a0364b9e99bb480dd25e1f0284c8555-5b0d6e1f3c2a4e87-01"
+    }
+   ]
   }
  ],
- "_comment_requests_egress": "Rows for the egress pools in the shape the real writers give: gateway-authz's 'egress authorization' line (decision_id, no method or path) and the gateway's request line (authz_decision_id, no subject, no backend). server.mjs serves them when the pool is an egress pool."
+ "_comment_requests_egress": "Rows for the egress pools in the shape the real writers give: gateway-authz's 'egress authorization' line (decision_id, no method or path) and the gateway's request line (authz_decision_id, no subject, no backend). server.mjs serves them when the pool is an egress pool. Five rows: allowed (with a trace id), denied (account revoked), allowed then 504 (upstream error), denied (no such operation), and a decision with no gateway line (operation banned)."
 }

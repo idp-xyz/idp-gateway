@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"sort"
+	"errors"
 	"time"
 
 	logfiles "go.idp.xyz/idp-gateway/internal/gatewaylogs/adapters/filestore"
@@ -18,70 +18,49 @@ type logReader struct{}
 
 var _ ports.Logs = logReader{}
 
-// decisionWindow 是找判定行时，在命中的网关行的时间前后各放宽多少：网关行是请求结束时写的，
-// 限流服务的判定行在请求开始时，两者相差一个请求的耗时。
-const (
-	decisionBefore = 5 * time.Minute
-	decisionAfter  = time.Minute
-)
-
-// Search 分两趟。第一趟按条件只在网关行里找（每次请求恰有一行，条数上限就是请求数上限）；
-// 有 decision_id 筛选时不限来源，免得网关那一行不在时判定行也找不到。第二趟在命中行的时间窗里读这个池的判定行
-// （入口是限流服务的，出站是 gateway-authz 的），按 decision_id 取出对得上的，再用 gatewaylogs 的 Join 合起来。
-// 判定行不按调用方等条件筛：状态码、后端等字段在判定行与网关行里并不相同。
+// Search 读一页（internal/gatewaylogs/adapters/filestore 的 Page：从最新的一行往回读，一页读够了就停）。
+// 一条请求是网关的一行加上与它同一个 decision_id 的判定行（入口是限流服务的，出站是 gateway-authz 的）；
+// 只有判定行的也是一条请求，它的 gateway 是 null。条件都对整条请求判（rows.go），不只看网关行。
 func (logReader) Search(ctx context.Context, pool domain.Pool, q domain.LogQuery) (domain.RequestResult, error) {
-	first := logfiles.Query{Pool: pool.Name, Since: q.Since, Until: q.Until, Now: q.Until,
-		Subject: q.Subject, Backend: q.Backend, Status: q.Status, DecisionID: q.DecisionID, Limit: q.Limit}
-	if q.DecisionID == "" {
-		first.Source = string(logs.SourceGateway)
+	source := logs.SourceAuthz
+	if pool.Kind == domain.KindIngress {
+		source = logs.SourceLimiter
 	}
-	found, err := logfiles.Scan(ctx, pool.LogRoot, first)
+	if q.ScanLimit == 0 {
+		q.ScanLimit = domain.MaxScanLines
+	}
+	pq := logfiles.PageQuery{Pool: pool.Name, Since: q.Since, Until: q.Until, DecisionSource: source, DecisionID: q.DecisionID,
+		Keep: keepRow(q), Limit: q.Limit, MaxLines: q.ScanLimit}
+	if q.Resume != nil {
+		pq.Before = &logfiles.Position{Day: q.Resume.Day, Off: q.Resume.Off}
+		pq.BeforeTs, _ = time.Parse(time.RFC3339Nano, q.Resume.Ts)
+		if pq.BeforeTs.IsZero() {
+			return domain.RequestResult{}, errors.New("bad query: cursor")
+		}
+	}
+	page, err := logfiles.Page(ctx, pool.LogRoot, pq)
 	if err != nil {
 		return domain.RequestResult{}, err
 	}
-	entries := found.Entries
-	if q.DecisionID == "" && len(entries) > 0 {
-		wanted := map[string]bool{}
-		var lo, hi time.Time
-		for _, e := range entries {
-			if e.DecisionID != "" {
-				wanted[e.DecisionID] = true
-			}
-			if at, err := e.Time(); err == nil {
-				if lo.IsZero() || at.Before(lo) {
-					lo = at
-				}
-				if at.After(hi) {
-					hi = at
-				}
-			}
-		}
-		if len(wanted) > 0 && !lo.IsZero() {
-			source := logs.SourceAuthz
-			if pool.Kind == domain.KindIngress {
-				source = logs.SourceLimiter
-			}
-			second, err := logfiles.Scan(ctx, pool.LogRoot, logfiles.Query{Pool: pool.Name, Source: string(source),
-				Since: lo.Add(-decisionBefore), Until: hi.Add(decisionAfter), Now: q.Until, Limit: logfiles.MaxLimit})
-			if err != nil {
-				return domain.RequestResult{}, err
-			}
-			for _, e := range second.Entries {
-				if wanted[e.DecisionID] {
-					entries = append(entries, e)
-				}
-			}
-		}
+	result := domain.RequestResult{Requests: make([]domain.RequestRow, 0, len(page.Rows)), MissingDays: page.MissingDays,
+		ScanLimitReached: page.BudgetHit, ScannedLines: page.LinesRead}
+	if page.Next != nil {
+		result.Next = &domain.PageResume{Day: page.Next.Day, Off: page.Next.Off, Ts: page.NextTs.UTC().Format(time.RFC3339Nano)}
 	}
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Ts < entries[j].Ts })
-	joined := logs.Join(entries)
-	result := domain.RequestResult{Requests: make([]domain.RequestRow, 0, len(joined)), Truncated: found.Truncated, MissingDays: found.MissingDays}
-	for i := len(joined) - 1; i >= 0; i-- { // 新的在前
-		row := domain.RequestRow{Decisions: []map[string]any{}}
-		if joined[i].Gateway != nil {
-			row.Gateway = asMap(*joined[i].Gateway)
+	for _, r := range page.Rows {
+		req := r.Request
+		row := domain.RequestRow{Decisions: []map[string]any{}, Class: classOf(req), Forwarded: forwardedOf(req), DurationMS: durationOf(req)}
+		if id := traceIDOf(req); id != "" {
+			row.TraceID = &id
 		}
-		for _, d := range joined[i].Decisions {
+		row.At = r.AnchorTs.UTC().Format(time.RFC3339Nano)
+		if req.Gateway != nil {
+			row.Gateway = asMap(*req.Gateway)
+			row.At = req.Gateway.Ts
+		} else if len(req.Decisions) > 0 {
+			row.At = req.Decisions[0].Ts
+		}
+		for _, d := range req.Decisions {
 			row.Decisions = append(row.Decisions, asMap(d))
 		}
 		result.Requests = append(result.Requests, row)

@@ -291,7 +291,14 @@ func (s *Service) SearchRequests(ctx context.Context, poolName string, q domain.
 	if err != nil {
 		return domain.RequestResult{}, fmt.Errorf("%w: %s", ErrBadRequest, err)
 	}
-	return s.Logs.Search(ctx, p, q)
+	result, err := s.Logs.Search(ctx, p, q)
+	if err != nil {
+		return result, err
+	}
+	if result.Next != nil {
+		result.NextCursor, result.Truncated = q.EncodeCursor(*result.Next), true
+	}
+	return result, nil
 }
 
 // Surfaced 是对下游应答的统一整理，HTTP 层原样写出。下游的 400、404、409、422 与 200 原样透出（409 与 422 是

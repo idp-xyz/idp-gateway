@@ -41,12 +41,29 @@ export function hrefOf(page: Page, params?: Record<string, string | undefined>):
   return `#/${NAME[page]}${s ? "?" + s : ""}`;
 }
 
-export function useRoute(): Route {
-  const [route, setRoute] = useState(() => read());
+// 地址是页面的唯一来源。地址被别人改了（手改 # 后面的内容、点只换参数的链接、前进后退）都会触发 hashchange：
+// rev 加一，App 用它当各页的 key，页面按新地址重新挂载，页面里的池、标签、筛选条件都从新地址读。
+// 页面自己选了东西写回地址（updateParams，replaceState，不触发 hashchange）只更新 params，rev 不变，页面不重挂载。
+export type RouteState = Route & { rev: number };
+let rev = 0;
+const routeSetters = new Set<(r: RouteState) => void>();
+const snapshot = (): RouteState => ({ ...read(), rev });
+
+export function useRoute(): RouteState {
+  const [route, setRoute] = useState(snapshot);
   useEffect(() => {
-    const on = () => setRoute(read());
+    const on = () => {
+      rev++;
+      setRoute(snapshot());
+    };
     window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
+    routeSetters.add(setRoute);
+    // 挂载之前地址可能已经被改过（写回地址发生在挂载的 effect 里）。
+    setRoute(snapshot());
+    return () => {
+      window.removeEventListener("hashchange", on);
+      routeSetters.delete(setRoute);
+    };
   }, []);
   return route;
 }
@@ -69,6 +86,8 @@ export function updateParams(page: Page, patch: Record<string, string | undefine
   if (current.page === page) current.params.forEach((v, k) => (next[k] = v));
   for (const [k, v] of Object.entries(patch)) next[k] = v;
   window.history.replaceState(null, "", hrefOf(page, next));
+  const state = snapshot();
+  routeSetters.forEach((set) => set(state));
 }
 
 // ---- 池的选择：写进地址，换页时保留 ----
