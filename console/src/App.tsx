@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
-import { getMe, getOverview, loginUrl, type Failure, type Me, type PoolOverview } from "./api";
-import { PAGES, hrefOf, useRoute, type Page } from "./router";
-import { ErrorNotice, Notice, type Ctx } from "./ui";
+import { useCallback, useEffect, useState } from "react";
+import { getMe, getOverview, loginUrl, useReachability, type Failure, type Me, type PoolOverview } from "./api";
+import { setSharedPool, useRoute, useSharedPool } from "./router";
+import { BackendDownCard, CenterPage, DeniedCard, ExpiredCard, Shell, ShellSkeleton, SkipLink, TITLES } from "./shell";
+import { LoadError, Loading, Notice, TechDetails, type Ctx } from "./ui";
 import { Overview } from "./pages/Overview";
 import { Requests } from "./pages/Requests";
 import { Blocks } from "./pages/Blocks";
@@ -9,21 +10,21 @@ import { Limits } from "./pages/Limits";
 import { Changes } from "./pages/Changes";
 import { Egress } from "./pages/Egress";
 
-const TITLES: Record<Page, string> = {
-  overview: "总览",
-  requests: "请求",
-  blocks: "封禁",
-  limits: "额度",
-  changes: "修改记录",
-  egress: "出站",
-};
-
 export function App() {
   const route = useRoute();
+  const sharedPool = useSharedPool();
+  const reach = useReachability();
   const [me, setMe] = useState<Me | null>(null);
   const [meError, setMeError] = useState<Failure | null>(null);
   const [pools, setPools] = useState<PoolOverview[] | null>(null);
-  const [poolsError, setPoolsError] = useState("");
+  const [poolsError, setPoolsError] = useState<Failure | null>(null);
+  // 「重试」把这个数加一：重读 /v1/me 与池清单，页面换 key 重新读。
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => {
+    setMeError(null);
+    setPoolsError(null);
+    setAttempt((n) => n + 1);
+  }, []);
 
   // 先读 /v1/me：不在名单上（403）或登录过期（401）时，后面的页面一个也不发请求。
   useEffect(() => {
@@ -36,7 +37,7 @@ export function App() {
         setMeError(r);
       }
     });
-  }, []);
+  }, [attempt]);
 
   // 没有会话（401）就把浏览器送去登录。页面本身是不要登录的静态壳：会话 cookie 是 SameSite=Strict，带不进「从 Gatekeeper 跳回来」的那一连串
   // 导航（deploy/install/README.md「运维控制台」，2026-12-03 量到：由代理在 /ops/ 上拦着，登录后回到 /ops/ 又被拦，转圈），
@@ -57,8 +58,14 @@ export function App() {
   // 各页的池下拉都从总览取名字与种类；每页自己另读它要的数据。
   useEffect(() => {
     if (!me) return;
-    void getOverview().then((r) => (r.ok ? setPools(r.data.pools) : setPoolsError(r.message)));
-  }, [me]);
+    void getOverview().then((r) => (r.ok ? (setPools(r.data.pools), setPoolsError(null)) : setPoolsError(r)));
+  }, [me, attempt]);
+
+  // 地址里带着池就记下它：换页时导航链接带着它走。
+  const urlPool = route.params.get("pool");
+  useEffect(() => {
+    if (urlPool) setSharedPool(urlPool);
+  }, [urlPool]);
 
   useEffect(() => {
     document.title = `${TITLES[route.page]} · idp-gateway 控制台`;
@@ -66,60 +73,65 @@ export function App() {
 
   if (meError) {
     return (
-      <main>
-        <h1>idp-gateway 控制台</h1>
-        {meError.status === 401 && !loginLooped ? null : <ErrorNotice error={meError} />}
-        {meError.status === 403 ? <p>你的账号不在控制台的名单上。请联系仓库所有者。</p> : null}
-        {meError.status === 401 && !loginLooped ? <p role="status">正在转到登录…</p> : null}
-        {meError.status === 401 && loginLooped ? (
-          <p>
-            刚登录过，控制台仍然不接受这个会话的令牌（受众或签发者不对？）。<a href={loginUrl()}>再登录一次</a>，仍然不行请联系仓库所有者。
-          </p>
-        ) : null}
-      </main>
+      <>
+        <SkipLink />
+        <CenterPage>
+          {meError.status === 401 ? <ExpiredCard looped={loginLooped} /> : null}
+          {meError.status === 403 ? <DeniedCard sub={typeof meError.body.sub === "string" ? meError.body.sub : undefined} /> : null}
+          {meError.status !== 401 && meError.status !== 403 ? <BackendDownCard error={meError} onRetry={retry} /> : null}
+        </CenterPage>
+      </>
     );
   }
   if (!me) {
     return (
-      <main>
-        <h1>idp-gateway 控制台</h1>
-        <p role="status">加载中…</p>
-      </main>
+      <>
+        <SkipLink />
+        <ShellSkeleton>
+          <h1>加载中…</h1>
+          <Loading label="正在读取登录信息" lines={4} />
+        </ShellSkeleton>
+      </>
     );
   }
 
-  const ctx: Ctx = { canWrite: me.role === "operator", pools, poolsError };
+  // 池清单读不到：只在这里说一遍（总览自己读总览，它说它的）。后端整个不应答时由下面那条总的提示说。
+  const poolsProblem = poolsError && route.page !== "overview" && poolsError.status !== 0 ? poolsError : null;
+  const ctx: Ctx = { canWrite: me.role === "operator", pools, poolsError: poolsError?.message ?? "" };
   return (
     <>
-      <header className="top">
-        <h1>idp-gateway 控制台</h1>
-        <p className="who">
-          {me.sub}（{me.role === "operator" ? "操作员" : "查看者"}）
-        </p>
-      </header>
-      <nav aria-label="页面">
-        <ul>
-          {PAGES.map((p) => (
-            <li key={p}>
-              <a href={hrefOf(p)} aria-current={route.page === p ? "page" : undefined}>
-                {TITLES[p]}
-              </a>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      <main>
-        {!ctx.canWrite ? <Notice tone="unknown">只读：你是查看者，可以看到所有内容，没有修改的按钮。</Notice> : null}
-        {poolsError ? <ErrorNotice error={`读不到池清单：${poolsError}`} /> : null}
-        <h2>{TITLES[route.page]}</h2>
+      <SkipLink />
+      <Shell me={me} page={route.page} pool={sharedPool}>
+        <div className="page-head">
+          <h1>{TITLES[route.page]}</h1>
+        </div>
+        {!ctx.canWrite ? (
+          <Notice tone="unknown">
+            <strong>你是查看者：</strong> 所有内容都能看，不能修改。要修改请找操作员。
+          </Notice>
+        ) : null}
+        {reach.down ? (
+          <Notice
+            tone="alarm"
+            action={
+              <button type="button" className="btn btn-sm" onClick={retry}>
+                重试
+              </button>
+            }
+          >
+            <strong>控制台后端没有应答。</strong> 下面的内容可能已经过时；连上之后再点各页的「重试」或刷新。
+          </Notice>
+        ) : null}
+        {reach.down ? <TechDetails>{reach.message}</TechDetails> : null}
+        {poolsProblem ? <LoadError what="池清单" error={poolsProblem} onRetry={retry} /> : null}
         {/* key 让换页时状态重置；页面内部改筛选条件不换 key */}
-        {route.page === "overview" ? <Overview key="overview" ctx={ctx} /> : null}
-        {route.page === "requests" ? <Requests key="requests" ctx={ctx} params={route.params} /> : null}
-        {route.page === "blocks" ? <Blocks key={"blocks" + route.params.toString()} ctx={ctx} params={route.params} /> : null}
-        {route.page === "limits" ? <Limits key="limits" ctx={ctx} params={route.params} /> : null}
-        {route.page === "changes" ? <Changes key="changes" ctx={ctx} params={route.params} /> : null}
-        {route.page === "egress" ? <Egress key="egress" ctx={ctx} /> : null}
-      </main>
+        {route.page === "overview" ? <Overview key={"overview" + attempt} ctx={ctx} /> : null}
+        {route.page === "requests" ? <Requests key={"requests" + attempt} ctx={ctx} params={route.params} /> : null}
+        {route.page === "blocks" ? <Blocks key={"blocks" + attempt + route.params.toString()} ctx={ctx} params={route.params} /> : null}
+        {route.page === "limits" ? <Limits key={"limits" + attempt} ctx={ctx} params={route.params} /> : null}
+        {route.page === "changes" ? <Changes key={"changes" + attempt} ctx={ctx} params={route.params} /> : null}
+        {route.page === "egress" ? <Egress key={"egress" + attempt} ctx={ctx} params={route.params} /> : null}
+      </Shell>
     </>
   );
 }

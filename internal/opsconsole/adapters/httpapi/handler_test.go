@@ -116,6 +116,7 @@ type fixture struct {
 	limiter  *fakeLimiter
 	revoker  *fakeRevoker
 	logs     *fakeLogs
+	service  *application.Service
 	dir      string
 	rolesTxt string
 	auditTxt string
@@ -155,6 +156,7 @@ func newFixture(t *testing.T, keeper map[string]string) *fixture {
 		Keeper: fakeKeeper{keeper}, Certs: fakeCerts{}, Logs: f.logs, Limiter: f.limiter, Revoker: f.revoker,
 		Journal: journal, Clock: fixedClock{}, Log: log,
 	})
+	f.service = service
 	f.handler = httpapi.New(httpapi.Options{Service: service, PublicOrigin: origin, Log: log})
 	return f
 }
@@ -291,6 +293,61 @@ func TestTokenHeaderChoice(t *testing.T) {
 	}
 	if got := f.do(req{path: "/v1/me", headers: map[string]string{"X-Forwarded-Access-Token": f.token("owner")}}); got.Code != 200 {
 		t.Fatalf("forwarded only: %d", got.Code)
+	}
+}
+
+func TestMeCarriesTheEnvironmentLabelOnlyWhenOneWasGiven(t *testing.T) {
+	f := newFixture(t, nil)
+	got := f.do(req{path: "/v1/me", token: f.token("viewer")})
+	if got.Code != 200 || strings.Contains(got.Body.String(), "environment") {
+		t.Fatalf("without a label: %d %s", got.Code, got.Body)
+	}
+	labelled := httpapi.New(httpapi.Options{Service: f.service, PublicOrigin: origin, EnvironmentLabel: "沙箱环境"})
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/v1/me", nil)
+	r.Header.Set("Authorization", "Bearer "+f.token("viewer"))
+	labelled.ServeHTTP(rec, r)
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != 200 ||
+		body["sub"] != "viewer" || body["role"] != "viewer" || body["environment"] != "沙箱环境" || len(body) != 3 {
+		t.Fatalf("with a label: %d %s", rec.Code, rec.Body)
+	}
+	// 不在名单上的 403 不带标识；带的是这个人自己的 sub（见 TestForbiddenForUnlistedSubjectCarriesTheirOwnSub）。
+	rec = httptest.NewRecorder()
+	r = httptest.NewRequest("GET", "/v1/me", nil)
+	r.Header.Set("Authorization", "Bearer "+f.token("stranger"))
+	labelled.ServeHTTP(rec, r)
+	if rec.Code != 403 || strings.Contains(rec.Body.String(), "沙箱") {
+		t.Fatalf("403 body: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// 不在名单上的 403 带 sub（令牌验过，这是他自己的主体）；别的 403 与 401 都不带。
+func TestForbiddenForUnlistedSubjectCarriesTheirOwnSub(t *testing.T) {
+	f := newFixture(t, nil)
+	for _, path := range []string{"/v1/me", "/v1/overview", "/v1/blocks"} {
+		got := f.do(req{path: path, token: f.token("stranger-sub-123")})
+		var body map[string]string
+		if got.Code != 403 || json.Unmarshal(got.Body.Bytes(), &body) != nil || body["error"] != "forbidden" || body["sub"] != "stranger-sub-123" || len(body) != 2 {
+			t.Fatalf("%s: %d %s", path, got.Code, got.Body)
+		}
+	}
+	// 没有令牌、令牌坏：401，没有 sub
+	for _, tok := range []string{"", "not-a-jwt"} {
+		got := f.do(req{path: "/v1/me", token: tok})
+		if got.Code != 401 || strings.Contains(got.Body.String(), "sub") {
+			t.Fatalf("token %q: %d %s", tok, got.Code, got.Body)
+		}
+	}
+	// 在名单上的查看者调写口：403，不带 sub（那不是"不在名单上"）
+	got := f.do(req{method: "POST", path: "/v1/blocks", token: f.token("viewer"), origin: str(origin), body: writes[0].body})
+	if got.Code != 403 || strings.Contains(got.Body.String(), "sub") {
+		t.Fatalf("viewer write: %d %s", got.Code, got.Body)
+	}
+	// Origin 不对的操作员写：403，不带 sub
+	got = f.do(req{method: "POST", path: "/v1/blocks", token: f.token("owner"), origin: str("https://evil.example"), body: writes[0].body})
+	if got.Code != 403 || strings.Contains(got.Body.String(), "sub") {
+		t.Fatalf("bad origin: %d %s", got.Code, got.Body)
 	}
 }
 

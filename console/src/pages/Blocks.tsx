@@ -1,11 +1,11 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { addBlock, getBlocks, removeBlock, type Block, type Failure } from "../api";
-import { Badge, Confirm, ErrorNotice, Field, Notice, PoolSelect, Time, fromLocalInput, usePoolChoice, type Ctx } from "../ui";
+import { Badge, Confirm, ErrorNotice, Field, LoadError, Loading, Notice, PoolSelect, Time, Trunc, fromLocalInput, usePoolChoice, type Ctx } from "../ui";
 
 const KIND_LABEL = { subject: "调用方", tenant: "租户" } as const;
 
 export function Blocks({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
-  const [pools, pool, setPool] = usePoolChoice(ctx.pools, "ingress", params.get("pool") ?? undefined);
+  const [pools, pool, setPool] = usePoolChoice(ctx.pools, "ingress", params, "blocks");
   const [blocks, setBlocks] = useState<Block[] | null>(null);
   const [error, setError] = useState<Failure | null>(null);
   const [done, setDone] = useState("");
@@ -27,15 +27,15 @@ export function Blocks({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
     void load();
   }, [load]);
 
-  if (ctx.pools && pools.length === 0) return <p>没有入口池。封禁只在入口池上有；出站池的撤销和操作封禁在「出站」页。</p>;
+  if (ctx.pools && pools.length === 0) return <p className="empty">没有入口池。封禁只在入口池上有；出站池的撤销和操作封禁在「出站」页。</p>;
 
   return (
-    <div>
-      <div className="filters">
+    <div className="stack">
+      <div className="form-grid">
         <PoolSelect pools={pools} value={pool} onChange={setPool} />
       </div>
       {done ? <Notice>{done}</Notice> : null}
-      <ErrorNotice error={error} />
+      <LoadError what="封禁表" error={error} onRetry={() => void load()} />
       {ctx.canWrite && pool ? (
         <AddForm
           key={params.toString() + pool}
@@ -48,9 +48,10 @@ export function Blocks({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
           }}
         />
       ) : null}
-      <h3>当前的封禁</h3>
+      <h2>当前的封禁</h2>
+      {blocks === null && !error ? <Loading label="正在读取封禁表" lines={3} /> : null}
       {blocks === null ? null : blocks.length === 0 ? (
-        <p>{pool} 上没有封禁。</p>
+        <p className="empty">{pool} 上没有封禁。</p>
       ) : (
         <BlockTable
           blocks={blocks}
@@ -108,8 +109,8 @@ function AddForm({ pool, initial, onStart, onDone }: { pool: string; initial: { 
   const scope = backend.trim() ? `在后端 ${backend.trim()} 上` : "在所有后端上";
   return (
     <form onSubmit={review} className="panel" aria-labelledby="add-block">
-      <h3 id="add-block">新增封禁（池 {pool}）</h3>
-      <div className="filters">
+      <h2 id="add-block">新增封禁（池 {pool}）</h2>
+      <div className="form-grid">
         <Field label="对象种类">
           <select value={kind} onChange={(e) => setKind(e.target.value as "subject" | "tenant")}>
             <option value="subject">调用方（subject）</option>
@@ -119,10 +120,10 @@ function AddForm({ pool, initial, onStart, onDone }: { pool: string; initial: { 
         <Field label="对象的值">
           <input value={value} maxLength={256} required onChange={(e) => setValue(e.target.value)} />
         </Field>
-        <Field label="只封这个后端（可不填）">
+        <Field label="只封这个后端" hint="可不填，不填就封所有后端">
           <input value={backend} maxLength={256} onChange={(e) => setBackend(e.target.value)} />
         </Field>
-        <Field label="到期时间（可不填，不填就不到期）">
+        <Field label="到期时间" hint="可不填，不填就不到期，要手动解封">
           <input type="datetime-local" value={expires} onChange={(e) => setExpires(e.target.value)} />
         </Field>
         <Field label="理由（必填）">
@@ -144,9 +145,11 @@ function AddForm({ pool, initial, onStart, onDone }: { pool: string; initial: { 
           }
         />
       ) : (
-        <button type="submit" className="primary">
-          封禁…
-        </button>
+        <div className="form-actions">
+          <button type="submit" className="btn btn-primary">
+            封禁…
+          </button>
+        </div>
       )}
     </form>
   );
@@ -156,20 +159,16 @@ function BlockTable({ blocks, canWrite, pool, onDone }: { blocks: Block[]; canWr
   const [removing, setRemoving] = useState<Block | null>(null);
   return (
     <>
-      <div className="table-wrap">
+      <div className="panel panel-flush table-wrap">
         <table>
           <thead>
             <tr>
-              <th scope="col">种类</th>
-              <th scope="col">值</th>
-              <th scope="col">后端</th>
-              <th scope="col">理由</th>
-              <th scope="col">谁封的</th>
-              <th scope="col">封禁时间</th>
+              <th scope="col">对象（后端）</th>
+              <th scope="col">理由（谁封的 · 时间）</th>
               <th scope="col">到期</th>
               <th scope="col">状态</th>
               {canWrite ? (
-                <th scope="col">
+                <th scope="col" className="actions-cell">
                   <span className="sr-only">操作</span>
                 </th>
               ) : null}
@@ -178,19 +177,29 @@ function BlockTable({ blocks, canWrite, pool, onDone }: { blocks: Block[]; canWr
           <tbody>
             {blocks.map((b) => (
               <tr key={b.id} className={b.expired ? "dim" : undefined}>
-                <td>{KIND_LABEL[b.kind] ?? b.kind}</td>
-                <td>{b.value}</td>
-                <td>{b.backend || "全部"}</td>
-                <td>{b.reason}</td>
-                <td>{b.by}</td>
                 <td>
-                  <Time iso={b.at} />
+                  <span className="cell">
+                    <span className="muted">{KIND_LABEL[b.kind] ?? b.kind}</span>
+                    <Trunc value={b.value} size="md" copy label="对象" />
+                  </span>
+                  <span className="cell-sub">{b.backend ? `只封后端 ${b.backend}` : "所有后端"}</span>
+                </td>
+                <td>
+                  <Trunc value={b.reason} size="lg" />
+                  <span className="cell-sub">
+                    <span className="cell">
+                      <Trunc value={b.by} size="sm" /> · <Time iso={b.at} />
+                    </span>
+                  </span>
                 </td>
                 <td>{b.expires_at ? <Time iso={b.expires_at} /> : "不到期"}</td>
-                <td>{b.expired ? <Badge tone="unknown">已过期，不再拦截</Badge> : <Badge tone="alarm">拦截中</Badge>}</td>
+                <td>
+                  {b.expired ? <Badge tone="unknown">已过期</Badge> : <Badge tone="alarm">拦截中</Badge>}
+                  {b.expired ? <span className="cell-sub">不再拦截</span> : null}
+                </td>
                 {canWrite ? (
-                  <td>
-                    <button type="button" onClick={() => setRemoving(b)}>
+                  <td className="actions-cell">
+                    <button type="button" className="btn btn-sm" onClick={() => setRemoving(b)}>
                       解封…
                     </button>
                   </td>
@@ -243,10 +252,12 @@ function RemoveForm({ pool, block, onCancel, onDone }: { pool: string; block: Bl
         setConfirming(true);
       }}
     >
-      <h3>解封 {KIND_LABEL[block.kind]} {block.value}</h3>
-      <Field label="理由（必填）">
-        <input value={reason} maxLength={512} required onChange={(e) => setReason(e.target.value)} />
-      </Field>
+      <h2>解封 {KIND_LABEL[block.kind]} {block.value}</h2>
+      <div className="form-grid">
+        <Field label="理由（必填）">
+          <input value={reason} maxLength={512} required onChange={(e) => setReason(e.target.value)} />
+        </Field>
+      </div>
       <ErrorNotice error={error} />
       {confirming ? (
         <Confirm
@@ -257,11 +268,11 @@ function RemoveForm({ pool, block, onCancel, onDone }: { pool: string; block: Bl
           message={<>解除对 <strong>{KIND_LABEL[block.kind]} {block.value}</strong>{block.backend ? `（后端 ${block.backend}）` : ""} 的封禁：从下一个请求起不再被拦截。理由：{reason.trim()}</>}
         />
       ) : (
-        <div className="row">
-          <button type="submit" className="primary">
+        <div className="form-actions">
+          <button type="submit" className="btn btn-primary">
             解封…
           </button>
-          <button type="button" onClick={onCancel}>
+          <button type="button" className="btn" onClick={onCancel}>
             取消
           </button>
         </div>

@@ -1,0 +1,100 @@
+/*
+ * 视觉规范之一：变量。
+ * 颜色取自 docs/design/console-v2-prototype/README.md 的两张表（浅色、深色），间距、字号、圆角各一组。
+ * 文字与底色的配对要保持 4.5 以上：console/tests/contrast.spec.ts 读这个文件，按色值逐对算，改了色值要跑它。
+ * 样式只写在 src/styles/ 里：控制台的 CSP 是 style-src 'self'，不许内联 style；字体只用系统字体（没有 font-src）。
+ */
+:root {
+  color-scheme: light dark;
+
+  /* 颜色：浅色 */
+  --c-bg: #f4f5f7;
+  --c-panel: #ffffff;
+  --c-line: #e3e6eb;
+  --c-line-soft: #eef0f3;
+  --c-line-strong: #cdd2da;
+  --c-text: #16191f;
+  --c-text-2: #5b6472;
+  --c-text-3: #3d4654;
+  --c-accent: #2449c9;
+  --c-on-accent: #ffffff;
+  --c-ok: #0f6b3d;
+  --c-ok-bg: #e3f4ea;
+  --c-warn: #8a4b00;
+  --c-warn-bg: #fff1d6;
+  --c-bad: #a4161a;
+  --c-bad-bg: #fde7e7;
+  --c-on-bad: #ffffff;
+  --c-neutral: #3d4654;
+  --c-neutral-bg: #eceef2;
+  --c-skeleton: #e7eaef;
+  --c-selected: #eef2ff;
+  --c-blocked: #e8843c; /* 图里「被拦下或出错」；只用在图形上，不承载文字 */
+  /* 侧栏：浅色深色都是深底 */
+  --c-side-bg: #141821;
+  --c-side-text: #c9d1dc;
+  --c-side-muted: #9aa5b4;
+  --c-side-line: #2a3140;
+  --c-side-active-bg: #26304a;
+  --c-side-active-text: #ffffff;
+  --c-side-env-bg: #2a2210;
+  --c-side-env-text: #ffd27a;
+  --c-side-focus: #9db8ff;
+
+  /* 间距 */
+  --s-1: 0.25rem;
+  --s-2: 0.5rem;
+  --s-3: 0.75rem;
+  --s-4: 1rem;
+  --s-5: 1.5rem;
+  --s-6: 2rem;
+
+  /* 字号（根是 16px） */
+  --fs-xs: 0.75rem;
+  --fs-sm: 0.8125rem;
+  --fs-md: 0.875rem;
+  --fs-lg: 0.9375rem;
+  --fs-xl: 1.125rem;
+  --fs-2xl: 1.375rem;
+
+  /* 圆角 */
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-pill: 999px;
+
+  /* 控件高度与最小可点尺寸（WCAG 2.5.8：不小于 24×24） */
+  --control-h: 2.25rem;
+  --target-min: 1.5rem;
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --c-bg: #0f1115;
+    --c-panel: #181b21;
+    --c-line: #2a2f38;
+    --c-line-soft: #22262e;
+    --c-line-strong: #3a404b;
+    --c-text: #e8eaed;
+    --c-text-2: #a0a8b4;
+    --c-text-3: #c2c8d0;
+    --c-accent: #7aa2ff;
+    --c-on-accent: #0f1115;
+    --c-ok: #7bd8a2;
+    --c-ok-bg: #12301f;
+    --c-warn: #f5c56b;
+    --c-warn-bg: #3a2c08;
+    --c-bad: #ff9a9e;
+    --c-bad-bg: #3f1518;
+    --c-on-bad: #0f1115;
+    --c-neutral: #c2c8d0;
+    --c-neutral-bg: #262b33;
+    --c-skeleton: #262b33;
+    --c-selected: #1e2740;
+    --c-blocked: #f0935a;
+    --c-side-bg: #0b0d11;
+  }
+}

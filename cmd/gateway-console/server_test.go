@@ -139,6 +139,38 @@ func TestFlagsAreValidated(t *testing.T) {
 	}
 }
 
+func TestEnvironmentLabelIsValidated(t *testing.T) {
+	base := []string{"--public-origin", testOrigin, "--jwks-file", "j", "--issuer", testIssuer, "--audience", testAudience,
+		"--roles-file", "r", "--pools-file", "p", "--console-audit", "a"}
+	o, err := parse(base, io.Discard)
+	if err != nil || o.envLabel != "" {
+		t.Fatalf("no label: %q %v", o.envLabel, err)
+	}
+	for _, label := range []string{"sandbox", "沙箱环境", "沙箱环境 · gw", "prod-1 (eu)", "a/b:c_d.e", strings.Repeat("字", 32)} {
+		o, err := parse(append(append([]string{}, base...), "--environment-label", label), io.Discard)
+		if err != nil || o.envLabel != label {
+			t.Errorf("%q: %q %v", label, o.envLabel, err)
+		}
+	}
+	for name, label := range map[string]string{
+		"too long":       strings.Repeat("字", 33),
+		"angle bracket":  "<b>x</b>",
+		"quote":          `a"b`,
+		"ampersand":      "a&b",
+		"newline":        "a\nb",
+		"tab":            "a\tb",
+		"control":        "a\x07b",
+		"leading space":  " sandbox",
+		"trailing space": "sandbox ",
+		"emoji":          "sandbox 🚧",
+		"only spaces":    "   ",
+	} {
+		if _, err := parse(append(append([]string{}, base...), "--environment-label", label), io.Discard); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
 func without(args []string, name string) []string {
 	var out []string
 	for i := 0; i < len(args); i++ {

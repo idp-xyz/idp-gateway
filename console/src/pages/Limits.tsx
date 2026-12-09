@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { getLimits, removeRule, upsertRule, type Dimension, type Failure, type LimitRule, type LimitTable } from "../api";
-import { Badge, Confirm, ErrorNotice, Field, Notice, PoolSelect, Time, usePoolChoice, type Ctx } from "../ui";
+import { Badge, Confirm, ErrorNotice, Field, LoadError, Loading, Notice, PoolSelect, Time, Trunc, usePoolChoice, type Ctx } from "../ui";
 
 const DIMENSIONS: { id: Dimension; label: string }[] = [
   { id: "backend", label: "后端 backend" },
@@ -23,7 +23,7 @@ function matchText(r: LimitRule): string {
 type Editing = { mode: "new" } | { mode: "edit"; rule: LimitRule };
 
 export function Limits({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
-  const [pools, pool, setPool] = usePoolChoice(ctx.pools, "ingress", params.get("pool") ?? undefined);
+  const [pools, pool, setPool] = usePoolChoice(ctx.pools, "ingress", params, "limits");
   const [table, setTable] = useState<LimitTable | null>(null);
   const [error, setError] = useState<Failure | null>(null);
   const [notice, setNotice] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
@@ -49,7 +49,7 @@ export function Limits({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
     void load();
   }, [load]);
 
-  if (ctx.pools && pools.length === 0) return <p>没有入口池。额度只在入口池上有。</p>;
+  if (ctx.pools && pools.length === 0) return <p className="empty">没有入口池。额度只在入口池上有。</p>;
 
   // 409：别人改过。关掉表单、重读，不带着旧版本再发一次。
   async function onConflict(r: Failure) {
@@ -67,11 +67,12 @@ export function Limits({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
   }
 
   return (
-    <div>
-      <div className="filters">
+    <div className="stack">
+      <div className="form-grid">
         <PoolSelect pools={pools} value={pool} onChange={setPool} />
       </div>
-      <ErrorNotice error={error} />
+      <LoadError what="额度表" error={error} onRetry={() => void load()} />
+      {!table && !error ? <Loading label="正在读取额度表" lines={4} /> : null}
       {notice ? <Notice tone={notice.tone}>{notice.text}</Notice> : null}
       {table ? (
         <>
@@ -87,17 +88,16 @@ export function Limits({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
               <Badge tone="ok">上次读取正常</Badge>
             </p>
           )}
-          <div className="table-wrap">
+          <div className="panel panel-flush table-wrap">
             <table>
               <thead>
                 <tr>
                   <th scope="col">规则 id</th>
                   <th scope="col">计数的维度</th>
-                  <th scope="col">适用于（match）</th>
-                  <th scope="col">取代（replaces）</th>
+                  <th scope="col">适用于（match；取代 replaces）</th>
                   <th scope="col">速率</th>
                   {ctx.canWrite ? (
-                    <th scope="col">
+                    <th scope="col" className="actions-cell">
                       <span className="sr-only">操作</span>
                     </th>
                   ) : null}
@@ -106,17 +106,19 @@ export function Limits({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
               <tbody>
                 {table.rules.map((r) => (
                   <tr key={r.id}>
-                    <td>{r.id}</td>
+                    <td><Trunc value={r.id} size="md" copy label="规则 id" /></td>
                     <td>{r.key_dimensions.join("、")}</td>
-                    <td>{matchText(r)}</td>
-                    <td>{r.replaces && r.replaces.length > 0 ? r.replaces.join("、") : "—"}</td>
+                    <td>
+                      <Trunc value={matchText(r)} size="lg" />
+                      {r.replaces && r.replaces.length > 0 ? <span className="cell-sub"><Trunc value={`取代 ${r.replaces.join("、")}`} size="lg" /></span> : null}
+                    </td>
                     <td>{rateText(r)}</td>
                     {ctx.canWrite ? (
                       <td className="actions-cell">
-                        <button type="button" onClick={() => { setRemoving(null); setEditing({ mode: "edit", rule: r }); }}>
+                        <button type="button" className="btn btn-sm" onClick={() => { setRemoving(null); setEditing({ mode: "edit", rule: r }); }}>
                           修改…
                         </button>
-                        <button type="button" onClick={() => { setEditing(null); setRemoving(r); }}>
+                        <button type="button" className="btn btn-sm" onClick={() => { setEditing(null); setRemoving(r); }}>
                           删除…
                         </button>
                       </td>
@@ -127,11 +129,11 @@ export function Limits({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
             </table>
           </div>
           {ctx.canWrite ? (
-            <p>
-              <button type="button" onClick={() => { setRemoving(null); setEditing({ mode: "new" }); }}>
+            <div>
+              <button type="button" className="btn" onClick={() => { setRemoving(null); setEditing({ mode: "new" }); }}>
                 添加规则…
               </button>
-            </p>
+            </div>
           ) : null}
           {editing && ctx.canWrite ? (
             <RuleForm
@@ -225,45 +227,45 @@ function RuleForm({
 
   return (
     <form className="panel" onSubmit={review} aria-label={orig ? `修改规则 ${orig.id}` : "添加规则"}>
-      <h3>{orig ? `修改规则 ${orig.id}` : "添加规则"}（池 {pool}，基于版本 {table.version}）</h3>
-      <div className="filters">
+      <h2>{orig ? `修改规则 ${orig.id}` : "添加规则"}（池 {pool}，基于版本 {table.version}）</h2>
+      <div className="form-grid">
         <Field label="规则 id">
           <input value={id} maxLength={256} required readOnly={!!orig} onChange={(e) => setId(e.target.value)} />
         </Field>
-        <fieldset className="field">
-          <legend>计数的维度（按它们的组合各记一个桶）</legend>
-          <div className="row">
+        <fieldset className="field span-2">
+          <legend className="field-label">计数的维度（按它们的组合各记一个桶）</legend>
+          <div className="check-group">
             {DIMENSIONS.map((d) => (
-              <label key={d.id} className="inline">
+              <label key={d.id} className="check">
                 <input type="checkbox" checked={dims.includes(d.id)} onChange={() => setDims(toggle(dims, d.id))} /> {d.label}
               </label>
             ))}
           </div>
         </fieldset>
-        <Field label="max_requests：每个窗口几个">
+        <Field label="max_requests" hint="每个窗口几个">
           <input type="number" min={1} value={max} required onChange={(e) => setMax(e.target.value)} />
         </Field>
-        <Field label="window_seconds：窗口几秒">
+        <Field label="window_seconds" hint="窗口几秒">
           <input type="number" min={1} value={win} required onChange={(e) => setWin(e.target.value)} />
         </Field>
-        <Field label="突发 burst（可不填）" hint="桶的容量，不填就等于 max_requests，不得超过它">
+        <Field label="突发 burst" hint="可不填。桶的容量，不填就等于 max_requests，不得超过它">
           <input type="number" min={1} value={burst} onChange={(e) => setBurst(e.target.value)} />
         </Field>
-        <Field label="match 后端（可不填）">
+        <Field label="match 后端" hint="可不填">
           <input value={mBackend} onChange={(e) => setMBackend(e.target.value)} />
         </Field>
-        <Field label="match 调用方（可不填）">
+        <Field label="match 调用方" hint="可不填">
           <input value={mSubject} onChange={(e) => setMSubject(e.target.value)} />
         </Field>
-        <Field label="match 租户（可不填）">
+        <Field label="match 租户" hint="可不填">
           <input value={mTenant} onChange={(e) => setMTenant(e.target.value)} />
         </Field>
         {hasMatch && others.length > 0 ? (
-          <fieldset className="field">
-            <legend>取代哪几条共用规则（replaces）</legend>
-            <div className="row">
+          <fieldset className="field span-2">
+            <legend className="field-label">取代哪几条共用规则（replaces）</legend>
+            <div className="check-group">
               {others.map((r) => (
-                <label key={r.id} className="inline">
+                <label key={r.id} className="check">
                   <input type="checkbox" checked={replaces.includes(r.id)} onChange={() => setReplaces(toggle(replaces, r.id))} /> {r.id}
                 </label>
               ))}
@@ -274,7 +276,7 @@ function RuleForm({
           <input value={reason} maxLength={512} required onChange={(e) => setReason(e.target.value)} />
         </Field>
       </div>
-      <p className="muted">{RESET_NOTE}</p>
+      <p className="muted section-gap">{RESET_NOTE}</p>
       <ErrorNotice error={problem} />
       {confirming ? (
         <Confirm
@@ -285,11 +287,11 @@ function RuleForm({
           message={<>立即把规则 <strong>{id.trim()}</strong> 改成 {Number.isInteger(Number(max)) ? `每 ${win} 秒 ${max} 个 / 突发 ${burst || max}` : ""}。{RESET_NOTE}理由：{reason.trim()}</>}
         />
       ) : (
-        <div className="row">
-          <button type="submit" className="primary">
+        <div className="form-actions">
+          <button type="submit" className="btn btn-primary">
             保存…
           </button>
-          <button type="button" onClick={onCancel}>
+          <button type="button" className="btn" onClick={onCancel}>
             取消
           </button>
         </div>
@@ -320,18 +322,20 @@ function RemoveRuleForm({
 
   return (
     <form className="panel" aria-label={`删除规则 ${rule.id}`} onSubmit={(e) => { e.preventDefault(); setConfirming(true); }}>
-      <h3>删除规则 {rule.id}</h3>
-      <Field label="理由（必填）">
-        <input value={reason} maxLength={512} required onChange={(e) => setReason(e.target.value)} />
-      </Field>
+      <h2>删除规则 {rule.id}</h2>
+      <div className="form-grid">
+        <Field label="理由（必填）">
+          <input value={reason} maxLength={512} required onChange={(e) => setReason(e.target.value)} />
+        </Field>
+      </div>
       <ErrorNotice error={problem} />
       {confirming ? (
         <Confirm busy={busy} confirmLabel="确认删除" onConfirm={() => void send()} onCancel={() => setConfirming(false)}
           message={<>立即删除规则 <strong>{rule.id}</strong>（{rateText(rule)}）。被它限制的请求不再受它限制。{RESET_NOTE}理由：{reason.trim()}</>} />
       ) : (
-        <div className="row">
-          <button type="submit" className="primary">删除…</button>
-          <button type="button" onClick={onCancel}>取消</button>
+        <div className="form-actions">
+          <button type="submit" className="btn btn-primary">删除…</button>
+          <button type="button" className="btn" onClick={onCancel}>取消</button>
         </div>
       )}
     </form>

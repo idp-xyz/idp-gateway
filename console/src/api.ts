@@ -2,12 +2,15 @@
 // openapi 里写成 object 的几处（封禁表、限额表、判定行、改动记录）按限流服务与 gateway-logd 实际写出的形状补上，
 // 没有的字段一律可选：页面不替后端保证它一定在。
 
+import { useSyncExternalStore } from "react";
+
 // 页面与接口同一个来源、同一个前缀：Vite 的 base 是 /ops/，接口在 /ops/v1/…。
 // 用相对基路径拼，换前缀时只改 vite.config.ts。
 const BASE = import.meta.env.BASE_URL;
 
 export type Role = "viewer" | "operator";
-export type Me = { sub: string; role: Role };
+// environment 是 gateway-console 的 --environment-label；没给就没有这个字段，页面不显示标识。
+export type Me = { sub: string; role: Role; environment?: string };
 
 export type Health = "healthy" | "unhealthy" | "unknown" | "stale" | "unreachable";
 export type Release = { id: string; snapshot: string; activated_at: string };
@@ -173,8 +176,11 @@ export async function call<T>(method: "GET" | "POST", path: string, opts: { quer
   try {
     response = await fetch(url, init);
   } catch (e) {
-    return { ok: false, status: 0, message: `连不上控制台：${e instanceof Error ? e.message : String(e)}`, body: {} };
+    const message = `连不上控制台：${e instanceof Error ? e.message : String(e)}`;
+    setReachability({ down: true, message });
+    return { ok: false, status: 0, message, body: {} };
   }
+  setReachability({ down: false, message: "" });
   const text = await response.text();
   let parsed: unknown = undefined;
   if (text) {
@@ -204,8 +210,31 @@ function describe(status: number, body: Record<string, unknown>, text: string): 
   return `HTTP ${status}${parts.length ? "：" + parts.join("；") : ""}`;
 }
 
+// ---- 后端有没有应答：整个后端不应答时只在页面最上面说一遍，各块不再各说各的 ----
+export type Reachability = { down: boolean; message: string };
+let reachability: Reachability = { down: false, message: "" };
+const reachabilityListeners = new Set<() => void>();
+function setReachability(next: Reachability) {
+  if (next.down === reachability.down && next.message === reachability.message) return;
+  reachability = next;
+  reachabilityListeners.forEach((l) => l());
+}
+export function useReachability(): Reachability {
+  return useSyncExternalStore(
+    (cb) => {
+      reachabilityListeners.add(cb);
+      return () => reachabilityListeners.delete(cb);
+    },
+    () => reachability,
+  );
+}
+
 // 登录代理（oauth2-proxy，前缀 /ops/oauth2）的入口；rd 是登录之后回到的页面，含 # 之后的部分。
 export const loginUrl = () => BASE + "oauth2/start?rd=" + encodeURIComponent(window.location.pathname + window.location.search + window.location.hash);
+
+// 退出登录：oauth2-proxy 的 {proxy-prefix}/sign_out，清掉控制台这边的会话；rd 是退出之后回到哪里（deploy/install/README.md
+// 「运维控制台」写着 /ops/oauth2/sign_out?rd=/ops/，不带 rd 会落到站点根上，那里是 404）。前缀同样取自 Vite 的 base，不写死。
+export const signOutUrl = () => BASE + "oauth2/sign_out?rd=" + encodeURIComponent(BASE);
 
 export const getMe = () => call<Me>("GET", "me");
 export const getOverview = () => call<Overview>("GET", "overview");

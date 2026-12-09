@@ -1,0 +1,143 @@
+/* 视觉规范之四：组件类。面板、表格、表单控件、按钮、状态标记、提示条、分段选择、标签页、骨架占位。 */
+
+/* ---- 状态色：.tone-* 给标记和提示条用，颜色之外一律带图标和文字 ---- */
+.tone-ok { --tone: var(--c-ok); --tone-bg: var(--c-ok-bg); }
+.tone-warn { --tone: var(--c-warn); --tone-bg: var(--c-warn-bg); }
+.tone-alarm { --tone: var(--c-bad); --tone-bg: var(--c-bad-bg); }
+.tone-unknown { --tone: var(--c-neutral); --tone-bg: var(--c-neutral-bg); }
+
+/* ---- 面板 ---- */
+.panel { background: var(--c-panel); border: 1px solid var(--c-line); border-radius: var(--r-lg); padding: var(--s-4) 1.125rem 1.125rem; min-width: 0; }
+.panel > :is(h2, h3):first-child { margin-bottom: var(--s-3); }
+.panel-flush { padding: 0; }
+.panel-flush > .panel-title { padding: 0.875rem 1.125rem 0.375rem; }
+.panel-flush > .panel-note { padding: var(--s-3) 1.125rem; }
+.panel-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-2); }
+.panel-title small { font-weight: 400; color: var(--c-text-2); }
+.section-gap { margin-top: var(--s-2); }
+
+/* 键值对 */
+.kv { display: grid; grid-template-columns: minmax(6rem, 9rem) minmax(0, 1fr); gap: var(--s-1) var(--s-3); margin: var(--s-2) 0 var(--s-3); }
+.kv dt { color: var(--c-text-2); }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+/* ---- 表格：一行一条，不折行；长的用省略号，完整值在 title 里，并有复制按钮 ---- */
+/* position: relative：表格里 position:absolute 的 .sr-only（复制结果的播报）以它为参照，不然会被算进整页的横向溢出 */
+.table-wrap { position: relative; overflow-x: auto; max-width: 100%; }
+table { border-collapse: collapse; width: 100%; background: var(--c-panel); }
+th, td { text-align: left; padding: 0.5rem 0.625rem; border-bottom: 1px solid var(--c-line-soft); vertical-align: middle; white-space: nowrap; }
+th { font-size: var(--fs-xs); font-weight: 500; color: var(--c-text-2); border-bottom-color: var(--c-line); }
+tbody tr:last-child td { border-bottom: 0; }
+tr.dim td { color: var(--c-text-2); }
+tbody tr:hover td { background: var(--c-selected); }
+.detail-row td, .detail-row:hover td { background: var(--c-bg); white-space: normal; }
+.detail-row pre { max-height: 20rem; }
+.actions-cell { display: table-cell; text-align: right; }
+.actions-cell > * + * { margin-left: var(--s-2); }
+.table-wrap td.actions-cell, .table-wrap th.actions-cell { position: sticky; right: 0; background: var(--c-panel); box-shadow: -1px 0 0 var(--c-line-strong), -10px 0 10px -10px var(--c-line-strong); }
+tbody tr:hover td.actions-cell { background: var(--c-selected); }
+.cell { display: inline-flex; align-items: center; gap: var(--s-1); max-width: 100%; vertical-align: middle; }
+.trunc { display: inline-block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; max-width: 10rem; }
+.trunc-sm { max-width: 6rem; }
+.trunc-md { max-width: 10rem; }
+.trunc-lg { max-width: 15rem; }
+.cell-sub { display: block; font-size: var(--fs-xs); color: var(--c-text-2); }
+
+/* 复制按钮：在行上悬停或键盘走到时才显出来，但始终在键盘的顺序里 */
+.copy {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: var(--target-min); min-height: var(--target-min);
+  padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--c-text-2); cursor: pointer; font: inherit; font-size: var(--fs-xs);
+  opacity: 0;
+}
+tr:hover .copy, .copy:focus-visible, .cell:focus-within .copy, .copy[data-state="done"], .copy[data-state="failed"], .copy-always .copy { opacity: 1; }
+@media (hover: none) { .copy { opacity: 1; } }
+.copy:hover { background: var(--c-neutral-bg); color: var(--c-text); }
+.copy svg { width: 0.875rem; height: 0.875rem; fill: none; stroke: currentColor; stroke-width: 1.6; }
+
+/* ---- 表单：标签在控件上方，一行里的控件上沿对齐 ---- */
+.form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: var(--s-3) var(--s-4); align-items: start; }
+.form-grid .span-2 { grid-column: span 2; }
+@media (max-width: 40rem) { .form-grid .span-2 { grid-column: auto; } }
+.field { display: flex; flex-direction: column; gap: var(--s-1); min-width: 0; border: 0; padding: 0; margin: 0; }
+.field-label, legend.field-label { font-size: var(--fs-sm); color: var(--c-text-2); padding: 0; line-height: 1.3; }
+.hint { font-size: var(--fs-xs); color: var(--c-text-2); }
+.form-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-4); align-items: center; }
+input, select, button, textarea { font: inherit; color: inherit; }
+input:not([type="checkbox"], [type="radio"]), select, textarea {
+  min-height: var(--control-h); width: 100%; min-width: 0; padding: 0.375rem 0.625rem;
+  background: var(--c-panel); color: var(--c-text); border: 1px solid var(--c-line-strong); border-radius: var(--r-md);
+}
+input[readonly] { background: var(--c-neutral-bg); color: var(--c-neutral); }
+input::placeholder { color: var(--c-text-2); }
+input[type="checkbox"], input[type="radio"] { width: var(--target-min); height: var(--target-min); margin: 0; accent-color: var(--c-accent); flex: none; }
+.check { display: inline-flex; align-items: center; gap: var(--s-2); min-height: var(--target-min); }
+.check-group { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); }
+
+/* ---- 按钮：普通、主要、危险；链接式的小按钮 ---- */
+.btn, button {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--s-1);
+  min-height: var(--control-h); padding: 0.25rem 0.875rem; border: 1px solid var(--c-line-strong); border-radius: var(--r-md);
+  background: var(--c-panel); color: var(--c-text); cursor: pointer; text-decoration: none; white-space: nowrap; font-weight: 500;
+}
+.btn:hover, button:hover:not(:disabled) { background: var(--c-neutral-bg); }
+button:disabled { opacity: 0.6; cursor: default; }
+.btn-primary { background: var(--c-accent); border-color: var(--c-accent); color: var(--c-on-accent); }
+.btn-primary:hover, button.btn-primary:hover:not(:disabled) { background: var(--c-accent); filter: brightness(1.08); }
+.btn-danger { background: var(--c-bad); border-color: var(--c-bad); color: var(--c-on-bad); }
+.btn-danger:hover, button.btn-danger:hover:not(:disabled) { background: var(--c-bad); filter: brightness(1.08); }
+.btn-sm { min-height: var(--target-min); min-width: var(--target-min); padding: 0 0.625rem; font-size: var(--fs-sm); }
+.btn-link { min-height: var(--target-min); padding: 0 var(--s-1); border-color: transparent; background: transparent; color: var(--c-accent); text-decoration: underline; font-weight: 400; }
+.btn-link:hover, button.btn-link:hover:not(:disabled) { background: var(--c-neutral-bg); }
+.link-inline { display: inline-flex; align-items: center; min-height: var(--target-min); }
+
+/* ---- 状态标记（图标加文字）与提示条 ---- */
+.badge {
+  display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.0625rem 0.625rem; border-radius: var(--r-pill);
+  background: var(--tone-bg); color: var(--tone); font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; line-height: 1.5;
+}
+.notice {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3);
+  padding: var(--s-3) var(--s-4); border-radius: var(--r-md); background: var(--tone-bg); color: var(--tone);
+}
+.notice-text { flex: 1 1 18rem; min-width: 0; overflow-wrap: anywhere; }
+.notice .btn { background: var(--c-panel); color: var(--tone); border-color: var(--tone); }
+.notice-icon { font-weight: 700; }
+.tech { font-size: var(--fs-sm); color: var(--c-text-2); }
+.tech > summary { display: flex; align-items: center; min-height: var(--target-min); cursor: pointer; width: fit-content; }
+.tech pre { margin-top: var(--s-1); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* 确认：点下去会发生什么再写一遍，确认之前什么也不发 */
+.confirm { border: 2px solid var(--c-bad); border-radius: var(--r-md); padding: var(--s-3) var(--s-4); background: var(--c-bad-bg); color: var(--c-text); display: flex; flex-direction: column; gap: var(--s-3); }
+.confirm:focus-visible { outline-offset: 3px; }
+
+/* ---- 分段选择（单选组的外观）。input 铺满自己的框，点哪里都算；选中靠 :has ---- */
+.segmented { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--c-line-strong); border-radius: var(--r-md); background: var(--c-panel); overflow: hidden; width: fit-content; max-width: 100%; }
+.seg { position: relative; display: inline-flex; align-items: center; justify-content: center; min-height: calc(var(--control-h) - 2px); min-width: var(--target-min); padding: 0 0.875rem; color: var(--c-text-3); cursor: pointer; white-space: nowrap; }
+.seg + .seg { border-left: 1px solid var(--c-line-strong); }
+.seg input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.seg:has(input:checked) { background: var(--c-accent); color: var(--c-on-accent); font-weight: 600; }
+.seg:has(input:focus-visible) { outline: 2px solid var(--c-accent); outline-offset: -3px; }
+.seg:has(input:checked:focus-visible) { outline-color: var(--c-on-accent); }
+
+/* ---- 标签页 ---- */
+.tabs { display: flex; flex-wrap: wrap; gap: var(--s-1); border-bottom: 1px solid var(--c-line); }
+.tab { min-height: 2.5rem; padding: 0 var(--s-4); border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: transparent; color: var(--c-text-2); font-weight: 500; }
+.tab:hover:not(:disabled) { background: var(--c-neutral-bg); }
+.tab[aria-selected="true"] { color: var(--c-text); border-bottom-color: var(--c-accent); font-weight: 600; }
+
+/* ---- 骨架占位：框架先出来，数据到了再填；宽度只用这一组类（不用内联 style） ---- */
+.skeleton { display: block; height: 0.875rem; border-radius: var(--r-sm); background: var(--c-skeleton); }
+.skeleton-tall { height: 1.75rem; }
+.skeleton-block { height: 11rem; }
+.skeleton + .skeleton { margin-top: var(--s-3); }
+.pct-10 { width: 10%; } .pct-20 { width: 20%; } .pct-30 { width: 30%; } .pct-40 { width: 40%; } .pct-50 { width: 50%; }
+.pct-60 { width: 60%; } .pct-70 { width: 70%; } .pct-80 { width: 80%; } .pct-90 { width: 90%; } .pct-100 { width: 100%; }
+
+/* ---- 按数据变化的长度（用量条之类）：用原生的 <meter> / <progress>，数值在 value 属性里，不需要 style ---- */
+meter, progress { width: 100%; max-width: 16rem; height: 0.625rem; accent-color: var(--c-accent); }
+
+.empty { color: var(--c-text-2); padding: var(--s-4) 0; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); }
+
+/* 值里不许在一个词中间折行（时间、「N 秒前」） */
+.nw { white-space: nowrap; }

@@ -39,6 +39,18 @@ class ConsoleOpenAPI(unittest.TestCase):
             },
         )
 
+    def test_me_carries_an_optional_bounded_environment_label(self):
+        schema = DOC["paths"]["/v1/me"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        self.assertEqual(schema["required"], ["sub", "role"])
+        self.assertEqual(schema["properties"]["environment"]["type"], "string")
+        self.assertEqual(schema["properties"]["environment"]["maxLength"], 32)
+        self.assertIs(schema["additionalProperties"], False)
+
+    def test_forbidden_may_carry_the_callers_own_sub(self):
+        schema = DOC["components"]["responses"]["Forbidden"]["content"]["application/json"]["schema"]
+        self.assertEqual(schema["required"], ["error"])
+        self.assertEqual(schema["properties"]["sub"]["type"], "string")
+
     def test_the_server_carries_the_base_path(self):
         self.assertTrue(DOC["servers"][0]["url"].endswith("/ops"))
 

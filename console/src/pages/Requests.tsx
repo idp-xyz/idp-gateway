@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { getRequests, type Failure, type LogEntry, type RequestResult, type RequestRow } from "../api";
-import { hrefOf, replaceParams } from "../router";
-import { Badge, ErrorNotice, ExpandableRow, Field, Notice, PoolSelect, Time, fromLocalInput, toLocalInput, type Ctx, type Tone } from "../ui";
+import { hrefOf, updateParams } from "../router";
+import { Badge, ErrorNotice, ExpandableRow, Field, LoadError, Loading, Notice, PoolSelect, Segmented, Time, Trunc, fromLocalInput, toLocalInput, usePoolChoice, type Ctx, type Tone } from "../ui";
 
 const MAX_RANGE_MS = 7 * 24 * 3600 * 1000;
 const PRESETS: { id: string; label: string; ms: number }[] = [
@@ -28,8 +28,7 @@ function pick(row: RequestRow, key: keyof LogEntry): string {
 }
 
 export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
-  const pools = ctx.pools ?? [];
-  const [pool, setPool] = useState(params.get("pool") ?? "");
+  const [pools, effectivePool, setPool] = usePoolChoice(ctx.pools, "any", params, "requests");
   const [range, setRange] = useState(params.get("range") ?? "1h");
   const [since, setSince] = useState(params.get("since") ?? "");
   const [until, setUntil] = useState(params.get("until") ?? "");
@@ -40,30 +39,30 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   const [limit, setLimit] = useState(params.get("limit") ?? "50");
   const [result, setResult] = useState<RequestResult | null>(null);
   const [error, setError] = useState<Failure | string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [searched, setSearched] = useState<{ pool: string; at: Date } | null>(null);
   const first = useRef(true);
 
-  const effectivePool = pool || pools[0]?.name || "";
-
   async function search(event?: FormEvent) {
     event?.preventDefault();
     setError(null);
+    setFormError(null);
     let from: Date, to: Date;
     if (range === "custom") {
       const f = fromLocalInput(since);
       const t = fromLocalInput(until);
-      if (!f || !t) return setError("自定义时间范围要填开始和结束");
-      if (t <= f) return setError("结束时间要晚于开始时间");
-      if (t.getTime() - f.getTime() > MAX_RANGE_MS) return setError("时间范围最多 7 天");
+      if (!f || !t) return setFormError("自定义时间范围要填开始和结束");
+      if (t <= f) return setFormError("结束时间要晚于开始时间");
+      if (t.getTime() - f.getTime() > MAX_RANGE_MS) return setFormError("时间范围最多 7 天");
       from = f;
       to = t;
     } else {
       to = new Date();
       from = new Date(to.getTime() - (PRESETS.find((p) => p.id === range)?.ms ?? 3600_000));
     }
-    if (!effectivePool) return setError("没有可查的池");
-    replaceParams("requests", {
+    if (!effectivePool) return setFormError("没有可查的池");
+    updateParams("requests", {
       pool: effectivePool, range, subject, backend, status, decision_id: decisionID, limit,
       since: range === "custom" ? since : undefined, until: range === "custom" ? until : undefined,
     });
@@ -81,11 +80,12 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     setSearched({ pool: effectivePool, at: new Date() });
   }
 
-  // 池清单到了之后，若链接里带着筛选条件就直接查一次；否则等人点「查询」。
+  // 池清单到了之后，若链接里带着筛选条件（调用方、判定编号，或上一次查询留下的 pool 加 range）就直接查一次；
+  // 只有导航带来的 pool 不算：那样等人点「查询」。
   useEffect(() => {
     if (!first.current || pools.length === 0) return;
     first.current = false;
-    if (params.get("pool") || params.get("subject") || params.get("decision_id")) void search();
+    if ((params.get("pool") && params.get("range")) || params.get("subject") || params.get("decision_id")) void search();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pools.length]);
 
@@ -101,58 +101,56 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   const poolKind = pools.find((p) => p.name === effectivePool)?.kind;
 
   return (
-    <div>
-      <form onSubmit={(e) => void search(e)} className="filters" aria-label="请求筛选">
-        <PoolSelect pools={pools} value={effectivePool} onChange={setPool} />
-        <fieldset className="field">
-          <legend>时间范围</legend>
-          <div className="row">
-            {PRESETS.map((p) => (
-              <label key={p.id} className="inline">
-                <input type="radio" name="range" checked={range === p.id} onChange={() => pickRange(p.id)} /> {p.label}
-              </label>
-            ))}
-            <label className="inline">
-              <input type="radio" name="range" checked={range === "custom"} onChange={() => pickRange("custom")} /> 自定义
-            </label>
-          </div>
-        </fieldset>
-        {range === "custom" ? (
-          <>
-            <Field label="开始（本地时间）">
-              <input type="datetime-local" value={since} onChange={(e) => setSince(e.target.value)} required />
-            </Field>
-            <Field label="结束（本地时间）" hint="最长 7 天">
-              <input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} required />
-            </Field>
-          </>
-        ) : null}
-        <Field label="调用方（subject）">
-          <input value={subject} maxLength={256} onChange={(e) => setSubject(e.target.value)} />
-        </Field>
-        <Field label="后端（backend）">
-          <input value={backend} maxLength={256} onChange={(e) => setBackend(e.target.value)} />
-        </Field>
-        <Field label="状态码">
-          <input type="number" min={100} max={599} value={status} onChange={(e) => setStatus(e.target.value)} />
-        </Field>
-        <Field label="判定编号（decision id）">
-          <input value={decisionID} maxLength={256} onChange={(e) => setDecisionID(e.target.value)} />
-        </Field>
-        <Field label="最多几条">
-          <select value={limit} onChange={(e) => setLimit(e.target.value)}>
-            {["20", "50", "100", "200"].map((n) => (
-              <option key={n}>{n}</option>
-            ))}
-          </select>
-        </Field>
-        <div className="actions">
-          <button type="submit" className="primary" disabled={busy || !effectivePool}>
+    <div className="stack">
+      <form onSubmit={(e) => void search(e)} className="panel" aria-label="请求筛选">
+        <div className="form-grid">
+          <PoolSelect pools={pools} value={effectivePool} onChange={setPool} />
+          <Segmented
+            legend="时间范围"
+            name="range"
+            value={range}
+            onChange={pickRange}
+            options={[...PRESETS.map((p) => ({ id: p.id, label: p.label })), { id: "custom", label: "自定义" }]}
+          />
+          {range === "custom" ? (
+            <>
+              <Field label="开始（本地时间）">
+                <input type="datetime-local" value={since} onChange={(e) => setSince(e.target.value)} required />
+              </Field>
+              <Field label="结束（本地时间）" hint="最长 7 天">
+                <input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} required />
+              </Field>
+            </>
+          ) : null}
+          <Field label="调用方（subject）">
+            <input value={subject} maxLength={256} onChange={(e) => setSubject(e.target.value)} />
+          </Field>
+          <Field label="后端（backend）">
+            <input value={backend} maxLength={256} onChange={(e) => setBackend(e.target.value)} />
+          </Field>
+          <Field label="状态码">
+            <input type="number" min={100} max={599} value={status} onChange={(e) => setStatus(e.target.value)} />
+          </Field>
+          <Field label="判定编号（decision id）">
+            <input value={decisionID} maxLength={256} onChange={(e) => setDecisionID(e.target.value)} />
+          </Field>
+          <Field label="最多几条">
+            <select value={limit} onChange={(e) => setLimit(e.target.value)}>
+              {["20", "50", "100", "200"].map((n) => (
+                <option key={n}>{n}</option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        {formError ? <div className="section-gap"><ErrorNotice error={formError} /></div> : null}
+        <div className="form-actions">
+          <button type="submit" className="btn btn-primary" disabled={busy || !effectivePool}>
             {busy ? "查询中…" : "查询"}
           </button>
         </div>
       </form>
-      <ErrorNotice error={error} />
+      <LoadError what="请求记录" error={error} onRetry={() => void search()} />
+      {busy && !result ? <Loading label="正在查询" lines={4} /> : null}
       {result ? (
         <>
           <p role="status">
@@ -161,9 +159,7 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
           {result.truncated ? <Notice tone="warn">命中的比这里列出的多（truncated），更早的被略去了。缩小时间范围或加筛选条件。</Notice> : null}
           {result.missing_days.length > 0 ? (
             <Notice tone="warn">这几天没有日志文件（日志收集程序没在听，或已过期）：{result.missing_days.join("、")}。这些天的请求查不到，不代表没有请求。</Notice>
-          ) : (
-            <p className="muted">missing_days：无</p>
-          )}
+          ) : null}
           <RequestTable rows={result.requests} canBlock={ctx.canWrite && poolKind === "ingress"} pool={searched?.pool ?? ""} />
         </>
       ) : null}
@@ -172,22 +168,17 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
 }
 
 function RequestTable({ rows, canBlock, pool }: { rows: RequestRow[]; canBlock: boolean; pool: string }) {
-  if (rows.length === 0) return <p>没有符合条件的请求。</p>;
+  if (rows.length === 0) return <p className="empty">没有符合条件的请求。</p>;
   return (
-    <div className="table-wrap">
+    <div className="panel panel-flush table-wrap">
       <table className="requests">
         <thead>
           <tr>
             <th scope="col">时间</th>
-            <th scope="col">方法</th>
-            <th scope="col">路径</th>
-            <th scope="col">状态</th>
-            <th scope="col">调用方</th>
-            <th scope="col">租户</th>
-            <th scope="col">后端</th>
-            <th scope="col">耗时</th>
-            <th scope="col">判定</th>
-            <th scope="col">
+            <th scope="col">请求（方法、路径；后端、耗时）</th>
+            <th scope="col">结果（状态码；判定）</th>
+            <th scope="col">调用方（租户）</th>
+            <th scope="col" className="actions-cell">
               <span className="sr-only">操作</span>
             </th>
           </tr>
@@ -197,14 +188,16 @@ function RequestTable({ rows, canBlock, pool }: { rows: RequestRow[]; canBlock: 
             const status = row.gateway?.status ?? row.decisions[0]?.status;
             const subject = pick(row, "subject");
             const dur = row.gateway?.duration_ms;
+            const backend = pick(row, "backend");
+            const meta = [backend, dur !== undefined ? `${dur} ms` : ""].filter(Boolean).join(" · ");
             return (
               <ExpandableRow
                 key={i}
-                colSpan={10}
+                colSpan={5}
                 detail={row}
                 extra={
                   canBlock && subject ? (
-                    <a href={hrefOf("blocks", { pool, kind: "subject", value: subject })}>封禁此调用方</a>
+                    <a className="btn btn-sm" href={hrefOf("blocks", { pool, kind: "subject", value: subject })}>封禁此调用方</a>
                   ) : null
                 }
                 cells={
@@ -212,16 +205,21 @@ function RequestTable({ rows, canBlock, pool }: { rows: RequestRow[]; canBlock: 
                     <td>
                       <Time iso={pick(row, "ts")} />
                     </td>
-                    <td>{pick(row, "method") || "—"}</td>
-                    <td className="path">{pick(row, "path") || "—"}</td>
-                    <td>{status ? <Badge tone={statusTone(status)}>{status}</Badge> : "—"}</td>
-                    <td>{subject || "—"}</td>
-                    <td>{pick(row, "tenant") || "—"}</td>
-                    <td>{pick(row, "backend") || "—"}</td>
-                    <td>{dur !== undefined ? `${dur} ms` : "—"}</td>
                     <td>
-                      {row.decisions.length === 0 ? <span className="muted">无判定行</span> : row.decisions.map((d, j) => <Decision key={j} d={d} />)}
-                      {!row.gateway ? <div className="muted">只有判定行，没有网关行</div> : null}
+                      <span className="cell">
+                        <span className="mono">{pick(row, "method") || "—"}</span>
+                        <Trunc value={pick(row, "path")} size="md" copy label="路径" />
+                      </span>
+                      {meta ? <span className="cell-sub">{meta}</span> : null}
+                    </td>
+                    <td>
+                      {status ? <Badge tone={statusTone(status)}>{status}</Badge> : "—"}
+                      {row.decisions.length === 0 ? <span className="cell-sub">无判定行</span> : row.decisions.map((d, j) => <Decision key={j} d={d} />)}
+                      {!row.gateway ? <span className="cell-sub">只有判定行，没有网关行</span> : null}
+                    </td>
+                    <td>
+                      <Trunc value={subject} size="md" copy label="调用方" />
+                      {pick(row, "tenant") ? <span className="cell-sub">{pick(row, "tenant")}</span> : null}
                     </td>
                   </>
                 }
@@ -234,13 +232,12 @@ function RequestTable({ rows, canBlock, pool }: { rows: RequestRow[]; canBlock: 
   );
 }
 
+// 判定行：「结果 原因（拒绝的规则：…）」一行小字；完整的在 title 里
 function Decision({ d }: { d: LogEntry }) {
-  const deny = d.result !== undefined && d.result !== "ALLOW";
+  const text = `${d.result ?? "—"}${d.reason ? " " + d.reason : ""}${d.refused_by ? `（拒绝的规则：${d.refused_by}）` : ""}`;
   return (
-    <div>
-      <Badge tone={d.result === undefined ? "unknown" : deny ? "warn" : "ok"}>{d.result ?? "—"}</Badge>
-      {d.reason ? <> {d.reason}</> : null}
-      {d.refused_by ? <span className="muted">（拒绝的规则：{d.refused_by}）</span> : null}
-    </div>
+    <span className="cell-sub">
+      <Trunc value={text} size="lg" />
+    </span>
   );
 }

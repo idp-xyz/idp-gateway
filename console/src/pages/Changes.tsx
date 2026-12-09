@@ -1,7 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { getChanges, type ChangeRecord, type Failure } from "../api";
-import { replaceParams } from "../router";
-import { Badge, ErrorNotice, ExpandableRow, Field, Notice, PoolSelect, Time, type Ctx, type Tone } from "../ui";
+import { updateParams } from "../router";
+import { Badge, ExpandableRow, Field, LoadError, Loading, Notice, PoolSelect, Time, Trunc, type Ctx, type Tone } from "../ui";
 
 const OPS: Record<string, string> = {
   "block.add": "新增封禁", add_block: "新增封禁",
@@ -13,12 +13,12 @@ const OPS: Record<string, string> = {
 };
 
 // 控制台自己的审计写的是 ok/refused/failed；限流服务的 changes.jsonl 只记生效了的，没有 result。
-function resultOf(r: ChangeRecord): { tone: Tone; text: string } {
-  if (r.source === "limiter") return { tone: "ok", text: "已生效（限流服务的记录）" };
+function resultOf(r: ChangeRecord): { tone: Tone; text: string; sub?: string } {
+  if (r.source === "limiter") return { tone: "ok", text: "已生效" };
   switch (r.result) {
     case "ok": return { tone: "ok", text: "成功" };
-    case "refused": return { tone: "warn", text: `被拒绝${r.ref ? `（${r.ref}）` : ""}` };
-    case "failed": return { tone: "alarm", text: `失败${r.downstream_status ? `（下游 ${r.downstream_status}）` : ""}` };
+    case "refused": return { tone: "warn", text: "被拒绝", sub: r.ref };
+    case "failed": return { tone: "alarm", text: "失败", sub: r.downstream_status ? `下游 ${r.downstream_status}` : undefined };
     default: return { tone: "unknown", text: r.result ?? "—" };
   }
 }
@@ -34,6 +34,7 @@ function targetOf(r: ChangeRecord): string {
 }
 
 export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
+  // 空是「全部池」；有 pool 参数（或换页时带来的）就按它筛。
   const [pool, setPool] = useState(params.get("pool") ?? "");
   const [source, setSource] = useState(params.get("source") ?? "");
   const [limit, setLimit] = useState(params.get("limit") ?? "50");
@@ -44,7 +45,7 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   const load = useCallback(
     async (e?: FormEvent) => {
       e?.preventDefault();
-      replaceParams("changes", { pool, source, limit });
+      updateParams("changes", { pool, source, limit });
       const r = await getChanges({ pool, source, limit });
       if (r.ok) {
         setError(null);
@@ -65,8 +66,9 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   }, []);
 
   return (
-    <div>
-      <form className="filters" onSubmit={(e) => void load(e)} aria-label="修改记录筛选">
+    <div className="stack">
+      <form className="panel" onSubmit={(e) => void load(e)} aria-label="修改记录筛选">
+       <div className="form-grid">
         <PoolSelect pools={ctx.pools ?? []} value={pool} onChange={setPool} allLabel="全部池" />
         <Field label="来源">
           <select value={source} onChange={(e) => setSource(e.target.value)}>
@@ -82,27 +84,26 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
             ))}
           </select>
         </Field>
-        <div className="actions">
-          <button type="submit" className="primary">查询</button>
-        </div>
+       </div>
+        <div className="form-actions"><button type="submit" className="btn btn-primary">查询</button></div>
       </form>
-      <ErrorNotice error={error} />
+      <LoadError what="修改记录" error={error} onRetry={() => void load()} />
+      {!records && !error ? <Loading label="正在读取修改记录" lines={4} /> : null}
       {unavailable.length > 0 ? <Notice>池 {unavailable.join("、")} 的限流服务没有应答：它们的记录这一页里没有，其余是完整的。</Notice> : null}
-      {records && records.length === 0 ? <p>没有记录。</p> : null}
+      {records && records.length === 0 ? <p className="empty">没有记录。</p> : null}
       {records && records.length > 0 ? (
-        <div className="table-wrap">
+        <div className="panel panel-flush table-wrap">
           <table>
             <caption className="sr-only">修改记录，新的在前</caption>
             <thead>
               <tr>
                 <th scope="col">时间</th>
-                <th scope="col">谁</th>
-                <th scope="col">操作</th>
-                <th scope="col">池</th>
-                <th scope="col">对象</th>
+                <th scope="col">谁（角色）</th>
+                <th scope="col">操作（来源）</th>
+                <th scope="col">对象（池）</th>
                 <th scope="col">理由</th>
                 <th scope="col">结果</th>
-                <th scope="col"><span className="sr-only">详情</span></th>
+                <th scope="col" className="actions-cell"><span className="sr-only">详情</span></th>
               </tr>
             </thead>
             <tbody>
@@ -111,17 +112,19 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
                 return (
                   <ExpandableRow
                     key={i}
-                    colSpan={8}
+                    colSpan={7}
                     detail={r}
                     cells={
                       <>
                         <td><Time iso={r.time} /></td>
-                        <td>{r.sub ?? r.by ?? "—"}{r.role ? <span className="muted">（{r.role}）</span> : null}</td>
-                        <td>{OPS[r.operation ?? ""] ?? r.operation ?? "—"}<div className="muted">{r.source === "limiter" ? "限流服务" : "控制台"}</div></td>
-                        <td>{r.pool ?? "—"}</td>
-                        <td>{targetOf(r)}</td>
-                        <td>{r.reason ?? "—"}</td>
-                        <td><Badge tone={res.tone}>{res.text}</Badge></td>
+                        <td><Trunc value={r.sub ?? r.by} size="sm" copy label="操作人" />{r.role ? <span className="cell-sub">{r.role}</span> : null}</td>
+                        <td>{OPS[r.operation ?? ""] ?? r.operation ?? "—"}<span className="cell-sub">{r.source === "limiter" ? "限流服务" : "控制台"}</span></td>
+                        <td>
+                          <Trunc value={targetOf(r) === "—" ? undefined : targetOf(r)} size="md" copy label="对象" />
+                          <span className="cell-sub">池 {r.pool ?? "—"}</span>
+                        </td>
+                        <td><Trunc value={r.reason} size="md" /></td>
+                        <td><Badge tone={res.tone}>{res.text}</Badge>{res.sub ? <span className="cell-sub"><Trunc value={res.sub} size="sm" /></span> : null}</td>
                       </>
                     }
                   />

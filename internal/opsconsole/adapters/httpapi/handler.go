@@ -43,7 +43,10 @@ type Options struct {
 	PublicOrigin string
 	// AuditLog 是原有的 --audit-log（gateway-authz 的审计文件）；空则 GET /v1/audit 是 404。
 	AuditLog string
-	Log      *slog.Logger
+	// EnvironmentLabel 是页面上显示的环境标识（--environment-label），由 /v1/me 带给页面；空则不带。
+	// 内容已经由 cmd/gateway-console 检查过长度与字符；页面把它当文本显示。
+	EnvironmentLabel string
+	Log              *slog.Logger
 }
 
 type handler struct {
@@ -84,6 +87,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, application.ErrUnauthenticated) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="ops-console"`)
+		}
+		if errors.Is(err, application.ErrForbidden) && principal.Sub != "" {
+			// 令牌验过、只是 sub 不在名单上：把这个人自己的 sub 还给他，页面显示它，他好发给所有者加进名单。
+			// 只有这一种 403 带 sub；401 没有可信的 sub，查看者调写口、Origin 不对的 403 不带。
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden", "sub": principal.Sub})
+			return
 		}
 		h.fail(w, err)
 		return
@@ -179,8 +188,12 @@ func detail(err error) string {
 	return strings.TrimPrefix(strings.TrimPrefix(err.Error(), application.ErrBadRequest.Error()+": "), application.ErrUnknownPool.Error()+": ")
 }
 
+// me 的应答是 sub、role，另有启动时给了 --environment-label 才有的 environment。
 func (h *handler) me(w http.ResponseWriter, _ *http.Request, p application.Principal) {
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, struct {
+		application.Principal
+		Environment string `json:"environment,omitempty"`
+	}{p, h.EnvironmentLabel})
 }
 
 func (h *handler) overview(w http.ResponseWriter, r *http.Request, _ application.Principal) {

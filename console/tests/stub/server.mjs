@@ -1,0 +1,333 @@
+// 替身后端：给浏览器测试用。纯 Node，没有依赖。
+//
+// 它做两件事：
+//   1. 提供 console/dist，规则与 cmd/gateway-console/static.go 一样（只有 .html .css .js .svg），发同样的 CSP 头，
+//      所以页面里的内联样式、内联脚本、别的来源的字体在测试里会被浏览器拦下并报出来。
+//   2. 在 /ops/v1/… 上答 fixtures.json 里的固定数据。数据的形状照真的处理器写出来的（见 fixtures.json 的说明），
+//      不是自己发明的；tests/contracts/test_console_stub_fixtures.py 核对每个应答的顶层字段都在 contracts/console/openapi.yaml 里。
+//
+// 情形（scenario）由浏览器的 cookie  idp_stub=<情形>.<编号> 选，编号把一个测试的请求记录与别的测试分开：
+//   normal      正常，操作员
+//   viewer      查看者
+//   empty       空：各张表都没有行
+//   quiet       几乎没有流量：每张表一两行
+//   poolDown    sfintl 池的看守读不到（总览里 keeper_error），它的撤销表与操作封禁表 502
+//   limiterDown 入口池的限流服务读不到（总览里 reachable=false，封禁表与额度表 502，改动记录 unavailable）
+//   backendDown 整个后端不应答（连接直接断开）
+//   expired     登录过期：所有 /v1 都是 401
+//   denied      不在名单上：所有 /v1 都是 403（正文是 {"error":"forbidden","sub":…}，和真的一样）
+//   slow        正常，但每个 GET 慢 1.5 秒（看加载中的占位）
+//   noEnv       正常，但 /v1/me 没有 environment（启动时没给 --environment-label）
+//   evilEnv     正常，但 environment 是一段 HTML（真的后端不会放行这样的值；页面要当文本显示）
+//
+// 控制口：GET /__stub/log?id=<编号> 给出这个编号收到的 /v1 请求（方法、路径、查询、正文）；POST /__stub/reset?id=<编号> 清掉。
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const args = new Map();
+for (let i = 2; i < process.argv.length; i += 2) args.set(process.argv[i], process.argv[i + 1]);
+const port = Number(args.get("--port") ?? 19290);
+const dist = path.resolve(args.get("--dist") ?? path.join(here, "../../dist"));
+const BASE = "/ops";
+const ORIGIN = `http://127.0.0.1:${port}`;
+
+// 与 cmd/gateway-console/static.go 里的 Content-Security-Policy 逐字相同。核对用：tests/csp.spec.ts 读 static.go 比较。
+const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const API_CSP = "default-src 'none'; frame-ancestors 'none'";
+
+const fixtures = JSON.parse(fs.readFileSync(path.join(here, "fixtures.json"), "utf8"));
+const baseTime = Date.parse(fixtures.base_time);
+
+// 固定数据里所有的时间都按「现在」平移，页面上看到的「几分钟前」「还剩几天」才讲得通。
+const ISO = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z/g;
+function shifted(value, now = Date.now()) {
+  const delta = now - baseTime;
+  return JSON.parse(
+    JSON.stringify(value).replace(ISO, (s) => {
+      const t = Date.parse(s) + delta;
+      const fraction = /\.\d+/.exec(s);
+      return fraction ? new Date(t).toISOString() : new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
+    }),
+  );
+}
+
+const POOLS = { wanbexpress: "egress", sfintl: "egress", ingress: "ingress" };
+const log = new Map(); // 编号 -> 请求记录
+
+function scenarioOf(req) {
+  const m = /(?:^|;\s*)idp_stub=([a-zA-Z]+)\.([\w-]+)/.exec(req.headers.cookie ?? "");
+  return m ? { name: m[1], id: m[2] } : { name: "normal", id: "default" };
+}
+
+function send(res, status, body, extra = {}) {
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  res.writeHead(status, { "Content-Type": "application/json", ...extra });
+  res.end(text);
+}
+
+// ---- 静态页面 ----
+
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml" };
+
+function serveStatic(req, res, rel) {
+  if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, { error: "method not allowed" });
+  const cleaned = path.posix.normalize("/" + rel);
+  const target = cleaned === "/" ? "/index.html" : cleaned;
+  const ext = path.posix.extname(target).toLowerCase();
+  const name = path.posix.basename(target);
+  if (!TYPES[ext] || name.startsWith(".") || cleaned.includes("..")) return notFound(res);
+  const full = path.join(dist, target);
+  if (!full.startsWith(dist + path.sep)) return notFound(res);
+  let data;
+  try {
+    data = fs.readFileSync(full);
+  } catch {
+    return notFound(res);
+  }
+  res.writeHead(200, {
+    "Content-Type": TYPES[ext],
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": PAGE_CSP,
+    "Cache-Control": "no-store",
+  });
+  res.end(req.method === "HEAD" ? undefined : data);
+}
+
+function notFound(res) {
+  res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+  res.end("404 page not found\n");
+}
+
+// ---- /v1 ----
+
+function bodyOf(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+  });
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function api(req, res, url, scenario) {
+  const record = { method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body: null };
+  const bucket = log.get(scenario.id) ?? [];
+  log.set(scenario.id, bucket);
+  const common = { "Cache-Control": "no-store", "Content-Security-Policy": API_CSP, "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY" };
+  const reply = (status, body, extra = {}) => send(res, status, body, { ...common, ...extra });
+
+  if (scenario.name === "backendDown") {
+    // 真的连不上：连接直接断开，fetch 抛网络错误。
+    bucket.push(record);
+    req.socket.destroy();
+    return;
+  }
+  if (scenario.name === "expired") {
+    bucket.push(record);
+    return reply(401, { error: "unauthenticated" }, { "WWW-Authenticate": 'Bearer realm="ops-console"' });
+  }
+  if (scenario.name === "denied") {
+    bucket.push(record);
+    return reply(403, { error: "forbidden", sub: fixtures.get["/v1/me"].sub });
+  }
+  if (scenario.name === "slow" && req.method === "GET") await sleep(1500);
+
+  const route = url.pathname.replace(/^\/v1/, "/v1");
+  const known = route in fixtures.get || route in fixtures.post;
+  if (!known) {
+    bucket.push(record);
+    return reply(404, { error: "not_found" });
+  }
+  const role = scenario.name === "viewer" ? "viewer" : "operator";
+
+  if (req.method === "POST") {
+    // 与 internal/opsconsole/adapters/httpapi/handler.go 的顺序一致：角色、Origin、Content-Type，之后才读正文。
+    if (!(route in fixtures.post)) {
+      bucket.push(record);
+      return reply(405, { error: "method_not_allowed" }, { Allow: "GET" });
+    }
+    const text = await bodyOf(req);
+    try {
+      record.body = JSON.parse(text);
+    } catch {
+      record.body = text;
+    }
+    bucket.push(record);
+    if (role !== "operator") return reply(403, { error: "forbidden" });
+    if (req.headers.origin !== ORIGIN) return reply(403, { error: "origin_not_allowed" });
+    if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return reply(415, { error: "content_type_must_be_json" });
+    const b = record.body ?? {};
+    const reason = typeof b.reason === "string" ? b.reason : "";
+    if (!reason || Buffer.byteLength(reason) > 512) return reply(400, { error: "bad_request", detail: "reason must be 1 to 512 bytes" });
+    // 几个固定的触发：值叫 dup 的封禁已经存在；理由写成 stale-test 的额度表改动得到 409（别人刚改过）。
+    if (route === "/v1/blocks" && b.value === "dup") return reply(409, { error: "already_blocked", block: shifted(fixtures.get["/v1/blocks"].blocks[0]) });
+    if ((route === "/v1/limits/upsert_rule" || route === "/v1/limits/remove_rule") && reason === "stale-test")
+      return reply(409, { error: "version_conflict", current_version: "9f2c4e7a1b63" });
+    if (route === "/v1/limits/upsert_rule" && b.rule && b.rule.max_requests === 1) return reply(422, { error: "invalid_rules", detail: "rule rejected by the stub: max_requests 1" });
+    if (route === "/v1/revocations") {
+      const body = shifted(fixtures.post[route]);
+      Object.assign(body, { account_id: b.account_id, revoked: b.revoked === true, outcome: b.revoked ? "REVOKED" : "LIFTED" });
+      return reply(200, body);
+    }
+    if (route === "/v1/operation-bans") {
+      const body = shifted(fixtures.post[route]);
+      Object.assign(body, { operation_id: b.operation_id, banned: b.banned === true, outcome: b.banned ? "BANNED" : "LIFTED" });
+      return reply(200, body);
+    }
+    return reply(200, shifted(fixtures.post[route]));
+  }
+
+  if (req.method !== "GET") {
+    bucket.push(record);
+    return reply(405, { error: "method_not_allowed" });
+  }
+  bucket.push(record);
+  if (!(route in fixtures.get)) return reply(405, { error: "method_not_allowed" }, { Allow: "POST" });
+
+  const data = shifted(fixtures.get[route]);
+  const pool = url.searchParams.get("pool") ?? "";
+  const q = (k) => url.searchParams.get(k) ?? "";
+  const needPool = (kind) => {
+    if (!pool) return null;
+    if (!(pool in POOLS) || POOLS[pool] !== kind) return reply(404, { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` });
+    return null;
+  };
+  const empty = scenario.name === "empty";
+  const quiet = scenario.name === "quiet";
+
+  switch (route) {
+    case "/v1/me":
+      data.role = role;
+      if (scenario.name === "noEnv") delete data.environment;
+      if (scenario.name === "evilEnv") data.environment = "<img src=x onerror=alert(1)>";
+      return reply(200, data);
+    case "/v1/overview": {
+      if (empty) {
+        for (const p of data.pools) {
+          p.certificates = [];
+          if (p.limiter) Object.assign(p.limiter, { rules: 0, buckets: 0, active_blocks: 0, blocks_older_than_7_days: 0 });
+        }
+      }
+      if (quiet) {
+        const l = data.pools.find((p) => p.limiter).limiter;
+        Object.assign(l, { buckets: 1, active_blocks: 1, blocks_older_than_7_days: 0 });
+      }
+      if (scenario.name === "poolDown") {
+        const p = data.pools.find((x) => x.name === "sfintl");
+        p.keeper = { health: "unreachable", release: null };
+        p.keeper_error = 'Get "http://127.0.0.1:19161/metrics": dial tcp 127.0.0.1:19161: connect: connection refused';
+      }
+      if (scenario.name === "limiterDown") {
+        const p = data.pools.find((x) => x.limiter);
+        p.limiter = { reachable: false, error: "limiter admin API is not answering", rules: 0, buckets: 0, last_load_error: null, active_blocks: 0, blocks_older_than_7_days: 0 };
+      }
+      return reply(200, data);
+    }
+    case "/v1/requests": {
+      if (!pool) return reply(400, { error: "bad_request", detail: "pool is required" });
+      if (!(pool in POOLS)) return reply(404, { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` });
+      let rows = data.requests;
+      if (empty) rows = [];
+      if (quiet) rows = rows.slice(0, 1);
+      if (q("subject")) rows = rows.filter((r) => (r.gateway ?? r.decisions[0]).subject === q("subject"));
+      if (q("decision_id")) rows = rows.filter((r) => (r.gateway ?? r.decisions[0]).decision_id === q("decision_id"));
+      if (q("status")) rows = rows.filter((r) => String((r.gateway ?? r.decisions[0]).status) === q("status"));
+      if (q("backend")) rows = rows.filter((r) => (r.gateway ?? r.decisions[0]).backend === q("backend"));
+      const limit = Number(q("limit") || 50);
+      const truncated = rows.length > limit;
+      return reply(200, { requests: rows.slice(0, limit), truncated, missing_days: [] });
+    }
+    case "/v1/blocks":
+    case "/v1/limits": {
+      const wrong = needPool("ingress");
+      if (wrong) return wrong;
+      if (scenario.name === "limiterDown") return reply(502, { error: "downstream_unreachable" });
+      if (route === "/v1/blocks") {
+        if (empty) data.blocks = [];
+        if (quiet) data.blocks = data.blocks.slice(0, 1);
+      } else if (empty) {
+        data.rules = [];
+        data.buckets = 0;
+      } else if (quiet) {
+        data.rules = data.rules.slice(0, 1);
+        data.buckets = 1;
+      }
+      return reply(200, data);
+    }
+    case "/v1/changes": {
+      let rows = data.records;
+      if (empty) rows = [];
+      if (quiet) rows = rows.slice(0, 1);
+      if (q("pool")) rows = rows.filter((r) => r.pool === q("pool"));
+      if (q("source")) rows = rows.filter((r) => r.source === q("source"));
+      rows = rows.slice(0, Number(q("limit") || 50));
+      const body = { records: rows };
+      if (scenario.name === "limiterDown") {
+        body.records = rows.filter((r) => r.source === "console");
+        body.unavailable = ["ingress"];
+      }
+      return reply(200, body);
+    }
+    case "/v1/audit": {
+      let rows = data.records;
+      if (empty) rows = [];
+      if (quiet) rows = rows.slice(0, 1);
+      if (q("trace_id")) rows = rows.filter((r) => r.trace_id === q("trace_id"));
+      if (q("decision_id")) rows = rows.filter((r) => r.decision_id === q("decision_id"));
+      if (q("outcome")) rows = rows.filter((r) => r.outcome === q("outcome"));
+      return reply(200, { records: rows.slice(0, Number(q("limit") || 50)) });
+    }
+    case "/v1/revocations":
+    case "/v1/operation-bans": {
+      const wrong = needPool("egress");
+      if (wrong) return wrong;
+      if (scenario.name === "poolDown" && pool === "sfintl") return reply(502, { error: "downstream_unreachable" });
+      // 固定数据是 wanbexpress 的；别的池、空情形的表是空的。
+      if (empty || pool === "sfintl") {
+        if (data.revoked_accounts) data.revoked_accounts = [];
+        if (data.banned_operations) data.banned_operations = [];
+      }
+      if (quiet && data.revoked_accounts) data.revoked_accounts = [];
+      return reply(200, data);
+    }
+    default:
+      return reply(404, { error: "not_found" });
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", ORIGIN);
+  const scenario = scenarioOf(req);
+  if (url.pathname === "/__stub/log") return send(res, 200, log.get(url.searchParams.get("id") ?? "default") ?? []);
+  if (url.pathname === "/__stub/reset") {
+    log.delete(url.searchParams.get("id") ?? "default");
+    return send(res, 200, {});
+  }
+  // 登录代理（oauth2-proxy）在 /ops/oauth2/ 下：只做到测试要看的程度。
+  if (url.pathname === `${BASE}/oauth2/start`) {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    return res.end("<!doctype html><title>stub login</title><h1>stub login</h1>");
+  }
+  if (url.pathname === `${BASE}/oauth2/sign_out`) {
+    res.writeHead(302, { Location: url.searchParams.get("rd") ?? "/" });
+    return res.end();
+  }
+  if (url.pathname === BASE) {
+    res.writeHead(308, { Location: BASE + "/" });
+    return res.end();
+  }
+  if (!url.pathname.startsWith(BASE + "/")) return notFound(res);
+  const inner = url.pathname.slice(BASE.length);
+  if (inner.startsWith("/v1/")) return api(req, res, Object.assign(url, { pathname: inner }), scenario);
+  serveStatic(req, res, inner);
+});
+
+server.listen(port, "127.0.0.1", () => {
+  process.stdout.write(`stub console listening on ${ORIGIN}${BASE}/ (dist ${dist})\n`);
+});

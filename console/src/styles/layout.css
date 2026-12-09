@@ -1,0 +1,61 @@
+/* 视觉规范之三：页面骨架。左侧固定导航；窄屏时导航叠到上面，整页不横向溢出。 */
+.skip-link {
+  position: absolute; left: var(--s-2); top: -4rem; z-index: 10;
+  padding: var(--s-2) var(--s-3); background: var(--c-panel); color: var(--c-text); border-radius: var(--r-md);
+  border: 2px solid var(--c-accent);
+}
+.skip-link:focus { top: var(--s-2); }
+
+.app { display: grid; grid-template-columns: 15rem minmax(0, 1fr); min-height: 100vh; }
+
+.side {
+  position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto;
+  display: flex; flex-direction: column; gap: var(--s-5);
+  padding: 1.25rem 0.875rem; background: var(--c-side-bg); color: var(--c-side-text);
+}
+.side a { color: inherit; }
+.side :focus-visible { outline-color: var(--c-side-focus); }
+.brand { padding: 0 var(--s-2); }
+.brand-name { font-size: var(--fs-xl); font-weight: 700; color: #ffffff; }
+.brand-sub { font-size: var(--fs-xs); color: var(--c-side-muted); }
+.env-label {
+  margin: 0 var(--s-2); padding: var(--s-2) 0.625rem; border-radius: var(--r-md);
+  background: var(--c-side-env-bg); color: var(--c-side-env-text); font-size: var(--fs-xs); font-weight: 500; overflow-wrap: anywhere;
+}
+.side-nav ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.side-nav a {
+  display: flex; align-items: center; min-height: 2.5rem; padding: 0 0.75rem; border-radius: var(--r-md);
+  color: var(--c-side-text); text-decoration: none;
+}
+.side-nav a:hover { background: var(--c-side-line); }
+.side-nav a[aria-current="page"] { background: var(--c-side-active-bg); color: var(--c-side-active-text); font-weight: 600; }
+.side-user { margin-top: auto; padding: var(--s-3) var(--s-2) 0; border-top: 1px solid var(--c-side-line); font-size: var(--fs-xs); display: flex; flex-direction: column; gap: var(--s-1); }
+.side-user .who { color: #ffffff; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-user .role-line { display: flex; justify-content: space-between; align-items: center; gap: var(--s-2); color: var(--c-side-muted); }
+.side-user a { display: inline-flex; align-items: center; min-height: var(--target-min); color: var(--c-side-muted); }
+
+.main { min-width: 0; padding: 1.75rem var(--s-6) 2.5rem; display: flex; flex-direction: column; gap: var(--s-4); }
+.main:focus { outline: none; }
+.page-head { display: flex; flex-direction: column; gap: var(--s-1); }
+.page-sub { color: var(--c-text-2); font-size: var(--fs-sm); }
+.stack { display: flex; flex-direction: column; gap: var(--s-4); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: var(--s-4); }
+
+/* 不在名单上、登录过期、后端不应答：整页居中的卡 */
+.center-page { min-height: 100vh; padding: var(--s-6) var(--s-4); display: flex; flex-wrap: wrap; gap: var(--s-5); align-items: center; justify-content: center; }
+.center-card {
+  flex: 1 1 22rem; max-width: 29rem; min-width: 0; display: flex; flex-direction: column; gap: var(--s-3);
+  background: var(--c-panel); border: 1px solid var(--c-line); border-radius: var(--r-lg); padding: 1.75rem;
+}
+.center-card h1 { font-size: var(--fs-2xl); }
+
+/* 窄屏：导航叠到上面，列表不再钉在左边 */
+@media (max-width: 56rem) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .side { position: static; height: auto; overflow: visible; gap: var(--s-3); padding: var(--s-3); }
+  .side-nav ul { flex-direction: row; flex-wrap: wrap; }
+  .side-user { margin-top: 0; }
+  .main { padding: var(--s-4) var(--s-3) var(--s-5); }
+  .center-card { padding: var(--s-4); }
+}

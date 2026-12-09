@@ -73,6 +73,16 @@ paths:
                 properties:
                   sub: {type: string}
                   role: {type: string, enum: [viewer, operator]}
+                  environment:
+                    type: string
+                    maxLength: 32
+                    description: >
+                      The environment label the console was started with
+                      (--environment-label, for example a sandbox name). Absent
+                      when none was given; the page shows it as text and never
+                      guesses one from the host name. A 401 or 403 carries no
+                      label; a 403 for a sub not on the roles list carries that sub
+                      (see the Forbidden response).
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
   /v1/overview:
@@ -137,7 +147,7 @@ paths:
           description: The limiter's answer, passed through
           content:
             application/json:
-              schema: {type: object}
+              schema: {$ref: "#/components/schemas/BlockList"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {description: Unknown pool}
@@ -185,7 +195,7 @@ paths:
           description: The limiter's answer, passed through
           content:
             application/json:
-              schema: {type: object}
+              schema: {$ref: "#/components/schemas/LimitTable"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {description: Unknown pool}
@@ -370,7 +380,18 @@ components:
     Unauthenticated:
       description: No token, or it is expired, for another audience or issuer, or its signature does not verify
     Forbidden:
-      description: The sub is not on the roles list, the role is viewer on a write, or Origin is not the public origin
+      description: >
+        The sub is not on the roles list, the role is viewer on a write, or Origin is not the public origin.
+        Only the first kind carries a body field sub (the caller's own verified subject, so the page can show it
+        to be sent to the owner); the other 403s and every 401 carry only error.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+              sub: {type: string}
     BadRequest:
       description: Body or query refused - unknown field, missing or invalid reason (1 to 512 bytes), out-of-range query
     UnsupportedMedia:
@@ -386,11 +407,81 @@ components:
               downstream_status: {type: integer}
               downstream: {}
     Changed:
-      description: The change is in effect; the body is the limiter's answer, passed through
+      description: >
+        The change is in effect; the body is the limiter's answer, passed
+        through (block and in_effect and persisted for a new block, removed for a
+        lifted one, version and previous_version and before and after for a rule)
       content:
         application/json:
-          schema: {type: object}
+          schema: {$ref: "#/components/schemas/Changed"}
   schemas:
+    Block:
+      type: object
+      required: [id, kind, value, reason, by, at, expired]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [subject, tenant]}
+        value: {type: string}
+        backend: {type: string}
+        reason: {type: string}
+        by: {type: string}
+        at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        expired: {type: boolean}
+    BlockList:
+      type: object
+      required: [blocks]
+      properties:
+        blocks:
+          type: array
+          items: {$ref: "#/components/schemas/Block"}
+    LimitRule:
+      type: object
+      required: [id, key_dimensions, max_requests, window_seconds]
+      properties:
+        id: {type: string}
+        key_dimensions:
+          type: array
+          items: {type: string, enum: [backend, subject, tenant, route]}
+        max_requests: {type: integer, minimum: 1}
+        window_seconds: {type: integer, minimum: 1}
+        burst: {type: integer, minimum: 1}
+        match:
+          type: object
+          properties:
+            backend: {type: string}
+            subject: {type: string}
+            tenant: {type: string}
+        replaces:
+          type: array
+          items: {type: string}
+    LimitTable:
+      type: object
+      required: [version, read_at, buckets, last_load_error, rules]
+      properties:
+        version: {type: string}
+        read_at: {type: string, format: date-time}
+        buckets: {type: integer}
+        last_load_error:
+          nullable: true
+          type: object
+          properties:
+            at: {type: string, format: date-time}
+            error: {type: string}
+        rules:
+          type: array
+          items: {$ref: "#/components/schemas/LimitRule"}
+    Changed:
+      type: object
+      properties:
+        block: {$ref: "#/components/schemas/Block"}
+        in_effect: {type: boolean}
+        persisted: {type: boolean}
+        removed: {$ref: "#/components/schemas/Block"}
+        version: {type: string}
+        previous_version: {type: string}
+        before: {nullable: true, type: object}
+        after: {nullable: true, type: object}
     PoolOverview:
       type: object
       required: [name, kind, keeper, certificates]

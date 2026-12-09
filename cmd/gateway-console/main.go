@@ -43,6 +43,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.idp.xyz/idp-gateway/internal/egressauthz/adapters/revokerclient"
 	"go.idp.xyz/idp-gateway/internal/opsconsole/adapters/files"
@@ -73,6 +75,7 @@ type options struct {
 	publicOrigin string
 	ui           string
 	auditLog     string
+	envLabel     string
 
 	jwksFile, issuer, audience string
 	rolesFile, poolsFile       string
@@ -183,7 +186,7 @@ func build(o options, log *slog.Logger) (http.Handler, error) {
 		Keeper: keeper.New(keeperTimeout), Certs: files.Certs{}, Logs: logReader{},
 		Limiter: limiterClient, Revoker: revoker, Journal: journal, Clock: files.SystemClock{}, Log: log,
 	})
-	api := httpapi.New(httpapi.Options{Service: service, PublicOrigin: o.publicOrigin, AuditLog: o.auditLog, Log: log})
+	api := httpapi.New(httpapi.Options{Service: service, PublicOrigin: o.publicOrigin, AuditLog: o.auditLog, EnvironmentLabel: o.envLabel, Log: log})
 	s := &server{api: api, base: o.basePath}
 	if o.ui != "" {
 		s.ui = &uiHandler{root: o.ui}
@@ -254,6 +257,7 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	flags.StringVar(&o.publicOrigin, "public-origin", "", "写请求的 Origin 必须恰好等于它，例如 https://gw.idp.xyz")
 	flags.StringVar(&o.ui, "ui", "", "静态页面目录，通常是 console/dist。不给则只有 /v1 接口。必须是目录，不能是符号链接")
 	flags.StringVar(&o.auditLog, "audit-log", "", "gateway-authz 的审计 JSONL（只读）。不给则 GET /v1/audit 是 404。文件须是普通文件且组和其他人不可读")
+	flags.StringVar(&o.envLabel, "environment-label", "", "页面上显示的环境标识，例如 沙箱环境；最多 32 个字，只许字母、数字、空格和 - _ . · : / ( )。不给就不显示")
 	flags.StringVar(&o.jwksFile, "jwks-file", "", "登录签发者的 JWKS 文件（gateway-control sync-jwks 维护），变了就重读")
 	flags.StringVar(&o.issuer, "issuer", "", "令牌的 iss，精确相等")
 	flags.StringVar(&o.audience, "audience", "", "令牌的 aud 里必须有它：一个只给控制台的受众，不与网关的受众共用")
@@ -291,6 +295,9 @@ func parse(args []string, stderr io.Writer) (options, error) {
 		return o, err
 	}
 	if err := validateBase(o.basePath); err != nil {
+		return o, err
+	}
+	if err := validateEnvironmentLabel(o.envLabel); err != nil {
 		return o, err
 	}
 	if strings.ContainsAny(o.auditLog, "\r\n") {
@@ -335,6 +342,30 @@ func validateOrigin(origin string) error {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Path != "" || u.RawQuery != "" ||
 		u.Fragment != "" || u.User != nil || origin != u.Scheme+"://"+u.Host {
 		return fmt.Errorf("--public-origin must look like https://gw.idp.xyz (scheme and host, nothing after), got %q", origin)
+	}
+	return nil
+}
+
+// maxEnvironmentLabel 是环境标识的字数上限（字，不是字节）。
+const maxEnvironmentLabel = 32
+
+// validateEnvironmentLabel：环境标识由页面当文本显示，这里仍限住长度与字符，免得一个写错的参数把侧栏撑坏或带进控制字符。
+// 空是合法的（不显示）；不许首尾有空格；字符只许字母、数字、空格和 - _ . · : / ( )。
+func validateEnvironmentLabel(label string) error {
+	if label == "" {
+		return nil
+	}
+	if utf8.RuneCountInString(label) > maxEnvironmentLabel {
+		return fmt.Errorf("--environment-label is longer than %d characters", maxEnvironmentLabel)
+	}
+	if label != strings.TrimSpace(label) {
+		return errors.New("--environment-label must not start or end with a space")
+	}
+	for _, r := range label {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune(" -_.·:/()", r) {
+			continue
+		}
+		return fmt.Errorf("--environment-label has a character that is not allowed: %q", r)
 	}
 	return nil
 }
