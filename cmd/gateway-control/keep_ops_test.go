@@ -211,7 +211,7 @@ func TestKeeperOpsPortListsReleasesRoutesAndDifferences(t *testing.T) {
 	list := o.must("ops", "/v1/ops/releases")
 	body := list.json(t)
 	releases, _ := body["releases"].([]any)
-	if list.status != 200 || body["pool"] != "main" || len(releases) != 4 || body["current"] != float64(4) || body["truncated"] != false {
+	if list.status != 200 || body["pool"] != "main" || len(releases) != 4 || body["current"] != float64(4) || body["truncated"] != false || body["rollback_enabled"] != false {
 		t.Fatalf("list: %d %s", list.status, list.body)
 	}
 	newest := releases[0].(map[string]any)

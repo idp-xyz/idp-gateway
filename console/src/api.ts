@@ -460,7 +460,15 @@ export type ReleaseView = {
   current: boolean;
   reason: string;
 };
-export type PoolReleases = { pool: string; current: number | null; total: number; truncated: boolean; releases: ReleaseView[] };
+export type PoolReleases = {
+  pool: string;
+  current: number | null;
+  total: number;
+  truncated: boolean;
+  /** 这个池的看守打开了回滚的开关（--ops-allow-rollback）。为假时页面不给回滚的按钮：它只会失败 */
+  rollback_enabled: boolean;
+  releases: ReleaseView[];
+};
 
 export type PathMatch = "exact" | "prefix" | "template" | "regex" | "";
 export type SnapshotRoute = { name: string; method: string; path_match: PathMatch; path: string; backend: string; timeout: string };

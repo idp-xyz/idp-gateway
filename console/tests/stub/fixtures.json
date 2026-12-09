@@ -3188,6 +3188,7 @@
     "current": 21,
     "total": 4,
     "truncated": false,
+    "rollback_enabled": true,
     "releases": [
      {
       "number": 21,
@@ -3262,6 +3263,7 @@
     "current": 12,
     "total": 4,
     "truncated": false,
+    "rollback_enabled": false,
     "releases": [
      {
       "number": 12,

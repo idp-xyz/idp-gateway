@@ -262,7 +262,7 @@ func TestRollbackPortRollsBackThroughTheFullPath(t *testing.T) {
 	}
 	// 读路径看到的也是它：现在在用的是 3。
 	list, err := r.request("ops", http.MethodGet, "/v1/ops/releases", "", nil)
-	if err != nil || list.body["current"] != float64(3) {
+	if err != nil || list.body["current"] != float64(3) || list.body["rollback_enabled"] != true {
 		t.Fatalf("%v %s", err, list.raw)
 	}
 	// 再回滚一次到 2（three）：expect_current 是 3。
@@ -312,7 +312,7 @@ func TestRollbackPortIsClosedWithoutTheSwitch(t *testing.T) {
 		t.Errorf("另一个身份：%v %d", err, a.status)
 	}
 	// 读路径照常。
-	if list := r.mustGet("/v1/ops/releases"); list.status != 200 || list.body["current"] != float64(2) {
+	if list := r.mustGet("/v1/ops/releases"); list.status != 200 || list.body["current"] != float64(2) || list.body["rollback_enabled"] != false {
 		t.Errorf("读路径：%d %s", list.status, list.raw)
 	}
 	r.untouched(before, "开关没开", true)

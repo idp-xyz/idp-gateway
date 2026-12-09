@@ -112,7 +112,8 @@ func (s *PoolRollback) Rollback(ctx context.Context, p Principal, req RollbackRe
 		return refusal("not_configured", "the pool list has no keeper_ops port for this pool"), nil
 	}
 	payload, _ := json.Marshal(map[string]any{"to": req.To, "reason": req.Reason, "by": p.Sub, "expect_current": req.ExpectCurrent})
-	reply, err := s.keeper.Post(ctx, pool.Name, keeperRollbackPath, payload)
+	// 操作员的浏览器断开不能取消这一次：看守会把回滚做完，审计不能因此记成「不知道」。Poster 自己的客户端超时仍然限着它。
+	reply, err := s.keeper.Post(context.WithoutCancel(ctx), pool.Name, keeperRollbackPath, payload)
 	out, result, ref := classifyRollback(reply, err)
 	record := domain.AuditRecord{
 		Time: s.clock.Now().UTC().Format(time.RFC3339Nano), Sub: p.Sub, Role: string(p.Role), Operation: "pool.rollback",

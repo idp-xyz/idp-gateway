@@ -1404,12 +1404,13 @@ components:
     PoolReleases:
       type: object
       additionalProperties: false
-      required: [pool, current, total, truncated, releases]
+      required: [pool, current, total, truncated, rollback_enabled, releases]
       properties:
         pool: {type: string}
         current: {type: integer, nullable: true}
         total: {type: integer}
         truncated: {type: boolean}
+        rollback_enabled: {type: boolean, description: True when the pool's keeper was started with --ops-allow-rollback (POST /v1/pools/rollback can work); false means the page must not offer a rollback}
         releases:
           type: array
           items: {$ref: "#/components/schemas/ReleaseView"}

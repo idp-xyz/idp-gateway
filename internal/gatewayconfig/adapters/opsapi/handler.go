@@ -160,8 +160,10 @@ type listBody struct {
 	Current *uint64 `json:"current"`
 	Total   int     `json:"total"`
 	// Truncated 为真：还有更旧的没有列出来。
-	Truncated bool          `json:"truncated"`
-	Releases  []releaseView `json:"releases"`
+	Truncated bool `json:"truncated"`
+	// RollbackEnabled 为真：这个看守启动时给了 --ops-allow-rollback，POST /v1/ops/rollback 会受理。页面据此决定要不要给回滚的按钮。
+	RollbackEnabled bool          `json:"rollback_enabled"`
+	Releases        []releaseView `json:"releases"`
 }
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request, releases []domain.Release) {
@@ -174,7 +176,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, releases []domain
 		}
 		limit = n
 	}
-	body := listBody{Pool: h.pool, Total: len(releases), Releases: []releaseView{}}
+	body := listBody{Pool: h.pool, Total: len(releases), RollbackEnabled: h.roll != nil, Releases: []releaseView{}}
 	current := uint64(0)
 	if last, ok := domain.LastActive(releases); ok {
 		current = last.Number

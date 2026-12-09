@@ -25,6 +25,8 @@ const good = { pool: "ingress", to: 19, expect_current: 21, reason: "checkout br
 test("a rollback that is done adds a rollback release, and what is in use becomes the target's snapshot", async ({ request }) => {
   const s = session();
   const before = (await get(request, s, "releases?pool=ingress")).body as PoolReleases;
+  expect(before.rollback_enabled).toBe(true);
+  expect(((await get(request, session("rollbackOff"), "releases?pool=ingress")).body as PoolReleases).rollback_enabled).toBe(false);
   const target = before.releases.find((r) => r.number === 19)!;
   const done = await post(request, s, good);
   const reply = done.body as PoolRollbackDone;

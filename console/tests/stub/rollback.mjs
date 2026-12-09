@@ -15,7 +15,7 @@
 //   noHistoryPort 情形        422 not_configured，什么也没发
 //   sfintl（看守读不到）       502 downstream_unreachable
 //   理由 busy                 409 busy
-//   理由 keeper-off           404 rollback_disabled
+//   理由 keeper-off           404 rollback_disabled（情形 rollbackOff 也是，那时发布列表的 rollback_enabled 为假）
 //   理由 not-effective        422 not_effective（pool_touched 为真）
 //   理由 unknown-outcome      502 downstream_error，下游是看守的 result unknown（历史记到 APPLYING）
 //   理由 unknown-result       502 downstream_unreachable（与别的写口同一个触发词）
@@ -46,7 +46,7 @@ export function rollback(fixtures, scenario, body, states, shifted) {
   // 以下是看守的应答（控制台转过来）。
   if (reason === "unknown-result" || body.pool === "sfintl") return { status: 502, body: { error: "downstream_unreachable" } };
   const rejected = (status, error, extra = {}) => ({ status, body: { result: "rejected", error, pool_touched: false, ...extra } });
-  if (reason === "keeper-off") return rejected(404, "rollback_disabled");
+  if (reason === "keeper-off" || scenario.name === "rollbackOff") return rejected(404, "rollback_disabled");
   if (reason === "busy") return rejected(409, "busy");
 
   const current = view(detail, states.get(scenario.id)).releases[body.pool];

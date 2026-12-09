@@ -15,6 +15,7 @@ const rows = async (request: any) => (await jsonLines(request, "console-audit"))
 test("a rollback goes from the console through the keeper's port into the history, and is audited", async ({ request }) => {
   const before = (await apiGet(request, "/pools/releases?pool=ingress")).body;
   expect(before.current).toBe(2);
+  expect(before.rollback_enabled).toBe(true);
   const first = before.releases.find((r: any) => r.number === 1);
   // 确认处要的：release 是目标，against 是现在在用的；2 去掉了最后一条路由，所以回到 1 会增加一条
   const diff = (await apiGet(request, "/pools/release-diff?pool=ingress&release=1&against=2")).body;

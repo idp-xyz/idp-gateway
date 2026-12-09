@@ -84,3 +84,31 @@ func TestPoolRollbackRefusesBeforeSendingAnythingWhateverTheCallerIs(t *testing.
 		t.Fatalf("%v %d calls %d rows %d", err, reply.Status, keeper.calls, len(journal.appended))
 	}
 }
+
+type answeringKeeper struct {
+	sawCancelled bool
+}
+
+func (k *answeringKeeper) Post(ctx context.Context, _ string, _ string, _ []byte) (ports.Reply, error) {
+	k.sawCancelled = ctx.Err() != nil
+	if ctx.Err() != nil {
+		return ports.Reply{}, ctx.Err()
+	}
+	return ports.Reply{Status: 200, Body: []byte(`{"result":"done","release":7}`)}, nil
+}
+
+// 操作员的浏览器在回滚中途断开：看守照样做完，审计行记的是做成了和新的发布编号，不是「连不上」。
+func TestPoolRollbackFinishedIsAuditedAsDoneEvenWhenTheBrowserWentAway(t *testing.T) {
+	pools := []domain.Pool{{Name: "hand", Kind: domain.KindEgress, KeeperOps: &domain.OpsTarget{Address: "127.0.0.1:1", ServerName: "k"}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	keeper, journal := &answeringKeeper{}, &recordingJournal{}
+	reply, err := application.NewPoolRollback(pools, keeper, journal, &clock{now: t0}, nil).Rollback(ctx,
+		application.Principal{Sub: "op", Role: domain.RoleOperator}, application.RollbackRequest{Pool: "hand", To: 1, ExpectCurrent: 6, Reason: "because"})
+	if err != nil || reply.Status != 200 || keeper.sawCancelled {
+		t.Fatalf("%v %d cancelled=%v", err, reply.Status, keeper.sawCancelled)
+	}
+	if len(journal.appended) != 1 || journal.appended[0].Result != "ok" || journal.appended[0].Ref != "7" {
+		t.Fatalf("%+v", journal.appended)
+	}
+}

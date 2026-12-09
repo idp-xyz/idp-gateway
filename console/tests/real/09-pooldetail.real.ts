@@ -45,6 +45,8 @@ test("the release list of the Fabric pool: what the real history says", async ({
   expect(r.body.pool).toBe("wanbexpress");
   expect(r.body.total).toBe(4);
   expect(r.body.current).toBe(4);
+  // 万邦池由 Fabric 发布，它的看守没有开回滚的开关
+  expect(r.body.rollback_enabled).toBe(false);
   const rows = r.body.releases;
   expect(rows.map((x: any) => x.number)).toEqual([4, 3, 2, 1]);
   expect(rows[0]).toMatchObject({ command: "rollback", rolled_back_to: 1, state: "ACTIVE", current: true, note: "back to 1", has_note: true, initiator_account: "keeper (uid 1000)" });

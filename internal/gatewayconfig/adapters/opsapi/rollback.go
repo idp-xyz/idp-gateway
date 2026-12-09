@@ -269,6 +269,11 @@ func (h *Handler) describe(request RollbackRequest, result application.Result, e
 		case "":
 			code = "refused"
 		}
+		if code == "history_unavailable" {
+			// 原因里有读历史时的错误全文，可能带路径：全文只写日志，应答里是固定的话。
+			h.logf("rollback to %d: refused, history unavailable: %s", request.To, result.Reason)
+			return status, rejected(code, "the release history could not be read, so nothing was done to the pool; the reason is in the keeper's log")
+		}
 		return status, rejected(code, lineOf(result.Reason))
 	}
 	// 不认识的结局：不假装知道。

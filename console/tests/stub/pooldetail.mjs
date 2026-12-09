@@ -7,6 +7,7 @@
 //   historyDown   看守读不到历史（503 history_unavailable，控制台把它整理成 502 downstream_error）
 //   fabricIdle    Fabric 的状态口通，但还没有收到过任何发布意图
 //   fabricDown    Fabric 的状态口读不到（502 downstream_unreachable）
+//   rollbackOff   看守没有打开回滚的开关：发布列表的 rollback_enabled 为假，POST 回滚答 404 rollback_disabled（其余情形下为真）
 //   noHistoryPort 池清单里没有写看守的操作员口：三个读口都答 configured:false
 // 没有情形的话：入口池和万邦池读得到；万邦池由 Fabric 发布（有 Fabric 状态），入口池和顺丰池由人发布（Fabric 状态是「没有配」）；
 // 顺丰池的看守读不到（502 downstream_unreachable）。
@@ -72,6 +73,7 @@ export function poolDetail(fixtures, scenario, route, params, shifted) {
     const limit = positive(params.get("limit") ?? "");
     if (limit === null || limit > 200) return { status: 400, body: { error: "bad_request", detail: "limit" } };
     const out = shifted(list);
+    if (scenario === "rollbackOff") out.rollback_enabled = false;
     if (limit && limit < out.releases.length) {
       out.releases = out.releases.slice(0, limit);
       out.truncated = true;
