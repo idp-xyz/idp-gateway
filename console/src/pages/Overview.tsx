@@ -1,16 +1,36 @@
-import { useCallback, useEffect, useState } from "react";
-import { getOverview, type AttentionItem, type Failure, type Overview as OverviewData, type PoolOverview } from "../api";
-import { hrefOf } from "../router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getOverview, getStats, type AttentionItem, type Failure, type Overview as OverviewData, type PoolOverview } from "../api";
+import { hrefOf, updateParams } from "../router";
 import { attentionLink, attentionText, poolState, POOL_STATE_TEXT, type PoolState } from "../wording";
 import { Badge, LoadError, Loading, Notice, TechDetails, Time, Trunc, ago, fmtTime, formInProgress, type Ctx, type Tone } from "../ui";
 import { certTone, limiterLine } from "../poolinfo";
+import { Traffic, type TrafficState } from "./overview/Traffic";
+import { Backends } from "./overview/Backends";
+import { RANGES, rangeOf, type RangeId } from "./overview/traffic";
 
 const REFRESH_MS = 30_000;
 
 const STATE_TONE: Record<PoolState, Tone> = { ok: "ok", watch: "warn", action: "alarm", unreadable: "unknown" };
 
-export function Overview({ ctx }: { ctx: Ctx }) {
+export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
   void ctx;
+  // 流量数字的时间范围写在地址里（range=15m、1h、24h）；流量读不到不影响总览的其余部分。
+  const [range, setRange] = useState<RangeId>(rangeOf(params.get("range")));
+  const [traffic, setTraffic] = useState<TrafficState>({ stats: null, error: null });
+  const rangeRef = useRef(range);
+  const loadTraffic = useCallback(async (r: RangeId) => {
+    const ms = RANGES.find((x) => x.id === r)?.ms ?? 3600_000;
+    const res = await getStats({ since: new Date(Date.now() - ms).toISOString(), callers: 5 });
+    if (r !== rangeRef.current) return;
+    setTraffic((t) => (res.ok ? { stats: res.data, error: null } : { stats: res.status === 404 ? null : t.stats, error: res }));
+  }, []);
+  function pickRange(r: RangeId) {
+    rangeRef.current = r;
+    setRange(r);
+    setTraffic({ stats: null, error: null });
+    updateParams("overview", { range: r === "1h" ? undefined : r });
+    void loadTraffic(r);
+  }
   const [data, setData] = useState<OverviewData | null>(null);
   const [error, setError] = useState<Failure | null>(null);
   const [at, setAt] = useState<string>("");
@@ -30,7 +50,8 @@ export function Overview({ ctx }: { ctx: Ctx }) {
 
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadTraffic(rangeRef.current);
+  }, [load, loadTraffic]);
 
   useEffect(() => {
     if (!auto) return;
@@ -42,9 +63,10 @@ export function Overview({ ctx }: { ctx: Ctx }) {
       }
       setPaused(false);
       void load();
+      void loadTraffic(rangeRef.current);
     }, REFRESH_MS);
     return () => window.clearInterval(id);
-  }, [auto, load]);
+  }, [auto, load, loadTraffic]);
 
   const attention = data?.attention ?? [];
   const pools = data?.pools ?? [];
@@ -56,7 +78,7 @@ export function Overview({ ctx }: { ctx: Ctx }) {
     <div className="stack">
       <div className="toolbar">
         <span role="status">更新于 {at ? fmtTime(at) : "—"}{paused ? "（正在填写表单，暂停刷新）" : ""}</span>
-        <button type="button" className="btn" onClick={() => void load()}>
+        <button type="button" className="btn" onClick={() => { void load(); void loadTraffic(rangeRef.current); }}>
           立即刷新
         </button>
         <label className="check">
@@ -68,12 +90,14 @@ export function Overview({ ctx }: { ctx: Ctx }) {
       {data ? (
         <>
           <AttentionList items={attention} />
+          <Traffic state={traffic} range={range} onRange={pickRange} onRetry={() => void loadTraffic(rangeRef.current)} />
           {unreadable.length > 0 ? (
             <Notice tone="alarm">
               <strong>读不到 {unreadable.map((p) => p.name).join("、")} 的状态。</strong> 控制台连不上{unreadable.length > 1 ? "这些池" : "这个池"}的看守，下面表里相应的格子写「读不到」，别的池照常显示。每 30 秒会再试一次。
             </Notice>
           ) : null}
           <PoolTable pools={pools} attention={attention} generatedAt={data.generated_at} />
+          {traffic.stats ? <Backends s={traffic.stats} range={range} /> : null}
           {withErrors.length > 0 ? <TechDetails>{withErrors.map((p) => `${p.name}：${p.keeper_error}`).join("\n")}</TechDetails> : null}
         </>
       ) : null}

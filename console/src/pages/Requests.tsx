@@ -3,7 +3,7 @@
 // 条件全在地址里（池、时间范围、结果类别、搜索词、自定义起止，以及旧书签带来的 subject、backend、decision_id、status、page_size）：
 // 改条件写一条新的历史（pushParams）并重新查，所以「后退」回到上一个条件；刷新还原；地址被别人改了页面重新挂载（router.ts）。
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { REQUEST_CLASSES, getRequests, type Failure, type RequestClass, type RequestRow } from "../api";
+import { REQUEST_CLASSES, getRequests, getStats, type Failure, type RequestClass, type RequestRow } from "../api";
 import { getSharedPool, pushParams, updateParams } from "../router";
 import { callerCell, listItems, markOf, missingDayText, noLogsAtAll, pick, rowKey, type PoolKind } from "../requestwords";
 import { Badge, CopyButton, ErrorNotice, Field, LoadError, Loading, Notice, PoolSelect, Segmented, Time, fmtSecond, fromLocalInput, toLocalInput, type Ctx } from "../ui";
@@ -84,8 +84,10 @@ function windowOf(c: Cond): { since: Date; until: Date } | string {
     if (t.getTime() - f.getTime() > MAX_RANGE_MS) return "时间范围最多 7 天";
     return { since: f, until: t };
   }
+  // 预设的起点取到整分钟（向下）：类别按钮上的条数来自 /v1/stats，它的范围就是向外取整到分钟的，两边范围一样条数才是同一个数。
   const until = new Date();
-  return { since: new Date(until.getTime() - (PRESETS.find((p) => p.id === c.range)?.ms ?? 3600_000)), until };
+  const from = until.getTime() - (PRESETS.find((p) => p.id === c.range)?.ms ?? 3600_000);
+  return { since: new Date(Math.floor(from / 60_000) * 60_000), until };
 }
 
 // 地址里的参数，键排好序、去掉空的：比较两个条件是不是同一个。
@@ -135,6 +137,35 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   const seq = useRef(0);
   const focusFrom = useRef<number | null>(null);
   const detailRef = useRef<HTMLElement>(null);
+
+  // 类别按钮上的条数：同一个池、同一段时间，取 /v1/stats 的五类数。有搜索词或旧链接带来的条件时不显示（数的不是同一批）；
+  // 日志收集没在跑、或范围里一个格子也没有时也不显示（没有数据）；范围里有没听到的分钟时照样显示：那些分钟里没有行，列表里也没有；范围到现在为止时最近几分钟还会变，写「约」。
+  // 取不到不影响列表。
+  const [counts, setCounts] = useState<{ n: Record<string, number>; approx: boolean } | null>(null);
+  const [countsWhy, setCountsWhy] = useState("");
+  const withCondition = !!cond.q || Object.keys(cond.legacy).length > 0;
+  const countsKey = JSON.stringify([pool, cond.range, cond.since, cond.until, withCondition, nonce]);
+  useEffect(() => {
+    setCounts(null);
+    setCountsWhy("");
+    if (!pool) return;
+    if (withCondition) return setCountsWhy("有搜索词或别的限定条件时，类别按钮上不显示条数");
+    const win = windowOf(cond);
+    if (typeof win === "string") return;
+    let live = true;
+    void getStats({ pool, since: win.since.toISOString(), until: win.until.toISOString() }).then((r) => {
+      if (!live || !r.ok) return;
+      const sum = r.data.summary;
+      if (!r.data.collection.alive || sum.requests === null || sum.classes === null) {
+        return setCountsWhy("日志收集没在跑，或这段时间没有数据时，类别按钮上不显示条数");
+      }
+      setCounts({ n: { "": sum.requests, ...sum.classes }, approx: sum.changing });
+    });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [countsKey]);
 
   const key = JSON.stringify([pool, paramsOf(cond), nonce]);
   useEffect(() => {
@@ -283,11 +314,13 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
 
       <div className="chips" role="group" aria-label="结果类别">
         {CLASS_OPTIONS.map((o) => (
-          <button key={o.id || "all"} type="button" className="chip" aria-pressed={cond.cls === o.id} onClick={() => apply({ cls: o.id })}>
+          <button key={o.id || "all"} type="button" className="chip" aria-pressed={cond.cls === o.id} aria-describedby={counts ? `chip-count-${o.id || "all"}` : undefined} onClick={() => apply({ cls: o.id })}>
             {o.label}
+            {counts ? <span className="chip-count" id={`chip-count-${o.id || "all"}`} aria-hidden="true" data-count={o.id || "all"}>{counts.approx ? "约 " : ""}{(counts.n[o.id] ?? 0).toLocaleString("en-US")}</span> : null}
           </button>
         ))}
       </div>
+      {countsWhy ? <p className="muted chips-note" data-counts="hidden">{countsWhy}。</p> : null}
 
       {legacyActive.length > 0 ? (
         <div className="row">

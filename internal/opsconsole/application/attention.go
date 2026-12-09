@@ -95,41 +95,43 @@ func (s *Service) Attention(pools []PoolOverview, now time.Time) []AttentionItem
 	return out
 }
 
-// logCollectionItems：每个配了 log_root 的池，它那个目录的存活标记比现在早多于 AliveStaleAfter 就报一项
+// logCollectionItems：每个日志根目录（一个 gateway-logd）一项，pool 为空，facts.pools 是用它的池；存活标记比现在早多于 AliveStaleAfter 就报一项
 // （标记在、时间太老：stale；没有这个文件：missing；读不了：unreadable）。没有配 Stats 的控制台不报。
-// 一个 gateway-logd 管几个池时，每个池各有一项（一个池一种情况只有一项，页面按池显示）。
+// 一个 gateway-logd 管几个池时只有一项（pool 为空，facts.pools 列出这些池）。
 func (s *Service) logCollectionItems(pools []PoolOverview, now time.Time) []AttentionItem {
 	if s.Config.Stats == nil {
 		return nil
 	}
-	type result struct {
-		alive domain.AliveInfo
-		err   error
-	}
-	seen := map[string]result{}
-	var items []AttentionItem
+	// 一个 gateway-logd 一项：按日志根目录（同一个存活标记）合并，pool 为空，facts.pools 列出受影响的池。
+	byRoot := map[string][]string{}
+	var roots []string
 	for _, p := range pools {
 		def, ok := s.pools[p.Name]
 		if !ok || def.LogRoot == "" {
 			continue
 		}
-		res, done := seen[def.LogRoot]
-		if !done {
-			res.alive, res.err = s.Config.Stats.Alive(def.LogRoot)
-			seen[def.LogRoot] = res
+		if _, seen := byRoot[def.LogRoot]; !seen {
+			roots = append(roots, def.LogRoot)
 		}
-		staleAfter := s.logStaleAfter()
-		item := AttentionItem{Kind: KindLogCollectionDown, Pool: p.Name, Severity: SeverityWatch, Facts: map[string]any{"stale_after_seconds": int(staleAfter.Seconds())}}
+		byRoot[def.LogRoot] = append(byRoot[def.LogRoot], p.Name)
+	}
+	staleAfter := s.logStaleAfter()
+	var items []AttentionItem
+	for _, root := range roots {
+		alive, err := s.Config.Stats.Alive(root)
+		names := byRoot[root]
+		sort.Strings(names)
+		item := AttentionItem{Kind: KindLogCollectionDown, Severity: SeverityWatch, Facts: map[string]any{"stale_after_seconds": int(staleAfter.Seconds()), "pools": names}}
 		switch {
-		case res.err != nil:
+		case err != nil:
 			item.Facts["marker"] = "unreadable"
-		case !res.alive.Present:
+		case !alive.Present:
 			item.Facts["marker"] = "missing"
-		case now.Sub(res.alive.At) > staleAfter:
+		case now.Sub(alive.At) > staleAfter:
 			item.Facts["marker"] = "stale"
-			item.Facts["last_alive_at"] = stamp(res.alive.At)
-			item.Facts["seconds_since_alive"] = int64(now.Sub(res.alive.At).Seconds())
-			item.Since = stamp(res.alive.At)
+			item.Facts["last_alive_at"] = stamp(alive.At)
+			item.Facts["seconds_since_alive"] = int64(now.Sub(alive.At).Seconds())
+			item.Since = stamp(alive.At)
 		default:
 			continue
 		}

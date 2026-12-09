@@ -2,7 +2,7 @@
 import { expect, test } from "@playwright/test";
 import { PAGES, expectClean, posts, start, visit, waitContent } from "./helpers";
 
-const READ_ONLY_BUTTONS = /^(查询|查询中…|立即刷新|重试|详情|收起|复制.+|技术细节|全部|成功|被拦下|后端出错|令牌没过|其它|继续加载更早的|继续查|只看这个调用方|只看这个后端|按 trace id 找|改了什么 #\d+|收起 #\d+|.+（去掉）)$/;
+const READ_ONLY_BUTTONS = /^(查询|查询中…|立即刷新|重试|详情|收起|复制.+|技术细节|(?:全部|成功|被拦下|后端出错|令牌没过|其它)(?:约 ?)?[\d,]*|继续加载更早的|继续查|只看这个调用方|只看这个后端|按 trace id 找|改了什么 #\d+|收起 #\d+|.+（去掉）)$/;
 const READ_ONLY_FORMS = ["请求筛选", "修改记录筛选"];
 
 for (const p of PAGES) {

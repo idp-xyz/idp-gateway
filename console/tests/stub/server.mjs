@@ -300,14 +300,14 @@ async function api(req, res, url, scenario) {
         data.attention = shifted(fixtures.attention_all).sort(bySeverity);
       }
       if (scenario.name === "statsDown" || scenario.name === "statsNone") {
-        // 日志收集没在跑：每个池一项（要留意）。statsDown 的存活标记是 45 分钟前的，statsNone 没有标记。
-        for (const p of data.pools) {
-          data.attention.push(
-            scenario.name === "statsDown"
-              ? { kind: "log_collection_down", pool: p.name, severity: "watch", since: new Date(Date.now() - 45 * 60_000).toISOString().replace(/\.\d+Z$/, "Z"), facts: { marker: "stale", stale_after_seconds: 120, last_alive_at: new Date(Date.now() - 45 * 60_000).toISOString().replace(/\.\d+Z$/, "Z"), seconds_since_alive: 2700 } }
-              : { kind: "log_collection_down", pool: p.name, severity: "watch", facts: { marker: "missing", stale_after_seconds: 120 } },
-          );
-        }
+        // 日志收集没在跑：一个 gateway-logd 一项（pool 为空，facts.pools 是它管的池），要留意。statsDown 的存活标记是 45 分钟前的，statsNone 没有标记。
+        const names = data.pools.map((p) => p.name).sort();
+        const ago45 = new Date(Date.now() - 45 * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
+        data.attention.push(
+          scenario.name === "statsDown"
+            ? { kind: "log_collection_down", pool: "", severity: "watch", since: ago45, facts: { marker: "stale", stale_after_seconds: 120, last_alive_at: ago45, seconds_since_alive: 2700, pools: names } }
+            : { kind: "log_collection_down", pool: "", severity: "watch", facts: { marker: "missing", stale_after_seconds: 120, pools: names } },
+        );
         data.attention.sort(bySeverity);
       }
       if (scenario.name === "historyMismatch") {

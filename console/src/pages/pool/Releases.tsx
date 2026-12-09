@@ -229,7 +229,7 @@ function ReleaseRow({ pool, release: r }: { pool: string; release: ReleaseView }
     <>
       <tr data-release={r.number} data-state={r.state}>
         <td>#{r.number}</td>
-        <td title={r.reason || undefined}><Badge tone={releaseTone(r.state)}>{releaseStateText(r.state)}</Badge></td>
+        <td title={r.reason || undefined}><Badge tone={releaseTone(r.state)} icon={r.state === "SUPERSEDED" ? "–" : undefined}>{releaseStateText(r.state)}</Badge></td>
         <td><Time iso={r.started_at} short /></td>
         <td>{commandText(r)}</td>
         <td title={r.initiator_workload || undefined}><Trunc value={r.initiator_account} size="lg" /></td>

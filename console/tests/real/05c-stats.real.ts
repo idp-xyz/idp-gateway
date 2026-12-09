@@ -237,7 +237,7 @@ test("gateway-logd killed and started again: settled minutes do not change, minu
   await stopLogd(request, "kill");
   // 总览：日志收集没在跑（架子里 10 秒没动就算）
   await expect
-    .poll(async () => (await apiGet<any>(request, "/overview")).body.attention.filter((a: any) => a.kind === "log_collection_down").map((a: any) => a.pool).sort(), { timeout: 40_000, intervals: [1000] })
+    .poll(async () => (await apiGet<any>(request, "/overview")).body.attention.filter((a: any) => a.kind === "log_collection_down").flatMap((a: any) => a.facts.pools).sort(), { timeout: 40_000, intervals: [1000] })
     .toEqual(["ingress", "wanbexpress"]);
   const down = (await apiGet<any>(request, "/overview")).body.attention.find((a: any) => a.kind === "log_collection_down");
   expect(down.severity).toBe("watch");

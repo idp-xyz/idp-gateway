@@ -106,7 +106,10 @@ test("the collector is not running: no cells after it stopped, the marker is old
   // 总览里每个池一项「日志收集没在跑」
   const r = await request.get("/ops/v1/overview", { headers: { Cookie: `idp_stub=statsDown.${randomUUID()}` } });
   const items = ((await r.json()) as { attention: { kind: string; pool: string; severity: string; facts: Record<string, unknown> }[] }).attention.filter((a) => a.kind === "log_collection_down");
-  expect(items.map((i) => i.pool).sort()).toEqual(["ingress", "sfintl", "wanbexpress"]);
+  // 一个 logd 一项：pool 为空，facts.pools 列出它管的三个池
+  expect(items.length).toBe(1);
+  expect(items[0].pool).toBe("");
+  expect(items[0].facts.pools).toEqual(["ingress", "sfintl", "wanbexpress"]);
   expect(items.every((i) => i.severity === "watch" && i.facts.marker === "stale" && typeof i.facts.last_alive_at === "string")).toBe(true);
 });
 
@@ -120,7 +123,7 @@ test("a collector that never ran: no cells at all, everything null", async ({ re
   expect(body.collection).toMatchObject({ alive: false, alive_at: null, age_seconds: null });
   const r = await request.get("/ops/v1/overview", { headers: { Cookie: `idp_stub=statsNone.${randomUUID()}` } });
   const items = ((await r.json()) as { attention: { kind: string; facts: Record<string, unknown> }[] }).attention.filter((a) => a.kind === "log_collection_down");
-  expect(items.length).toBe(3);
+  expect(items.length).toBe(1);
   expect(items[0].facts.marker).toBe("missing");
 });
 

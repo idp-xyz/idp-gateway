@@ -2952,14 +2952,19 @@
   },
   {
    "kind": "log_collection_down",
-   "pool": "ingress",
+   "pool": "",
    "severity": "watch",
    "since": "2026-12-09T07:15:00Z",
    "facts": {
     "marker": "stale",
     "stale_after_seconds": 120,
     "last_alive_at": "2026-12-09T07:15:00Z",
-    "seconds_since_alive": 2700
+    "seconds_since_alive": 2700,
+    "pools": [
+     "ingress",
+     "sfintl",
+     "wanbexpress"
+    ]
    }
   }
  ],

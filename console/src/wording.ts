@@ -5,7 +5,7 @@ import table from "./wording.json" with { type: "json" };
 import type { AttentionItem, AttentionKind, ChangeEvent, Dimension, LimitRule, PoolOverview } from "./api";
 import { fmtTime, span } from "./time";
 
-export type Section = "limiter_result" | "limiter_reason" | "authz_result" | "authz_reason" | "console_operation" | "console_result" | "keeper_condition" | "reconcile_outcome" | "console_error" | "request_mark" | "verdict_limiter" | "verdict_authz" | "release_state" | "release_command" | "fabric_state" | "route_field" | "path_match";
+export type Section = "limiter_result" | "limiter_reason" | "authz_result" | "authz_reason" | "console_operation" | "console_result" | "keeper_condition" | "reconcile_outcome" | "console_error" | "request_mark" | "verdict_limiter" | "verdict_authz" | "release_state" | "release_command" | "fabric_state" | "route_field" | "path_match" | "stats_reason";
 export type Looked = { raw: string; text: string; known: boolean };
 
 const sections = table as unknown as Record<Section, Record<string, string>>;
@@ -210,8 +210,9 @@ export const ATTENTION: Record<AttentionKind, (i: AttentionItem) => AttentionTex
   }),
   log_collection_down: (i) => {
     const marker = str(i.facts.marker);
+    const pools = strs(i.facts.pools);
     return {
-      title: `${i.pool} 的日志收集（gateway-logd）没在跑`,
+      title: pools.length ? `日志收集（gateway-logd）没在跑，影响 ${pools.join("、")}` : "日志收集（gateway-logd）没在跑",
       consequence: "流量数字和请求查询看不到最近的请求，数字不能当作「没有流量」；池里的转发不受影响。",
       detail:
         marker === "stale"
@@ -234,6 +235,8 @@ export const KNOWN_ATTENTION_KINDS = (): string[] => Object.keys(ATTENTION);
 export function attentionLink(i: AttentionItem): { label: string; page: "pool" | "limits"; params: Record<string, string> } {
   if (i.kind === "blocks_stale") return { label: "看封禁", page: "limits", params: { pool: i.pool, tab: "blocks" } };
   if (i.kind === "limiter_limits_load_failed") return { label: "看额度规则", page: "limits", params: { pool: i.pool, tab: "rules" } };
+  // 日志收集没在跑不属于哪一个池（pool 为空）：去它影响的第一个池。
+  if (i.kind === "log_collection_down") return { label: "看这个池", page: "pool", params: { pool: strs(i.facts.pools)[0] ?? "" } };
   return { label: "看这个池", page: "pool", params: { pool: i.pool } };
 }
 

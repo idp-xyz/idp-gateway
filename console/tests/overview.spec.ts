@@ -5,7 +5,7 @@ import { expectClean, lowContrastText, noHorizontalOverflow, shot, shotViewport,
 const KINDS = [
   "keeper_down", "keeper_stalled", "keeper_look_failing", "pool_not_whole", "pool_not_confirmed", "pool_restart_pending", "pool_brought_back",
   "pool_snapshot_put_back", "keeper_stale", "upstream_unfollowed", "tended_service_down", "certificate_expiring", "certificates_unreadable",
-  "limiter_unreachable", "limiter_limits_load_failed", "blocks_stale",
+  "limiter_unreachable", "limiter_limits_load_failed", "blocks_stale", "log_collection_down",
 ];
 
 test("normal: each item is one row with a level mark, a title, a consequence and a place to go", async ({ page, context }) => {
@@ -32,8 +32,8 @@ test("normal: each item is one row with a level mark, a title, a consequence and
   await expect(page.locator('li.attn[data-kind="blocks_stale"]').getByRole("link", { name: "看封禁" })).toHaveAttribute("href", "#/limits?pool=ingress&tab=blocks");
   // 「从…起」
   await expect(page.locator('li.attn[data-kind="pool_brought_back"]')).toContainText(/从 \d{4}-\d\d-\d\d .* 起/);
-  // 没有流量数字、图、调用最多的调用方，也没有占位
-  for (const word of ["请求量", "错误率", "P95", "调用最多的调用方", "敬请期待", "示例数据"]) await expect(page.getByText(word)).toHaveCount(0);
+  // 没有占位和示例数据（流量数字有了：见 overviewstats.spec.ts）
+  for (const word of ["错误率", "敬请期待", "示例数据"]) await expect(page.getByText(word)).toHaveCount(0);
   await expectClean(s);
 });
 
@@ -41,7 +41,7 @@ test("normal: the pool table has a row per pool with state, release, nearest cer
   const s = await start(page, context, "normal");
   await visit(s, "/overview");
   await waitContent(page, "overview");
-  const row = (n: string) => page.getByRole("row", { name: new RegExp(`^${n}`) });
+  const row = (n: string) => page.locator("section[aria-labelledby=pools-h]").getByRole("row", { name: new RegExp(`^${n}`) });
   await expect(row("ingress")).toContainText("要处理");
   await expect(row("ingress")).toContainText("#21");
   await expect(row("ingress")).toContainText("gateway-limiter.crt");

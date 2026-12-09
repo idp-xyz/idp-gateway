@@ -126,7 +126,7 @@ export function App() {
         {reach.down ? <TechDetails>{reach.message}</TechDetails> : null}
         {poolsProblem ? <LoadError what="池清单" error={poolsProblem} onRetry={retry} /> : null}
         {/* key 让换页时状态重置；页面自己改筛选条件不换 key（route.rev 只在地址被别人改了时变） */}
-        {route.page === "overview" ? <Overview key={"overview" + attempt + route.rev} ctx={ctx} /> : null}
+        {route.page === "overview" ? <Overview key={"overview" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "requests" ? <Requests key={"requests" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "limits" ? <Limits key={"limits" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "rule" ? <RuleForm key={"rule" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}

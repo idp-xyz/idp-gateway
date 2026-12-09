@@ -23,7 +23,10 @@ test("opening the page searches by itself: the newest rows of the pool, the last
   await expect(rows(page)).toHaveCount(12);
   const q = await queries(s);
   expect(q).toHaveLength(1);
-  expect(Date.parse(q[0].query.until) - Date.parse(q[0].query.since)).toBe(3600_000);
+  // 起点向下取整到分钟（类别按钮上的条数与列表要用同一个范围），所以是一小时再多不到一分钟
+  const width = Date.parse(q[0].query.until) - Date.parse(q[0].query.since);
+  expect(width).toBeGreaterThanOrEqual(3600_000);
+  expect(width).toBeLessThan(3660_000 + 5000);
   // 没有条件时：不带类别、搜索词
   expect(Object.keys(q[0].query).sort()).toEqual(["pool", "since", "until"]);
   await expect(page.getByRole("status").filter({ hasText: "新的在前 · 已显示 12 条" })).toBeVisible();
@@ -40,15 +43,15 @@ test("a page with no pool in the address opens on the pool the page chooses and 
   expect((await queries(s)).at(-1)?.query.pool).toBe("wanbexpress");
 });
 
-test("the filter bar: the search box, the range and the five classes (no counts)", async ({ page, context }) => {
+test("the filter bar: the search box, the range and the five classes (the counts are in requestcounts.spec.ts)", async ({ page, context }) => {
   await open(page, context, INGRESS);
   const search = page.getByLabel("搜索", { exact: true });
   await expect(search).toHaveAttribute("placeholder", /调用方、租户、路径、后端、判定编号、账户、操作、trace id/);
   await expect(page.getByRole("radio")).toHaveCount(4);
   await expect(page.locator('label.seg')).toHaveText(["15 分钟", "1 小时", "24 小时", "自定义"]);
-  await expect(page.getByRole("group", { name: "结果类别" }).getByRole("button")).toHaveText(["全部", "成功", "被拦下", "后端出错", "令牌没过", "其它"]);
-  // 这一轮没有每一类的条数
-  await expect(page.getByRole("group", { name: "结果类别" })).not.toContainText(/\d/);
+  await expect(page.getByRole("group", { name: "结果类别" }).getByRole("button")).toHaveText([/^全部/, /^成功/, /^被拦下/, /^后端出错/, /^令牌没过/, /^其它/]);
+  // 每一类的条数来自 /v1/stats（tests/requestcounts.spec.ts 测它）；按钮的名字仍是类别本身
+  for (const name of ["全部", "成功", "被拦下", "后端出错", "令牌没过", "其它"]) await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
   // 原来分开的几个输入框没有了
   for (const label of ["调用方（subject）", "后端（backend）", "状态码", "判定编号（decision id）", "最多几条"]) await expect(page.getByLabel(label)).toHaveCount(0);
 });

@@ -217,5 +217,9 @@
     "prefix": "前缀",
     "template": "模板",
     "regex": "正则"
+  },
+  "stats_reason": {
+    "NO_DECISION": "网关直接拒绝（没有判定）",
+    "UNSPECIFIED": "被拦下，判定行里没写原因"
   }
 }

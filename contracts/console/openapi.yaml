@@ -822,7 +822,7 @@ components:
             limiter_limits_load_failed - limits_version, at (when the limiter failed to read the limits file; it keeps using the previous table).
             blocks_stale - count (active blocks older than older_than_days), older_than_days (7), active_blocks.
             log_collection_down - gateway-logd is not running, or not seen: its alive marker (<log dir>/_logd/alive.json, rewritten every 5 seconds)
-            is older than stale_after_seconds (120 by default; the console's --log-stale-after). One item per pool that has a log directory; severity is watch (forwarding is not affected, the
+            is older than stale_after_seconds (120 by default; the console's --log-stale-after). One item per gateway-logd (per log directory, however many pools use it): pool is the empty string and facts.pools lists the pools it serves; severity is watch (forwarding is not affected, the
             numbers and the request lookup just stop seeing new traffic). marker is stale (last_alive_at, seconds_since_alive, since = last_alive_at),
             missing (no marker file: this gateway-logd is an older version, or it never ran), or unreadable.
           additionalProperties: true

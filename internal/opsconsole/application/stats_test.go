@@ -3,6 +3,7 @@ package application_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -53,11 +54,14 @@ func TestLogCollectionDownShowsAndGoesAway(t *testing.T) {
 	stub := &statsStub{alive: map[string]domain.AliveInfo{"/logs": {Present: true, At: t0.Add(-30 * time.Second)}}, err: map[string]error{}}
 	e := statsEnv(t, stub, pools...)
 	wantKinds(t, e.at(0)) // 30 秒前还活着：正常
-	// 两分钟零一秒之前：停了。有 log_root 的两个池各一项，没有的不报；级别是「要留意」，facts 带最后一次存活的时间
+	// 两分钟零一秒之前：停了。共用这个 logd 的两个池合成一项（pool 为空，facts.pools 列出它们），没有 log_root 的不算；级别是「要留意」，facts 带最后一次存活的时间
 	stub.alive["/logs"] = domain.AliveInfo{Present: true, At: t0.Add(-domain.AliveStaleAfter - time.Second)}
 	items := e.at(0)
-	wantKinds(t, items, "log_collection_down@other", "log_collection_down@wan")
+	wantKinds(t, items, "log_collection_down@")
 	it := items[0]
+	if !reflect.DeepEqual(it.Facts["pools"], []string{"other", "wan"}) || it.Pool != "" {
+		t.Fatalf("one item for the one gateway-logd the two pools share: %+v", it)
+	}
 	if it.Severity != application.SeverityWatch || it.Facts["marker"] != "stale" || it.Facts["last_alive_at"] != t0.Add(-domain.AliveStaleAfter-time.Second).Format(time.RFC3339) ||
 		it.Facts["seconds_since_alive"] != int64(121) || it.Facts["stale_after_seconds"] != 120 || it.Since != it.Facts["last_alive_at"] {
 		t.Fatalf("%+v", it)
@@ -68,7 +72,7 @@ func TestLogCollectionDownShowsAndGoesAway(t *testing.T) {
 	// 没有标记文件
 	stub.alive["/logs"] = domain.AliveInfo{}
 	items = e.at(0)
-	wantKinds(t, items, "log_collection_down@other", "log_collection_down@wan")
+	wantKinds(t, items, "log_collection_down@")
 	if items[0].Facts["marker"] != "missing" || items[0].Facts["last_alive_at"] != nil {
 		t.Fatalf("%+v", items[0])
 	}
@@ -118,5 +122,24 @@ func TestTrafficValidatesPoolAndRange(t *testing.T) {
 	rep, err = e.svc.Traffic(context.Background(), domain.StatsQuery{})
 	if err != nil || rep.From != "2026-12-09T11:00:00Z" || rep.To != "2026-12-09T12:01:00Z" {
 		t.Fatalf("%v %s %s", err, rep.From, rep.To)
+	}
+}
+
+// 两个 logd（两个日志根目录）：各一项，各列自己的池。
+func TestTwoCollectorsTwoItems(t *testing.T) {
+	pools := []domain.Pool{
+		{Name: "a", Kind: domain.KindEgress, KeeperMetricsURL: "http://k", LogRoot: "/one"},
+		{Name: "b", Kind: domain.KindEgress, KeeperMetricsURL: "http://k", LogRoot: "/two"},
+	}
+	stub := &statsStub{alive: map[string]domain.AliveInfo{"/one": {}, "/two": {Present: true, At: t0}}, err: map[string]error{}}
+	e := statsEnv(t, stub, pools...)
+	items := e.at(0)
+	wantKinds(t, items, "log_collection_down@")
+	if !reflect.DeepEqual(items[0].Facts["pools"], []string{"a"}) {
+		t.Fatalf("%+v", items[0])
+	}
+	stub.alive["/two"] = domain.AliveInfo{}
+	if got := e.at(0); len(got) != 2 {
+		t.Fatalf("%+v", got)
 	}
 }

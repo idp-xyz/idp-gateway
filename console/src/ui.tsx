@@ -19,10 +19,11 @@ export function Time({ iso, short = false, date = false }: { iso?: string; short
 export type Tone = "ok" | "warn" | "alarm" | "unknown";
 const ICON: Record<Tone, string> = { ok: "✓", warn: "!", alarm: "✕", unknown: "?" };
 
-export function Badge({ tone, children }: { tone: Tone; children: ReactNode }) {
+// icon：这一个标记换一个图标（「已被取代」是正常的，不该带问号，池页的发布历史用「–」）。
+export function Badge({ tone, children, icon }: { tone: Tone; children: ReactNode; icon?: string }) {
   return (
     <span className={`badge tone-${tone}`}>
-      <span aria-hidden="true">{ICON[tone]}</span>
+      <span aria-hidden="true">{icon ?? ICON[tone]}</span>
       <span>{children}</span>
     </span>
   );

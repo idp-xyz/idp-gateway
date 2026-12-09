@@ -153,7 +153,8 @@ test("a plain link to #/requests?pool=… searches by itself, the latest hour of
   const reqs = (await log(s)).filter((r) => r.path === "/v1/requests");
   expect(reqs).toHaveLength(1);
   const span = Date.parse(reqs[0].query.until) - Date.parse(reqs[0].query.since);
-  expect(span).toBe(3600_000);
+  expect(span).toBeGreaterThanOrEqual(3600_000); // 起点取整到分钟
+  expect(span).toBeLessThan(3660_000 + 5000);
 });
 
 test("the changes filters are in the address: kind, pool, who, count", async ({ page, context }) => {

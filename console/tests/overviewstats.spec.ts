@@ -1,0 +1,215 @@
+// 总览上的流量数字（ADR-0032 工作包 3 的页面）：四个数、每分钟请求量的图、后端表、调用最多的调用方；各种状态。
+// 对着替身后端（tests/stub/stats.mjs）：它的数是造的，内部自洽；真的后端的同一批在 tests/real/05d-stats-page.real.ts。
+import { expect, test, type Page } from "@playwright/test";
+import { expectClean, lowContrastText, noHorizontalOverflow, shot, shotViewport, smallTargets, start, visit, waitContent, type Scenario } from "./helpers";
+
+const kpi = (page: Page, id: string) => page.locator(`[data-kpi="${id}"]`);
+const nums = (t: string) => Number(t.replace(/[^\d]/g, ""));
+
+async function open(page: Page, context: Parameters<typeof start>[1], scenario: Scenario, hash = "/overview") {
+  const s = await start(page, context, scenario);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await visit(s, hash);
+  await waitContent(page, "overview");
+  await expect(page.getByRole("heading", { name: "流量" })).toBeVisible();
+  await expect(page.locator(".kpis")).toBeVisible();
+  return s;
+}
+
+test("normal: four numbers, a chart with its table, the backends and the busiest callers - and they add up", async ({ page, context }) => {
+  const s = await open(page, context, "normal");
+  // 请求数：有数；成功的比例注明按 HTTP 状态算；P95 只算转给后端的；被拦下的下面一行拆开
+  const total = nums(await kpi(page, "requests").locator(".kpi-value").innerText());
+  expect(total).toBeGreaterThan(1000);
+  await expect(kpi(page, "success").locator(".kpi-value")).toHaveText(/^\d+(\.\d)?%$/);
+  await expect(kpi(page, "success")).toContainText("按 HTTP 状态算");
+  await expect(kpi(page, "p95").locator(".kpi-value")).toHaveText(/^\d[\d,]* ms$/);
+  await expect(kpi(page, "p95")).toContainText("只算转给后端的请求");
+  await expect(kpi(page, "blocked").locator(".kpi-sub")).toContainText("被限流");
+  await expect(kpi(page, "blocked").locator(".kpi-sub")).not.toContainText("RATE_LIMITED");
+  // 每个数下面「数据到 HH:MM」，最近几分钟还会变
+  for (const id of ["requests", "success", "p95", "blocked"]) await expect(kpi(page, id).locator(".kpi-note")).toHaveText(/数据到 \d\d:\d\d，最近几分钟还会变/);
+  // 图：每根柱有 <title>；柱子的数加起来是请求数；表格里同样的数
+  const groups = page.locator("svg.chart-svg g");
+  // 范围向外取到整分钟：60 或 61 根
+  expect([60, 61]).toContain(await groups.count());
+  await expect(groups.first().locator("title")).toHaveCount(1);
+  await page.locator("details.chart-table > summary").click();
+  const rows = page.locator(".chart-table tbody tr");
+  expect([60, 61]).toContain(await rows.count());
+  let sum = 0;
+  for (const t of await rows.locator("td:nth-child(2)").allInnerTexts()) if (/^\d/.test(t)) sum += nums(t);
+  expect(sum, "the table adds up to the request count").toBe(total);
+  // 图例：成功、其余、还没定下来、没有数据
+  const legend = page.getByRole("list", { name: "图例" });
+  for (const w of ["成功", "其余", "还没定下来", "没有数据"]) await expect(legend).toContainText(w);
+  // 最近几分钟用浅一号的样式
+  expect(await page.locator("svg.chart-svg .bar-pending").count()).toBeGreaterThan(5);
+  expect(await page.locator("svg.chart-svg .bar-gap").count()).toBe(0);
+  // 后端表：三个池各自的后端，没有判定那一项用话说清楚；入口的后端名是去请求页的链接
+  const backends = page.locator("section[aria-labelledby=backends-h] tbody tr");
+  expect(await backends.count()).toBeGreaterThanOrEqual(5);
+  await expect(page.locator('tr[data-backend=""]').first()).toContainText("没有判定");
+  await expect(page.locator('tr[data-backend=""]').first()).toContainText("没匹配路由的 404");
+  await expect(page.getByRole("link", { name: "orders", exact: true })).toHaveAttribute("href", "#/requests?pool=ingress&backend=orders");
+  // 调用方：前五个，按整小时统计，其余并进「其它」写一行；点一个去请求页
+  await expect(page.getByRole("heading", { name: "调用最多的调用方" })).toBeVisible();
+  await expect(page.locator("section[aria-labelledby=callers-h] tbody tr")).toHaveCount(5);
+  await expect(page.locator("section[aria-labelledby=callers-h]")).toContainText("按整小时统计");
+  await expect(page.locator(".callers-foot")).toContainText("其余调用方共");
+  const first = page.locator("section[aria-labelledby=callers-h] tbody tr a").first();
+  await expect(first).toHaveAttribute("href", /^#\/requests\?pool=ingress&q=/);
+  await expectClean(s);
+});
+
+test("the range is in the address, switches the numbers, and survives a reload", async ({ page, context }) => {
+  const s = await open(page, context, "normal");
+  await expect(page.getByRole("radio", { name: "1 小时" })).toBeChecked();
+  await page.getByText("15 分钟", { exact: true }).click();
+  await expect(page).toHaveURL(/range=15m/);
+  await expect.poll(() => page.locator("svg.chart-svg g").count()).toBeLessThanOrEqual(16);
+  expect([15, 16]).toContain(await page.locator("svg.chart-svg g").count());
+  await page.reload();
+  await waitContent(page, "overview");
+  await expect(page.getByRole("radio", { name: "15 分钟" })).toBeChecked();
+  await page.getByText("24 小时", { exact: true }).click();
+  await expect.poll(() => page.locator("svg.chart-svg g").count()).toBeGreaterThanOrEqual(96);
+  expect(await page.locator("svg.chart-svg g").count()).toBeLessThanOrEqual(97);
+  await expect(page.locator(".chart .panel-title small")).toContainText("每 15 分钟一根柱");
+  await page.getByText("1 小时", { exact: true }).click();
+  await expect(page).not.toHaveURL(/range=/);
+  await expectClean(s);
+});
+
+test("statsGap: a stretch with no data is a hatched gap with a note, not a zero-high bar", async ({ page, context }) => {
+  const s = await open(page, context, "statsGap");
+  expect(await page.locator("svg.chart-svg .bar-gap").count()).toBeGreaterThan(10);
+  await expect(page.locator(".chart-gaps li")).toHaveCount(1);
+  await expect(page.locator(".chart-gaps li")).toContainText("没有数据");
+  await expect(page.locator(".chart-gaps li")).toContainText("不是 0");
+  await expect(page.locator("svg.chart-svg g").first()).toBeAttached();
+  await expect(page.locator("g:has(.bar-gap) title").first()).toHaveText(/没有数据/);
+  await expect(page.getByText(/分钟日志收集没有在听/)).toBeVisible();
+  // 数字仍是数
+  await expect(kpi(page, "requests").locator(".kpi-value")).not.toHaveText("没有数据");
+  await page.locator("details.chart-table > summary").click();
+  await expect(page.locator(".chart-table tbody tr", { hasText: "没有数据" }).first()).toContainText("日志收集没在听");
+  await shot(page, "overview-stats", "light", 1440, "statsGap");
+  await expectClean(s);
+});
+
+test("statsDown: the four numbers say 'no data' and why, the attention list has one item, nothing says 0", async ({ page, context }) => {
+  const s = await open(page, context, "statsDown");
+  for (const id of ["requests", "success", "p95", "blocked"]) await expect(kpi(page, id).locator(".kpi-value")).toHaveText("没有数据");
+  await expect(page.getByText("日志收集 45 分钟前停了").first()).toBeVisible();
+  await expect(page.getByText("下面的数字不是 0，是不知道")).toBeVisible();
+  // 「需要处理」里一条（一个 logd 一项），写明影响的池
+  const item = page.locator('li.attn[data-kind="log_collection_down"]');
+  await expect(item).toHaveCount(1);
+  await expect(item.locator(".attn-title")).toContainText("ingress、sfintl、wanbexpress");
+  await expect(item.getByRole("link")).toHaveAttribute("href", "#/pool?pool=ingress");
+  // 图里最后一段是缺口，不是 0 高的柱
+  expect(await page.locator("svg.chart-svg .bar-gap").count()).toBeGreaterThan(30);
+  expect(await page.locator("svg.chart-svg .bar-zero").count()).toBe(0);
+  await expect(page.locator("section[aria-labelledby=backends-h]")).toHaveCount(0);
+  await expect(page.locator("section[aria-labelledby=callers-h]")).toContainText("没有数据");
+  await shot(page, "overview-stats", "light", 1440, "statsDown");
+  await expectClean(s);
+});
+
+test("statsNone: never ran - no data, and the reason says there is no marker at all", async ({ page, context }) => {
+  const s = await open(page, context, "statsNone");
+  for (const id of ["requests", "success", "p95", "blocked"]) await expect(kpi(page, id).locator(".kpi-value")).toHaveText("没有数据");
+  await expect(page.getByText("日志收集没有运行过")).toBeVisible();
+  expect(await page.locator("svg.chart-svg .bar-gap").count()).toBeGreaterThanOrEqual(60);
+  await expect(page.locator(".kpi-note").first()).toHaveText("没有记录的时刻");
+  await expect(page.locator('li.attn[data-kind="log_collection_down"]')).toContainText("没有找到它的存活标记");
+  await expectClean(s);
+});
+
+test("quiet: almost no traffic is real small numbers, zeros are zeros, and an old last line is not 'no data'", async ({ page, context }) => {
+  const s = await open(page, context, "quiet");
+  const total = nums(await kpi(page, "requests").locator(".kpi-value").innerText());
+  expect(total).toBeLessThan(200);
+  await expect(kpi(page, "requests").locator(".kpi-value")).not.toHaveText("没有数据");
+  expect(await page.locator("svg.chart-svg .bar-gap").count()).toBe(0);
+  expect(await page.locator("svg.chart-svg .bar-zero").count()).toBeGreaterThan(20); // 0 的分钟画成一条细线，不是缺口
+  await shot(page, "overview-stats", "light", 1440, "quiet");
+  await expectClean(s);
+});
+
+test("empty: listening but nothing came is a real 0, with 'no requests', not 'no data'", async ({ page, context }) => {
+  const s = await open(page, context, "empty");
+  await expect(kpi(page, "requests").locator(".kpi-value")).toHaveText("0");
+  await expect(kpi(page, "requests")).toContainText("这段时间确实没有请求");
+  await expect(kpi(page, "success").locator(".kpi-value")).toHaveText("—");
+  await expect(kpi(page, "p95")).toContainText("没有转给后端的请求");
+  await expect(kpi(page, "blocked").locator(".kpi-value")).toHaveText("0");
+  await expect(page.getByText("没有数据。")).toHaveCount(0);
+  expect(await page.locator("svg.chart-svg .bar-gap").count()).toBe(0);
+  await expectClean(s);
+});
+
+test("the stats read path answers 404 (the console was started without it): one sentence, no error, the rest of the page is as usual", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await page.route("**/ops/v1/stats*", (r) => r.fulfill({ status: 404, contentType: "application/json", body: '{"error":"not_found"}' }));
+  await visit(s, "/overview");
+  await waitContent(page, "overview");
+  await expect(page.locator('[data-state="not-configured"]')).toContainText("没有配置流量数字");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "池", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "后端" })).toHaveCount(0);
+  await expectClean(s, { networkNoise: true });
+});
+
+test("the stats read path fails: one sentence with a retry, the rest of the page is as usual, retry works", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  let fail = true;
+  await page.route("**/ops/v1/stats*", (r) => (fail ? r.fulfill({ status: 502, contentType: "application/json", body: '{"error":"downstream_unreachable"}' }) : r.fallback()));
+  await visit(s, "/overview");
+  await waitContent(page, "overview");
+  const alert = page.getByRole("alert").filter({ hasText: "读不到流量数字" });
+  await expect(alert).toBeVisible();
+  await expect(page.getByRole("heading", { name: "池", exact: true })).toBeVisible();
+  await expect(page.locator(".kpis")).toHaveCount(0);
+  fail = false;
+  await alert.getByRole("button", { name: "重试" }).click();
+  await expect(page.locator(".kpis")).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  await expectClean(s, { networkNoise: true });
+});
+
+test("viewers see the same numbers", async ({ page, context }) => {
+  const s = await open(page, context, "viewer");
+  await expect(kpi(page, "requests").locator(".kpi-value")).not.toHaveText("没有数据");
+  await expectClean(s);
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  for (const width of [1440, 390]) {
+    test(`${scheme} ${width}: no horizontal overflow, legible, targets big enough, screenshots`, async ({ page, context }) => {
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      const s = await start(page, context, "normal");
+      await page.setViewportSize({ width, height: 900 });
+      await visit(s, "/overview");
+      await waitContent(page, "overview");
+      await expect(page.locator(".kpis")).toBeVisible();
+      await noHorizontalOverflow(page);
+      expect(await lowContrastText(page), "low contrast text").toEqual([]);
+      expect(await smallTargets(page), "small targets").toEqual([]);
+      await shot(page, "overview-stats", scheme, width, "normal");
+      if (width === 1440) await shotViewport(page, "overview-stats", scheme, width, "normal");
+      await expectClean(s);
+    });
+  }
+}
+
+test("the chart table is reachable by keyboard and reads the same numbers", async ({ page, context }) => {
+  const s = await open(page, context, "normal");
+  const summary = page.locator("details.chart-table > summary");
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".chart-table table")).toBeVisible();
+  await expect(page.locator(".chart-table caption")).toHaveText("每分钟的请求量");
+  await expectClean(s);
+});
