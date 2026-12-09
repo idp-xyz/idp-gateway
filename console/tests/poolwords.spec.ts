@@ -1,7 +1,7 @@
 // 不需要浏览器的一组：池页发布历史、路由、Fabric 的话怎么写（src/pages/pool/words.ts）。码有没有在对照表里，由 tests/contracts/test_console_wording.py 核对。
 import { expect, test } from "@playwright/test";
 import type { ReleaseView, RouteChange, SnapshotRoute } from "../src/api";
-import { checkSnapshot, commandText, fabricStateText, fabricTone, fieldChanges, hasTemplate, publishedByFabric, releaseStateText, releaseTone, timeoutText } from "../src/pages/pool/words";
+import { canRollbackTo, checkSnapshot, parseConsoleNote, commandText, fabricStateText, fabricTone, fieldChanges, hasTemplate, publishedByFabric, releaseStateText, releaseTone, timeoutText } from "../src/pages/pool/words";
 
 const rel = (over: Partial<ReleaseView>): ReleaseView => ({
   number: 1, state: "ACTIVE", recorded_state: "ACTIVE", started_at: "", finished_at: "", command: "publish", initiator_workload: "", initiator_account: "", has_note: false, note: "",
@@ -31,7 +31,7 @@ test("only a publish with gateway-fabric's own note is a Fabric release; a perso
 test("the history and the keeper must report the same snapshot: match, mismatch, and not known (never taken for a match)", () => {
   const list = [rel({ number: 3, current: true, snapshot_id: "b".repeat(64) }), rel({ number: 2 })];
   expect(checkSnapshot(list, "b".repeat(64)).kind).toBe("match");
-  expect(checkSnapshot(list, "c".repeat(64)).kind).toBe("mismatch");
+  expect(checkSnapshot(list, "c".repeat(64), "2026-12-01T10:00:00Z").kind).toBe("mismatch"); // 看守在它生效之后看过，报的还是别的
   expect(checkSnapshot(list, undefined).kind).toBe("unknown");
   expect(checkSnapshot([rel({ current: false })], "b".repeat(64)).kind).toBe("unknown");
 });
@@ -116,5 +116,28 @@ test.describe("rollback outcomes in words", () => {
       expect(o.kind).toBe("invalid");
       expect(o.text).toContain("理由太长");
     }
+  });
+});
+
+test.describe("snapshot agreement, console notes, who may be rolled back to", () => {
+  const cur = rel({ number: 5, current: true, snapshot_id: "b".repeat(64), finished_at: "2026-12-01T09:00:00Z" });
+  test("a report older than the release is pending, not a mismatch; only a later look that still differs is", () => {
+    const other = "c".repeat(64);
+    expect(checkSnapshot([cur], other, "2026-12-01T08:00:00Z").kind).toBe("pending");
+    expect(checkSnapshot([cur], other, undefined).kind).toBe("pending");
+    expect(checkSnapshot([cur], other, "2026-12-01T09:00:01Z").kind).toBe("mismatch");
+    expect(checkSnapshot([cur], "b".repeat(64), "2026-12-01T08:00:00Z").kind).toBe("match");
+  });
+  test("the console's note form is cut at the first '): ' and anything else is left alone", () => {
+    expect(parseConsoleNote("ops-console (user-1): it broke")).toEqual({ by: "user-1", reason: "it broke" });
+    expect(parseConsoleNote("ops-console (user-1): fix (a): b): c")).toEqual({ by: "user-1", reason: "fix (a): b): c" });
+    for (const n of ["", "gateway-fabric", "ops-console (user-1)", "ops-console (user-1): ", "ops-console (): x", "x ops-console (u): r", "ops-console u: r"]) expect(parseConsoleNote(n), n).toBeNull();
+  });
+  test("a release with the in-use snapshot gets no button", () => {
+    const old = rel({ number: 3, state: "SUPERSEDED", snapshot_id: "a".repeat(64) });
+    expect(canRollbackTo(old, cur)).toBe(true);
+    expect(canRollbackTo({ ...old, snapshot_id: cur.snapshot_id }, cur)).toBe(false);
+    expect(canRollbackTo(cur, cur)).toBe(false);
+    expect(canRollbackTo(rel({ recorded_state: "FAILED", snapshot_id: "d".repeat(64) }), cur)).toBe(false);
   });
 });

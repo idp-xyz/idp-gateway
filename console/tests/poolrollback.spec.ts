@@ -243,10 +243,17 @@ test("done: says which release it went back to and the number of the new history
   await expect(row).toContainText("生效中");
   await expect(row).toContainText("orders broke on the second backend");
   await expect(history(page).locator('tr[data-release="21"]')).toContainText("已被取代");
-  // 在用的是 22：它没有按钮，19、18、21（到过生效）都有
+  // 在用的是 22：它没有按钮；19 与它同一份快照，也没有（只会得到 already_current）；21、18 有
   await expect(rollbackButton(page, 22)).toHaveCount(0);
+  await expect(rollbackButton(page, 19)).toHaveCount(0);
   await expect(rollbackButton(page, 21)).toBeVisible();
-  await expect(rollbackButton(page, 19)).toBeVisible();
+  await expect(rollbackButton(page, 18)).toBeVisible();
+  // 新的一行：备注只有理由，谁是「经控制台」加名字或编号；路由那一块不是红色的不一致，而是等看守再看
+  await expect(row.locator("[data-via=console]")).toContainText("经控制台");
+  await expect(row.locator("[data-via=console]")).toContainText((await sub(page)).slice(0, 6));
+  await expect(row).not.toContainText("ops-console");
+  await expect(page.locator("[data-snapshot=mismatch]")).toHaveCount(0);
+  await expect(page.locator("[data-snapshot=pending]")).toContainText("等看守再看");
   // 路由那一块跟着变：在用的是 22
   await expect(page.locator("[data-block=routes]")).toContainText("#22");
   const body = (await sent(s))[0].body;
@@ -484,4 +491,19 @@ test("the change record of a rollback reads properly on the changes page", async
   await expect(failed).toContainText("没有确定结果");
   await expect(ok.locator(".event-what")).not.toContainText("pool.rollback");
   await expectClean(s, { networkNoise: true });
+});
+
+test("a history row the console wrote shows the reason alone, whole, and the person as 'via the console'; one that does not have the form is shown as it is", async ({ page, context }) => {
+  const s = await open(page, context);
+  await openDialog(page, 19);
+  await confirm(page, "orders broke (see ticket): third backend is slow");
+  const row = history(page).locator('tr[data-release="22"]');
+  await expect(row.locator("[data-via=console]")).toBeVisible();
+  await expect(row.locator("td").nth(5).locator(".trunc")).toHaveAttribute("title", "orders broke (see ticket): third backend is slow");
+  await expect(row).not.toContainText("ops-console");
+  // 别的行不变：人手发布的还是发布器账号和原来的备注
+  await expect(history(page).locator('tr[data-release="21"]')).toContainText("tops (uid 1000)");
+  await expect(history(page).locator('tr[data-release="21"]')).toContainText("drop the slash route");
+  await expect(history(page).locator('tr[data-release="21"] [data-via=console]')).toHaveCount(0);
+  await expectClean(s);
 });

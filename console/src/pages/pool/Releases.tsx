@@ -3,6 +3,7 @@
 // 历史里最后生效的那一条的快照与看守报告的不一致时明说，不悄悄显示其中一个。
 // 回滚（工作包 6）：到过 ACTIVE 又不是在用的那一条有一个按钮，只给操作员、人手发布的池、看守开了回滚的开关的池；确认框在 Rollback.tsx。
 import { useRef, useState } from "react";
+import { useCallerNames } from "../../names";
 import {
   getFabricStatus,
   getPoolReleases,
@@ -21,7 +22,7 @@ import { DiffLists, diffTotal } from "./Diff";
 import { RollbackDialog, RollbackOutcomeNotice } from "./Rollback";
 import { ReadFailed, Skeleton, useRead, type Load } from "./read";
 import type { RollbackOutcome } from "./rollbackwords";
-import { checkSnapshot, commandText, dash, hasTemplate, matchText, publishedByFabric, releaseStateText, releaseTone, timeoutText } from "./words";
+import { canRollbackTo, checkSnapshot, commandText, parseConsoleNote, dash, hasTemplate, matchText, publishedByFabric, releaseStateText, releaseTone, timeoutText } from "./words";
 
 const NO_PORT = "这个池没有配发布历史的读口（池清单里没有写看守的操作员口），所以这里读不到它的路由和发布历史。";
 
@@ -80,7 +81,7 @@ function RoutesPanel({ pool, list, routes, current, retryList, retryRoutes }: { 
 
 // 历史里最后生效的那一条的快照，与看守报告的、池里正在跑的快照对一下。
 function SnapshotAgreement({ pool, releases }: { pool: PoolOverview; releases: ReleaseView[] }) {
-  const check = checkSnapshot(releases, pool.keeper.release?.snapshot);
+  const check = checkSnapshot(releases, pool.keeper.release?.snapshot, pool.keeper.last_look_at);
   if (check.kind === "mismatch" && check.history && check.reported) {
     return (
       <div className="panel-note" data-snapshot="mismatch">
@@ -89,6 +90,13 @@ function SnapshotAgreement({ pool, releases }: { pool: PoolOverview; releases: R
           看守报告池里正在跑的快照是 <span className="mono">{check.reported.slice(0, 12)}</span>。下面「路由」是历史里 #{check.history.number} 的，不一定是池里实际在跑的。
         </Notice>
       </div>
+    );
+  }
+  if (check.kind === "pending" && check.history) {
+    return (
+      <p className="panel-note muted" data-snapshot="pending">
+        <Badge tone="unknown">等看守再看</Badge> 历史里最后生效的 #{check.history.number}（<span className="mono">{check.history.snapshot}</span>）是在看守上一次看这个池之后才生效的，所以现在对不上是正常的；看守下一次看过之后，这一行会变成「一致」或者说明哪里不一致。
+      </p>
     );
   }
   if (check.kind === "match" && check.history) {
@@ -188,7 +196,7 @@ function HistoryPanel({ pool, list, retry, mode, canWrite, sub }: { pool: PoolOv
             </thead>
             <tbody>
               {list.data.releases.map((r) => (
-                <ReleaseRow key={r.number} pool={pool.name} release={r} rollback={ready ? { enabled: r.recorded_state === "ACTIVE" && !r.current && currentNumber !== null, start: () => { setOutcome(null); setTarget(r); } } : undefined} />
+                <ReleaseRow key={r.number} pool={pool.name} release={r} rollback={ready ? { enabled: currentNumber !== null && canRollbackTo(r, currentRelease), start: () => { setOutcome(null); setTarget(r); } } : undefined} />
               ))}
             </tbody>
           </table>
@@ -200,7 +208,7 @@ function HistoryPanel({ pool, list, retry, mode, canWrite, sub }: { pool: PoolOv
     <section aria-labelledby="history-h" className="panel panel-flush" data-block="history">
       <div className="panel-title">
         <h2 id="history-h">发布历史</h2>
-        <small>新的在前。「谁」和备注是发布的进程与操作员自己写的，没有人核实。</small>
+        <small>新的在前。「谁」和备注是发布的进程与操作员自己写的，没有人核实；「经控制台」的那几条，操作者是控制台转来的登录身份。</small>
       </div>
       {outcome ? <RollbackOutcomeNotice outcome={outcome} onReload={retry} boxRef={box} /> : null}
       {body}
@@ -228,6 +236,10 @@ function RollbackNote({ mode, canWrite }: { mode: RollbackMode; canWrite: boolea
 function ReleaseRow({ pool, release: r, rollback }: { pool: string; release: ReleaseView; rollback?: { enabled: boolean; start: () => void } }) {
   const [open, setOpen] = useState(false);
   const fabric = publishedByFabric(r);
+  const names = useCallerNames();
+  // 经控制台回滚写进历史的备注：备注只写理由，谁是「经控制台 · 名字」（操作者是控制台转来的登录身份）
+  const viaConsole = parseConsoleNote(r.note);
+  const named = viaConsole ? names.find(viaConsole.by) : undefined;
   const panelId = `diff-${r.number}`;
   return (
     <>
@@ -236,9 +248,17 @@ function ReleaseRow({ pool, release: r, rollback }: { pool: string; release: Rel
         <td title={r.reason || undefined}><Badge tone={releaseTone(r.state)} icon={r.state === "SUPERSEDED" ? "–" : undefined}>{releaseStateText(r.state)}</Badge></td>
         <td><Time iso={r.started_at} short /></td>
         <td>{commandText(r)}</td>
-        <td title={r.initiator_workload || undefined}><Trunc value={r.initiator_account} size="lg" /></td>
+        <td title={r.initiator_workload || undefined}>
+          {viaConsole ? (
+            <span className="cell" data-via="console">
+              <span>经控制台 ·</span> <Trunc value={named ? named.name : viaConsole.by} size="md" />
+            </span>
+          ) : (
+            <Trunc value={r.initiator_account} size="lg" />
+          )}
+        </td>
         <td>
-          {fabric ? <span className="badge tone-unknown"><span>Fabric 发布</span></span> : r.has_note ? <Trunc value={r.note} size="lg" /> : "—"}
+          {fabric ? <span className="badge tone-unknown"><span>Fabric 发布</span></span> : r.has_note ? <Trunc value={viaConsole ? viaConsole.reason : r.note} size="lg" /> : "—"}
         </td>
         <td>
           <span className="cell">

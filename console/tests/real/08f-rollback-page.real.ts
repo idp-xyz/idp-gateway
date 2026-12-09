@@ -14,9 +14,9 @@ test("an operator rolls back through the page: the difference comes from the rea
   await waitContent(page, "pool");
   const history = page.locator("[data-block=history]");
   await expect(history.locator("tbody tr[data-release]")).toHaveCount(3);
-  // 3（在用，是回滚到 1 的那一条）没有按钮，2 和 1 有
+  // 3（在用，是回滚到 1 的那一条）没有按钮；1 与它是同一份快照，也没有；只有 2 有
   await expect(history.locator('tr[data-release="3"]').getByRole("button", { name: /回滚到这一版/ })).toHaveCount(0);
-  await expect(history.getByRole("button", { name: /回滚到这一版/ })).toHaveCount(2);
+  await expect(history.getByRole("button", { name: /回滚到这一版/ })).toHaveCount(1);
   await expect(page.locator("[data-rollback-note=ready]")).toBeVisible();
 
   await history.locator('tr[data-release="2"]').getByRole("button", { name: /回滚到这一版/ }).click();
@@ -41,6 +41,8 @@ test("an operator rolls back through the page: the difference comes from the rea
   await expect(row).toContainText("回滚到 #2");
   await expect(row).toContainText("生效中");
   await expect(row).toContainText(REASON_TEXT);
+  await expect(row.locator("[data-via=console]")).toContainText("经控制台");
+  await expect(row).not.toContainText("ops-console");
   await expect(history.locator('tr[data-release="3"]')).toContainText("已被取代");
   const list = (await apiGet(request, "/pools/releases?pool=ingress")).body;
   expect(list.current).toBe(4);
