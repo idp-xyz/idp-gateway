@@ -4,6 +4,17 @@ import { expect, test, type Page } from "@playwright/test";
 import { expectClean, lowContrastText, noHorizontalOverflow, shot, shotViewport, smallTargets, start, visit, waitContent, type Scenario } from "./helpers";
 
 const kpi = (page: Page, id: string) => page.locator(`[data-kpi="${id}"]`);
+// 纵轴的三个（或两个）刻度：都是整数、互不相同、从大到小
+async function expectTicks(page: Page) {
+  const labels = (await page.locator(".chart-y span").allInnerTexts()).map((t) => t.trim());
+  expect(labels.length).toBeGreaterThanOrEqual(2);
+  for (const l of labels) expect(l, "tick label is a whole number").toMatch(/^\d[\d,]*$/);
+  expect(new Set(labels).size, `ticks ${labels}`).toBe(labels.length);
+  const v = labels.map((l) => Number(l.replace(/,/g, "")));
+  expect(v).toEqual([...v].sort((a, b) => b - a));
+  expect(v.at(-1)).toBe(0);
+}
+
 const nums = (t: string) => Number(t.replace(/[^\d]/g, ""));
 
 async function open(page: Page, context: Parameters<typeof start>[1], scenario: Scenario, hash = "/overview") {
@@ -59,6 +70,7 @@ test("normal: four numbers, a chart with its table, the backends and the busiest
   await expect(page.locator(".callers-foot")).toContainText("其余调用方共");
   const first = page.locator("section[aria-labelledby=callers-h] tbody tr a").first();
   await expect(first).toHaveAttribute("href", /^#\/requests\?pool=ingress&q=/);
+  await expectTicks(page);
   await expectClean(s);
 });
 
@@ -67,7 +79,7 @@ test("the range is in the address, switches the numbers, and survives a reload",
   await expect(page.getByRole("radio", { name: "1 小时" })).toBeChecked();
   await page.getByText("15 分钟", { exact: true }).click();
   await expect(page).toHaveURL(/range=15m/);
-  await expect.poll(() => page.locator("svg.chart-svg g").count()).toBeLessThanOrEqual(16);
+  await expect.poll(() => page.locator("svg.chart-svg g").count()).toBeGreaterThanOrEqual(15);
   expect([15, 16]).toContain(await page.locator("svg.chart-svg g").count());
   await page.reload();
   await waitContent(page, "overview");
@@ -134,6 +146,9 @@ test("quiet: almost no traffic is real small numbers, zeros are zeros, and an ol
   await expect(kpi(page, "requests").locator(".kpi-value")).not.toHaveText("没有数据");
   expect(await page.locator("svg.chart-svg .bar-gap").count()).toBe(0);
   expect(await page.locator("svg.chart-svg .bar-zero").count()).toBeGreaterThan(20); // 0 的分钟画成一条细线，不是缺口
+  await expectTicks(page);
+  // 其余的请求数是 0 时不写「其余调用方共 0 个请求」
+  await expect(page.locator(".callers-foot")).not.toContainText("其余调用方共 0");
   await shot(page, "overview-stats", "light", 1440, "quiet");
   await expectClean(s);
 });

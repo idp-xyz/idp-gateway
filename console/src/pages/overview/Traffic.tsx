@@ -4,7 +4,7 @@ import { useId } from "react";
 import type { Failure, StatsReport } from "../../api";
 import { hrefOf } from "../../router";
 import { Loading, LoadError, Notice, Segmented, Time, fmtClock, fmtShort } from "../../ui";
-import { RANGES, availability, barTitle, barsOf, blockedLine, dataUntil, gapRuns, granularityText, n0, niceMax, pct, type Bar, type RangeId } from "./traffic";
+import { RANGES, availability, barTitle, barsOf, blockedLine, dataUntil, gapRuns, granularityText, n0, niceMax, pct, ticksOf, type Bar, type RangeId } from "./traffic";
 
 export type TrafficState = { stats: StatsReport | null; error: Failure | null };
 
@@ -109,7 +109,7 @@ function Chart({ s, bars }: { s: StatsReport; bars: Bar[] }) {
   const gaps = gapRuns(bars);
   const anyData = bars.some((b) => b.requests !== null);
   const label = `${granularityText(s.granularity_seconds)}的请求量柱状图，共 ${n} 根柱${gaps.length ? `，其中有 ${gaps.length} 段没有数据` : ""}；数字在下面的表格里`;
-  const ticks = [max, max / 2, 0];
+  const ticks = ticksOf(max);
   const times = n > 0 ? [0, 1, 2, 3].map((k) => bars[Math.min(n - 1, Math.round(((n - 1) * k) / 3))]) : [];
   return (
     <section className="panel chart" aria-labelledby="chart-h">
@@ -247,7 +247,7 @@ function Callers({ s }: { s: StatsReport }) {
         </div>
       )}
       <div className="panel-note callers-foot muted">
-        {!down && c.other ? <p>其余调用方共 {n0(c.other.requests)} 个请求（被拦下 {n0(c.other.denied)}）：每小时超过上限的部分并在一起，累计 {n0(c.other.merged_callers)} 个。</p> : null}
+        {!down && c.other && c.other.requests > 0 ? <p>其余调用方共 {n0(c.other.requests)} 个请求（被拦下 {n0(c.other.denied)}）：每小时超过上限的部分并在一起，累计 {n0(c.other.merged_callers)} 个。</p> : null}
         {!down && (c.truncated || c.items.length > 5) ? <p>另有调用方没有列出。</p> : null}
         <p>名字现在只有编号，名单文件还没有接。{c.changing ? "最近一个小时还没过完，会变。" : ""}</p>
       </div>

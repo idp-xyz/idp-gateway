@@ -51,13 +51,15 @@ export function blockedLine(s: StatsReport): string {
   return shown.join(" · ");
 }
 
-// 图：柱子的高度取整的上限（1、2、5 乘十的幂），三个刻度 0、一半、上限。
+// 图：柱子的高度取整的上限。只取 1、2、4、10、20、40、100……：一半也是整数，刻度（0、一半、上限）不会重复也不会是小数；
+// 上限是 1 时只有 0 和 1 两个刻度。
 export function niceMax(v: number): number {
   if (v <= 1) return 1;
   const pow = 10 ** Math.floor(Math.log10(v));
-  for (const m of [1, 2, 5, 10]) if (m * pow >= v) return m * pow;
+  for (const m of [1, 2, 4, 10]) if (m * pow >= v && m * pow >= 2) return m * pow;
   return 10 * pow;
 }
+export const ticksOf = (max: number): number[] => (max <= 1 ? [1, 0] : [max, max / 2, 0]);
 
 export type Bar = { at: string; seconds: number; requests: number | null; ok: number; other: number; settled: boolean; partial: boolean; gap: boolean; justNow: boolean };
 

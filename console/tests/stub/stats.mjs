@@ -115,7 +115,8 @@ function hourCallers(poolName, hour, minutes) {
   const n = split(total, weights);
   const d = split(denied, weights);
   const e = split(e5, weights);
-  const rows = pool.callers.map((id, i) => ({ id, subject: id == null ? undefined : pool.kind === "egress" ? "svc-" + id.slice(-2) : id, n: n[i], denied: d[i], e5xx: e[i] }));
+  const rows0 = pool.callers.map((id, i) => ({ id, subject: id == null ? undefined : pool.kind === "egress" ? "svc-" + id.slice(-2) : id, n: n[i], denied: d[i], e5xx: e[i] }));
+  const rows = rows0.filter((r) => r.n > 0); // 这个小时没有请求的调用方不在表里（也不算并进「其它」的个数）
   rows.sort((a, b) => b.n - a.n || (String(a.id) < String(b.id) ? -1 : 1));
   const cap = poolName === "ingress" ? 6 : 99;
   const kept = rows.slice(0, cap);
