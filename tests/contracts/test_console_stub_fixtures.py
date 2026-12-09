@@ -91,14 +91,17 @@ class ConsoleStubFixtures(unittest.TestCase):
     def test_log_rows_only_have_fields_the_real_writer_has(self):
         # gateway-logd's Entry is what is on disk for gateway rows and decision rows alike
         entry = go_json_names(ENTRY_GO)
-        for row in FIXTURES["get"]["/v1/requests"]["requests"]:
+        rows = FIXTURES["get"]["/v1/requests"]["requests"] + FIXTURES["requests_egress"]
+        for row in rows:
             for line in ([row["gateway"]] if row["gateway"] else []) + row["decisions"]:
                 for key in line:
                     self.assertIn(key, entry, f"a log row has '{key}', which gateway-logd's Entry does not write")
         # gateway rows carry no trace id (only gateway-authz rows do): guard the exact invention from last time
-        for row in FIXTURES["get"]["/v1/requests"]["requests"]:
+        for row in rows:
             if row["gateway"]:
                 self.assertNotIn("trace_id", row["gateway"])
+                # nor a backend: only the limiter's rows have it (found by console/tests/real, 2026-12-09)
+                self.assertNotIn("backend", row["gateway"])
 
     def test_audit_rows_only_have_fields_the_real_writer_has(self):
         names = go_json_names(AUDIT_GO.read_text(encoding="utf-8"))

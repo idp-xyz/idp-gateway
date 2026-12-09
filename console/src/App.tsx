@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { getMe, getOverview, loginUrl, useReachability, type Failure, type Me, type PoolOverview } from "./api";
 import { setSharedPool, useRoute, useSharedPool } from "./router";
-import { BackendDownCard, CenterPage, DeniedCard, ExpiredCard, Shell, ShellSkeleton, SkipLink, TITLES } from "./shell";
+import { BackendDownCard, CenterPage, DeniedCard, ExpiredCard, Shell, ShellSkeleton, SkipLink, titleOf } from "./shell";
 import { LoadError, Loading, Notice, TechDetails, type Ctx } from "./ui";
 import { Overview } from "./pages/Overview";
 import { Requests } from "./pages/Requests";
-import { Blocks } from "./pages/Blocks";
 import { Limits } from "./pages/Limits";
+import { RuleForm } from "./pages/RuleForm";
+import { Pool } from "./pages/Pool";
 import { Changes } from "./pages/Changes";
-import { Egress } from "./pages/Egress";
+import { Audit } from "./pages/Audit";
+import { Roles } from "./pages/Roles";
 
 export function App() {
   const route = useRoute();
@@ -68,8 +70,8 @@ export function App() {
   }, [urlPool]);
 
   useEffect(() => {
-    document.title = `${TITLES[route.page]} · idp-gateway 控制台`;
-  }, [route.page]);
+    document.title = `${titleOf(route.page, route.params)} · idp-gateway 控制台`;
+  }, [route.page, route.params]);
 
   if (meError) {
     return (
@@ -97,13 +99,13 @@ export function App() {
 
   // 池清单读不到：只在这里说一遍（总览自己读总览，它说它的）。后端整个不应答时由下面那条总的提示说。
   const poolsProblem = poolsError && route.page !== "overview" && poolsError.status !== 0 ? poolsError : null;
-  const ctx: Ctx = { canWrite: me.role === "operator", pools, poolsError: poolsError?.message ?? "" };
+  const ctx: Ctx = { canWrite: me.role === "operator", sub: me.sub, pools, poolsError: poolsError?.message ?? "" };
   return (
     <>
       <SkipLink />
       <Shell me={me} page={route.page} pool={sharedPool}>
         <div className="page-head">
-          <h1>{TITLES[route.page]}</h1>
+          <h1>{titleOf(route.page, route.params)}</h1>
         </div>
         {!ctx.canWrite ? (
           <Notice tone="unknown">
@@ -127,10 +129,12 @@ export function App() {
         {/* key 让换页时状态重置；页面内部改筛选条件不换 key */}
         {route.page === "overview" ? <Overview key={"overview" + attempt} ctx={ctx} /> : null}
         {route.page === "requests" ? <Requests key={"requests" + attempt} ctx={ctx} params={route.params} /> : null}
-        {route.page === "blocks" ? <Blocks key={"blocks" + attempt + route.params.toString()} ctx={ctx} params={route.params} /> : null}
-        {route.page === "limits" ? <Limits key={"limits" + attempt} ctx={ctx} params={route.params} /> : null}
-        {route.page === "changes" ? <Changes key={"changes" + attempt} ctx={ctx} params={route.params} /> : null}
-        {route.page === "egress" ? <Egress key={"egress" + attempt} ctx={ctx} params={route.params} /> : null}
+        {route.page === "limits" ? <Limits key={"limits" + attempt + route.params.toString()} ctx={ctx} params={route.params} /> : null}
+        {route.page === "rule" ? <RuleForm key={"rule" + attempt + route.params.toString()} ctx={ctx} params={route.params} /> : null}
+        {route.page === "pool" ? <Pool key={"pool" + attempt + route.params.toString()} ctx={ctx} params={route.params} /> : null}
+        {route.page === "changes" ? <Changes key={"changes" + attempt + route.params.toString()} ctx={ctx} params={route.params} /> : null}
+        {route.page === "audit" ? <Audit key={"audit" + attempt + route.params.toString()} ctx={ctx} params={route.params} /> : null}
+        {route.page === "roles" ? <Roles key={"roles" + attempt} ctx={ctx} /> : null}
       </Shell>
     </>
   );

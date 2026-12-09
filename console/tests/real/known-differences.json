@@ -1,0 +1,56 @@
+{
+ "POST /v1/blocks": {
+  "ONLY_REAL $.block.backend string": "stub answers one fixed block; the real answer echoes the block asked for (backend only when one was asked, expires_at only when one was given). The page reads none of it.",
+  "OPTIONAL $.block.expires_at stub=always real=sometimes": "stub answers one fixed block; the real answer echoes the block asked for (backend only when one was asked, expires_at only when one was given). The page reads none of it."
+ },
+ "POST /v1/limits/upsert_rule": {
+  "ONLY_REAL $.after.burst number": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.after.match object": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.after.replaces array": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.after.replaces[] string": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "TYPE $.before stub=null real=null|object": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.before.burst number": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.before.id string": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.before.key_dimensions array": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.before.key_dimensions[] string": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.before.match object": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.before.max_requests number": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.before.replaces array": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.before.replaces[] string": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.before.window_seconds number": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version."
+ },
+ "POST /v1/limits/remove_rule": {
+  "ONLY_REAL $.before.burst number": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.before.match object": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.before.replaces array": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version.",
+  "ONLY_REAL $.before.replaces[] string": "stub answers one fixed rule echo; the real answer echoes the rule saved or removed (burst, match, replaces only when the rule has them; before is null on an add). The page reads only version."
+ },
+ "POST /v1/blocks/remove": {
+  "ONLY_REAL $.removed.backend string": "stub answers one fixed block; the real answer echoes the block asked for (backend only when one was asked, expires_at only when one was given). The page reads none of it.",
+  "OPTIONAL $.removed.expires_at stub=always real=sometimes": "stub answers one fixed block; the real answer echoes the block asked for (backend only when one was asked, expires_at only when one was given). The page reads none of it."
+ },
+ "/v1/requests": {
+  "OPTIONAL $.requests[].gateway.decision_id stub=always real=sometimes": "the real gateway line has no decision_id when the request never reached the limiter (a 404 with no matching route, decisions is []); no stub row is like that, the page's 'no decision line' wording is checked by tests/real/05-requests.real.ts"
+ },
+ "/v1/audit": {
+  "OPTIONAL $.records[].revocation_epoch stub=always real=sometimes": "the real audit line leaves revocation_epoch out while the epoch is still 0 (omitempty), i.e. the first decisions before any stop or restore; the stub's rows are all later"
+ },
+ "/v1/changes": {
+  "TYPE $.events[].console_record stub=null|object real=object": "a change made outside the console (reload_limits by an install script, nobody's sub or role) has no console record; the real harness makes no such change (it would need to write the limits file under the running limiter)",
+  "OPTIONAL $.events[].console_record.downstream_status stub=sometimes real=always": "the stub's failed console records (result failed) have no downstream_status and no ref because there was no answer; the real run produced only answered ones",
+  "OPTIONAL $.events[].console_record.ref stub=sometimes real=always": "the stub's failed console records (result failed) have no downstream_status and no ref because there was no answer; the real run produced only answered ones",
+  "OPTIONAL $.events[].limiter_record.after stub=sometimes real=always": "the stub's reload_limits record has no before and after (not a rule or block change); the real run made no reload",
+  "OPTIONAL $.events[].limiter_record.before stub=sometimes real=always": "the stub's reload_limits record has no before and after (not a rule or block change); the real run made no reload",
+  "OPTIONAL $.events[].role stub=sometimes real=always": "a change made outside the console (reload_limits by an install script, nobody's sub or role) has no console record; the real harness makes no such change (it would need to write the limits file under the running limiter)",
+  "OPTIONAL $.events[].target stub=sometimes real=always": "a change made outside the console (reload_limits by an install script, nobody's sub or role) has no console record; the real harness makes no such change (it would need to write the limits file under the running limiter)"
+ },
+ "/v1/overview": {
+  "OPTIONAL $.pools[].keeper.condition stub=always real=sometimes": "keeper fields in the real answer come and go with the keeper's state (unreachable: only health, release null, keeper_error); the stub shows that state through the poolDown scenario in server.mjs, not in the base fixture",
+  "OPTIONAL $.pools[].keeper.last_look_at stub=always real=sometimes": "keeper fields in the real answer come and go with the keeper's state (unreachable: only health, release null, keeper_error); the stub shows that state through the poolDown scenario in server.mjs, not in the base fixture",
+  "OPTIONAL $.pools[].keeper.last_look_failed stub=always real=sometimes": "keeper fields in the real answer come and go with the keeper's state (unreachable: only health, release null, keeper_error); the stub shows that state through the poolDown scenario in server.mjs, not in the base fixture",
+  "OPTIONAL $.pools[].keeper.last_reconcile_at stub=always real=sometimes": "keeper fields in the real answer come and go with the keeper's state (unreachable: only health, release null, keeper_error); the stub shows that state through the poolDown scenario in server.mjs, not in the base fixture",
+  "OPTIONAL $.pools[].keeper.reconcile_outcome stub=always real=sometimes": "keeper fields in the real answer come and go with the keeper's state (unreachable: only health, release null, keeper_error); the stub shows that state through the poolDown scenario in server.mjs, not in the base fixture",
+  "TYPE $.pools[].keeper.release stub=object real=null|object": "keeper fields in the real answer come and go with the keeper's state (unreachable: only health, release null, keeper_error); the stub shows that state through the poolDown scenario in server.mjs, not in the base fixture",
+  "ONLY_REAL $.pools[].keeper_error string": "keeper fields in the real answer come and go with the keeper's state (unreachable: only health, release null, keeper_error); the stub shows that state through the poolDown scenario in server.mjs, not in the base fixture"
+ }
+}

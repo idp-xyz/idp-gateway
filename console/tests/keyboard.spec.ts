@@ -18,7 +18,7 @@ test("the navigation, the user and the sign-out link are all reachable by keyboa
   const s = await start(page, context, "normal");
   await visit(s, "/overview");
   await waitContent(page, "overview");
-  await tabTo(page, page.getByRole("link", { name: "出站", exact: true }));
+  await tabTo(page, page.getByRole("link", { name: "出站审计", exact: true }));
   expect(await focusIsVisible(page)).toBe(true);
   await tabTo(page, page.getByRole("link", { name: "退出登录" }));
   expect(await focusIsVisible(page)).toBe(true);
@@ -59,108 +59,227 @@ test("requests: segmented control by arrow keys, search by Enter", async ({ page
   await expect(page.locator(".detail-row pre")).toBeVisible();
 });
 
-test("blocks: add a block with the keyboard only, nothing is sent before the confirmation", async ({ page, context }) => {
+const REASON = "理由（必填，会记进修改记录）";
+
+test("blocks: add a block with the keyboard only (an expiry preset by arrow keys), nothing is sent before the confirmation", async ({ page, context }) => {
   const s = await start(page, context, "normal");
-  await visit(s, "/blocks");
-  await waitContent(page, "blocks");
-  await tabTo(page, page.getByLabel("对象的值"));
+  await visit(s, "/limits?pool=ingress&tab=blocks");
+  await waitContent(page, "limits-blocks");
+  await tabTo(page, page.getByLabel("调用方的 id"));
   await page.keyboard.type("kbd-caller");
-  await tabTo(page, page.getByLabel("理由（必填）"));
+  // 到期预设：走到「不自动解封」这一组，方向键换成 7 天
+  await tabTo(page, page.getByRole("radio", { name: "不自动解封" }));
+  expect(await focusIsVisible(page)).toBe(true);
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("radio", { name: "7 天" })).toBeChecked();
+  await tabTo(page, page.getByLabel(REASON));
   await page.keyboard.type("keyboard test");
   await page.keyboard.press("Enter"); // 在输入框里按 Enter 提交表单：只到确认，不发
-  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await expect(page.getByRole("dialog")).toBeVisible();
   expect(await posts(s)).toHaveLength(0);
+  // 确认框里焦点在「取消」，确认在它后面
+  await expect(page.getByRole("dialog").getByRole("button", { name: "取消" })).toBeFocused();
   await tabTo(page, page.getByRole("button", { name: "确认封禁" }));
   expect(await focusIsVisible(page)).toBe(true);
   await page.keyboard.press("Enter");
-  await expect(page.getByText("已封禁 调用方 kbd-caller")).toBeVisible();
+  await expect(page.getByText("已封禁调用方 kbd-caller")).toBeVisible();
   const sent = await posts(s);
   expect(sent).toHaveLength(1);
   expect(sent[0].path).toBe("/v1/blocks");
   expect(sent[0].body).toMatchObject({ pool: "ingress", kind: "subject", value: "kbd-caller", reason: "keyboard test" });
+  const exp = new Date((sent[0].body as { expires_at: string }).expires_at).getTime();
+  expect(Math.abs(exp - (Date.now() + 7 * 86400_000))).toBeLessThan(120_000);
 });
 
-test("blocks: lift a block with the keyboard only", async ({ page, context }) => {
+test("dialogs: Esc closes them and focus goes back to the button that opened them", async ({ page, context }) => {
   const s = await start(page, context, "normal");
-  await visit(s, "/blocks");
-  await waitContent(page, "blocks");
+  await visit(s, "/limits?pool=ingress&tab=blocks");
+  await waitContent(page, "limits-blocks");
+  // 解封的确认框
+  const unblock = page.getByRole("button", { name: "解封…" }).first();
+  await tabTo(page, unblock);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByRole("dialog").getByLabel(REASON)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(unblock).toBeFocused();
+  // 新增封禁的确认框
+  await page.getByLabel("调用方的 id").fill("esc-caller");
+  await page.getByLabel(REASON).fill("esc");
+  const add = page.getByRole("button", { name: "封禁…" });
+  await add.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(add).toBeFocused();
+  // 背景不可点：框开着，点背景上的按钮没有反应，框仍然开着
+  await add.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.mouse.click(5, 5);
+  await expect(page.getByRole("dialog")).toBeVisible();
+  expect(await posts(s)).toHaveLength(0);
+});
+
+test("blocks: lift a block with the keyboard only (reason in the dialog)", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/limits?pool=ingress&tab=blocks");
+  await waitContent(page, "limits-blocks");
   await tabTo(page, page.getByRole("button", { name: "解封…" }).first());
   await page.keyboard.press("Enter");
-  await tabTo(page, page.getByRole("form", { name: "解封" }).getByLabel("理由（必填）"));
-  await page.keyboard.type("keyboard lift");
-  await page.keyboard.press("Enter");
+  await page.keyboard.type("keyboard lift"); // 焦点已经在框里的理由输入上
+  await page.keyboard.press("Tab");
   expect(await posts(s)).toHaveLength(0);
   await tabTo(page, page.getByRole("button", { name: "确认解封" }));
   await page.keyboard.press("Enter");
   await expect.poll(async () => (await posts(s)).length).toBe(1);
   expect((await posts(s))[0].path).toBe("/v1/blocks/remove");
+  expect((await posts(s))[0].body).toMatchObject({ reason: "keyboard lift" });
 });
 
-test("limits: open the add-rule form and save a rule with the keyboard only", async ({ page, context }) => {
+test("rules: add a rule with the keyboard only", async ({ page, context }) => {
   const s = await start(page, context, "normal");
-  await visit(s, "/limits");
-  await waitContent(page, "limits");
-  await tabTo(page, page.getByRole("button", { name: "添加规则…" }));
+  await visit(s, "/limits?pool=ingress&tab=rules");
+  await waitContent(page, "limits-rules");
+  await tabTo(page, page.getByRole("link", { name: "添加规则" }));
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("form", { name: "添加规则" })).toBeVisible();
-  await tabTo(page, page.getByRole("textbox", { name: "规则 id", exact: true }));
-  await page.keyboard.type("kbd-rule");
-  await tabTo(page, page.getByRole("checkbox", { name: /调用方 subject/ }));
-  await page.keyboard.press("Space");
-  await tabTo(page, page.getByLabel("max_requests"));
-  await page.keyboard.type("50");
-  await tabTo(page, page.getByLabel("window_seconds"));
+  const form = page.getByRole("form", { name: "添加规则" });
+  await expect(form).toBeVisible();
+  await tabTo(page, form.getByLabel("每几秒"));
   await page.keyboard.type("60");
-  await tabTo(page, page.getByRole("form", { name: "添加规则" }).getByLabel("理由（必填）"));
+  await tabTo(page, form.getByLabel("最多几次"));
+  await page.keyboard.type("50");
+  await tabTo(page, form.getByRole("checkbox", { name: /每个调用方/ }));
+  await page.keyboard.press("Space");
+  await tabTo(page, form.getByLabel("规则的名字"));
+  await page.keyboard.type("kbd-rule");
+  await tabTo(page, form.getByLabel(REASON));
   await page.keyboard.type("keyboard rule");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await expect(page.getByRole("dialog")).toBeVisible();
   expect(await posts(s)).toHaveLength(0);
-  await tabTo(page, page.getByRole("button", { name: "确认修改" }));
+  await tabTo(page, page.getByRole("button", { name: "确认保存" }));
   await page.keyboard.press("Enter");
   await expect.poll(async () => (await posts(s)).length).toBe(1);
   expect((await posts(s))[0].body).toMatchObject({ pool: "ingress", rule: { id: "kbd-rule", key_dimensions: ["subject"], max_requests: 50, window_seconds: 60 } });
 });
 
-test("changes: search by keyboard", async ({ page, context }) => {
+test("rules: edit a rule with the keyboard only", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/limits?pool=ingress&tab=rules");
+  await waitContent(page, "limits-rules");
+  await tabTo(page, page.getByRole("link", { name: "修改…" }).first());
+  await page.keyboard.press("Enter");
+  const form = page.getByRole("form", { name: /修改规则/ });
+  await expect(form).toBeVisible();
+  await expect(form.getByLabel("规则的名字")).toHaveValue("default-per-subject");
+  await tabTo(page, form.getByLabel("最多几次"));
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("700");
+  await tabTo(page, form.getByLabel(REASON));
+  await page.keyboard.type("raise");
+  await page.keyboard.press("Enter");
+  await tabTo(page, page.getByRole("button", { name: "确认保存" }));
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await posts(s)).length).toBe(1);
+  expect((await posts(s))[0].body).toMatchObject({ rule: { id: "default-per-subject", max_requests: 700, window_seconds: 60, burst: 100 }, reason: "raise" });
+});
+
+test("rules: delete a rule with the keyboard only", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/limits?pool=ingress&tab=rules");
+  await waitContent(page, "limits-rules");
+  await tabTo(page, page.getByRole("button", { name: "删除…" }).first());
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("obsolete");
+  await page.keyboard.press("Enter"); // 在理由里按 Enter 提交框里的表单（就是确认）
+  await expect.poll(async () => (await posts(s)).length).toBe(1);
+  expect((await posts(s))[0].path).toBe("/v1/limits/remove_rule");
+});
+
+test("egress: stop and restore with the keyboard only", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/limits?pool=wanbexpress&tab=egress");
+  await waitContent(page, "limits-egress");
+  const stop = page.getByRole("button", { name: "停用…" });
+  await tabTo(page, stop);
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("账户 id")).toBeFocused();
+  await page.keyboard.type("acct-kbd");
+  await tabTo(page, dialog.getByLabel(REASON));
+  await page.keyboard.type("keyboard stop");
+  expect(await posts(s)).toHaveLength(0);
+  await tabTo(page, dialog.getByRole("button", { name: "确认停用" }));
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await posts(s)).length).toBe(1);
+  await expect(dialog).toBeHidden();
+
+  const restore = page.getByRole("button", { name: "恢复…" }).first();
+  await tabTo(page, restore);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("keyboard restore");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await posts(s)).length).toBe(2);
+  expect((await posts(s))[1].body).toMatchObject({ revoked: false, reason: "keyboard restore" });
+});
+
+test("tabs on the limits page: arrow keys change the tab", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/limits?pool=ingress&tab=blocks");
+  await waitContent(page, "limits-blocks");
+  await page.getByRole("tab", { name: "封禁" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "额度规则" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel")).toBeVisible();
+});
+
+test("changes: the filters work by keyboard", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await visit(s, "/changes");
   await waitContent(page, "changes");
+  await tabTo(page, page.getByRole("radio", { name: "全部", exact: true }));
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("radio", { name: "封禁", exact: true })).toBeChecked();
+  await expect(page).toHaveURL(/kind=block/);
+  await tabTo(page, page.getByLabel("最多几条"));
   const before = (await log(s)).filter((r) => r.path === "/v1/changes").length;
-  await tabTo(page, page.getByRole("button", { name: "查询", exact: true }));
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowDown");
   await expect.poll(async () => (await log(s)).filter((r) => r.path === "/v1/changes").length).toBeGreaterThan(before);
 });
 
-test("egress: audit search, revoke and ban by keyboard", async ({ page, context }) => {
+test("audit: search by keyboard", async ({ page, context }) => {
   const s = await start(page, context, "normal");
-  await visit(s, "/egress");
-  await waitContent(page, "egress");
+  await visit(s, "/audit");
+  await waitContent(page, "audit");
   const before = (await log(s)).filter((r) => r.path === "/v1/audit").length;
   await tabTo(page, page.getByRole("form", { name: "审计筛选" }).getByRole("button", { name: "查询" }));
   await page.keyboard.press("Enter");
   await expect.poll(async () => (await log(s)).filter((r) => r.path === "/v1/audit").length).toBeGreaterThan(before);
+});
 
-  const revoke = page.getByRole("form", { name: "撤销或恢复账户" });
-  await tabTo(page, revoke.getByLabel("账户"));
-  await page.keyboard.type("acct-kbd");
-  await tabTo(page, revoke.getByLabel("理由（必填）"));
-  await page.keyboard.type("keyboard revoke");
-  await tabTo(page, revoke.getByRole("button", { name: "撤销…" }));
-  await page.keyboard.press("Enter");
+test("the other dialogs close with Esc too, and focus goes back to the opener", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  const openAndEsc = async (opener: import("@playwright/test").Locator) => {
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toBeHidden();
+    await expect(opener).toBeFocused();
+  };
+  await visit(s, "/limits?pool=ingress&tab=rules");
+  await waitContent(page, "limits-rules");
+  await openAndEsc(page.getByRole("button", { name: "删除…" }).first());
+  await visit(s, "/limits?pool=wanbexpress&tab=egress");
+  await waitContent(page, "limits-egress");
+  await openAndEsc(page.getByRole("button", { name: "停用…" }));
+  await openAndEsc(page.getByRole("button", { name: "恢复…" }).first());
+  await visit(s, "/limits/rule?pool=ingress&id=default-per-subject");
+  await waitContent(page, "rule-edit");
+  await page.getByLabel(REASON).fill("esc");
+  await openAndEsc(page.getByRole("button", { name: "保存规则…" }));
   expect(await posts(s)).toHaveLength(0);
-  await tabTo(page, page.getByRole("button", { name: "确认撤销" }));
-  await page.keyboard.press("Enter");
-  await expect.poll(async () => (await posts(s)).length).toBe(1);
-
-  const ban = page.getByRole("form", { name: "封禁或解封操作" });
-  await tabTo(page, ban.getByLabel("操作 id"));
-  await page.keyboard.type("cancelOrder");
-  await tabTo(page, ban.getByLabel("理由（必填）"));
-  await page.keyboard.type("keyboard ban");
-  await tabTo(page, ban.getByRole("button", { name: "封禁…" }));
-  await page.keyboard.press("Enter");
-  await tabTo(page, page.getByRole("button", { name: "确认封禁" }));
-  await page.keyboard.press("Enter");
-  await expect.poll(async () => (await posts(s)).length).toBe(2);
 });

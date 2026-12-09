@@ -1,16 +1,24 @@
 import type { ReactNode } from "react";
 import { loginUrl, signOutUrl, type Failure, type Me } from "./api";
-import { PAGES, hrefOf, type Page } from "./router";
+import { hrefOf, type Page } from "./router";
 import { CopyButton, TechDetails } from "./ui";
 
 export const TITLES: Record<Page, string> = {
   overview: "总览",
   requests: "请求",
-  blocks: "封禁",
-  limits: "额度",
+  limits: "限流与封禁",
+  rule: "限流与封禁",
+  pool: "池",
   changes: "修改记录",
-  egress: "出站",
+  audit: "出站审计",
+  roles: "谁能用控制台",
 };
+// 页面的标题（h1 与浏览器标签）：添加与修改规则是同一个页面，按地址里有没有 id 区分。
+export const titleOf = (page: Page, params: URLSearchParams) => (page === "rule" ? (params.get("id") ? "修改额度规则" : "添加额度规则") : TITLES[page]);
+
+// 左侧导航：次序固定。「谁能用控制台」在用户那一块里，添加与修改规则算在限流与封禁下面。
+const NAV: Page[] = ["overview", "requests", "limits", "pool", "changes", "audit"];
+const NO_POOL: Page[] = ["overview", "audit", "roles"];
 
 export function SkipLink() {
   return (
@@ -44,10 +52,13 @@ export function Shell({ me, page, pool, children }: { me: Me; page: Page; pool: 
         <Brand env={me.environment} />
         <nav className="side-nav" aria-label="页面">
           <ul>
-            {PAGES.map((p) => (
+            {NAV.map((p) => (
               <li key={p}>
-                {/* 池的选择跟着走：换页时地址里带着最近选的池 */}
-                <a href={hrefOf(p, p === "overview" ? {} : { pool })} aria-current={page === p ? "page" : undefined}>
+                {/* 池的选择跟着走：换页时地址里带着最近选的池；限流与封禁默认打开封禁标签 */}
+                <a
+                  href={hrefOf(p, NO_POOL.includes(p) ? {} : { pool, tab: p === "limits" ? "blocks" : undefined })}
+                  aria-current={page === p || (page === "rule" && p === "limits") ? "page" : undefined}
+                >
                   {TITLES[p]}
                 </a>
               </li>
@@ -60,6 +71,7 @@ export function Shell({ me, page, pool, children }: { me: Me; page: Page; pool: 
             <span>{me.role === "operator" ? "操作员" : "查看者"}</span>
             <a href={signOutUrl()}>退出登录</a>
           </div>
+          <a href={hrefOf("roles")} aria-current={page === "roles" ? "page" : undefined}>谁能用控制台</a>
         </div>
       </aside>
       <main id="main" className="main" tabIndex={-1}>

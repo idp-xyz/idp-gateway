@@ -3,7 +3,13 @@
 import { expect, test } from "@playwright/test";
 import { start, visit, waitContent } from "./helpers";
 
-for (const id of ["overview", "requests"] as const) {
+// 总览与限流与封禁各量一次（ADR-0032 工作包 1 的要求）；请求页照旧。
+const VIEWS = [
+  { id: "overview", hash: "/overview", action: "立即刷新" },
+  { id: "limits-blocks", hash: "/limits?pool=ingress&tab=blocks", action: "tab:额度规则" },
+  { id: "requests", hash: "/requests", action: "查询" },
+] as const;
+for (const { id, hash, action } of VIEWS) {
   test(`web vitals on ${id}`, async ({ page, context }) => {
     await page.addInitScript(() => {
       const w = window as unknown as { __v: { lcp: number; cls: number; inp: number } };
@@ -13,10 +19,11 @@ for (const id of ["overview", "requests"] as const) {
       new PerformanceObserver((l) => l.getEntries().forEach((e) => { if ((e as PerformanceEventTiming).interactionId) w.__v.inp = Math.max(w.__v.inp, e.duration); })).observe({ type: "event", durationThreshold: 16, buffered: true } as PerformanceObserverInit);
     });
     const s = await start(page, context, "normal");
-    await visit(s, `/${id}`);
+    await visit(s, hash);
     await waitContent(page, id);
     // 互动：点一下主要的按钮，再按一个键
-    await page.getByRole("button", { name: id === "overview" ? "立即刷新" : "查询", exact: true }).click();
+    if (action.startsWith("tab:")) await page.getByRole("tab", { name: action.slice(4) }).click();
+    else await page.getByRole("button", { name: action, exact: true }).click();
     await page.waitForLoadState("networkidle");
     await page.keyboard.press("Tab");
     await page.waitForTimeout(300);

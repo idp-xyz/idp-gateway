@@ -7,7 +7,8 @@
     "build": "tsc --noEmit && vite build",
     "dev": "vite",
     "test": "playwright test",
-    "test:unit": "playwright test tests/contrast.spec.ts"
+    "test:unit": "playwright test tests/contrast.spec.ts tests/wording.spec.ts",
+    "test:real": "node tests/real/run.mjs"
   },
   "dependencies": {
     "react": "18.3.1",

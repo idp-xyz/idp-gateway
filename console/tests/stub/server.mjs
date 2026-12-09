@@ -12,13 +12,25 @@
 //   empty       空：各张表都没有行
 //   quiet       几乎没有流量：每张表一两行
 //   poolDown    sfintl 池的看守读不到（总览里 keeper_error），它的撤销表与操作封禁表 502
+//   poolDownFresh 同 poolDown，但「需要处理」里还没有「看守读不到」（读不到不到一分钟）
+//   keeperStale sfintl 的看守数据过期（最近一次看是 10 分钟前，状态 stale）
 //   limiterDown 入口池的限流服务读不到（总览里 reachable=false，封禁表与额度表 502，改动记录 unavailable）
 //   backendDown 整个后端不应答（连接直接断开）
 //   expired     登录过期：所有 /v1 都是 401
 //   denied      不在名单上：所有 /v1 都是 403（正文是 {"error":"forbidden","sub":…}，和真的一样）
+//   allAttention 正常，但总览的「需要处理」十六种各有一项（fixtures.json 的 attention_all）
 //   slow        正常，但每个 GET 慢 1.5 秒（看加载中的占位）
 //   noEnv       正常，但 /v1/me 没有 environment（启动时没给 --environment-label）
 //   evilEnv     正常，但 environment 是一段 HTML（真的后端不会放行这样的值；页面要当文本显示）
+//
+// 写操作的几个固定的触发（理由写成这几个词；形状照 internal/opsconsole 的 Surface 与 Mutate 写出来的，见 console/src/writes.ts）：
+//   dup（封禁的值）           409 already_blocked
+//   stale-test                409 version_conflict（额度表）
+//   max_requests 为 1 的规则  422 invalid_rules
+//   not-persisted             已生效但没有写进文件：封禁是 502 downstream_error，下游是 500 block_in_effect_not_persisted；
+//                             停用账户、停用操作是 502 downstream_error，下游的 outcome 是 REVOKED_NOT_WRITTEN、BANNED_NOT_WRITTEN
+//   unknown-result            不知道有没有生效：502 downstream_unreachable
+//   record-missing            下游改了，控制台的记录没写成：500 change_in_effect_console_audit_not_written
 //
 // 控制口：GET /__stub/log?id=<编号> 给出这个编号收到的 /v1 请求（方法、路径、查询、正文）；POST /__stub/reset?id=<编号> 清掉。
 import fs from "node:fs";
@@ -174,17 +186,29 @@ async function api(req, res, url, scenario) {
     if ((route === "/v1/limits/upsert_rule" || route === "/v1/limits/remove_rule") && reason === "stale-test")
       return reply(409, { error: "version_conflict", current_version: "9f2c4e7a1b63" });
     if (route === "/v1/limits/upsert_rule" && b.rule && b.rule.max_requests === 1) return reply(422, { error: "invalid_rules", detail: "rule rejected by the stub: max_requests 1" });
+    // 三种非常规的结局（理由写成触发词）。
+    if (reason === "unknown-result") return reply(502, { error: "downstream_unreachable" });
+    let ok;
     if (route === "/v1/revocations") {
-      const body = shifted(fixtures.post[route]);
-      Object.assign(body, { account_id: b.account_id, revoked: b.revoked === true, outcome: b.revoked ? "REVOKED" : "LIFTED" });
-      return reply(200, body);
+      ok = shifted(fixtures.post[route]);
+      Object.assign(ok, { account_id: b.account_id, revoked: b.revoked === true, outcome: b.revoked ? "REVOKED" : "LIFTED" });
+    } else if (route === "/v1/operation-bans") {
+      ok = shifted(fixtures.post[route]);
+      Object.assign(ok, { operation_id: b.operation_id, banned: b.banned === true, outcome: b.banned ? "BANNED" : "LIFTED" });
+    } else {
+      ok = shifted(fixtures.post[route]);
     }
-    if (route === "/v1/operation-bans") {
-      const body = shifted(fixtures.post[route]);
-      Object.assign(body, { operation_id: b.operation_id, banned: b.banned === true, outcome: b.banned ? "BANNED" : "LIFTED" });
-      return reply(200, body);
+    if (reason === "not-persisted") {
+      if (route === "/v1/blocks")
+        return reply(502, { error: "downstream_error", downstream_status: 500, downstream: { ...ok, in_effect: true, persisted: false, error: "block_in_effect_not_persisted" } });
+      if (route === "/v1/revocations" || route === "/v1/operation-bans") {
+        const stop = b.revoked === true || b.banned === true;
+        const outcome = stop ? (route === "/v1/revocations" ? "REVOKED_NOT_WRITTEN" : "BANNED_NOT_WRITTEN") : "LIFT_NOT_WRITTEN";
+        return reply(502, { error: "downstream_error", downstream_status: 500, downstream: { ...ok, outcome, http_status: 500 } });
+      }
     }
-    return reply(200, shifted(fixtures.post[route]));
+    if (reason === "record-missing") return reply(500, { error: "change_in_effect_console_audit_not_written", downstream: ok });
+    return reply(200, ok);
   }
 
   if (req.method !== "GET") {
@@ -225,14 +249,28 @@ async function api(req, res, url, scenario) {
         Object.assign(l, { buckets: 1, active_blocks: 1, blocks_older_than_7_days: 0 });
         data.attention = data.attention.filter((a) => a.kind !== "blocks_stale");
       }
-      if (scenario.name === "poolDown") {
+      if (scenario.name === "poolDown" || scenario.name === "poolDownFresh") {
         const p = data.pools.find((x) => x.name === "sfintl");
         p.keeper = { health: "unreachable", release: null };
         p.keeper_error = 'Get "http://127.0.0.1:19161/metrics": dial tcp 127.0.0.1:19161: connect: connection refused';
         // 读不到看守时只剩「看守读不到」和不靠看守的项（证书）。
         data.attention = data.attention.filter((a) => a.pool !== "sfintl" || a.kind === "certificate_expiring");
-        data.attention.push({ kind: "keeper_down", pool: "sfintl", severity: "action", since: shifted("2026-12-09T07:50:00Z"), facts: { last_reachable_at: shifted("2026-12-09T07:49:40Z") } });
+        // poolDownFresh：控制台刚启动，「看守读不到」还没有持续满一分钟，所以「需要处理」里还没有这一项。
+        if (scenario.name === "poolDown") {
+          data.attention.push({ kind: "keeper_down", pool: "sfintl", severity: "action", since: shifted("2026-12-09T07:50:00Z"), facts: { last_reachable_at: shifted("2026-12-09T07:49:40Z") } });
+          data.attention.sort(bySeverity);
+        }
+      }
+      if (scenario.name === "keeperStale") {
+        // 看守在跑，但最近一次看已经是 10 分钟前（间隔 5 秒）：数据过期，靠看守才知道的几项不知道。
+        const p = data.pools.find((x) => x.name === "sfintl");
+        p.keeper.health = "stale";
+        p.keeper.last_look_at = shifted("2026-12-09T07:50:00Z");
+        data.attention.push({ kind: "keeper_stale", pool: "sfintl", severity: "watch", facts: { look_interval_seconds: 5, threshold_looks: 5, last_look_at: shifted("2026-12-09T07:50:00Z"), seconds_since_last_look: 600 } });
         data.attention.sort(bySeverity);
+      }
+      if (scenario.name === "allAttention") {
+        data.attention = shifted(fixtures.attention_all).sort(bySeverity);
       }
       if (scenario.name === "limiterDown") {
         const p = data.pools.find((x) => x.limiter);
@@ -246,13 +284,14 @@ async function api(req, res, url, scenario) {
     case "/v1/requests": {
       if (!pool) return reply(400, { error: "bad_request", detail: "pool is required" });
       if (!(pool in POOLS)) return reply(404, { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` });
-      let rows = data.requests;
+      let rows = POOLS[pool] === "egress" ? shifted(fixtures.requests_egress) : data.requests;
       if (empty) rows = [];
       if (quiet) rows = rows.slice(0, 1);
-      if (q("subject")) rows = rows.filter((r) => (r.gateway ?? r.decisions[0]).subject === q("subject"));
-      if (q("decision_id")) rows = rows.filter((r) => (r.gateway ?? r.decisions[0]).decision_id === q("decision_id"));
-      if (q("status")) rows = rows.filter((r) => String((r.gateway ?? r.decisions[0]).status) === q("status"));
-      if (q("backend")) rows = rows.filter((r) => (r.gateway ?? r.decisions[0]).backend === q("backend"));
+      if (q("subject")) rows = rows.filter((r) => (r.gateway?.subject ?? r.decisions[0]?.subject) === q("subject"));
+      if (q("decision_id")) rows = rows.filter((r) => (r.gateway?.decision_id ?? r.decisions[0]?.decision_id) === q("decision_id"));
+      if (q("status")) rows = rows.filter((r) => String(r.gateway?.status ?? r.decisions[0]?.status) === q("status"));
+      // 后端只在限流服务的行里（真的网关行没有 backend）
+      if (q("backend")) rows = rows.filter((r) => (r.decisions[0] ?? r.gateway).backend === q("backend"));
       const limit = Number(q("limit") || 50);
       const truncated = rows.length > limit;
       return reply(200, { requests: rows.slice(0, limit), truncated, missing_days: [] });

@@ -4,15 +4,22 @@ import { randomUUID } from "node:crypto";
 import { expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
 export type Scenario =
-  | "normal" | "viewer" | "empty" | "quiet" | "poolDown" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv";
+  | "normal" | "viewer" | "empty" | "quiet" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "keeperStale";
 
+// 每一页、每个标签、规则表单页都是一个「视图」：通用的断言（pages.spec、tables.spec、viewer.spec）对每个视图跑一遍。
+// nav 是导航里应该是当前页的那一项；user 为真表示它在用户那一块里（谁能用控制台），不在 nav 里。
 export const PAGES = [
-  { id: "overview", title: "总览" },
-  { id: "requests", title: "请求" },
-  { id: "blocks", title: "封禁" },
-  { id: "limits", title: "额度" },
-  { id: "changes", title: "修改记录" },
-  { id: "egress", title: "出站" },
+  { id: "overview", hash: "/overview", title: "总览", nav: "总览" },
+  { id: "requests", hash: "/requests", title: "请求", nav: "请求" },
+  { id: "pool", hash: "/pool?pool=ingress", title: "池", nav: "池" },
+  { id: "limits-blocks", hash: "/limits?pool=ingress&tab=blocks", title: "限流与封禁", nav: "限流与封禁" },
+  { id: "limits-rules", hash: "/limits?pool=ingress&tab=rules", title: "限流与封禁", nav: "限流与封禁" },
+  { id: "limits-egress", hash: "/limits?pool=wanbexpress&tab=egress", title: "限流与封禁", nav: "限流与封禁" },
+  { id: "rule-new", hash: "/limits/rule?pool=ingress", title: "添加额度规则", nav: "限流与封禁" },
+  { id: "rule-edit", hash: "/limits/rule?pool=ingress&id=default-per-subject", title: "修改额度规则", nav: "限流与封禁" },
+  { id: "changes", hash: "/changes", title: "修改记录", nav: "修改记录" },
+  { id: "audit", hash: "/audit", title: "出站审计", nav: "出站审计" },
+  { id: "roles", hash: "/roles", title: "谁能用控制台", nav: "", user: true },
 ] as const;
 export type PageId = (typeof PAGES)[number]["id"];
 
@@ -94,19 +101,47 @@ export async function shotViewport(page: Page, name: string, scheme: string, wid
 
 // 把一页带到「有内容」的状态：请求页要点「查询」，其余页打开就读。
 export async function prepare(page: Page, id: PageId) {
-  if (id === "requests") {
-    await page.getByRole("button", { name: "查询", exact: true }).click();
-    await expect(page.locator("table.requests, .empty")).toBeVisible();
+  switch (id) {
+    case "requests":
+      await page.getByRole("button", { name: "查询", exact: true }).click();
+      await expect(page.locator("table.requests, .empty")).toBeVisible();
+      break;
+    case "overview":
+      await expect(page.getByRole("heading", { name: "需要处理" })).toBeVisible();
+      break;
+    case "pool":
+      await expect(page.getByRole("heading", { name: "逐项检查" })).toBeVisible();
+      break;
+    case "limits-blocks":
+      await expect(page.getByRole("heading", { name: "正在拦截的" })).toBeVisible();
+      await expect(page.locator("table, .empty, [role=alert]").first()).toBeVisible();
+      break;
+    case "limits-rules":
+      await expect(page.getByRole("tab", { name: "额度规则" })).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator("table, .empty, [role=alert]").first()).toBeVisible();
+      break;
+    case "limits-egress":
+      await expect(page.getByRole("tab", { name: "出站停用" })).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator("table, .empty, [role=alert]").first()).toBeVisible();
+      break;
+    case "rule-new":
+    case "rule-edit":
+      // 规则表单（右边写着保存之后会怎样），或者它在这个情形下没有表单可给的话（查看者、没有这条规则）
+      await expect(page.locator("#pv, .notice").first()).toBeVisible();
+      break;
+    case "changes":
+    case "audit":
+    case "roles":
+      await expect(page.locator("table, .events, .empty").first()).toBeVisible();
+      break;
   }
-  if (id === "changes") await expect(page.locator("table, .empty").first()).toBeVisible();
-  if (id === "egress") await expect(page.getByRole("heading", { name: /撤销（池/ })).toBeVisible();
 }
 
 export async function waitContent(page: Page, id: PageId) {
   await settled(page);
   await prepare(page, id);
   await settled(page);
-  // 总览与封禁表等读完之后才有内容；没有任何请求在路上时再量
+  // 各块读完之后才有内容；没有任何请求在路上时再量
   await page.waitForLoadState("networkidle");
 }
 

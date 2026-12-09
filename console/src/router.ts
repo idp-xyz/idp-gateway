@@ -1,38 +1,65 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 // 用 URL 的 hash：静态服务器只认 /ops/ 这一个页面，换路径会 404；hash 不经过服务器，链接也能分享。
-// 页面名这一轮仍是原来的六个（ADR-0032 工作包 1a），所以 #/overview、#/requests、#/blocks、#/limits、#/changes、#/egress
-// 的旧书签原样有效；以后合并页面时在 LEGACY 里加一行把旧名指到新名，不要删旧名。
-export const PAGES = ["overview", "requests", "blocks", "limits", "changes", "egress"] as const;
+// 页面（ADR-0032 工作包 1）：总览、请求、限流与封禁（limits，三个标签）、添加与修改额度规则（limits/rule）、池、修改记录、出站审计、
+// 谁能用控制台（roles）。旧书签在 LEGACY 里指到新页：#/blocks 是限流与封禁的封禁标签，#/egress 是出站审计；
+// #/limits 原来是额度，现在没写 tab 时落在额度规则标签，所以原样有效。以后合并页面时在 LEGACY 里加一行，不要删旧名。
+export const PAGES = ["overview", "requests", "limits", "rule", "pool", "changes", "audit", "roles"] as const;
 export type Page = (typeof PAGES)[number];
 export type Route = { page: Page; params: URLSearchParams };
 
-// 旧名到现名；现在没有要改名的。
-const LEGACY: Record<string, Page> = {};
+// 地址里的名字；rule 在地址里写成 limits/rule。
+const NAME: Record<Page, string> = {
+  overview: "overview", requests: "requests", limits: "limits", rule: "limits/rule", pool: "pool", changes: "changes", audit: "audit", roles: "roles",
+};
+const BY_NAME = new Map(PAGES.map((p) => [NAME[p], p] as const));
 
-export function parseHash(hash: string): Route {
+// 旧名到现名，带上要补的参数。
+const LEGACY: Record<string, { page: Page; params: Record<string, string> }> = {
+  blocks: { page: "limits", params: { tab: "blocks" } },
+  egress: { page: "audit", params: {} },
+};
+
+export function parseHash(hash: string): Route & { legacy?: boolean } {
   const raw = hash.replace(/^#\/?/, "");
   const [name, query = ""] = raw.split("?", 2);
-  const known = (PAGES as readonly string[]).includes(name) ? (name as Page) : undefined;
-  const page = known ?? LEGACY[name] ?? "overview";
-  return { page, params: new URLSearchParams(query) };
+  const params = new URLSearchParams(query);
+  const known = BY_NAME.get(name);
+  if (known) return { page: known, params };
+  const old = LEGACY[name];
+  if (old) {
+    for (const [k, v] of Object.entries(old.params)) if (!params.has(k)) params.set(k, v);
+    return { page: old.page, params, legacy: true };
+  }
+  return { page: "overview", params: new URLSearchParams() };
 }
 
 export function hrefOf(page: Page, params?: Record<string, string | undefined>): string {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params ?? {})) if (v) q.set(k, v);
   const s = q.toString();
-  return `#/${page}${s ? "?" + s : ""}`;
+  return `#/${NAME[page]}${s ? "?" + s : ""}`;
 }
 
 export function useRoute(): Route {
-  const [route, setRoute] = useState(() => parseHash(window.location.hash));
+  const [route, setRoute] = useState(() => read());
   useEffect(() => {
-    const on = () => setRoute(parseHash(window.location.hash));
+    const on = () => setRoute(read());
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
   return route;
+}
+
+// 读地址；旧书签顺手把地址栏改成新的写法（书签下次打开就是新的）。
+function read(): Route {
+  const r = parseHash(window.location.hash);
+  if (r.legacy) {
+    const q: Record<string, string> = {};
+    r.params.forEach((v, k) => (q[k] = v));
+    window.history.replaceState(null, "", hrefOf(r.page, q));
+  }
+  return { page: r.page, params: r.params };
 }
 
 // 页面自己改筛选条件时用：在现有的地址参数上改（undefined 或空串是删掉），换地址但不触发 hashchange，页面不重载。

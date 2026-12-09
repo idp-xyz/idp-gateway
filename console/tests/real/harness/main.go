@@ -1,0 +1,500 @@
+// Command harness 是控制台「对着真的进程」那一组浏览器测试的架子（ADR-0032 工作包 1 的「做出来了」）。
+//
+// 它现场构建并启动：真的 gateway-console（带 --ui console/dist）、gateway-limiter（带管理口）、gateway-logd、gateway-authz（带操作员口）；
+// 证书、JWKS、令牌、名单文件、池清单、限额文件、出站登记表都现做在临时目录里；看守是一个只吐指标文本的替身（keeper.go：
+// 文本由看守自己的导出器写出）；前面一个往每个请求里加令牌头的小代理（浏览器打开的是 --public-origin 那个来源）。
+// 不用 docker，不访问外部域名；结束（SIGTERM、SIGINT）时停掉所有子进程并删掉临时目录。
+//
+//	harness --repo <仓库根> --public-port 19300 --control-port 19301
+//
+// 控制口（只在回环）：GET /ready、GET /info、GET /file?name=…、POST /keeper、POST /traffic、POST /logs、POST /console/restart、POST /cert。
+// 只给测试用；控制台本身看不到它。
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"go.idp.xyz/idp-gateway/internal/opsconsole/domain/tokentest"
+)
+
+const (
+	issuer   = "https://gk.example"
+	audience = "idp-ops-console"
+	// 角色名单：两个人。
+	operatorSub = "op-alice"
+	viewerSub   = "viewer-bob"
+	envLabel    = "真进程·开发机"
+)
+
+type harness struct {
+	repo, root  string
+	ports       *portPool
+	publicPort  int
+	controlPort int
+	public      string // http://127.0.0.1:<port>
+
+	bins    map[string]string
+	ca, ops *ca
+
+	issuerKey *tokentest.Issuer
+	tokens    map[string]string
+
+	limiter, authz, logd, console *proc
+	consoleAddr                   string
+	limiterAddr, limiterAdmin     string
+	authzAddr, authzOps           string
+	logdAddr                      string
+	keeperAddr                    string
+
+	keepers map[string]*keeperPool
+	syslog  *syslogSender
+	caller  *caller
+
+	mu          sync.Mutex
+	consoleArgs []string
+}
+
+func main() {
+	repo := flag.String("repo", "", "仓库根")
+	publicPort := flag.Int("public-port", 19300, "浏览器打开的来源的端口")
+	controlPort := flag.Int("control-port", 19301, "控制口的端口")
+	flag.Parse()
+	if *repo == "" {
+		fmt.Fprintln(os.Stderr, "harness: --repo is required")
+		os.Exit(2)
+	}
+	h := &harness{repo: *repo, publicPort: *publicPort, controlPort: *controlPort, keepers: map[string]*keeperPool{}}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	code := 0
+	if err := h.run(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "harness:", err)
+		code = 1
+	}
+	h.cleanup()
+	os.Exit(code)
+}
+
+func (h *harness) cleanup() {
+	for _, p := range []*proc{h.console, h.limiter, h.authz, h.logd} {
+		p.stop()
+	}
+	if h.root != "" {
+		_ = os.RemoveAll(h.root)
+	}
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func (h *harness) write(rel string, body []byte, mode os.FileMode) string {
+	path := filepath.Join(h.root, rel)
+	must(os.MkdirAll(filepath.Dir(path), 0o755))
+	must(os.WriteFile(path, body, mode))
+	return path
+}
+
+func (h *harness) run(ctx context.Context) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%v", r)
+		}
+	}()
+	h.root, err = os.MkdirTemp("", "idp-console-real-")
+	if err != nil {
+		return err
+	}
+	h.ports = &portPool{next: 19300, hi: 19330, taken: map[int]bool{h.publicPort: true, h.controlPort: true}}
+	h.public = fmt.Sprintf("http://127.0.0.1:%d", h.publicPort)
+
+	// 构建（go 的构建缓存在，第二次很快）。
+	h.bins = map[string]string{}
+	binDir := filepath.Join(h.root, "bin")
+	must(os.MkdirAll(binDir, 0o755))
+	for _, pkg := range []string{"gateway-console", "gateway-limiter", "gateway-logd", "gateway-authz"} {
+		bin, err := goBuild(h.repo, binDir, "./cmd/"+pkg)
+		if err != nil {
+			return err
+		}
+		h.bins[pkg] = bin
+	}
+	uiDir := filepath.Join(h.repo, "console", "dist")
+	if _, err := os.Stat(filepath.Join(uiDir, "index.html")); err != nil {
+		return fmt.Errorf("console/dist is not built (npm run build): %w", err)
+	}
+
+	// 证书。两张 CA：池的 CA 签服务端证书与网关的客户端证书；运维控制台客户端 CA 签控制台那一张。
+	const year = 24 * time.Hour * 365
+	h.ca, h.ops = mintCA("pool-ca", 2*year), mintCA("ops-console-ca", 2*year)
+	valid := 400 * 24 * time.Hour
+	lim := func(rel string, server bool, name, identity string, a *ca) {
+		c, k := a.leaf(name, server, identity, valid)
+		h.write(rel+".crt", c, 0o644)
+		h.write(rel+".key", k, 0o600)
+	}
+	h.write("pki/ingress/ca.crt", h.ca.pem, 0o644)
+	h.write("pki/ingress/ops-ca.crt", h.ops.pem, 0o644)
+	lim("pki/ingress/gateway-limiter", true, "limiter.test", "", h.ca)
+	lim("pki/ingress/gateway", false, "gateway", "spiffe://idp.xyz/gateway", h.ca)
+	h.write("pki/wanbexpress/ca.crt", h.ca.pem, 0o644)
+	h.write("pki/wanbexpress/ops-ca.crt", h.ops.pem, 0o644)
+	lim("pki/wanbexpress/gateway-authz", true, "authz.test", "", h.ca)
+	lim("pki/wanbexpress/gateway", false, "gateway", "spiffe://idp.test/egress/agentgateway", h.ca)
+	lim("console", false, "ops-console", "spiffe://idp.xyz/ops-console", h.ops)
+
+	// 令牌：本地 JWKS，一个操作员一个查看者。
+	h.issuerKey = tokentest.New("real-k1")
+	h.write("jwks.json", h.issuerKey.JWKS(), 0o600)
+	h.tokens = map[string]string{}
+	for role, sub := range map[string]string{"operator": operatorSub, "viewer": viewerSub} {
+		h.tokens[role] = h.issuerKey.Sign(map[string]any{"iss": issuer, "aud": []string{audience}, "sub": sub, "exp": time.Now().Add(8 * time.Hour).Unix()})
+	}
+	h.write("roles.json", []byte(fmt.Sprintf(`{"operators":[%q],"viewers":[%q]}`, operatorSub, viewerSub)), 0o600)
+
+	// 端口。
+	pick := func(into *string, udp bool) error {
+		var p int
+		var err error
+		if udp {
+			p, err = h.ports.udp()
+		} else {
+			p, err = h.ports.tcp()
+		}
+		*into = fmt.Sprintf("127.0.0.1:%d", p)
+		return err
+	}
+	for _, a := range []struct {
+		into *string
+		udp  bool
+	}{{&h.consoleAddr, false}, {&h.limiterAddr, false}, {&h.limiterAdmin, false}, {&h.authzAddr, false}, {&h.authzOps, false}, {&h.logdAddr, true}, {&h.keeperAddr, false}} {
+		if err := pick(a.into, a.udp); err != nil {
+			return err
+		}
+	}
+
+	// 日志收集程序。
+	logRoot := filepath.Join(h.root, "logs")
+	h.logd, err = startProc("logd", filepath.Join(h.root, "logd.log"), nil, h.bins["gateway-logd"],
+		"serve", "--listen", h.logdAddr, "--dir", logRoot, "--pools", "ingress,wanbexpress", "--max-size", "64MiB", "--file-mode", "0600")
+	if err != nil {
+		return err
+	}
+	if err := waitLine(h.logd, "listening on"); err != nil {
+		return err
+	}
+	if h.syslog, err = newSyslog(h.logdAddr); err != nil {
+		return err
+	}
+	forward := func(tag string) func(string) {
+		return func(line string) {
+			if strings.HasPrefix(line, "{") && (strings.Contains(line, `"msg":"ingress limit`) || strings.Contains(line, `"msg":"egress authorization`)) {
+				h.syslog.send(tag, line)
+			}
+		}
+	}
+
+	// 限流服务。
+	h.write("limiter/limits.json", []byte(`{"version":"v1","rules":[
+		{"id":"default-per-subject","key_dimensions":["subject"],"max_requests":600,"window_seconds":60,"burst":100},
+		{"id":"per-backend-orders","key_dimensions":["backend"],"max_requests":5,"window_seconds":1,"burst":5,"match":{"backend":"orders"}}]}`), 0o644)
+	h.write("limiter/blocks.json", []byte(`{"entries":[]}`), 0o600)
+	h.write("limiter/changes.jsonl", nil, 0o600)
+	pki := filepath.Join(h.root, "pki", "ingress")
+	h.limiter, err = startProc("limiter", filepath.Join(h.root, "limiter.log"), forward("ingress.gateway-limiter"), h.bins["gateway-limiter"],
+		"--listen", h.limiterAddr, "--admin-listen", h.limiterAdmin,
+		"--tls-cert", filepath.Join(pki, "gateway-limiter.crt"), "--tls-key", filepath.Join(pki, "gateway-limiter.key"), "--client-ca", filepath.Join(pki, "ca.crt"),
+		"--admin-client-ca", filepath.Join(pki, "ops-ca.crt"), "--gateway-identity", "spiffe://idp.xyz/gateway", "--admin-identity", "spiffe://idp.xyz/ops-console",
+		"--limits", filepath.Join(h.root, "limiter", "limits.json"), "--blocks", filepath.Join(h.root, "limiter", "blocks.json"),
+		"--changes-log", filepath.Join(h.root, "limiter", "changes.jsonl"))
+	if err != nil {
+		return err
+	}
+	if err := waitPort(h.limiter, h.limiterAdmin); err != nil {
+		return err
+	}
+
+	// gateway-authz：两个操作、三个账户。
+	h.write("authz/policy.json", []byte(`{"version":"p1","default_decision":"DENY","registered_operations":[
+		{"route_id":"carrier-get","provider_id":"carrier","operation_id":"tracking.get","environment":"TEST","method":"GET","path_prefix":"/p/tracking",
+		 "credential_binding_ref":"gatekeeper:carrier-test","allowed_tenants":["t1","t2"],"accounts_by_tenant":{"t1":["acct-1"],"t2":["acct-2"]},"allowed_service_ids":["svc"]},
+		{"route_id":"carrier-cancel","provider_id":"carrier","operation_id":"order.cancel","environment":"TEST","method":"POST","path_prefix":"/p/cancel",
+		 "credential_binding_ref":"gatekeeper:carrier-test","allowed_tenants":["t1","t2"],"accounts_by_tenant":{"t1":["acct-1"],"t2":["acct-2"]},"allowed_service_ids":["svc"]}]}`), 0o600)
+	h.write("authz/credentials.json", []byte(`{"gatekeeper:carrier-test/acct-1":"s1","gatekeeper:carrier-test/acct-2":"s2"}`), 0o600)
+	h.write("authz/revocations.json", []byte(`{"epoch":0,"revoked_accounts":{}}`), 0o600)
+	h.write("authz/audit.jsonl", nil, 0o600)
+	apki := filepath.Join(h.root, "pki", "wanbexpress")
+	h.authz, err = startProc("authz", filepath.Join(h.root, "authz.log"), forward("wanbexpress.gateway-authz"), h.bins["gateway-authz"],
+		"--listen", h.authzAddr, "--tls-cert", filepath.Join(apki, "gateway-authz.crt"), "--tls-key", filepath.Join(apki, "gateway-authz.key"),
+		"--client-ca", filepath.Join(apki, "ca.crt"), "--policy", filepath.Join(h.root, "authz", "policy.json"), "--credentials", filepath.Join(h.root, "authz", "credentials.json"),
+		"--gateway-identity", "spiffe://idp.test/egress/agentgateway", "--revocations", filepath.Join(h.root, "authz", "revocations.json"),
+		"--ops-listen", h.authzOps, "--ops-client-ca", filepath.Join(apki, "ops-ca.crt"), "--ops-identity", "spiffe://idp.xyz/ops-console",
+		"--audit-log", filepath.Join(h.root, "authz", "audit.jsonl"))
+	if err != nil {
+		return err
+	}
+	if err := waitPort(h.authz, h.authzOps); err != nil {
+		return err
+	}
+
+	// 真的判定要用的客户端：网关的两张客户端证书。
+	read := func(rel string) []byte {
+		b, err := os.ReadFile(filepath.Join(h.root, rel))
+		must(err)
+		return b
+	}
+	lt, err := clientTLS(h.ca.pem, read("pki/ingress/gateway.crt"), read("pki/ingress/gateway.key"), "limiter.test")
+	if err != nil {
+		return err
+	}
+	at, err := clientTLS(h.ca.pem, read("pki/wanbexpress/gateway.crt"), read("pki/wanbexpress/gateway.key"), "authz.test")
+	if err != nil {
+		return err
+	}
+	h.caller = &caller{limiterAddr: h.limiterAddr, authzAddr: h.authzAddr, limiterTLS: lt, authzTLS: at}
+
+	// 看守的替身（两个池各一个；出站池带照看的服务）。
+	started := time.Now().Add(-2 * time.Hour)
+	h.keepers["ingress"] = newKeeperPool("ingress", false, started)
+	h.keepers["wanbexpress"] = newKeeperPool("wanbexpress", true, started)
+	keeperLn, err := net.Listen("tcp", h.keeperAddr)
+	if err != nil {
+		return err
+	}
+	keeperSrv := &http.Server{Handler: keeperMux(h.keepers["ingress"], h.keepers["wanbexpress"]), ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = keeperSrv.Serve(keeperLn) }()
+	defer keeperSrv.Close()
+
+	// 池清单。
+	pools := fmt.Sprintf(`[
+	  {"name":"ingress","kind":"ingress","keeper_metrics_url":"http://%[1]s/ingress/metrics","pki_dir":%[2]q,"log_root":%[3]q,
+	   "limiter":{"admin_url":"https://%[4]s","server_name":"limiter.test","ca":%[5]q}},
+	  {"name":"wanbexpress","kind":"egress","keeper_metrics_url":"http://%[1]s/wanbexpress/metrics","pki_dir":%[6]q,"log_root":%[3]q,
+	   "authz":{"address":%[7]q,"server_name":"authz.test","ca":%[8]q}}]`,
+		h.keeperAddr, filepath.Join(h.root, "pki", "ingress"), logRoot, h.limiterAdmin, filepath.Join(pki, "ca.crt"),
+		filepath.Join(h.root, "pki", "wanbexpress"), h.authzOps, filepath.Join(apki, "ca.crt"))
+	h.write("pools.json", []byte(pools), 0o600)
+
+	// 控制台。
+	h.consoleArgs = []string{"--listen", h.consoleAddr, "--base-path", "/ops", "--ui", uiDir, "--public-origin", h.public,
+		"--issuer", issuer, "--audience", audience, "--jwks-file", filepath.Join(h.root, "jwks.json"), "--roles-file", filepath.Join(h.root, "roles.json"),
+		"--pools-file", filepath.Join(h.root, "pools.json"), "--console-audit", filepath.Join(h.root, "console-audit.jsonl"),
+		"--audit-log", filepath.Join(h.root, "authz", "audit.jsonl"), "--environment-label", envLabel,
+		"--client-cert", filepath.Join(h.root, "console.crt"), "--client-key", filepath.Join(h.root, "console.key")}
+	if err := h.startConsole(); err != nil {
+		return err
+	}
+
+	// 代理与控制口。
+	proxy := h.proxy()
+	publicLn, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", h.publicPort))
+	if err != nil {
+		return err
+	}
+	publicSrv := &http.Server{Handler: proxy, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = publicSrv.Serve(publicLn) }()
+	defer publicSrv.Close()
+	controlLn, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", h.controlPort))
+	if err != nil {
+		return err
+	}
+	controlSrv := &http.Server{Handler: h.control(), ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = controlSrv.Serve(controlLn) }()
+	defer controlSrv.Close()
+
+	fmt.Printf("harness: ready public=%s control=http://127.0.0.1:%d root=%s\n", h.public, h.controlPort, h.root)
+	select {
+	case <-ctx.Done():
+	case <-h.limiter.exit:
+		return fmt.Errorf("limiter died:\n%s", h.limiter.output())
+	case <-h.authz.exit:
+		return fmt.Errorf("authz died:\n%s", h.authz.output())
+	case <-h.logd.exit:
+		return fmt.Errorf("logd died:\n%s", h.logd.output())
+	}
+	return nil
+}
+
+func (h *harness) startConsole() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p, err := startProc("console", filepath.Join(h.root, "console.log"), nil, h.bins["gateway-console"], h.consoleArgs...)
+	if err != nil {
+		return err
+	}
+	h.console = p
+	return waitLine(p, "listening on")
+}
+
+// 代理：像 oauth2-proxy 那样往每个发给控制台的请求里加访问令牌头。用哪个令牌由 cookie real_user 选（operator 缺省，viewer，
+// none 表示不加，就是登录过期的样子）。登录代理自己的两个路径（oauth2/start、oauth2/sign_out）也在这里应付一下。
+func (h *harness) proxy() http.Handler {
+	target, _ := url.Parse("http://" + h.consoleAddr)
+	rp := httputil.NewSingleHostReverseProxy(target)
+	director := rp.Director
+	rp.Director = func(r *http.Request) {
+		who := "operator"
+		if c, err := r.Cookie("real_user"); err == nil {
+			who = c.Value
+		}
+		director(r)
+		r.Header.Del("X-Forwarded-Access-Token")
+		if tok, ok := h.tokens[who]; ok {
+			r.Header.Set("X-Forwarded-Access-Token", tok)
+		}
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ops/oauth2/sign_out":
+			http.Redirect(w, r, or(r.URL.Query().Get("rd"), "/"), http.StatusFound)
+		case "/ops/oauth2/start":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, "<!doctype html><title>login</title><h1>login</h1>")
+		default:
+			rp.ServeHTTP(w, r)
+		}
+	})
+}
+
+func (h *harness) control() http.Handler {
+	mux := http.NewServeMux()
+	reply := func(w http.ResponseWriter, status int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	bad := func(w http.ResponseWriter, err error) {
+		reply(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
+	decode := func(r *http.Request, into any) error {
+		return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(into)
+	}
+
+	mux.HandleFunc("/ready", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, map[string]bool{"ready": true}) })
+	mux.HandleFunc("/info", func(w http.ResponseWriter, _ *http.Request) {
+		states := map[string]string{}
+		for n, k := range h.keepers {
+			states[n] = k.current()
+		}
+		reply(w, 200, map[string]any{"public": h.public, "environment_label": envLabel, "operator_sub": operatorSub, "viewer_sub": viewerSub,
+			"tokens": h.tokens, "keeper_states": states, "keeper_state_names": keeperStates, "root": h.root})
+	})
+	files := map[string]string{"limits": "limiter/limits.json", "blocks": "limiter/blocks.json", "changes": "limiter/changes.jsonl",
+		"console-audit": "console-audit.jsonl", "revocations": "authz/revocations.json", "authz-audit": "authz/audit.jsonl", "roles": "roles.json",
+		"console-log": "console.log", "limiter-log": "limiter.log", "authz-log": "authz.log", "logd-log": "logd.log"}
+	mux.HandleFunc("/file", func(w http.ResponseWriter, r *http.Request) {
+		rel, ok := files[r.URL.Query().Get("name")]
+		if !ok {
+			bad(w, fmt.Errorf("unknown file"))
+			return
+		}
+		raw, err := os.ReadFile(filepath.Join(h.root, rel))
+		if err != nil {
+			reply(w, 404, map[string]string{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write(raw)
+	})
+	mux.HandleFunc("/keeper", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Pool, State string }
+		if err := decode(r, &b); err != nil {
+			bad(w, err)
+			return
+		}
+		k, ok := h.keepers[b.Pool]
+		if !ok {
+			bad(w, fmt.Errorf("unknown pool"))
+			return
+		}
+		if err := k.set(b.State); err != nil {
+			bad(w, err)
+			return
+		}
+		reply(w, 200, map[string]string{"state": k.current()})
+	})
+	mux.HandleFunc("/traffic", func(w http.ResponseWriter, r *http.Request) {
+		var calls []call
+		if err := decode(r, &calls); err != nil {
+			bad(w, err)
+			return
+		}
+		var out []callResult
+		for _, c := range calls {
+			n := c.Count
+			if n < 1 {
+				n = 1
+			}
+			for i := 0; i < n; i++ {
+				var res callResult
+				var err error
+				if c.Pool == "" || c.Pool == "ingress" {
+					res, err = h.caller.ingress(h.syslog, c)
+				} else {
+					res, err = h.caller.egress(h.syslog, c)
+				}
+				if err != nil {
+					bad(w, err)
+					return
+				}
+				out = append(out, res)
+			}
+		}
+		reply(w, 200, out)
+	})
+	mux.HandleFunc("/logs", func(w http.ResponseWriter, r *http.Request) {
+		var lines []struct{ Tag, Text string }
+		if err := decode(r, &lines); err != nil {
+			bad(w, err)
+			return
+		}
+		for _, l := range lines {
+			h.syslog.send(l.Tag, l.Text)
+		}
+		reply(w, 200, map[string]int{"sent": len(lines)})
+	})
+	mux.HandleFunc("/console/restart", func(w http.ResponseWriter, _ *http.Request) {
+		h.mu.Lock()
+		old := h.console
+		h.mu.Unlock()
+		old.stop()
+		if err := h.startConsole(); err != nil {
+			reply(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		reply(w, 200, map[string]bool{"restarted": true})
+	})
+	// 把入口池 pki 目录里的 gateway.crt 换成一张还剩 days 天的（0 表示换回 400 天的）：总览要看到证书到期的项时用。
+	mux.HandleFunc("/cert", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Days int }
+		if err := decode(r, &b); err != nil {
+			bad(w, err)
+			return
+		}
+		d := 400 * 24 * time.Hour
+		if b.Days > 0 {
+			d = time.Duration(b.Days)*24*time.Hour - time.Hour
+		}
+		c, _ := h.ca.leaf("gateway", false, "spiffe://idp.xyz/gateway", d)
+		h.write("pki/ingress/gateway.crt", c, 0o644)
+		reply(w, 200, map[string]int{"days": b.Days})
+	})
+	return mux
+}

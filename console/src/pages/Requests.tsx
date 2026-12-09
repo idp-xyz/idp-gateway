@@ -1,7 +1,8 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { getRequests, type Failure, type LogEntry, type RequestResult, type RequestRow } from "../api";
 import { hrefOf, updateParams } from "../router";
-import { Badge, ErrorNotice, ExpandableRow, Field, LoadError, Loading, Notice, PoolSelect, Segmented, Time, Trunc, fromLocalInput, toLocalInput, usePoolChoice, type Ctx, type Tone } from "../ui";
+import { decisionSection } from "../wording";
+import { Badge, CodeText, ErrorNotice, ExpandableRow, Field, LoadError, Loading, Notice, PoolSelect, Segmented, Time, Trunc, fromLocalInput, toLocalInput, usePoolChoice, type Ctx, type Tone } from "../ui";
 
 const MAX_RANGE_MS = 7 * 24 * 3600 * 1000;
 const PRESETS: { id: string; label: string; ms: number }[] = [
@@ -160,14 +161,14 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
           {result.missing_days.length > 0 ? (
             <Notice tone="warn">这几天没有日志文件（日志收集程序没在听，或已过期）：{result.missing_days.join("、")}。这些天的请求查不到，不代表没有请求。</Notice>
           ) : null}
-          <RequestTable rows={result.requests} canBlock={ctx.canWrite && poolKind === "ingress"} pool={searched?.pool ?? ""} />
+          <RequestTable rows={result.requests} canBlock={ctx.canWrite && poolKind === "ingress"} pool={searched?.pool ?? ""} poolKind={poolKind} />
         </>
       ) : null}
     </div>
   );
 }
 
-function RequestTable({ rows, canBlock, pool }: { rows: RequestRow[]; canBlock: boolean; pool: string }) {
+function RequestTable({ rows, canBlock, pool, poolKind }: { rows: RequestRow[]; canBlock: boolean; pool: string; poolKind?: string }) {
   if (rows.length === 0) return <p className="empty">没有符合条件的请求。</p>;
   return (
     <div className="panel panel-flush table-wrap">
@@ -197,7 +198,7 @@ function RequestTable({ rows, canBlock, pool }: { rows: RequestRow[]; canBlock: 
                 detail={row}
                 extra={
                   canBlock && subject ? (
-                    <a className="btn btn-sm" href={hrefOf("blocks", { pool, kind: "subject", value: subject })}>封禁此调用方</a>
+                    <a className="btn btn-sm" href={hrefOf("limits", { pool, tab: "blocks", kind: "subject", value: subject })}>封禁此调用方</a>
                   ) : null
                 }
                 cells={
@@ -214,7 +215,7 @@ function RequestTable({ rows, canBlock, pool }: { rows: RequestRow[]; canBlock: 
                     </td>
                     <td>
                       {status ? <Badge tone={statusTone(status)}>{status}</Badge> : "—"}
-                      {row.decisions.length === 0 ? <span className="cell-sub">无判定行</span> : row.decisions.map((d, j) => <Decision key={j} d={d} />)}
+                      {row.decisions.length === 0 ? <span className="cell-sub">无判定行</span> : row.decisions.map((d, j) => <Decision key={j} d={d} kind={poolKind} />)}
                       {!row.gateway ? <span className="cell-sub">只有判定行，没有网关行</span> : null}
                     </td>
                     <td>
@@ -232,12 +233,14 @@ function RequestTable({ rows, canBlock, pool }: { rows: RequestRow[]; canBlock: 
   );
 }
 
-// 判定行：「结果 原因（拒绝的规则：…）」一行小字；完整的在 title 里
-function Decision({ d }: { d: LogEntry }) {
-  const text = `${d.result ?? "—"}${d.reason ? " " + d.reason : ""}${d.refused_by ? `（拒绝的规则：${d.refused_by}）` : ""}`;
+// 判定行：「结果 · 原因（拒绝的规则：…）」一行小字，码换成话（wording.json），认不得的原样显示并带「未收录」；原始的码在 title 里。
+function Decision({ d, kind }: { d: LogEntry; kind?: string }) {
+  const side = decisionSection(d.source, kind);
   return (
-    <span className="cell-sub">
-      <Trunc value={text} size="lg" />
+    <span className="cell-sub decision">
+      <CodeText section={side === "limiter" ? "limiter_result" : "authz_result"} code={d.result} />
+      {d.reason ? <> · <CodeText section={side === "limiter" ? "limiter_reason" : "authz_reason"} code={d.reason} /></> : null}
+      {d.refused_by ? `（拒绝的规则：${d.refused_by}）` : ""}
     </span>
   );
 }

@@ -8,7 +8,7 @@ const READ_ONLY_FORMS = ["请求筛选", "修改记录筛选", "审计筛选"];
 for (const p of PAGES) {
   test(`viewer: ${p.id} has the read-only notice and no write control`, async ({ page, context }) => {
     const s = await start(page, context, "viewer");
-    await visit(s, `/${p.id}`);
+    await visit(s, p.hash);
     await waitContent(page, p.id);
 
     await expect(page.getByRole("status").filter({ hasText: "你是查看者" })).toBeVisible();
@@ -18,10 +18,12 @@ for (const p of PAGES) {
     const names = await page.getByRole("button").evaluateAll((els) => els.map((e) => (e.getAttribute("aria-label") ?? e.textContent ?? "").trim()));
     for (const n of names) expect(n, `button "${n}"`).toMatch(READ_ONLY_BUTTONS);
     // 写的入口一个也没有
-    for (const text of ["封禁…", "解封…", "添加规则…", "修改…", "删除…", "撤销…", "恢复…", "填入下面的表单", "确认", "保存…"]) {
+    for (const text of ["封禁…", "解封…", "添加规则", "修改…", "删除…", "停用…", "恢复…", "确认", "保存规则…"]) {
       await expect(page.getByRole("button", { name: text }), text).toHaveCount(0);
     }
     await expect(page.getByRole("link", { name: "封禁此调用方" })).toHaveCount(0);
+    // 写的入口也不是链接：添加与修改规则的页面入口
+    await expect(page.getByRole("link", { name: /^(添加规则|修改…)$/ })).toHaveCount(0);
     // 表单只有筛选条件
     const forms = await page.locator("form").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
     for (const f of forms) expect(READ_ONLY_FORMS, `form ${f}`).toContain(f);

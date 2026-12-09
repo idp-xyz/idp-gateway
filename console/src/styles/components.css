@@ -141,3 +141,61 @@ meter, progress { width: 100%; max-width: 16rem; height: 0.625rem; accent-color:
 
 /* 值里不许在一个词中间折行（时间、「N 秒前」） */
 .nw { white-space: nowrap; }
+
+/* ---- 总览：需要处理 ---- */
+.attn-list { list-style: none; margin: 0; padding: 0; }
+.attn { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--s-2) var(--s-3); padding: var(--s-3) 1.125rem; border-top: 1px solid var(--c-line-soft); }
+.attn-level { flex: none; min-width: 5rem; }
+.attn-body { flex: 1 1 20rem; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.attn-title { font-weight: 600; overflow-wrap: anywhere; }
+.attn-consequence { overflow-wrap: anywhere; }
+.attn-detail { font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.all-good { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+
+/* ---- 两栏：窄屏时叠起来（第二栏在下面） ---- */
+.split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); align-items: start; }
+.split > * { min-width: 0; }
+@media (min-width: 90rem) { .split { grid-template-columns: minmax(0, 1fr) 20rem; } }
+@media (min-width: 70rem) { .split.split-rule { grid-template-columns: minmax(0, 1fr) 22rem; } .rule-aside { position: sticky; top: var(--s-4); } }
+@media (min-width: 70rem) and (max-width: 89.99rem) { .split:not(.split-rule) { grid-template-columns: minmax(0, 1fr); } }
+
+/* 「点下去会发生什么」 */
+.effects { display: flex; flex-direction: column; gap: var(--s-1); padding: var(--s-3); border-radius: var(--r-md); background: var(--c-neutral-bg); color: var(--c-text); }
+.effects h3 { font-size: var(--fs-sm); }
+.effects ul, .modal-body ul { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: var(--s-1); }
+.check-list { display: flex; flex-direction: column; gap: var(--s-1); }
+.crumbs { color: var(--c-text-2); font-size: var(--fs-sm); }
+
+/* ---- 确认框：原生 <dialog> ---- */
+dialog.modal { width: min(34rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); padding: 0; border: 1px solid var(--c-line-strong); border-radius: var(--r-lg); background: var(--c-panel); color: var(--c-text); }
+dialog.modal::backdrop { background: rgba(10, 12, 16, 0.55); }
+.modal-body { display: flex; flex-direction: column; gap: var(--s-3); padding: var(--s-5); }
+.modal-body .form-actions { justify-content: flex-end; }
+
+/* ---- 池页 ---- */
+.pool-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: var(--s-4); align-items: start; }
+.pool-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); }
+.pool-head > div:nth-child(2) { flex: 1 1 18rem; min-width: 0; }
+.checks { list-style: none; margin: 0; padding: 0; }
+.check-row { display: grid; grid-template-columns: 5.5rem 7rem minmax(0, 1fr); gap: var(--s-1) var(--s-3); align-items: start; padding: var(--s-2) 1.125rem; border-top: 1px solid var(--c-line-soft); }
+.check-name { font-weight: 600; }
+.check-text { overflow-wrap: anywhere; }
+@media (max-width: 40rem) { .check-row { grid-template-columns: 5.5rem minmax(0, 1fr); } .check-text { grid-column: 1 / -1; } }
+
+/* ---- 修改记录 ---- */
+.events { list-style: none; margin: 0; padding: 0; }
+.event { display: grid; grid-template-columns: 3.5rem minmax(0, 1fr) auto; gap: var(--s-1) var(--s-3); padding: var(--s-3) 1.125rem; border-top: 1px solid var(--c-line-soft); }
+.event-time { color: var(--c-text-2); font-variant-numeric: tabular-nums; }
+.event-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.event-who { font-weight: 600; display: inline-block; vertical-align: bottom; }
+.event-diff { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-2); }
+.event-side { display: flex; flex-direction: column; align-items: flex-end; gap: var(--s-1); }
+@media (max-width: 40rem) { .event { grid-template-columns: minmax(0, 1fr); } .event-side { align-items: flex-start; flex-direction: row; flex-wrap: wrap; } }
+.raw > summary { display: flex; align-items: center; min-height: var(--target-min); width: fit-content; cursor: pointer; color: var(--c-text-2); font-size: var(--fs-sm); }
+.raw pre { font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* 对照表里没有的码：原样显示，旁边一个看得见的标记 */
+.unlisted { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); }
+.clip { display: block; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.decision { display: block; max-width: 15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attn-list-items { margin: 2px 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: 2px; }

@@ -1,0 +1,121 @@
+// 修改记录：一件事一行，按本地日期分组；改规则显示改前改后；不是经控制台改的有标记；没改成的写原因；种类等筛选。
+import { expect, test } from "@playwright/test";
+import { expectClean, shot, start, visit, waitContent } from "./helpers";
+
+test("one thing is one row, grouped by local date", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await visit(s, "/changes");
+  await waitContent(page, "changes");
+  // 同一次封禁（控制台一行加限流服务一行）只有一行
+  await expect(page.locator("li.event", { hasText: "压测结束后忘记停" })).toHaveCount(1);
+  await expect(page.locator("li.event", { hasText: "压测结束后忘记停" })).toContainText("封禁了调用方 load-test-client（所有后端，24 小时后自动解封）");
+  // 日期分组：小标题是今天、昨天或月日；每个分组里的行本地日期都相同，相邻分组不同
+  const groups = await page.locator("section[aria-label] ").evaluateAll((els) =>
+    els.map((el) => ({
+      label: el.getAttribute("aria-label") ?? "",
+      days: Array.from(el.querySelectorAll("time.event-time")).map((t) => {
+        const d = new Date(t.getAttribute("datetime") ?? "");
+        return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+      }),
+    })),
+  );
+  expect(groups.length).toBeGreaterThanOrEqual(3);
+  for (const g of groups) {
+    expect(g.label).toMatch(/^(今天 · |昨天 · )?\d+ 月 \d+ 日$|^(今天|昨天) · /);
+    expect(new Set(g.days).size, `one day per group: ${g.label}`).toBe(1);
+  }
+  expect(new Set(groups.map((g) => g.days[0])).size).toBe(groups.length);
+  // 页脚一句
+  await expect(page.getByText("记录不会自动删除。")).toBeVisible();
+  await expect(page.getByText(/保留 \d+ 天/)).toHaveCount(0);
+  await shot(page, "changes", "light", 1440, "normal-grouped");
+  await expectClean(s);
+});
+
+test("the sentences: scope and expiry from what the limiter wrote, the rule change with before and after in words", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/changes");
+  await waitContent(page, "changes");
+  const row = (text: string) => page.locator("li.event", { hasText: text });
+  await expect(row("账单争议")).toContainText("封禁了租户 acme（只封后端 inventory，7 天后自动解封）");
+  await expect(row("确认已改好，解封")).toContainText("解封了调用方 check-revoke-tmp");
+  await expect(row("承运商接口故障期间先停掉取消")).toContainText("停用了操作 cancelOrder");
+  await expect(row("不再需要")).toContainText("删除了额度规则「per-route-orders」");
+  await expect(row("不再需要")).toContainText("删除前：每秒 5 次，最多连发 10 次");
+  const rule = row("myshop 大促前先把单租户额度压低");
+  await expect(rule).toContainText("改了额度规则「tenant-myshop-0193-per-backend」");
+  await expect(rule.locator(".event-diff")).toHaveText("每分钟 60 次，最多连发 60 次 → 改成 每分钟 30 次，最多连发 10 次");
+  await expect(rule.locator(".event-diff")).not.toContainText("max_requests");
+  await expect(row("不再需要")).not.toContainText("→");
+});
+
+test("not through the console is marked; what was not done says why", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/changes");
+  await waitContent(page, "changes");
+  const ext = page.locator("li.event", { hasText: "换了新的额度文件" });
+  await expect(ext.getByText("不是经控制台改的")).toBeVisible();
+  await expect(page.locator("li.event[data-result=ok]", { hasText: "压测结束后忘记停" }).getByText("不是经控制台改的")).toHaveCount(0);
+  // 没执行：写原因
+  const refused = page.locator("li.event", { hasText: "再封一次" });
+  await expect(refused).toContainText("想封禁调用方 load-test-client");
+  await expect(refused).toContainText("没有执行：这个对象已经被封了");
+  await expect(refused.locator(".badge")).toContainText("没有执行");
+  await expect(page.locator("li.event", { hasText: "手滑" })).toContainText("没有执行：不认识这个账户，多半是名字写错了");
+  // 没拿到确定的结果
+  const failed = page.locator("li.event", { hasText: "下游超时那次" });
+  await expect(failed).toContainText("没有拿到确定的结果：控制台没有从下游得到应答");
+  await expect(failed.locator(".badge")).toContainText("没有确定结果");
+  // 对照表里没有的码：原样显示并带标记
+  const strange = page.locator("li.event", { hasText: "新的错误码" });
+  await expect(strange).toContainText("strange_new_code");
+  await expect(strange.getByText("未收录")).toBeVisible();
+  // 限流服务认得但这个版本不认得的操作
+  await expect(page.locator("li.event", { hasText: "装机脚本重读了额度文件" })).toContainText("改了一项设置（限流服务的操作 reload_limits）");
+  // 没有查看者的尝试（它被拒绝时不留审计行）
+  await expect(page.getByText("没有权限")).toHaveCount(0);
+});
+
+test("the raw record is folded away on every row", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/changes");
+  await waitContent(page, "changes");
+  const first = page.locator("li.event").first();
+  await expect(first.locator("pre")).toBeHidden();
+  await first.getByText("原始记录").click();
+  await expect(first.locator("pre")).toContainText("console_record");
+  const n = await page.locator("li.event").count();
+  expect(await page.locator("li.event details.raw").count()).toBe(n);
+});
+
+test("filters: kind, who, pool and count", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/changes");
+  await waitContent(page, "changes");
+  const all = await page.locator("li.event").count();
+  await page.getByRole("radio", { name: "额度", exact: true }).check();
+  const limits = await page.locator("li.event").count();
+  expect(limits).toBeGreaterThan(0);
+  expect(limits).toBeLessThan(all);
+  expect(await page.locator("li.event").evaluateAll((els) => els.map((e) => e.getAttribute("data-operation")))).toEqual(
+    expect.arrayContaining(["limits.upsert_rule"]),
+  );
+  for (const op of await page.locator("li.event").evaluateAll((els) => els.map((e) => e.getAttribute("data-operation") ?? ""))) expect(op).toMatch(/^limits\./);
+  await page.getByRole("radio", { name: "出站停用", exact: true }).check();
+  for (const op of await page.locator("li.event").evaluateAll((els) => els.map((e) => e.getAttribute("data-operation") ?? ""))) expect(op).toMatch(/^(account|operation)\./);
+  await page.getByRole("radio", { name: "全部", exact: true }).check();
+  await page.getByLabel("谁", { exact: true }).selectOption("ops-check");
+  for (const who of await page.locator(".event-who").allInnerTexts()) expect(who.trim()).toBe("ops-check");
+  await page.getByLabel("谁", { exact: true }).selectOption("");
+  await page.getByLabel("池", { exact: true }).selectOption("wanbexpress");
+  await expect(page.locator("li.event")).not.toHaveCount(0);
+  for (const pool of await page.locator(".event-side .muted").allInnerTexts()) expect(pool).toBe("wanbexpress");
+});
+
+test("empty: says there is nothing, no footer promise about deleted records either", async ({ page, context }) => {
+  const s = await start(page, context, "empty");
+  await visit(s, "/changes");
+  await waitContent(page, "changes");
+  await expect(page.getByText("没有记录。")).toBeVisible();
+});

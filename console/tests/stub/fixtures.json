@@ -40,10 +40,34 @@
        "days_left": 21
       },
       {
+       "file": "gateway-readback.crt",
+       "subject": "gateway readback",
+       "not_after": "2027-11-29T08:00:00Z",
+       "days_left": 355
+      },
+      {
+       "file": "publisher.crt",
+       "subject": "publisher",
+       "not_after": "2027-11-29T08:00:00Z",
+       "days_left": 355
+      },
+      {
+       "file": "gatekeeper.crt",
+       "subject": "gatekeeper",
+       "not_after": "2027-11-29T08:00:00Z",
+       "days_left": 355
+      },
+      {
        "file": "gateway-authz.crt",
        "subject": "gateway-authz",
        "not_after": "2026-12-30T08:00:00Z",
        "days_left": 21
+      },
+      {
+       "file": "audit-sink.crt",
+       "subject": "audit sink",
+       "not_after": "2027-10-01T08:00:00Z",
+       "days_left": 296
       }
      ],
      "nearest_certificate": {
@@ -81,8 +105,32 @@
        "days_left": 120
       },
       {
+       "file": "gateway-readback.crt",
+       "subject": "gateway readback",
+       "not_after": "2027-04-08T08:00:00Z",
+       "days_left": 120
+      },
+      {
+       "file": "publisher.crt",
+       "subject": "publisher",
+       "not_after": "2027-04-08T08:00:00Z",
+       "days_left": 120
+      },
+      {
+       "file": "gatekeeper.crt",
+       "subject": "gatekeeper",
+       "not_after": "2027-04-08T08:00:00Z",
+       "days_left": 120
+      },
+      {
        "file": "gateway-authz.crt",
        "subject": "gateway-authz",
+       "not_after": "2027-04-08T08:00:00Z",
+       "days_left": 120
+      },
+      {
+       "file": "provider-signer.crt",
+       "subject": "provider-signer",
        "not_after": "2027-04-08T08:00:00Z",
        "days_left": 120
       }
@@ -122,14 +170,26 @@
        "days_left": 355
       },
       {
-       "file": "gateway-authz.crt",
-       "subject": "gateway-authz",
+       "file": "gateway-readback.crt",
+       "subject": "gateway readback",
+       "not_after": "2027-11-29T08:00:00Z",
+       "days_left": 355
+      },
+      {
+       "file": "publisher.crt",
+       "subject": "publisher",
+       "not_after": "2027-11-29T08:00:00Z",
+       "days_left": 355
+      },
+      {
+       "file": "gateway-limiter.crt",
+       "subject": "gateway-limiter",
        "not_after": "2026-12-14T08:00:00Z",
        "days_left": 5
       }
      ],
      "nearest_certificate": {
-      "file": "gateway-authz.crt",
+      "file": "gateway-limiter.crt",
       "days_left": 5
      },
      "limiter": {
@@ -151,7 +211,7 @@
      "facts": {
       "certificates": [
        {
-        "file": "gateway-authz.crt",
+        "file": "gateway-limiter.crt",
         "days_left": 5,
         "expired": false
        }
@@ -214,11 +274,13 @@
       "decision_id": "dec-5a17c0de-0000",
       "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
       "tenant": "myshop-0193",
-      "backend": "orders-service-prod-eu-west-1",
       "route": "orders-list",
       "method": "GET",
       "path": "/api/v2/merchants/0193/orders/by-reference/ORD-2026-12-09-000123456789/shipments",
-      "duration_ms": 42
+      "duration_ms": 42,
+      "level": "info",
+      "listener": "https",
+      "limit_decision_id": "dec-5a17c0de-0000"
      },
      "decisions": [
       {
@@ -234,7 +296,7 @@
        "route": "orders-list",
        "result": "ALLOW",
        "reason": "WITHIN_LIMITS",
-       "caller": "spiffe://idp.xyz/gateway"
+       "level": "info"
       }
      ]
     },
@@ -248,11 +310,13 @@
       "decision_id": "dec-5a17c4af-0001",
       "subject": "7e2d9f10-aa31-4c55-8b0e-7c4d2e19f3a6",
       "tenant": "acme",
-      "backend": "inventory",
       "route": "inventory-get",
       "method": "GET",
       "path": "/api/v2/inventory/items/SKU-8841",
-      "duration_ms": 18
+      "duration_ms": 18,
+      "level": "info",
+      "listener": "https",
+      "limit_decision_id": "dec-5a17c4af-0001"
      },
      "decisions": [
       {
@@ -268,7 +332,7 @@
        "route": "inventory-get",
        "result": "ALLOW",
        "reason": "WITHIN_LIMITS",
-       "caller": "spiffe://idp.xyz/gateway"
+       "level": "info"
       }
      ]
     },
@@ -282,18 +346,20 @@
       "decision_id": "dec-5a17c880-0002",
       "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
       "tenant": "myshop-0193",
-      "backend": "orders-service-prod-eu-west-1",
       "route": "orders-list",
       "method": "GET",
       "path": "/api/v2/merchants/0193/orders",
-      "duration_ms": 3
+      "duration_ms": 3,
+      "level": "info",
+      "listener": "https",
+      "limit_decision_id": "dec-5a17c880-0002"
      },
      "decisions": [
       {
        "ts": "2026-12-09T07:58:59.000123Z",
        "pool": "ingress",
        "source": "gateway-limiter",
-       "event": "ingress limit refused",
+       "event": "ingress limit",
        "status": 429,
        "decision_id": "dec-5a17c880-0002",
        "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
@@ -302,8 +368,8 @@
        "route": "orders-list",
        "result": "DENY",
        "reason": "RATE_LIMITED",
-       "caller": "spiffe://idp.xyz/gateway",
-       "refused_by": "tenant-myshop-0193-per-backend"
+       "refused_by": "tenant-myshop-0193-per-backend",
+       "level": "info"
       }
      ]
     },
@@ -317,18 +383,20 @@
       "decision_id": "dec-5a17cc51-0003",
       "subject": "load-test-client",
       "tenant": "internal",
-      "backend": "standin",
       "route": "ping",
       "method": "POST",
       "path": "/api/v2/ping",
-      "duration_ms": 2
+      "duration_ms": 2,
+      "level": "info",
+      "listener": "https",
+      "limit_decision_id": "dec-5a17cc51-0003"
      },
      "decisions": [
       {
        "ts": "2026-12-09T07:58:30.000123Z",
        "pool": "ingress",
        "source": "gateway-limiter",
-       "event": "ingress limit refused",
+       "event": "ingress limit",
        "status": 403,
        "decision_id": "dec-5a17cc51-0003",
        "subject": "load-test-client",
@@ -337,7 +405,7 @@
        "route": "ping",
        "result": "DENY",
        "reason": "CALLER_BLOCKED",
-       "caller": "spiffe://idp.xyz/gateway"
+       "level": "info"
       }
      ]
     },
@@ -351,11 +419,13 @@
       "decision_id": "dec-5a17d022-0004",
       "subject": "7e2d9f10-aa31-4c55-8b0e-7c4d2e19f3a6",
       "tenant": "acme",
-      "backend": "inventory",
       "route": "inventory-put",
       "method": "PUT",
       "path": "/api/v2/inventory/items/SKU-8841/stock",
-      "duration_ms": 5001
+      "duration_ms": 5001,
+      "level": "info",
+      "listener": "https",
+      "limit_decision_id": "dec-5a17d022-0004"
      },
      "decisions": [
       {
@@ -371,7 +441,7 @@
        "route": "inventory-put",
        "result": "ALLOW",
        "reason": "WITHIN_LIMITS",
-       "caller": "spiffe://idp.xyz/gateway"
+       "level": "info"
       }
      ]
     },
@@ -385,11 +455,13 @@
       "decision_id": "dec-5a17d3f3-0005",
       "subject": "7e2d9f10-aa31-4c55-8b0e-7c4d2e19f3a6",
       "tenant": "acme",
-      "backend": "inventory",
       "route": "inventory-get",
       "method": "GET",
       "path": "/api/v2/inventory/items/SKU-1002",
-      "duration_ms": 21
+      "duration_ms": 21,
+      "level": "info",
+      "listener": "https",
+      "limit_decision_id": "dec-5a17d3f3-0005"
      },
      "decisions": [
       {
@@ -405,7 +477,7 @@
        "route": "inventory-get",
        "result": "ALLOW",
        "reason": "WITHIN_LIMITS",
-       "caller": "spiffe://idp.xyz/gateway"
+       "level": "info"
       }
      ]
     },
@@ -415,23 +487,26 @@
       "pool": "ingress",
       "source": "agentgateway",
       "event": "request",
-      "status": 401,
+      "status": 403,
       "decision_id": "dec-5a17d7c4-0006",
       "method": "GET",
       "path": "/api/v2/inventory/items",
-      "duration_ms": 1
+      "duration_ms": 1,
+      "level": "info",
+      "listener": "https",
+      "limit_decision_id": "dec-5a17d7c4-0006"
      },
      "decisions": [
       {
        "ts": "2026-12-09T07:56:00.000123Z",
        "pool": "ingress",
        "source": "gateway-limiter",
-       "event": "ingress limit refused",
-       "status": 401,
+       "event": "ingress limit",
+       "status": 403,
        "decision_id": "dec-5a17d7c4-0006",
        "result": "DENY",
        "reason": "UNAUTHENTICATED",
-       "caller": "spiffe://idp.xyz/gateway"
+       "level": "info"
       }
      ]
     },
@@ -445,11 +520,13 @@
       "decision_id": "dec-5a17db95-0007",
       "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
       "tenant": "myshop-0193",
-      "backend": "orders-service-prod-eu-west-1",
       "route": "orders-get",
       "method": "GET",
       "path": "/api/v2/merchants/0193/orders/7781",
-      "duration_ms": 37
+      "duration_ms": 37,
+      "level": "info",
+      "listener": "https",
+      "limit_decision_id": "dec-5a17db95-0007"
      },
      "decisions": [
       {
@@ -465,7 +542,7 @@
        "route": "orders-get",
        "result": "ALLOW",
        "reason": "WITHIN_LIMITS",
-       "caller": "spiffe://idp.xyz/gateway"
+       "level": "info"
       }
      ]
     },
@@ -485,7 +562,43 @@
        "route": "inventory-get",
        "result": "ALLOW",
        "reason": "WITHIN_LIMITS",
-       "caller": "spiffe://idp.xyz/gateway"
+       "level": "info"
+      }
+     ]
+    },
+    {
+     "gateway": {
+      "ts": "2026-12-09T07:40:00.000123Z",
+      "pool": "ingress",
+      "source": "agentgateway",
+      "event": "request",
+      "status": 403,
+      "decision_id": "dec-5a17cc51-0099",
+      "subject": "new-code-caller",
+      "tenant": "internal",
+      "route": "ping",
+      "method": "POST",
+      "path": "/api/v2/ping",
+      "duration_ms": 2,
+      "level": "info",
+      "listener": "https",
+      "limit_decision_id": "dec-5a17cc51-0099"
+     },
+     "decisions": [
+      {
+       "ts": "2026-12-09T07:40:00.000123Z",
+       "pool": "ingress",
+       "source": "gateway-limiter",
+       "event": "ingress limit",
+       "status": 403,
+       "decision_id": "dec-5a17cc51-0099",
+       "subject": "new-code-caller",
+       "tenant": "internal",
+       "backend": "standin",
+       "route": "ping",
+       "result": "DENY",
+       "reason": "BRAND_NEW_REASON",
+       "level": "info"
       }
      ]
     }
@@ -581,16 +694,75 @@
   "/v1/changes": {
    "records": [
     {
-     "time": "2026-12-09T05:00:00Z",
+     "time": "2026-12-09T07:30:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "operation.ban",
+     "pool": "wanbexpress",
+     "target": "cancelOrder",
+     "reason": "承运商接口故障期间先停掉取消",
+     "result": "ok",
+     "downstream_status": 200,
+     "ref": "BANNED",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-09T07:10:01Z",
+     "operation": "remove_block",
+     "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "reason": "确认已改好，解封",
+     "before": {
+      "id": "blk_01HZV2R6K1",
+      "kind": "subject",
+      "value": "check-revoke-tmp",
+      "backend": "standin",
+      "reason": "演练",
+      "by": "ops-check",
+      "at": "2026-12-08T06:00:00Z",
+      "expires_at": "2026-12-09T06:00:00Z"
+     },
+     "after": null,
+     "persisted": true,
+     "source": "limiter",
+     "pool": "ingress"
+    },
+    {
+     "time": "2026-12-09T07:10:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "block.remove",
+     "pool": "ingress",
+     "target": "blk_01HZV2R6K1",
+     "reason": "确认已改好，解封",
+     "result": "ok",
+     "downstream_status": 200,
+     "ref": "blk_01HZV2R6K1",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-09T06:00:00Z",
      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
      "role": "operator",
      "operation": "block.add",
      "pool": "ingress",
      "target": "subject:load-test-client",
-     "reason": "压测结束后忘记停",
-     "result": "ok",
-     "downstream_status": 200,
-     "ref": "blk_01HZX3Q8M2",
+     "reason": "再封一次",
+     "result": "refused",
+     "downstream_status": 409,
+     "ref": "already_blocked",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-09T05:50:00Z",
+     "sub": "ops-check",
+     "role": "operator",
+     "operation": "account.restore",
+     "pool": "wanbexpress",
+     "target": "acct-typo-0042",
+     "reason": "手滑",
+     "result": "refused",
+     "downstream_status": 422,
+     "ref": "UNKNOWN_ACCOUNT",
      "source": "console"
     },
     {
@@ -613,29 +785,74 @@
      "pool": "ingress"
     },
     {
-     "time": "2026-12-09T06:00:00Z",
+     "time": "2026-12-09T05:00:01Z",
+     "operation": "add_block",
+     "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "reason": "账单争议",
+     "before": null,
+     "after": {
+      "id": "blk_01HZX0A1B2",
+      "kind": "tenant",
+      "value": "acme",
+      "backend": "inventory",
+      "reason": "账单争议",
+      "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "at": "2026-12-09T05:00:00Z",
+      "expires_at": "2026-12-16T05:00:00Z"
+     },
+     "persisted": true,
+     "source": "limiter",
+     "pool": "ingress"
+    },
+    {
+     "time": "2026-12-09T05:00:00Z",
      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
      "role": "operator",
      "operation": "block.add",
      "pool": "ingress",
      "target": "subject:load-test-client",
-     "reason": "再封一次",
-     "result": "refused",
-     "downstream_status": 409,
-     "ref": "already_blocked",
+     "reason": "压测结束后忘记停",
+     "result": "ok",
+     "downstream_status": 200,
+     "ref": "blk_01HZX3Q8M2",
      "source": "console"
     },
     {
-     "time": "2026-12-08T08:00:00Z",
+     "time": "2026-12-09T05:00:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "block.add",
+     "pool": "ingress",
+     "target": "tenant:acme@inventory",
+     "reason": "账单争议",
+     "result": "ok",
+     "downstream_status": 200,
+     "ref": "blk_01HZX0A1B2",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-09T00:00:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "block.add",
+     "pool": "ingress",
+     "target": "subject:slow-caller",
+     "reason": "下游超时那次",
+     "result": "failed",
+     "ref": "downstream_unreachable",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-08T23:00:00Z",
      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
      "role": "operator",
      "operation": "limits.upsert_rule",
      "pool": "ingress",
-     "target": "tenant-myshop-0193-per-backend",
-     "reason": "myshop 大促前先把单租户额度压低",
-     "result": "ok",
-     "downstream_status": 200,
-     "ref": "9f2c4e7a1b63",
+     "target": "per-route-orders",
+     "reason": "新的错误码",
+     "result": "refused",
+     "downstream_status": 422,
+     "ref": "strange_new_code",
      "source": "console"
     },
     {
@@ -672,6 +889,69 @@
       ]
      },
      "version": "9f2c4e7a1b63",
+     "persisted": true,
+     "source": "limiter",
+     "pool": "ingress"
+    },
+    {
+     "time": "2026-12-08T08:00:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "limits.upsert_rule",
+     "pool": "ingress",
+     "target": "tenant-myshop-0193-per-backend",
+     "reason": "myshop 大促前先把单租户额度压低",
+     "result": "ok",
+     "downstream_status": 200,
+     "ref": "9f2c4e7a1b63",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-08T05:00:01Z",
+     "operation": "remove_rule",
+     "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "reason": "不再需要",
+     "before": {
+      "id": "per-route-orders",
+      "key_dimensions": [
+       "subject",
+       "route"
+      ],
+      "max_requests": 5,
+      "window_seconds": 1,
+      "burst": 10,
+      "match": {
+       "backend": "myshop"
+      },
+      "replaces": [
+       "default-per-subject"
+      ]
+     },
+     "after": null,
+     "version": "d41e5b9c07a2",
+     "persisted": true,
+     "source": "limiter",
+     "pool": "ingress"
+    },
+    {
+     "time": "2026-12-08T05:00:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "limits.remove_rule",
+     "pool": "ingress",
+     "target": "per-route-orders",
+     "reason": "不再需要",
+     "result": "ok",
+     "downstream_status": 200,
+     "ref": "d41e5b9c07a2",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-08T02:00:00Z",
+     "operation": "reload_limits",
+     "by": "install-script",
+     "reason": "装机脚本重读了额度文件",
+     "version": "c3a8d05e91f4",
      "persisted": true,
      "source": "limiter",
      "pool": "ingress"
@@ -716,6 +996,81 @@
    ],
    "events": [
     {
+     "time": "2026-12-09T07:30:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "wanbexpress",
+     "operation": "operation.ban",
+     "target": "cancelOrder",
+     "reason": "承运商接口故障期间先停掉取消",
+     "result": "ok",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-09T07:30:00Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "operation.ban",
+      "pool": "wanbexpress",
+      "target": "cancelOrder",
+      "reason": "承运商接口故障期间先停掉取消",
+      "result": "ok",
+      "downstream_status": 200,
+      "ref": "BANNED"
+     },
+     "limiter_record": null
+    },
+    {
+     "time": "2026-12-09T07:10:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "block.remove",
+     "target": "blk_01HZV2R6K1",
+     "reason": "确认已改好，解封",
+     "result": "ok",
+     "via_console": true,
+     "before": {
+      "id": "blk_01HZV2R6K1",
+      "kind": "subject",
+      "value": "check-revoke-tmp",
+      "backend": "standin",
+      "reason": "演练",
+      "by": "ops-check",
+      "at": "2026-12-08T06:00:00Z",
+      "expires_at": "2026-12-09T06:00:00Z"
+     },
+     "console_record": {
+      "time": "2026-12-09T07:10:00Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "block.remove",
+      "pool": "ingress",
+      "target": "blk_01HZV2R6K1",
+      "reason": "确认已改好，解封",
+      "result": "ok",
+      "downstream_status": 200,
+      "ref": "blk_01HZV2R6K1"
+     },
+     "limiter_record": {
+      "time": "2026-12-09T07:10:01Z",
+      "operation": "remove_block",
+      "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "reason": "确认已改好，解封",
+      "before": {
+       "id": "blk_01HZV2R6K1",
+       "kind": "subject",
+       "value": "check-revoke-tmp",
+       "backend": "standin",
+       "reason": "演练",
+       "by": "ops-check",
+       "at": "2026-12-08T06:00:00Z",
+       "expires_at": "2026-12-09T06:00:00Z"
+      },
+      "after": null,
+      "persisted": true
+     }
+    },
+    {
      "time": "2026-12-09T06:00:00Z",
      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
      "role": "operator",
@@ -736,6 +1091,30 @@
       "result": "refused",
       "downstream_status": 409,
       "ref": "already_blocked"
+     },
+     "limiter_record": null
+    },
+    {
+     "time": "2026-12-09T05:50:00Z",
+     "sub": "ops-check",
+     "role": "operator",
+     "pool": "wanbexpress",
+     "operation": "account.restore",
+     "target": "acct-typo-0042",
+     "reason": "手滑",
+     "result": "refused",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-09T05:50:00Z",
+      "sub": "ops-check",
+      "role": "operator",
+      "operation": "account.restore",
+      "pool": "wanbexpress",
+      "target": "acct-typo-0042",
+      "reason": "手滑",
+      "result": "refused",
+      "downstream_status": 422,
+      "ref": "UNKNOWN_ACCOUNT"
      },
      "limiter_record": null
     },
@@ -787,6 +1166,104 @@
       },
       "persisted": true
      }
+    },
+    {
+     "time": "2026-12-09T05:00:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "block.add",
+     "target": "tenant:acme@inventory",
+     "reason": "账单争议",
+     "result": "ok",
+     "via_console": true,
+     "after": {
+      "id": "blk_01HZX0A1B2",
+      "kind": "tenant",
+      "value": "acme",
+      "backend": "inventory",
+      "reason": "账单争议",
+      "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "at": "2026-12-09T05:00:00Z",
+      "expires_at": "2026-12-16T05:00:00Z"
+     },
+     "console_record": {
+      "time": "2026-12-09T05:00:00Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "block.add",
+      "pool": "ingress",
+      "target": "tenant:acme@inventory",
+      "reason": "账单争议",
+      "result": "ok",
+      "downstream_status": 200,
+      "ref": "blk_01HZX0A1B2"
+     },
+     "limiter_record": {
+      "time": "2026-12-09T05:00:01Z",
+      "operation": "add_block",
+      "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "reason": "账单争议",
+      "before": null,
+      "after": {
+       "id": "blk_01HZX0A1B2",
+       "kind": "tenant",
+       "value": "acme",
+       "backend": "inventory",
+       "reason": "账单争议",
+       "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+       "at": "2026-12-09T05:00:00Z",
+       "expires_at": "2026-12-16T05:00:00Z"
+      },
+      "persisted": true
+     }
+    },
+    {
+     "time": "2026-12-09T00:00:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "block.add",
+     "target": "subject:slow-caller",
+     "reason": "下游超时那次",
+     "result": "failed",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-09T00:00:00Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "block.add",
+      "pool": "ingress",
+      "target": "subject:slow-caller",
+      "reason": "下游超时那次",
+      "result": "failed",
+      "ref": "downstream_unreachable"
+     },
+     "limiter_record": null
+    },
+    {
+     "time": "2026-12-08T23:00:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "limits.upsert_rule",
+     "target": "per-route-orders",
+     "reason": "新的错误码",
+     "result": "refused",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-08T23:00:00Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "limits.upsert_rule",
+      "pool": "ingress",
+      "target": "per-route-orders",
+      "reason": "新的错误码",
+      "result": "refused",
+      "downstream_status": 422,
+      "ref": "strange_new_code"
+     },
+     "limiter_record": null
     },
     {
      "time": "2026-12-08T08:00:00Z",
@@ -876,6 +1353,88 @@
      }
     },
     {
+     "time": "2026-12-08T05:00:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "limits.remove_rule",
+     "target": "per-route-orders",
+     "reason": "不再需要",
+     "result": "ok",
+     "via_console": true,
+     "before": {
+      "id": "per-route-orders",
+      "key_dimensions": [
+       "subject",
+       "route"
+      ],
+      "max_requests": 5,
+      "window_seconds": 1,
+      "burst": 10,
+      "match": {
+       "backend": "myshop"
+      },
+      "replaces": [
+       "default-per-subject"
+      ]
+     },
+     "console_record": {
+      "time": "2026-12-08T05:00:00Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "limits.remove_rule",
+      "pool": "ingress",
+      "target": "per-route-orders",
+      "reason": "不再需要",
+      "result": "ok",
+      "downstream_status": 200,
+      "ref": "d41e5b9c07a2"
+     },
+     "limiter_record": {
+      "time": "2026-12-08T05:00:01Z",
+      "operation": "remove_rule",
+      "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "reason": "不再需要",
+      "before": {
+       "id": "per-route-orders",
+       "key_dimensions": [
+        "subject",
+        "route"
+       ],
+       "max_requests": 5,
+       "window_seconds": 1,
+       "burst": 10,
+       "match": {
+        "backend": "myshop"
+       },
+       "replaces": [
+        "default-per-subject"
+       ]
+      },
+      "after": null,
+      "version": "d41e5b9c07a2",
+      "persisted": true
+     }
+    },
+    {
+     "time": "2026-12-08T02:00:00Z",
+     "sub": "install-script",
+     "pool": "ingress",
+     "operation": "other",
+     "reason": "装机脚本重读了额度文件",
+     "result": "ok",
+     "via_console": false,
+     "console_record": null,
+     "limiter_record": {
+      "time": "2026-12-08T02:00:00Z",
+      "operation": "reload_limits",
+      "by": "install-script",
+      "reason": "装机脚本重读了额度文件",
+      "version": "c3a8d05e91f4",
+      "persisted": true
+     }
+    },
+    {
      "time": "2026-12-07T08:00:00Z",
      "sub": "ops-check",
      "role": "operator",
@@ -954,8 +1513,8 @@
    "records": [
     {
      "timestamp": "2026-12-09T07:59:30Z",
-     "service": "gateway-authz",
-     "event_type": "egress authorization",
+     "service": "idp-gateway-authz",
+     "event_type": "egress_decision",
      "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
      "decision_id": "dec-egr-000001",
      "provider_id": "wanbexpress",
@@ -964,18 +1523,21 @@
      "tenant": "acme",
      "subject": "7e2d9f10-aa31-4c55-8b0e-7c4d2e19f3a6",
      "account": "acct-wanb-0042",
-     "method": "POST",
-     "path": "/v1/orders",
+     "method": "GET",
+     "path": "/v1/extauthz/check",
      "status": 200,
      "outcome": "ALLOW",
      "reason": "ACTIVE_ACCOUNT_GRANT",
      "policy_version": "p-17",
-     "duration_ms": 4
+     "span_id": "11d33efc2208b4c3",
+     "caller": "spiffe://idp.test/egress/agentgateway",
+     "route_id": "route-createOrder",
+     "revocation_epoch": 4
     },
     {
      "timestamp": "2026-12-09T07:58:25Z",
-     "service": "gateway-authz",
-     "event_type": "egress authorization",
+     "service": "idp-gateway-authz",
+     "event_type": "egress_decision",
      "trace_id": "00f067aa0ba902b7e5c4b3a2d1f09876",
      "decision_id": "dec-egr-000002",
      "provider_id": "wanbexpress",
@@ -985,12 +1547,110 @@
      "subject": "7e2d9f10-aa31-4c55-8b0e-7c4d2e19f3a6",
      "account": "acct-wanb-0042",
      "method": "GET",
-     "path": "/v1/tracking",
+     "path": "/v1/extauthz/check",
      "status": 403,
      "outcome": "DENY",
      "reason": "ACCOUNT_REVOKED",
      "policy_version": "p-17",
-     "duration_ms": 2
+     "span_id": "ddc5959f3be3302b",
+     "caller": "spiffe://idp.test/egress/agentgateway",
+     "route_id": "route-queryTracking",
+     "revocation_epoch": 4,
+     "failure_origin": "policy"
+    },
+    {
+     "timestamp": "2026-12-09T07:57:10Z",
+     "service": "idp-gateway-authz",
+     "event_type": "egress_decision",
+     "trace_id": "7d1c0a5e9b3f4c28a6e1d0f2b4c85a39",
+     "decision_id": "dec-egr-000003",
+     "provider_id": "sfintl",
+     "operation_id": "createOrder",
+     "environment": "prod",
+     "tenant": "acme",
+     "subject": "7e2d9f10-aa31-4c55-8b0e-7c4d2e19f3a6",
+     "account": "acct-sf-0007",
+     "method": "GET",
+     "path": "/v1/extauthz/check",
+     "status": 503,
+     "outcome": "INDETERMINATE",
+     "reason": "GRANT_STATE_UNAVAILABLE",
+     "policy_version": "p-17",
+     "span_id": "fbaa25e8114caa29",
+     "caller": "spiffe://idp.test/egress/agentgateway",
+     "route_id": "route-createOrder",
+     "revocation_epoch": 4,
+     "failure_origin": "dependency"
+    },
+    {
+     "timestamp": "2026-12-09T07:56:40Z",
+     "service": "idp-gateway-authz",
+     "event_type": "egress_decision",
+     "trace_id": "3a9e1f6c5d2b4078b1c4e7a0d9f26b53",
+     "decision_id": "dec-egr-000004",
+     "provider_id": "wanbexpress",
+     "operation_id": "createOrder",
+     "environment": "prod",
+     "tenant": "acme",
+     "subject": "7e2d9f10-aa31-4c55-8b0e-7c4d2e19f3a6",
+     "method": "GET",
+     "path": "/v1/extauthz/check",
+     "status": 403,
+     "outcome": "DENY",
+     "reason": "NEW_AUTHZ_REASON",
+     "policy_version": "p-17",
+     "span_id": "79c75a6884e69717",
+     "caller": "spiffe://idp.test/egress/agentgateway",
+     "route_id": "route-createOrder",
+     "revocation_epoch": 4,
+     "failure_origin": "policy"
+    },
+    {
+     "timestamp": "2026-12-09T07:55:00Z",
+     "service": "idp-gateway-authz",
+     "event_type": "revocation_change",
+     "trace_id": "c5e82b1d94a74f60b3d1a7e9082f6c14",
+     "account": "acct-wanb-0042-with-a-rather-long-identifier-0001",
+     "status": 200,
+     "outcome": "ok",
+     "reason": "账户欠费，等财务确认",
+     "revocation_epoch": 4,
+     "duration_ms": 6,
+     "span_id": "2ff7d72a27db1c29",
+     "caller": "spiffe://idp.xyz/ops-console",
+     "method": "POST",
+     "path": "/v1/egress/revocations"
+    },
+    {
+     "timestamp": "2026-12-09T07:50:00Z",
+     "service": "idp-gateway-authz",
+     "event_type": "operation_ban_change",
+     "trace_id": "2580d49ff4060824fc921008b52e8e6c",
+     "span_id": "2580d49ff4060824",
+     "operation_id": "cancelOrder",
+     "caller": "spiffe://idp.xyz/ops-console",
+     "method": "POST",
+     "path": "/v1/egress/operation-bans",
+     "status": 200,
+     "outcome": "ok",
+     "revocation_epoch": 4,
+     "duration_ms": 5
+    },
+    {
+     "timestamp": "2026-12-09T07:45:00Z",
+     "service": "idp-gateway-authz",
+     "event_type": "revocation_change",
+     "trace_id": "020f67b11f52c721de5544a99eea3406",
+     "span_id": "020f67b11f52c721",
+     "account": "acct-typo-0042",
+     "caller": "spiffe://idp.xyz/ops-console",
+     "method": "POST",
+     "path": "/v1/egress/revocations",
+     "status": 422,
+     "outcome": "error",
+     "reason": "手滑",
+     "failure_origin": "policy",
+     "revocation_epoch": 4
     }
    ]
   },
@@ -1017,7 +1677,8 @@
      "banned_by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
      "reason": "承运商接口故障期间先停掉取消"
     }
-   ]
+   ],
+   "revocation_epoch": 4
   },
   "/v1/roles": {
    "roles": [
@@ -1102,7 +1763,312 @@
    "http_status": 200,
    "operation_id": "cancelOrder",
    "banned": true,
-   "changed": true
+   "changed": true,
+   "revocation_epoch": 4
   }
- }
+ },
+ "attention_all": [
+  {
+   "kind": "keeper_down",
+   "pool": "sfintl",
+   "severity": "action",
+   "since": "2026-12-09T07:46:00Z",
+   "since_is_lower_bound": true,
+   "facts": {
+    "last_reachable_at": "2026-12-09T07:45:00Z"
+   }
+  },
+  {
+   "kind": "keeper_stalled",
+   "pool": "wanbexpress",
+   "severity": "action",
+   "facts": {
+    "seconds_since_last_look": 900,
+    "threshold_seconds": 600,
+    "last_look_at": "2026-12-09T07:45:00Z"
+   }
+  },
+  {
+   "kind": "keeper_look_failing",
+   "pool": "wanbexpress",
+   "severity": "watch",
+   "since": "2026-12-09T07:56:00Z",
+   "facts": {}
+  },
+  {
+   "kind": "pool_not_whole",
+   "pool": "ingress",
+   "severity": "action",
+   "since": "2026-12-09T07:54:00Z",
+   "facts": {
+    "condition": "down",
+    "busy": false,
+    "unrepaired_attempts": 2
+   }
+  },
+  {
+   "kind": "pool_not_confirmed",
+   "pool": "sfintl",
+   "severity": "action",
+   "since": "2026-12-09T07:40:00Z",
+   "facts": {
+    "outcome": "UNCONFIRMED"
+   }
+  },
+  {
+   "kind": "pool_restart_pending",
+   "pool": "ingress",
+   "severity": "watch",
+   "since": "2026-12-09T07:51:00Z",
+   "facts": {
+    "last_reconcile_at": "2026-12-09T07:51:00Z"
+   }
+  },
+  {
+   "kind": "pool_brought_back",
+   "pool": "wanbexpress",
+   "severity": "watch",
+   "since": "2026-12-09T07:47:00Z",
+   "facts": {
+    "total": 1,
+    "window_seconds": 900,
+    "increase_in_window": 1,
+    "basis": "increase_in_window",
+    "keeper_started_at": "2026-12-04T08:00:00Z"
+   }
+  },
+  {
+   "kind": "pool_snapshot_put_back",
+   "pool": "sfintl",
+   "severity": "watch",
+   "since": "2026-12-09T07:50:00Z",
+   "facts": {
+    "total": 1,
+    "window_seconds": 900,
+    "increase_in_window": 0,
+    "basis": "keeper_started_recently",
+    "keeper_started_at": "2026-12-09T07:50:00Z"
+   }
+  },
+  {
+   "kind": "keeper_stale",
+   "pool": "ingress",
+   "severity": "watch",
+   "facts": {
+    "look_interval_seconds": 5,
+    "threshold_looks": 5,
+    "last_look_at": "2026-12-09T07:56:00Z",
+    "seconds_since_last_look": 240
+   }
+  },
+  {
+   "kind": "upstream_unfollowed",
+   "pool": "wanbexpress",
+   "severity": "watch",
+   "since": "2026-12-09T07:57:00Z",
+   "facts": {
+    "count": 2
+   }
+  },
+  {
+   "kind": "tended_service_down",
+   "pool": "ingress",
+   "severity": "action",
+   "since": "2026-12-09T07:58:00Z",
+   "facts": {
+    "services": [
+     "gateway-limiter"
+    ]
+   }
+  },
+  {
+   "kind": "certificate_expiring",
+   "pool": "ingress",
+   "severity": "action",
+   "facts": {
+    "certificates": [
+     {
+      "file": "gateway-limiter.crt",
+      "days_left": 5,
+      "expired": false
+     },
+     {
+      "file": "gateway.crt",
+      "days_left": 5,
+      "expired": false
+     },
+     {
+      "file": "publisher.crt",
+      "days_left": 12,
+      "expired": false
+     }
+    ]
+   }
+  },
+  {
+   "kind": "certificates_unreadable",
+   "pool": "sfintl",
+   "severity": "watch",
+   "facts": {
+    "directory_unreadable": false,
+    "files": [
+     "signer.crt"
+    ]
+   }
+  },
+  {
+   "kind": "limiter_unreachable",
+   "pool": "ingress",
+   "severity": "action",
+   "facts": {}
+  },
+  {
+   "kind": "limiter_limits_load_failed",
+   "pool": "ingress",
+   "severity": "watch",
+   "facts": {
+    "limits_version": "9f2c4e7a1b63",
+    "at": "2026-12-09T07:53:00Z"
+   }
+  },
+  {
+   "kind": "blocks_stale",
+   "pool": "ingress",
+   "severity": "watch",
+   "facts": {
+    "count": 1,
+    "older_than_days": 7,
+    "active_blocks": 3
+   }
+  }
+ ],
+ "_comment_attention_all": "One attention item of each of the sixteen kinds, facts as contracts/console/openapi.yaml describes them (scenario allAttention). tests/contracts/test_console_wording.py checks the kinds against internal/opsconsole/application/attention.go.",
+ "requests_egress": [
+  {
+   "gateway": {
+    "ts": "2026-12-09T07:59:30.000123Z",
+    "pool": "wanbexpress",
+    "source": "agentgateway",
+    "event": "request",
+    "level": "info",
+    "listener": "https",
+    "status": 200,
+    "decision_id": "dec-356a192b7913",
+    "authz_decision_id": "dec-356a192b7913",
+    "tenant": "acme",
+    "route": "default/wanb-create",
+    "method": "POST",
+    "path": "/v1/orders",
+    "duration_ms": 212
+   },
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:59:30.000123Z",
+     "pool": "wanbexpress",
+     "source": "gateway-authz",
+     "event": "egress authorization",
+     "level": "info",
+     "status": 200,
+     "decision_id": "dec-356a192b7913",
+     "tenant": "acme",
+     "subject": "svc",
+     "route": "wanb-create",
+     "endpoint": "/v1/extauthz/check",
+     "caller": "spiffe://idp.test/egress/agentgateway",
+     "provider_id": "wanbexpress",
+     "operation_id": "createOrder",
+     "environment": "prod",
+     "result": "ALLOW",
+     "reason": "ACTIVE_ACCOUNT_GRANT",
+     "policy_version": "p-17",
+     "revocation_epoch": 4,
+     "account": "acct-wanb-0042"
+    }
+   ]
+  },
+  {
+   "gateway": {
+    "ts": "2026-12-09T07:58:25.000123Z",
+    "pool": "wanbexpress",
+    "source": "agentgateway",
+    "event": "request",
+    "level": "info",
+    "listener": "https",
+    "status": 403,
+    "decision_id": "dec-da4b9237bacc",
+    "authz_decision_id": "dec-da4b9237bacc",
+    "tenant": "acme",
+    "route": "default/wanb-track",
+    "method": "GET",
+    "path": "/v1/tracking",
+    "duration_ms": 3
+   },
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:58:25.000123Z",
+     "pool": "wanbexpress",
+     "source": "gateway-authz",
+     "event": "egress authorization",
+     "level": "info",
+     "status": 403,
+     "decision_id": "dec-da4b9237bacc",
+     "tenant": "acme",
+     "subject": "svc",
+     "route": "wanb-track",
+     "endpoint": "/v1/extauthz/check",
+     "caller": "spiffe://idp.test/egress/agentgateway",
+     "provider_id": "wanbexpress",
+     "operation_id": "queryTracking",
+     "environment": "prod",
+     "result": "DENY",
+     "reason": "ACCOUNT_REVOKED",
+     "policy_version": "p-17",
+     "revocation_epoch": 4,
+     "account": "acct-wanb-0042"
+    }
+   ]
+  },
+  {
+   "gateway": {
+    "ts": "2026-12-09T07:57:10.000123Z",
+    "pool": "wanbexpress",
+    "source": "agentgateway",
+    "event": "request",
+    "level": "info",
+    "listener": "https",
+    "status": 403,
+    "decision_id": "dec-77de68daecd8",
+    "authz_decision_id": "dec-77de68daecd8",
+    "tenant": "acme",
+    "route": "default/wanb-other",
+    "method": "GET",
+    "path": "/v1/unknown",
+    "duration_ms": 2
+   },
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:57:10.000123Z",
+     "pool": "wanbexpress",
+     "source": "gateway-authz",
+     "event": "egress authorization",
+     "level": "info",
+     "status": 403,
+     "decision_id": "dec-77de68daecd8",
+     "tenant": "acme",
+     "subject": "svc",
+     "route": "wanb-other",
+     "endpoint": "/v1/extauthz/check",
+     "caller": "spiffe://idp.test/egress/agentgateway",
+     "provider_id": "wanbexpress",
+     "operation_id": "noSuchOperation",
+     "environment": "prod",
+     "result": "DENY",
+     "reason": "NO_MATCHING_ALLOWLIST_OPERATION",
+     "policy_version": "p-17",
+     "revocation_epoch": 4
+    }
+   ]
+  }
+ ],
+ "_comment_requests_egress": "Rows for the egress pools in the shape the real writers give: gateway-authz's 'egress authorization' line (decision_id, no method or path) and the gateway's request line (authz_decision_id, no subject, no backend). server.mjs serves them when the pool is an egress pool."
 }

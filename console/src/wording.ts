@@ -1,0 +1,369 @@
+// 对照表和写话的纯函数（ADR-0032 决策 2、5、12）。不依赖 React 与浏览器接口：单元测试（tests/wording.spec.ts）直接引用它。
+// 码到话的几张表在 wording.json，「需要处理」的十六种在下面的 ATTENTION；tests/contracts/test_console_wording.py 从 Go 源码里找出
+// 这些码，核对每一个在这里都有一句话。对照表里没有的码原样显示并带「未收录」标记（CodeText，见 ui.tsx），不悄悄吞掉。
+import table from "./wording.json" with { type: "json" };
+import type { AttentionItem, AttentionKind, ChangeEvent, Dimension, LimitRule, PoolOverview } from "./api";
+import { fmtTime, span } from "./time";
+
+export type Section = "limiter_result" | "limiter_reason" | "authz_result" | "authz_reason" | "console_operation" | "console_result" | "keeper_condition" | "reconcile_outcome" | "console_error";
+export type Looked = { raw: string; text: string; known: boolean };
+
+const sections = table as unknown as Record<Section, Record<string, string>>;
+
+// 查一个码。认得就给话，不认得原样给出并 known=false，页面据此加标记。
+export function lookup(section: Section, code: string | undefined): Looked {
+  const raw = code ?? "";
+  const text = raw ? sections[section]?.[raw] : undefined;
+  return text !== undefined ? { raw, text, known: true } : { raw, text: raw, known: false };
+}
+
+// 判定行（限流服务或 gateway-authz 写的）属于哪一边：看 source 字段，没有就看池的种类。
+export function decisionSection(source: string | undefined, poolKind?: string): "limiter" | "authz" {
+  if (source && source.includes("limiter")) return "limiter";
+  if (source && source.includes("authz")) return "authz";
+  return poolKind === "ingress" ? "limiter" : "authz";
+}
+
+// ---- 额度：上限写成人话 ----
+
+// 速率 = max_requests / window_seconds，原样写，不凑近似：窗口 1 秒是「每秒」，60 是「每分钟」，3600 是「每小时」，别的是「每 W 秒」。
+export function rateText(maxRequests: number, windowSeconds: number): string {
+  const unit = windowSeconds === 1 ? "每秒" : windowSeconds === 60 ? "每分钟" : windowSeconds === 3600 ? "每小时" : `每 ${windowSeconds} 秒`;
+  return `${unit} ${maxRequests} 次`;
+}
+// 突发 = burst，没写就等于 max_requests（tokenbucket.Spec.Capacity）。
+export function burstText(rule: Pick<LimitRule, "max_requests" | "burst">): string {
+  return `最多连发 ${rule.burst ?? rule.max_requests} 次`;
+}
+export function limitText(rule: Pick<LimitRule, "max_requests" | "window_seconds" | "burst">): { rate: string; burst: string } {
+  return { rate: rateText(rule.max_requests, rule.window_seconds), burst: burstText(rule) };
+}
+export function limitLine(rule: Pick<LimitRule, "max_requests" | "window_seconds" | "burst">): string {
+  const t = limitText(rule);
+  return `${t.rate}，${t.burst}`;
+}
+
+const DIM_WORD: Record<Dimension, string> = { subject: "调用方", tenant: "租户", backend: "后端", route: "路由" };
+const DIM_ORDER: Dimension[] = ["subject", "tenant", "backend", "route"];
+
+// 「对谁生效」：由 match 与 key_dimensions 写成一句话。
+//   match 里写死的（只对调用方 X、后端 myshop 的……）与 key_dimensions 里「每个……各有一份」两部分合成。
+export function whoText(rule: Pick<LimitRule, "key_dimensions" | "match">): string {
+  const m = rule.match ?? {};
+  const dims = new Set<Dimension>(rule.key_dimensions);
+  const fixed: string[] = [];
+  const each: Dimension[] = [];
+  for (const d of DIM_ORDER) {
+    const v = d === "route" ? undefined : m[d];
+    if (v !== undefined && v !== "") fixed.push(`${DIM_WORD[d]} ${v}`);
+    else if (dims.has(d)) each.push(d);
+  }
+  if (fixed.length === 0 && each.length === 0) return "所有请求共用一份额度";
+  const extra = (rest: Dimension[]) => (rest.length ? `，按${rest.map((d) => DIM_WORD[d]).join("、")}分开算` : "");
+  if (each.length === 0) return `只对${fixed.join("、")}`;
+  const head = `每个${DIM_WORD[each[0]]}`;
+  if (fixed.length === 0) return head + extra(each.slice(1));
+  return `${fixed.join("、")} 的${head}` + extra(each.slice(1));
+}
+
+// ---- 「需要处理」：十六种 ----
+
+export type AttentionText = { title: string; consequence?: string; detail?: string; list?: string[] };
+
+const num = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
+const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+const KEEPER_STOPS = "这期间池里的容器死了没有谁起回来，也没有谁对账。";
+
+// 证书到期的后果按证书各不相同。只写代码里核实过的几张；别的只写「N 天后到期」，不编后果。
+//   gateway.crt        网关的身份证书（URI …/agentgateway）：网关去问 gateway-authz（出站）或限流服务（入口）时出示，两处都是
+//                      失败即拒绝（deny 503：internal/routecompile/domain/emit.go、ingress.go）。
+//   gateway-authz.crt  gateway-authz 出示给 Gatekeeper 授权服务的证书（cmd/gateway-authz 的 --gatekeeper-tls-cert）；问不到授权时
+//                      判定是 GRANT_STATE_UNAVAILABLE，按拒绝处理（egressauthz/application）。
+//   gateway-limiter.crt 限流服务的服务端证书（deploy/install/install/mkpki.sh）：网关连不上它，请求被拒绝（503，ADR-0028）。
+export const CERT_CONSEQUENCE: Record<string, string> = {
+  "gateway.crt": "网关向 gateway-authz（出站池）或限流服务（入口池）出示的身份证书：到期后网关的这些询问会失败，请求按失败即拒绝处理（503）",
+  "gateway-authz.crt": "gateway-authz 向 Gatekeeper 授权服务出示的证书：到期后它问不到账户的使用授权，出站请求拿不到判定，按拒绝处理（503）",
+  "gateway-limiter.crt": "限流服务的服务端证书：到期后网关连不上限流服务，请求被拒绝（503）",
+};
+
+// 证书文件名 → 用来做什么（池页的证书表）。认不得的文件名页面只写文件名。
+export const CERT_USE: Record<string, string> = {
+  "ca.crt": "池的根证书（签发池里各张证书）",
+  "gateway.crt": "网关的身份证书",
+  "gateway-readback.crt": "网关回读口的证书（发布时读网关实际在跑的配置）",
+  "publisher.crt": "发布器的身份证书",
+  "gatekeeper.crt": "gateway-authz 对网关出示的服务端证书",
+  "gateway-authz.crt": "gateway-authz 对 Gatekeeper 授权服务出示的证书",
+  "gateway-limiter.crt": "限流服务的服务端证书",
+};
+
+// BEGIN ATTENTION（契约测试按这两行之间每个两格缩进的键核对种类）
+export const ATTENTION: Record<AttentionKind, (i: AttentionItem) => AttentionText> = {
+  keeper_down: (i) => ({
+    title: `${i.pool} 的看守读不到`,
+    consequence: KEEPER_STOPS,
+    detail: str(i.facts.last_reachable_at) ? `控制台最后一次读到它是 ${fmtTime(str(i.facts.last_reachable_at))}。` : undefined,
+  }),
+  keeper_stalled: (i) => ({
+    title: `${i.pool} 的看守已经 ${span(num(i.facts.seconds_since_last_look) ?? 0)}没有看完一眼`,
+    consequence: KEEPER_STOPS,
+    detail: "超过 10 分钟没有看完一眼就算停滞，多半是 docker 没有回应。",
+  }),
+  keeper_look_failing: (i) => ({
+    title: `${i.pool} 的看守连着 2 分钟没看成`,
+    consequence: KEEPER_STOPS,
+    detail: "问不到 docker、占不了池，或者记录读不成样子；原因在看守日志的 error 里。",
+  }),
+  pool_not_whole: (i) => {
+    const bits: string[] = [];
+    if (i.facts.busy === true) bits.push("一次发布正占着这个池。");
+    const tried = num(i.facts.unrepaired_attempts);
+    if (tried) bits.push(`看守已经试过 ${tried} 次修，没修好；卡在哪一步写在看守日志的 start_error 里。`);
+    const cond = str(i.facts.condition);
+    return {
+      title: `${i.pool} 不完整：${cond ? lookup("keeper_condition", cond).text : "常驻的容器没有都在跑"}`,
+      consequence: "前置代理没开时请求进不来，网关没在跑时请求得到 502。",
+      detail: bits.join("") || undefined,
+    };
+  },
+  pool_not_confirmed: (i) => {
+    const outcome = str(i.facts.outcome);
+    return {
+      title: `${i.pool} 没能确认网关在跑的是记录的那一份配置`,
+      consequence: "这个池的配置没有可核对的记录。",
+      detail:
+        outcome === "UNCONFIRMED"
+          ? "这个池还没有确认过任何发布，或者记录是在网关的另一个构建上做的，要再发布一次。"
+          : "读不到网关，或者记录的那一份放回去之后没有生效。",
+    };
+  },
+  pool_restart_pending: (i) => ({
+    title: `${i.pool} 的网关要重启才能和确认过的配置对上`,
+    consequence: "看守不会自己重启网关：重启会中断这个池，什么时候做由人定。",
+    detail: "做法是不给快照的 gateway-control restart。",
+  }),
+  pool_brought_back: (i) => ({
+    title: `看守拉起过 ${i.pool} 里的容器`,
+    consequence: "池里有容器死过，或者开机时池没有起来。池现在好没好，看这个池有没有「不完整」。",
+    detail: i.facts.basis === "keeper_started_recently" ? "看守启动不到 15 分钟，计数不是 0。" : `最近 15 分钟里增加了 ${num(i.facts.increase_in_window) ?? "?"} 次。`,
+  }),
+  pool_snapshot_put_back: (i) => ({
+    title: `看守把 ${i.pool} 记录的那一份配置放回去过`,
+    consequence: "池的目录里放过一份没人确认过的配置：发布器死在半路留下的，或者有人绕过发布器写的。放回的是谁改的要查。",
+    detail: "要那一份生效，就再发布一次。",
+  }),
+  keeper_stale: (i) => ({
+    title: `${i.pool} 的看守已经 ${span(num(i.facts.seconds_since_last_look) ?? 0)}没有看过这个池`,
+    consequence: "页面上这个池的状态是看守最后一次看到的，现在是什么样不知道。",
+    detail: `它平时每隔 ${num(i.facts.look_interval_seconds) ?? "?"} 秒看一眼，超过 ${num(i.facts.threshold_looks) ?? 5} 个间隔没看就算数据太旧。`,
+  }),
+  upstream_unfollowed: (i) => ({
+    title: `${i.pool} 有 ${num(i.facts.count) ?? "?"} 个上游地址网关没有跟上`,
+    consequence: "到那个上游的请求可能失败。",
+  }),
+  tended_service_down: (i) => {
+    const names = strs(i.facts.services);
+    // 只对两个核实过的服务写后果：它们是每个请求的必经一跳，问不到就拒绝（503）。
+    const known: string[] = [];
+    if (names.includes("gateway-limiter")) known.push("限流服务没在跑，经这个池的请求会被拒绝（503）");
+    if (names.includes("gateway-authz")) known.push("gateway-authz 没在跑，出站请求会被拒绝（503）");
+    return {
+      title: `${i.pool} 里看守照看的服务没在跑：${names.join("、") || "（名字没有给出）"}`,
+      consequence: known.length ? known.join("；") + "。" : undefined,
+      detail: "最近一次查看时，这些服务的容器没有都在跑。",
+    };
+  },
+  certificate_expiring: (i) => {
+    const certs = (Array.isArray(i.facts.certificates) ? i.facts.certificates : []) as { file?: string; days_left?: number; expired?: boolean }[];
+    const left = (c: { days_left?: number; expired?: boolean }) => (c.expired || (c.days_left ?? 1) < 0 ? "已经过期" : `${c.days_left} 天后到期`);
+    const one = certs.length === 1 ? certs[0] : undefined;
+    // 一张：标题写了哪张、几天，后果接在后面；几张：一张一行（文件名、几天后到期、这张到期的后果，没核实过后果的只写到期）。
+    const known = (c: { file?: string }) => (c.file && CERT_CONSEQUENCE[c.file] ? `${CERT_CONSEQUENCE[c.file]}。` : "");
+    return {
+      title: one ? `${i.pool} 的 ${one.file} ${left(one)}` : `${i.pool} 有 ${certs.length} 张证书快到期`,
+      consequence: one ? known(one) || undefined : undefined,
+      list: one ? undefined : certs.map((c) => `${c.file}：${left(c)}。${known(c)}`),
+    };
+  },
+  certificates_unreadable: (i) => {
+    const files = strs(i.facts.files);
+    return {
+      title: i.facts.directory_unreadable === true ? `${i.pool} 的证书目录读不了` : `${i.pool} 有 ${files.length} 个证书文件读不出来`,
+      consequence: "读不出来的证书算不出到期时间，不知道有没有快到期。",
+      detail: files.length ? files.join("、") : undefined,
+    };
+  },
+  limiter_unreachable: (i) => ({
+    title: `${i.pool} 的限流服务读不到`,
+    consequence: "控制台读不到这个池的封禁和额度，也改不了。如果是限流服务整个停了，经这个池的请求会被拒绝（503）。",
+  }),
+  limiter_limits_load_failed: (i) => ({
+    title: `${i.pool} 的限流服务读额度文件失败，还在用上一份表`,
+    consequence: `文件里新改的额度没有生效，现在生效的是上一份表${str(i.facts.limits_version) ? `（版本 ${str(i.facts.limits_version)}）` : ""}。`,
+  }),
+  blocks_stale: (i) => ({
+    title: `${i.pool} 有 ${num(i.facts.count) ?? "?"} 条封禁已经超过 ${num(i.facts.older_than_days) ?? 7} 天`,
+    consequence: "这些封禁一直在拦截，回头看一眼还要不要封。",
+    detail: `生效中的封禁一共 ${num(i.facts.active_blocks) ?? "?"} 条。`,
+  }),
+};
+// END ATTENTION
+
+export function attentionText(i: AttentionItem): AttentionText {
+  const f = ATTENTION[i.kind];
+  return f ? f(i) : { title: `${i.pool}：${i.kind}（未收录的种类）` };
+}
+export const KNOWN_ATTENTION_KINDS = (): string[] => Object.keys(ATTENTION);
+
+// 一件事该去哪看：池页，或限流与封禁。
+export function attentionLink(i: AttentionItem): { label: string; page: "pool" | "limits"; params: Record<string, string> } {
+  if (i.kind === "blocks_stale") return { label: "看封禁", page: "limits", params: { pool: i.pool, tab: "blocks" } };
+  if (i.kind === "limiter_limits_load_failed") return { label: "看额度规则", page: "limits", params: { pool: i.pool, tab: "rules" } };
+  return { label: "看这个池", page: "pool", params: { pool: i.pool } };
+}
+
+// ---- 一个池好不好：由它最重的一项「需要处理」和看守的健康得出 ----
+export type PoolState = "ok" | "watch" | "action" | "unreadable";
+export const POOL_STATE_TEXT: Record<PoolState, string> = { ok: "正常", watch: "要留意", action: "要处理", unreadable: "读不到" };
+export function poolState(pool: PoolOverview, items: AttentionItem[]): PoolState {
+  const h = pool.keeper.health;
+  if (h === "unreachable") return "unreadable";
+  let state: PoolState = "ok";
+  if (h === "unhealthy") state = "action";
+  else if (h === "stale" || h === "unknown") state = "watch";
+  for (const i of items) {
+    if (i.pool !== pool.name) continue;
+    if (i.severity === "action") return "action";
+    state = "watch";
+  }
+  return state;
+}
+// 该池最重的一项（要处理在前，同级按种类名，和后端的排序一致）。
+export function heaviest(pool: string, items: AttentionItem[]): AttentionItem | undefined {
+  return items.filter((i) => i.pool === pool).sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "action" ? -1 : 1))[0];
+}
+
+// ---- 修改记录：一件事一句话 ----
+
+const KIND_WORD: Record<string, string> = { subject: "调用方", tenant: "租户" };
+
+// target 是「subject:值」「tenant:值@后端」这样的串（block.add），或规则 id、封禁 id、账户、操作。
+function parseBlockTarget(target?: string): { kind: string; value: string; backend: string } | null {
+  const m = /^(subject|tenant):(.*?)(?:@([^@]*))?$/.exec(target ?? "");
+  return m ? { kind: m[1], value: m[2], backend: m[3] ?? "" } : null;
+}
+
+type Row = Record<string, unknown> | undefined | null;
+const asRow = (v: unknown): Row => (v && typeof v === "object" ? (v as Record<string, unknown>) : null);
+
+// 「24 小时后自动解封」：到期减封禁时间正好是 1 小时、24 小时、7 天就这样写，别的写到期的时刻。
+function expiryText(at?: string, expires?: string): string {
+  if (!expires) return "不自动解封";
+  const a = at ? new Date(at).getTime() : NaN;
+  const e = new Date(expires).getTime();
+  if (!Number.isNaN(a) && !Number.isNaN(e)) {
+    const d = Math.round((e - a) / 1000);
+    if (d === 3600) return "1 小时后自动解封";
+    if (d === 86400) return "24 小时后自动解封";
+    if (d === 7 * 86400) return "7 天后自动解封";
+  }
+  const d = new Date(expires);
+  return `到 ${d.getMonth() + 1} 月 ${d.getDate()} 日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")} 自动解封`;
+}
+
+export type EventText = {
+  what: string;
+  diff?: { before: string; after: string };
+  // 删除的规则：只写删之前是什么。
+  removed?: string;
+  // 没改成时的原因；认得的码给话，不认得的原样给出并 unknownCode 非空。
+  note?: { text: string; unknownCode?: string };
+};
+
+export function describeEvent(ev: ChangeEvent): EventText {
+  const done = ev.result === "ok";
+  const want = (past: string, plan: string) => (done ? past : plan);
+  const after = asRow(ev.after);
+  const before = asRow(ev.before);
+  const target = ev.target ?? "";
+  let what: string;
+  let diff: EventText["diff"];
+  let removed: string | undefined;
+  switch (ev.operation) {
+    case "block.add": {
+      const t = parseBlockTarget(target);
+      const kind = str(after?.kind) ?? t?.kind ?? "";
+      const value = str(after?.value) ?? t?.value ?? target;
+      const backend = after ? str(after.backend) ?? "" : t?.backend ?? "";
+      const scope = backend ? `只封后端 ${backend}` : "所有后端";
+      const tail = after ? `${scope}，${expiryText(str(after.at), str(after.expires_at))}` : scope;
+      what = `${want("封禁了", "想封禁")}${KIND_WORD[kind] ?? "对象"} ${value}（${tail}）`;
+      break;
+    }
+    case "block.remove": {
+      const value = str(before?.value);
+      what = value ? `${want("解封了", "想解封")}${KIND_WORD[str(before?.kind) ?? ""] ?? "对象"} ${value}` : `${want("解除了", "想解除")}一条封禁（${target}）`;
+      break;
+    }
+    case "limits.upsert_rule": {
+      const verb = before ? want("改了", "想改") : after ? want("添加了", "想添加") : "想保存";
+      what = `${verb}额度规则「${target}」`;
+      if (before && after) diff = { before: limitLine(before as unknown as LimitRule), after: limitLine(after as unknown as LimitRule) };
+      else if (after) diff = { before: "（没有这条规则）", after: limitLine(after as unknown as LimitRule) };
+      break;
+    }
+    case "limits.remove_rule":
+      what = `${want("删除了", "想删除")}额度规则「${target}」`;
+      if (before) removed = limitLine(before as unknown as LimitRule);
+      break;
+    case "account.revoke":
+      what = `${want("停用了", "想停用")}账户 ${target}`;
+      break;
+    case "account.restore":
+      what = `${want("恢复了", "想恢复")}账户 ${target}`;
+      break;
+    case "operation.ban":
+      what = `${want("停用了", "想停用")}操作 ${target}`;
+      break;
+    case "operation.unban":
+      what = `${want("恢复了", "想恢复")}操作 ${target}`;
+      break;
+    default: {
+      const op = str(ev.limiter_record?.operation);
+      what = `改了一项设置${op ? `（限流服务的操作 ${op}）` : ""}`;
+    }
+  }
+  return { what, diff, removed, note: resultNote(ev) };
+}
+
+function resultNote(ev: ChangeEvent): EventText["note"] {
+  const ref = str(ev.console_record?.ref);
+  const why = (prefix: string, fallback: string) => {
+    if (!ref) return { text: `${prefix}${fallback}` };
+    const l = lookup("console_error", ref);
+    return l.known ? { text: `${prefix}${l.text}` } : { text: `${prefix}${fallback}`, unknownCode: ref };
+  };
+  switch (ev.result) {
+    case "refused":
+      return why("没有执行：", "下游拒绝了这次改动，什么也没有改");
+    case "failed":
+      return why("没有拿到确定的结果：", "生效没生效不知道，请去列表里核对");
+    case "forbidden":
+      return { text: "没有权限，被拒绝" };
+    case "unknown":
+      return { text: "这个版本不认得这条记录的结果", unknownCode: ev.result };
+    default:
+      return undefined;
+  }
+}
+
+// 修改记录的种类筛选：封禁、额度、出站停用。other 只出现在「全部」里。
+export type ChangeKind = "block" | "limit" | "egress";
+export function changeKind(op: string): ChangeKind | "other" {
+  if (op.startsWith("block.")) return "block";
+  if (op.startsWith("limits.")) return "limit";
+  if (op.startsWith("account.") || op.startsWith("operation.")) return "egress";
+  return "other";
+}

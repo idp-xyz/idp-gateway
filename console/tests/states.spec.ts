@@ -1,7 +1,7 @@
 // 非正常状态（ADR-0032 决策 17）：加载中、没有数据、后端出错、只有部分数据、只读（见 viewer.spec.ts）、登录过期与不在名单上。
 // 外加：环境标识、退出登录、整个后端不应答时只说一遍。
 import { expect, test } from "@playwright/test";
-import { expectClean, log, noHorizontalOverflow, shot, start, unnamedControls, visit, waitContent } from "./helpers";
+import { expectClean, log, noHorizontalOverflow, shot, start, unnamedControls, visit, waitContent, type PageId } from "./helpers";
 
 test("loading: the frame and a skeleton come first, then the data replaces it", async ({ page, context }) => {
   const s = await start(page, context, "slow");
@@ -14,76 +14,102 @@ test("loading: the frame and a skeleton come first, then the data replaces it", 
   await expect(page.locator("[aria-busy=true] .skeleton").first()).toBeVisible();
   await shot(page, "overview", "light", 1440, "slow-overview");
   await expect(page.locator("[aria-busy=true]")).toHaveCount(0, { timeout: 6000 });
-  await expect(page.getByRole("heading", { name: "wanbexpress" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "wanbexpress" })).toBeVisible();
   await expectClean(s);
 });
 
 test("empty: every page says there is nothing, in words", async ({ page, context }) => {
   const s = await start(page, context, "empty");
-  const expectations: [string, RegExp, "overview" | "requests" | "blocks" | "limits" | "changes" | "egress"][] = [
-    ["/overview", /没有证书文件/, "overview"],
+  const expectations: [string, RegExp, PageId][] = [
+    ["/overview", /现在没有需要处理的事/, "overview"],
     ["/requests", /没有符合条件的请求/, "requests"],
-    ["/blocks", /ingress 上没有封禁/, "blocks"],
+    ["/pool?pool=ingress", /没有证书文件/, "pool"],
+    ["/limits?pool=ingress&tab=blocks", /ingress 上没有封禁/, "limits-blocks"],
+    ["/limits?pool=ingress&tab=rules", /ingress 上没有额度规则/, "limits-rules"],
+    ["/limits?pool=wanbexpress&tab=egress", /wanbexpress 上没有停用的账户和操作/, "limits-egress"],
     ["/changes", /没有记录/, "changes"],
-    ["/egress", /撤销表是空的/, "egress"],
+    ["/audit", /没有符合条件的记录/, "audit"],
   ];
   for (const [hash, text, id] of expectations) {
     await visit(s, hash);
     await waitContent(page, id);
     await expect(page.getByText(text).first()).toBeVisible();
   }
-  await visit(s, "/limits");
-  await waitContent(page, "limits");
+  await visit(s, "/limits?pool=ingress&tab=rules");
+  await waitContent(page, "limits-rules");
   await expect(page.getByText(/0 条规则/)).toBeVisible();
   await expectClean(s);
 });
 
-test("poolDown: the unreachable pool says so once, in its own card, the others carry on; the raw text is in the technical details", async ({ page, context }) => {
+test("poolDown: the unreachable pool says so once at the top, its cells say 'not readable', the others carry on; the raw text is in the technical details", async ({ page, context }) => {
   const s = await start(page, context, "poolDown");
+  await page.setViewportSize({ width: 1440, height: 900 });
   await visit(s, "/overview");
   await waitContent(page, "overview");
-  const card = page.locator("section", { has: page.getByRole("heading", { name: "sfintl" }) });
-  // 同一件事只说一遍：标记写「连不上看守」，没有再来一条「读不到」的提示
-  await expect(card.getByText("连不上看守")).toHaveCount(1);
-  await expect(page.getByText("读不到", { exact: false })).toHaveCount(0);
-  await expect(card.getByRole("alert")).toHaveCount(0);
+  // 同一件事只说一遍：「需要处理」里有一项「看守读不到」，所以没有另一条总的提示
+  await expect(page.getByText("sfintl 的看守读不到")).toHaveCount(1);
+  await expect(page.getByText(/读不到 sfintl 的状态/)).toHaveCount(0);
+  const row = page.getByRole("row", { name: /sfintl/ });
+  await expect(row.getByText("读不到")).toHaveCount(2); // 状态、在用的发布
+  await expect(page.getByRole("row", { name: /wanbexpress/ }).getByText("要留意")).toBeVisible();
   // 原始的错误文字（带内网地址）收在「技术细节」里，没展开就看不见
   await expect(page.getByText(/connection refused/)).toBeHidden();
-  await card.getByText("技术细节").click();
+  await page.getByText("技术细节").click();
   await expect(page.getByText(/connection refused/)).toBeVisible();
-  // 别的池照常
-  await expect(page.locator("section", { has: page.getByRole("heading", { name: "wanbexpress" }) }).getByText("健康")).toBeVisible();
   await shot(page, "overview", "light", 1440, "poolDown");
   await expectClean(s, { networkNoise: true });
 
-  // 出站页选这个池：两块各说一遍
-  await visit(s, "/egress?pool=sfintl");
-  await waitContent(page, "egress");
-  await expect(page.getByText("读不到撤销表。")).toHaveCount(1);
-  await expect(page.getByText("读不到操作封禁表。")).toHaveCount(1);
-  await expect(page.getByRole("heading", { name: /gateway-authz 审计/ })).toBeVisible();
+  // 池页：看守读不到时靠它才知道的几项写「不知道」，不显示成好
+  await visit(s, "/pool?pool=sfintl");
+  await waitContent(page, "pool");
+  for (const id of ["reconcile", "restart", "containers", "upstream", "tended"]) {
+    await expect(page.locator(`[data-check=${id}]`)).toHaveAttribute("data-state", "unknown");
+  }
+  await expect(page.locator("[data-check=keeper]")).toHaveAttribute("data-state", "bad");
+  await expect(page.locator("[data-check=containers]")).toContainText("看守读不到");
+  await expect(page.locator("[data-check=keeper]")).toContainText("控制台最后一次读到它是");
+  await expect(page.locator(".check-row[data-state=good]")).toHaveCount(1); // 只有证书（读文件，不靠看守）
+  await shot(page, "pool", "light", 1440, "poolDown");
+
+  // 限流与封禁选这个池：两块各说一遍
+  await visit(s, "/limits?pool=sfintl&tab=egress");
+  await waitContent(page, "limits-egress");
+  await expect(page.getByText("读不到停用的账户。")).toHaveCount(1);
+  await expect(page.getByText("读不到停用的操作。")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "重试" })).toHaveCount(2);
-  await shot(page, "egress", "light", 1440, "poolDown");
+  await shot(page, "limits-egress", "light", 1440, "poolDown");
+});
+
+test("poolDown, just started: no 'keeper down' item yet, so the one sentence is a notice above the table", async ({ page, context }) => {
+  const s = await start(page, context, "poolDownFresh");
+  await visit(s, "/overview");
+  await waitContent(page, "overview");
+  await expect(page.getByText(/读不到 sfintl 的状态/)).toHaveCount(1);
+  await expect(page.getByText("sfintl 的看守读不到")).toHaveCount(0);
+  await expect(page.getByRole("row", { name: /sfintl/ }).getByText("读不到")).toHaveCount(2);
 });
 
 test("limiterDown: the limiter's pages say what is unreadable and offer a retry", async ({ page, context }) => {
   const s = await start(page, context, "limiterDown");
   await visit(s, "/overview");
   await waitContent(page, "overview");
-  await expect(page.getByText("读不到限流服务的状态。")).toHaveCount(1);
-  await visit(s, "/blocks");
-  await waitContent(page, "blocks");
+  await expect(page.getByText("ingress 的限流服务读不到")).toHaveCount(1);
+  await expect(page.getByRole("row", { name: /ingress/ }).getByText("读不到")).toHaveCount(1);
+  await visit(s, "/limits?pool=ingress&tab=blocks");
+  await waitContent(page, "limits-blocks");
   await expect(page.getByText("读不到封禁表。")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "重试" })).toHaveCount(1);
   // 新增封禁的表单还在：读不到表不等于不能写
-  await expect(page.getByRole("heading", { name: /新增封禁/ })).toBeVisible();
-  await visit(s, "/limits");
-  await waitContent(page, "limits");
+  await expect(page.getByRole("heading", { name: "新增封禁" })).toBeVisible();
+  await visit(s, "/limits?pool=ingress&tab=rules");
+  await waitContent(page, "limits-rules");
   await expect(page.getByText("读不到额度表。")).toHaveCount(1);
   await visit(s, "/changes");
   await waitContent(page, "changes");
   await expect(page.getByText(/池 ingress 的限流服务没有应答/)).toBeVisible();
-  await expect(page.locator("table")).toBeVisible();
+  await visit(s, "/pool?pool=ingress");
+  await waitContent(page, "pool");
+  await expect(page.locator("[data-check=limiter]")).toHaveAttribute("data-state", "bad");
   await expectClean(s, { networkNoise: true });
 });
 
@@ -115,7 +141,7 @@ test("backend goes away while the page is open: said once at the top, the blocks
   await context.addCookies([{ name: "idp_stub", value: `normal.${s.id}`, url: "http://127.0.0.1:19290" }]);
   await page.getByRole("alert").getByRole("button", { name: "重试" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "wanbexpress" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "wanbexpress" })).toBeVisible();
   await expectClean(s, { networkNoise: true });
 });
 

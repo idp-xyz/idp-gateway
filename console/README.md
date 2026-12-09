@@ -1,7 +1,33 @@
 # 控制台页面
 
-运维控制台的页面（ADR-0031 工作包 6；ADR-0032 工作包 1a 起换了骨架与视觉规范）：总览、请求、封禁、额度、修改记录、出站，六页一个应用，只用 React，没有状态库。
+运维控制台的页面（ADR-0031 工作包 6；ADR-0032 工作包 1 换了骨架、视觉规范和页面）：总览、请求、限流与封禁、池、修改记录、出站审计、谁能用控制台，一个应用，只用 React，没有状态库。
 接口以 `contracts/console/openapi.yaml` 为准；`src/api.ts` 里的类型照它写，openapi 里写成 `object` 的几处（封禁表、限额表、判定行、改动记录）照限流服务与 `gateway-logd` 实际写出的形状补。
+
+## 页面与地址
+
+页面的位置在 URL 的 hash 里，池的选择和各页的筛选条件也在里面，链接可以直接分享。导航的次序是固定的：总览、请求、限流与封禁、池、修改记录、出站审计；用户那一块里有「谁能用控制台」。没有「调用方」页（以后的工作包）。
+
+| 地址 | 页面 | 地址里的参数 |
+|---|---|---|
+| `#/overview` | 总览：「需要处理」（十六种情况，每项一行：级别、标题、后果、去处）和池表 | 无 |
+| `#/requests` | 请求（工作包 2 重做；判定的码已换成人话） | `pool`、`range`、`since`、`until`、`subject`、`backend`、`status`、`decision_id`、`limit` |
+| `#/limits` | 限流与封禁：入口池两个标签（封禁、额度规则），出站池一个（出站停用） | `pool`、`tab`（`blocks`、`rules`、`egress`）；封禁表单的预填 `kind`、`value`、`backend`（请求页的「封禁此调用方」带来的） |
+| `#/limits/rule` | 添加（没有 `id`）与修改（有 `id`）额度规则，五步加「保存之后会怎样」 | `pool`、`id` |
+| `#/pool` | 池（这一轮只有「状态」：逐项检查、证书、入口池的限流服务） | `pool` |
+| `#/changes` | 修改记录：一件事一行，按本地日期分组 | `kind`（`block`、`limit`、`egress`）、`pool`、`who`、`limit` |
+| `#/audit` | 出站审计（gateway-authz 的审计；工作包 2 并进请求排查） | `trace_id`、`decision_id`、`outcome`、`limit` |
+| `#/roles` | 谁能用控制台：名单上的账号和角色，只读 | 无 |
+
+旧书签：`#/blocks` 落在限流与封禁的封禁标签（带着原来的预填参数），`#/limits` 没写 `tab` 时落在入口池的额度规则标签，`#/egress` 落在出站审计（页上有指到「限流与封禁」里出站停用的链接）；`#/overview`、`#/requests`、`#/changes` 照旧。旧名在 `src/router.ts` 的 `LEGACY` 里，打开时地址栏换成新的写法。不认得的地址落在总览。
+
+## 话从哪里来
+
+页面上的话是从码写出来的，后端只给码和事实：
+
+- `src/wording.json`：限流服务与 gateway-authz 的结果与原因码、控制台审计的操作与结果、看守的 condition 与对账结局、控制台自己的错误码，各一句话。
+- `src/wording.ts`：「需要处理」的十六种（标题加后果，后果只写核实过的：看守八条规则照 `deploy/compose/idp-gateway-pool.rules.yml` 的 description，证书只对 `gateway.crt`、`gateway-authz.crt`、`gateway-limiter.crt` 写后果）、额度的人话（`rateText`：窗口 1 秒写「每秒」、60 秒「每分钟」、3600 秒「每小时」，别的「每 W 秒」；突发没写就等于次数；`whoText` 由 `match` 与 `key_dimensions` 写成一句）、修改记录里的一句话（`describeEvent`）。
+- `src/writes.ts`：写操作失败时后端的状态码与正文各表示什么（`classifyWrite`），三种非常规的结局各有固定的话：别人刚改过或已经存在（409）、已生效但没有写进文件（重启就丢）、不知道有没有生效（先去列表里看一眼再决定要不要重做）。
+- 对照表里没有的码原样显示并带「未收录」标记（`CodeText`），不悄悄吞掉。`tests/contracts/test_console_wording.py` 从 Go 源码里找出这些码，缺一句话就失败并说出缺哪个。
 
 ## 构建
 
@@ -18,15 +44,15 @@ cd console
 npm ci
 npm run build          # 测试对着 dist，先构建
 npm test               # playwright test：一条命令跑完，约半分钟
-npm run test:unit      # 只跑不需要浏览器的那一组（对比度按色值算）
+npm run test:unit      # 只跑不需要浏览器的两组（对比度按色值算；对照表与写话的纯函数）
 ```
 
 只用 chromium（`@playwright/test` 钉在 1.65.1；浏览器在 `~/.cache/ms-playwright/` 里，没有就先 `npx playwright install chromium`，这一步要联网）。
 测试对着 `tests/stub/server.mjs`：纯 Node 的替身后端，提供 `dist`，发与 `gateway-console` 相同的 CSP 头（`csp.spec.ts` 读 `cmd/gateway-console/static.go` 与 `server.go` 逐字比较），在 `/ops/v1/…` 上答 `tests/stub/fixtures.json` 的固定数据。
 数据的形状照真的处理器写出来的，**不要在 fixtures 里加真的后端不写的字段**：`tests/contracts/test_console_stub_fixtures.py` 核对每个应答的顶层字段都在 `contracts/console/openapi.yaml` 里，日志行的字段都在 `gateway-logd` 的 `Entry` 里。
-情形由 cookie `idp_stub=<情形>.<编号>` 选（`tests/helpers.ts` 的 `start`）：normal、viewer、empty、quiet、poolDown、limiterDown、backendDown、expired、denied、slow、noEnv、evilEnv，各自的意思在 `server.mjs` 开头。替身按编号记 `/v1` 请求，`GET /__stub/log?id=…` 读出来，测试靠它断言「确认之前没有发出 POST」。
+情形由 cookie `idp_stub=<情形>.<编号>` 选（`tests/helpers.ts` 的 `start`）：normal、viewer、empty、quiet、poolDown、poolDownFresh、keeperStale、limiterDown、allAttention（十六种「需要处理」各一项）、backendDown、expired、denied、slow、noEnv、evilEnv，各自的意思在 `server.mjs` 开头。写操作的几个固定触发（理由写成 `not-persisted`、`unknown-result`、`record-missing`，封禁的值 `dup`，理由 `stale-test`）也在那里，形状照 `internal/opsconsole` 的 `Surface` 与 `Mutate` 写出来的。替身按编号记 `/v1` 请求，`GET /__stub/log?id=…` 读出来，测试靠它断言「确认之前没有发出 POST」。
 
-每页都跑的断言（`pages.spec.ts`，浅色与深色、1440 与 390 宽）：没有 CSP 违例和控制台报错、整页不横向溢出、每个控件有可访问的名字（浏览器自己的无障碍树）、可点目标不小于 24×24、渲染出来的文字对比度不低于 4.5、当前页有 `aria-current`。其余：`contrast.spec.ts` 按 `src/styles/tokens.css` 的色值逐对算对比度（不用浏览器）；`keyboard.spec.ts` 只用键盘走主要操作；`viewer.spec.ts` 查看者没有写的控件；`writes.spec.ts` 写操作的确认关口；`states.spec.ts` 加载中、空、读不到、登录过期、不在名单上、环境标识；`routing.spec.ts` 旧书签、池的选择与筛选条件在地址里；`motion.spec.ts` 减少动效；`vitals.spec.ts` 量 LCP、CLS、INP 并打印。
+每页、每个标签、规则表单页（`tests/helpers.ts` 的 `PAGES`，十一个视图）都跑的断言（`pages.spec.ts`，浅色与深色、1440 与 390 宽；`tables.spec.ts` 1280 与 1440 下没有一张表横向滚动）：没有 CSP 违例和控制台报错、整页不横向溢出、每个控件有可访问的名字（浏览器自己的无障碍树）、可点目标不小于 24×24、渲染出来的文字对比度不低于 4.5、当前页有 `aria-current`。其余：`contrast.spec.ts` 按 `src/styles/tokens.css` 的色值逐对算对比度（不用浏览器）；`wording.spec.ts` 对照表与写话的纯函数（上限的换算、对谁生效、修改记录的一句话、写失败的分类，不用浏览器）；`keyboard.spec.ts` 只用键盘走主要操作（新增封禁并选到期预设、解封、添加、修改、删除规则、出站停用与恢复；确认框 Esc 关闭且焦点回到打开它的按钮）；`viewer.spec.ts` 查看者没有写的控件；`writes.spec.ts` 写操作的确认关口、每种写的请求正文、三种非常规结局；`overview.spec.ts` 十六种「需要处理」各出现一次、没有一条显示成原始的 kind；`pool.spec.ts` 池页的逐项检查与「不知道」；`changes.spec.ts` 一件事一行、改前改后、不是经控制台改的；`codes.spec.ts` 请求页与出站审计页的码换成话、未收录的有标记；`states.spec.ts` 加载中、空、读不到、登录过期、不在名单上、环境标识；`routing.spec.ts` 导航次序、旧书签、池的选择与筛选条件在地址里；`motion.spec.ts` 减少动效；`vitals.spec.ts` 量总览、限流与封禁、请求页的 LCP、CLS、INP 并打印。
 截图在 `test-results/screenshots/`（git 忽略），文件名是 `页-宽度-明暗-情形.png`，只给人看，不做像素对比。
 
 CI（`.github/workflows/ci.yml`）现在不构建 `console/`，也不跑这些测试。
@@ -62,6 +88,33 @@ go build -o /tmp/gateway-console ./cmd/gateway-console
 本机看页面要在前面放一个小代理，加上这个头（令牌用本机 JWKS 签的）；写请求的 `Origin` 要恰好等于 `--public-origin`，所以浏览器打开的就得是那个来源。
 `cmd/gateway-console/integration_test.go` 是起真的限流服务、`gateway-logd` 与控制台的现成写法。
 
+## 对着真的进程跑（`npm run test:real`）
+
+`npm test` 对着替身后端（固定数据）。这一组对着真的进程，用来发现「替身比真的简单」；它要构建 Go，所以不并进 `npm test`。
+
+```bash
+export PATH=/usr/local/go/bin:$PATH      # go 不在默认 PATH 里时
+cd console
+npm run build                            # 先要有 console/dist
+npm run test:real                        # 构建架子、起进程、跑 tests/real/*.real.ts（一个 worker，约 5 分钟，其中一条要等一分多钟）
+npm run test:real -- 03-rules            # 只跑一个文件（参数交给 playwright）
+```
+
+**架子**（`tests/real/run.mjs` 与 `tests/real/harness/`，一个 Go 小程序，只在 `console/tests/real/` 里，不是产品包；不加依赖，不用 docker，不访问外部域名）：`run.mjs` 在 19300–19330 里挑两个空闲端口，构建架子，起 `playwright.real.config.ts`；架子再现场构建并启动：
+
+- 真的 `gateway-console`（`--ui console/dist`、`--environment-label`、`--audit-log`，令牌自己验）、`gateway-limiter`（带管理口，只认「运维控制台客户端 CA」）、`gateway-logd`、`gateway-authz`（带操作员口，出站的撤销与操作封禁）；
+- 证书（两张 CA、服务端与客户端证书，有效期 400 天）、JWKS、令牌（操作员 `op-alice`、查看者 `viewer-bob`）、名单文件、池清单（入口池 `ingress`、出站池 `wanbexpress`）、额度表、出站登记表都现做在临时目录里；
+- **看守是替身**（真的看守要一整个 docker 池）：一个只给 `/<池>/metrics` 的小服务，文本由看守自己的导出器（`internal/gatewayconfig/adapters/telemetry`）写出，所以指标名、标签、HELP/TYPE 与数的写法与真的一字不差；替身只决定「这一眼看到了什么」，有十种状态（healthy、unreachable、not_whole、look_failing、not_confirmed、restart_pending、unfollowed、tended_down、stale、stalled）和两个一次性的动作（brought_back、snapshot_put_back）；
+- 网关不在：限流服务与 gateway-authz 的判定是真的（架子拿网关的客户端证书去问），它们写的日志行原样经 syslog 数据报送进真的 `gateway-logd`；网关的 `request` 行由架子照网关的写法拼出来，带着判定编号；
+- 前面一个往每个请求里加 `X-Forwarded-Access-Token` 的小代理（浏览器打开的就是 `--public-origin` 那个来源）；cookie `real_user` 选令牌：`operator`（缺省）、`viewer`、`none`（不加，就是登录过期）。
+
+控制口（只在回环，`tests/real/support.ts` 包好了）：`/info`、`/file?name=…`（限额文件、封禁文件、改动记录、控制台审计、撤销表、gateway-authz 审计、各进程的输出）、`/keeper`（切看守的状态）、`/traffic`（让限流服务与 gateway-authz 真的判几次）、`/logs`（直接往日志收集程序灌行）、`/console/restart`（控制台重启，样本清空）、`/cert`（换一张还剩几天的证书）。结束时（SIGTERM、SIGINT，成败都一样）架子停掉所有进程、删掉临时目录；子进程带 `Pdeathsig`，架子被杀它们也跟着走。
+
+用例：`01-overview`（「需要处理」与看守各状态，含一条等一分钟的）、`02-blocks`、`03-rules`、`04-egress`、`05-requests`（请求页与出站审计的原因码）、`06-people`（名单、查看者、没有令牌、错的 Origin）、`07-pages`（每个视图的通用断言）、`08-shapes`（替身与真的逐个读口比形状，见下）。
+各文件共用同一组进程，所以一个 worker、按文件名顺序；每个用例收尾时把看守切回 healthy。
+
+`08-shapes` 把真的各读口的应答存在 `test-results/real/responses/`（git 忽略），与 `tests/stub/fixtures.json` 逐路径比：只在替身有、只在真的有、类型不同、可有可无不同。每一处不同在 `tests/real/known-differences.json` 里要有一句理由（「真的随数据变，替身只给一份」或者「后端本来就这样」），没有理由、或者理由对应的不同已经不存在了，测试都失败。替身错了就改 `fixtures.json` 与 `server.mjs`，不是往那个文件里加理由。
+
 ## 改页面
 
 ```bash
@@ -73,6 +126,7 @@ dev 服务器不会加令牌头：让 `CONSOLE_URL` 指向上面那个会加头�
 ## 目录
 
 - `src/api.ts` 类型与调用（不抛异常，失败返回状态码与话）。
-- `src/router.ts` hash 路由、池的选择（写进地址，换页时保留）。`src/ui.tsx` 时间、状态标记、提示条、表格里的长值与复制、分段选择、标签页、加载中与读不到的共用件、确认框等。`src/shell.tsx` 左侧导航、环境标识、当前用户与退出登录、登录过期与不在名单上的卡。
-- `src/pages/` 一页一个文件。
+- `src/router.ts` hash 路由、旧书签、池的选择（写进地址，换页时保留）。`src/ui.tsx` 状态标记、提示条、表格里的长值与复制、分段选择、标签页、加载中与读不到的共用件、确认框（原生 `<dialog>` 的 `Modal`）、`CodeText`（码换成话）等。`src/shell.tsx` 左侧导航、环境标识、当前用户与退出登录、登录过期与不在名单上的卡。
+- `src/wording.json`、`src/wording.ts`、`src/writes.ts`、`src/poolinfo.ts`、`src/time.ts` 纯函数与对照表（不依赖 React，`tests/wording.spec.ts` 直接测）；`src/writeui.tsx` 写操作结局的提示。
+- `src/pages/` 一页一个文件，`src/pages/limits/` 是限流与封禁的三个标签。
 - `src/styles/` 视觉规范。`tests/` 浏览器测试与替身后端。

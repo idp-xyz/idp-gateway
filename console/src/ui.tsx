@@ -1,45 +1,17 @@
 import { cloneElement, ReactElement, ReactNode, useEffect, useId, useRef, useState } from "react";
+import { lookup, type Section } from "./wording";
 import type { Failure, PoolOverview } from "./api";
 import { getSharedPool, setSharedPool, updateParams, type Page } from "./router";
 
-export type Ctx = { canWrite: boolean; pools: PoolOverview[] | null; poolsError: string };
+export type Ctx = { canWrite: boolean; sub: string; pools: PoolOverview[] | null; poolsError: string };
 
-// ---- 时间 ----
+// ---- 时间（纯函数在 time.ts，这里转出去，页面都从 ui 引） ----
+export { ago, fmtTime, fmtShort, fmtDate, fmtClock, fromLocalInput, toLocalInput, until, span } from "./time";
+import { fmtDate, fmtShort, fmtTime } from "./time";
 
-const pad = (n: number) => String(n).padStart(2, "0");
-
-// 本地时间到秒；原始的 ISO 串放在 title 里，对日志时用。
-export function fmtTime(iso?: string): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
-export function Time({ iso }: { iso?: string }) {
+export function Time({ iso, short = false, date = false }: { iso?: string; short?: boolean; date?: boolean }) {
   if (!iso) return <>—</>;
-  return <time dateTime={iso} title={iso}>{fmtTime(iso)}</time>;
-}
-
-export function ago(iso?: string, now = Date.now()): string {
-  if (!iso) return "";
-  const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return "";
-  const s = Math.max(0, Math.round((now - t) / 1000));
-  if (s < 90) return `${s} 秒前`;
-  if (s < 5400) return `${Math.round(s / 60)} 分钟前`;
-  if (s < 129600) return `${Math.round(s / 3600)} 小时前`;
-  return `${Math.round(s / 86400)} 天前`;
-}
-
-// datetime-local 的值（本地时间、无时区）与 ISO 互转。
-export function toLocalInput(d: Date): string {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-export function fromLocalInput(v: string): Date | null {
-  if (!v) return null;
-  const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? null : d;
+  return <time dateTime={iso} title={`${fmtTime(iso)}（${iso}）`}>{date ? fmtDate(iso) : short ? fmtShort(iso) : fmtTime(iso)}</time>;
 }
 
 // ---- 状态标记：颜色之外一律带图标和文字 ----
@@ -184,7 +156,7 @@ export function Segmented<T extends string>({ legend, name, value, options, onCh
   );
 }
 
-// 标签页（WAI-ARIA tabs，方向键换页）。这一轮还没有页面用它：1b 的限流与封禁页是它的第一个用处。
+// 标签页（WAI-ARIA tabs，方向键换页）。内容放在 role=tabpanel 里，aria-labelledby 指到当前的标签（TabPanel）。
 export function Tabs({ label, tabs, current, onChange }: { label: string; tabs: { id: string; label: string }[]; current: string; onChange: (id: string) => void }) {
   function onKey(e: React.KeyboardEvent<HTMLButtonElement>, i: number) {
     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
@@ -204,6 +176,7 @@ export function Tabs({ label, tabs, current, onChange }: { label: string; tabs: 
           role="tab"
           className="tab"
           aria-selected={current === t.id}
+          aria-controls={current === t.id ? `panel-${t.id}` : undefined}
           tabIndex={current === t.id ? 0 : -1}
           onClick={() => onChange(t.id)}
           onKeyDown={(e) => onKey(e, i)}
@@ -211,6 +184,14 @@ export function Tabs({ label, tabs, current, onChange }: { label: string; tabs: 
           {t.label}
         </button>
       ))}
+    </div>
+  );
+}
+
+export function TabPanel({ id, children }: { id: string; children: ReactNode }) {
+  return (
+    <div role="tabpanel" id={`panel-${id}`} aria-labelledby={`tab-${id}`} className="stack">
+      {children}
     </div>
   );
 }
@@ -302,24 +283,58 @@ export function CopyButton({ value, label = "值" }: { value: string; label?: st
   );
 }
 
-// 写动作前的确认：把「点下去会发生什么」再写一遍，确认之前什么也不发。
-export function Confirm({ message, confirmLabel, busy, onConfirm, onCancel }: { message: ReactNode; confirmLabel: string; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    ref.current?.focus();
-  }, []);
+// 对照表里的码：认得的写成话（原始的码放在 title 里），不认得的原样显示并带一个看得见的「未收录」标记，不悄悄吞掉。
+export function CodeText({ section, code }: { section: Section; code?: string }) {
+  if (!code) return <>—</>;
+  const l = lookup(section, code);
+  if (l.known) return <span title={l.raw}>{l.text}</span>;
   return (
-    <div className="confirm" role="alertdialog" aria-label="请确认" tabIndex={-1} ref={ref}>
-      <p>{message}</p>
-      <div className="row">
-        <button type="button" className="btn btn-danger" disabled={busy} onClick={onConfirm}>
-          {confirmLabel}
-        </button>
-        <button type="button" className="btn" disabled={busy} onClick={onCancel}>
-          取消
-        </button>
-      </div>
-    </div>
+    <span className="unlisted" title={`对照表里没有这个码：${l.raw}`}>
+      <span className="mono">{l.raw}</span> <span className="badge tone-warn"><span aria-hidden="true">!</span> 未收录</span>
+    </span>
+  );
+}
+
+// 确认框：原生 <dialog> 的 showModal()，焦点留在框里、Esc 关闭、背景不可点都是浏览器自带的；关掉之后焦点回到打开它的那个按钮（也是原生的）。
+// open 由父组件管；框关着时不渲染里面的内容，所以每次打开都是一份新的表单。busy 时 Esc 不关（请求在路上）。
+export function Modal({ open, onClose, title, busy = false, children }: { open: boolean; onClose: () => void; title: string; busy?: boolean; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  // 框的开关由父组件的状态说了算：Esc 不让浏览器直接关，而是通知父组件，由状态变化再关（关的时候焦点照样回到打开它的按钮）；
+  // 浏览器自己关了（比如连按两次 Esc）而状态还说开着时，close 事件把状态同步过来。
+  const openRef = useRef(open);
+  openRef.current = open;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (open && !el.open) {
+      el.showModal();
+      // 哪个控件先拿焦点由内容说了算（data-autofocus）；没有就是浏览器的默认：框里第一个能聚焦的。
+      el.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    }
+    if (!open && el.open) el.close();
+  }, [open]);
+  return (
+    <dialog
+      ref={ref}
+      className="modal"
+      aria-labelledby={id}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) onClose();
+      }}
+      onClose={() => {
+        const el = ref.current;
+        if (openRef.current && el && !el.open) onClose();
+      }}
+    >
+      {open ? (
+        <div className="modal-body">
+          <h2 id={id}>{title}</h2>
+          {children}
+        </div>
+      ) : null}
+    </dialog>
   );
 }
 
