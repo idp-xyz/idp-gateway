@@ -44,13 +44,16 @@ const (
 	KindLimiterDown       Kind = "limiter_unreachable"
 	KindLimiterLoadFailed Kind = "limiter_limits_load_failed"
 	KindBlocksStale       Kind = "blocks_stale"
+	// KindLogCollectionDown：gateway-logd 的存活标记比现在早得多（或没有）。流量数字和请求查询看不到最近的东西了。
+	// 它不影响转发，只是看不见，所以是 watch。
+	KindLogCollectionDown Kind = "log_collection_down"
 )
 
 // AllKinds 是全部种类；契约里的枚举与它相同。
 var AllKinds = []Kind{
 	KindKeeperDown, KindKeeperStalled, KindKeeperLookFailing, KindPoolNotWhole, KindPoolNotConfirmed, KindPoolRestartPend,
 	KindPoolBroughtBack, KindPoolSnapshotBack, KindKeeperStale, KindUpstreamUnfollow, KindTendedDown, KindCertExpiring,
-	KindCertsUnreadable, KindLimiterDown, KindLimiterLoadFailed, KindBlocksStale,
+	KindCertsUnreadable, KindLimiterDown, KindLimiterLoadFailed, KindBlocksStale, KindLogCollectionDown,
 }
 
 // 规则里的阈值。
@@ -87,6 +90,55 @@ func (s *Service) Attention(pools []PoolOverview, now time.Time) []AttentionItem
 	for _, p := range pools {
 		out = append(out, s.attentionOf(p, now)...)
 	}
+	out = append(out, s.logCollectionItems(pools, now)...)
+	sortAttention(out)
+	return out
+}
+
+// logCollectionItems：每个配了 log_root 的池，它那个目录的存活标记比现在早多于 AliveStaleAfter 就报一项
+// （标记在、时间太老：stale；没有这个文件：missing；读不了：unreadable）。没有配 Stats 的控制台不报。
+// 一个 gateway-logd 管几个池时，每个池各有一项（一个池一种情况只有一项，页面按池显示）。
+func (s *Service) logCollectionItems(pools []PoolOverview, now time.Time) []AttentionItem {
+	if s.Config.Stats == nil {
+		return nil
+	}
+	type result struct {
+		alive domain.AliveInfo
+		err   error
+	}
+	seen := map[string]result{}
+	var items []AttentionItem
+	for _, p := range pools {
+		def, ok := s.pools[p.Name]
+		if !ok || def.LogRoot == "" {
+			continue
+		}
+		res, done := seen[def.LogRoot]
+		if !done {
+			res.alive, res.err = s.Config.Stats.Alive(def.LogRoot)
+			seen[def.LogRoot] = res
+		}
+		staleAfter := s.logStaleAfter()
+		item := AttentionItem{Kind: KindLogCollectionDown, Pool: p.Name, Severity: SeverityWatch, Facts: map[string]any{"stale_after_seconds": int(staleAfter.Seconds())}}
+		switch {
+		case res.err != nil:
+			item.Facts["marker"] = "unreadable"
+		case !res.alive.Present:
+			item.Facts["marker"] = "missing"
+		case now.Sub(res.alive.At) > staleAfter:
+			item.Facts["marker"] = "stale"
+			item.Facts["last_alive_at"] = stamp(res.alive.At)
+			item.Facts["seconds_since_alive"] = int64(now.Sub(res.alive.At).Seconds())
+			item.Since = stamp(res.alive.At)
+		default:
+			continue
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func sortAttention(out []AttentionItem) {
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if a.Severity != b.Severity {
@@ -97,7 +149,6 @@ func (s *Service) Attention(pools []PoolOverview, now time.Time) []AttentionItem
 		}
 		return a.Kind < b.Kind
 	})
-	return out
 }
 
 func (s *Service) attentionOf(p PoolOverview, now time.Time) []AttentionItem {

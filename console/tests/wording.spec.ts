@@ -67,8 +67,8 @@ test.describe("the code tables", () => {
 const item = (kind: AttentionItem["kind"], facts: Record<string, unknown> = {}, extra: Partial<AttentionItem> = {}): AttentionItem => ({ kind, pool: "p1", severity: "watch", facts, ...extra });
 
 test.describe("what needs attention", () => {
-  test("each of the sixteen kinds has a title, and none puts the raw kind in the sentence", () => {
-    expect(Object.keys(ATTENTION)).toHaveLength(16);
+  test("each of the seventeen kinds has a title, and none puts the raw kind in the sentence", () => {
+    expect(Object.keys(ATTENTION)).toHaveLength(17);
     for (const kind of Object.keys(ATTENTION) as AttentionItem["kind"][]) {
       const t = attentionText(item(kind));
       expect(t.title.length, kind).toBeGreaterThan(5);

@@ -3,7 +3,7 @@
 The page writes sentences from codes: the limiter's and gateway-authz's results and reasons (shown on the requests and the egress
 audit pages), the console audit's operations and results (the change log), the kinds of "needs attention", the keeper's
 condition and reconcile outcomes (the pool page), and the console's own error codes (a failed write). The sentences live in
-console/src/wording.json (code tables) and console/src/wording.ts (the sixteen kinds, a function each).
+console/src/wording.json (code tables) and console/src/wording.ts (the seventeen kinds, a function each).
 
 This test finds the codes in the Go source and fails, naming the code and the file it came from, when one has no sentence.
 Adding a code in Go without adding its sentence turns this red; a code the page does not know is otherwise printed as it is
@@ -91,17 +91,17 @@ class Wording(unittest.TestCase):
         enum = OPENAPI["components"]["schemas"]["ChangeEvent"]["properties"]["result"]["enum"]
         self.assertEqual(sorted(enum), sorted(table("console_result")))
 
-    # ---- what needs attention: the sixteen kinds ----
+    # ---- what needs attention: the seventeen kinds ----
     def test_attention_kinds(self):
         kinds = found("internal/opsconsole/application/attention.go", r'^\s*Kind\w+\s+Kind\s*=\s*"([a-z_]+)"')
-        self.assertEqual(len(kinds), 16)
+        self.assertEqual(len(kinds), 17)
         block = WORDING_TS.split("// BEGIN ATTENTION", 1)[1].split("// END ATTENTION", 1)[0]
         in_table = set(re.findall(r"^  ([a-z_]+): \(i\) =>", block, re.MULTILINE))
         missing = sorted({(k, src) for k, src in kinds if k not in in_table})
         self.assertEqual(missing, [], f"console/src/wording.ts ATTENTION has no sentence for these kinds (kind, found in): {missing}")
         self.assertEqual(in_table, {k for k, _ in kinds}, "ATTENTION has a kind the back end does not have")
         self.assertEqual(sorted(OPENAPI["components"]["schemas"]["AttentionItem"]["properties"]["kind"]["enum"]), sorted(in_table))
-        # the stub's 'all sixteen' scenario has exactly one item of each, with the facts the contract describes
+        # the stub's 'all seventeen' scenario has exactly one item of each, with the facts the contract describes
         items = FIXTURES["attention_all"]
         self.assertEqual(sorted(i["kind"] for i in items), sorted(in_table))
 

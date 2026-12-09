@@ -216,6 +216,66 @@ paths:
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {description: Unknown pool, or the pool has no log directory}
+  /v1/stats:
+    get:
+      summary: Traffic numbers for one pool or all pools over a time range - totals, five classes, 5xx, P50 and P95, a series, one row per backend, the busiest callers, and how far the data goes
+      description: >
+        Read from the count files gateway-logd writes next to the day log files (ADR-0032 work package 3); the
+        console reads files only and never scans the logs for this. The counts are derived from the log files by the
+        same code that joins and classifies a request for GET /v1/requests, so the five class counts here are the
+        number of rows that request list gives for the same pool and the same range, class by class (pass the
+        answer's from and to as since and until there). A request belongs to the minute of its gateway line (without
+        one: its last decision line).
+
+
+        Range: since and until as in /v1/requests (default the last hour, at most 7 days - with 2 minutes of slack for the rounding and
+        for the clock of whoever asks), but rounded out to whole
+        minutes - since down, until up; the answer's from and to are the range actually used. A minute is counted
+        whole; callers are counted by whole UTC hours that overlap the range (callers.from and callers.to).
+
+
+        No data is not zero. A minute has a cell only if gateway-logd was listening in it - a cell with no requests
+        is a real zero. A minute with no cell is "no data": gateway-logd was not running (or the files are gone,
+        past retention). In series, a point with no cell in it has null for requests, ok and other. A pool that has had no line for a
+        long time is not "no data": its cells exist and say 0; pools[].last_line_at only says when the last line
+        came. Whether a single pool's log path alone is broken (the container's log driver not set) while gateway-logd
+        runs cannot be told apart from no traffic.
+
+
+        Settled and changing. A request needs its decision lines and its gateway line to meet (a window of 5
+        minutes), so a minute is written to disk and final only 6 minutes after it ends. Newer minutes come from
+        pending.json, computed up to pools[].computed_at, and will still change: their cells have settled false
+        (series[].settled, summary.changing, callers.changing). pools[].settled_until is the instant before which
+        everything is final; a point after computed_at but before now simply has no cell yet.
+
+
+        Partial: a minute in which gateway-logd listened less than the whole minute (it started or stopped inside it,
+        so UDP lines may have been lost) is counted in covered_minutes and partial_minutes and marks series[].partial.
+
+
+        Blocked means class blocked plus unauthenticated; blocked_reasons gives the first denying decision line's
+        reason, or NO_DECISION for a 401 or 403 the gateway answered without any decision line. gateway_5xx counts
+        requests whose gateway line status is 5xx, whatever their class; its ratio is over all requests. P50 and P95
+        are estimated from a fixed histogram of the gateway line's duration_ms of forwarded requests (forwarded yes);
+        bucket i holds edges[i-1] < ms <= edges[i], the first holds ms <= 1 and the last (above 10000) has no upper
+        edge, so a P95 there is a lower bound (p95_capped). A forwarded request with no duration_ms (gateway-logd
+        does not write 0, so it ran in under 1 ms) counts as 0 ms, in the first bucket. The estimate interpolates
+        linearly inside the bucket, so it is good to about one bucket.
+      parameters:
+        - {in: query, name: pool, description: "One pool; leave out for every pool that has a log directory.", schema: {type: string}}
+        - {in: query, name: since, schema: {type: string, format: date-time}}
+        - {in: query, name: until, schema: {type: string, format: date-time}}
+        - {in: query, name: callers, description: "How many of the busiest callers to list.", schema: {type: integer, minimum: 1, maximum: 50, default: 10}}
+      responses:
+        "200":
+          description: Traffic numbers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/StatsReport"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool, the pool has no log directory, or this console was started without traffic numbers}
   /v1/blocks:
     get:
       summary: The ingress limiter's block table
@@ -564,6 +624,7 @@ components:
             - limiter_unreachable
             - limiter_limits_load_failed
             - blocks_stale
+            - log_collection_down
         pool: {type: string}
         severity:
           type: string
@@ -599,6 +660,10 @@ components:
             limiter_unreachable - none.
             limiter_limits_load_failed - limits_version, at (when the limiter failed to read the limits file; it keeps using the previous table).
             blocks_stale - count (active blocks older than older_than_days), older_than_days (7), active_blocks.
+            log_collection_down - gateway-logd is not running, or not seen: its alive marker (<log dir>/_logd/alive.json, rewritten every 5 seconds)
+            is older than stale_after_seconds (120 by default; the console's --log-stale-after). One item per pool that has a log directory; severity is watch (forwarding is not affected, the
+            numbers and the request lookup just stop seeing new traffic). marker is stale (last_alive_at, seconds_since_alive, since = last_alive_at),
+            missing (no marker file: this gateway-logd is an older version, or it never ran), or unreadable.
           additionalProperties: true
     ChangeEvent:
       type: object
@@ -773,6 +838,165 @@ components:
             last_load_error: {nullable: true}
             active_blocks: {type: integer}
             blocks_older_than_7_days: {type: integer}
+    StatsCounts:
+      type: object
+      additionalProperties: false
+      required: [ok, blocked, upstream_error, unauthenticated, other]
+      properties:
+        ok: {type: integer}
+        blocked: {type: integer}
+        upstream_error: {type: integer}
+        unauthenticated: {type: integer}
+        other: {type: integer}
+    StatsReport:
+      type: object
+      additionalProperties: false
+      required: [generated_at, pool, from, to, granularity_seconds, histogram_edges_ms, summary, series, backends, backends_truncated, callers, pools, collection]
+      properties:
+        generated_at: {type: string, format: date-time}
+        pool: {type: string, nullable: true, description: The pool asked for; null is all pools with a log directory}
+        from: {type: string, format: date-time, description: The range used, since rounded down to the minute}
+        to: {type: string, format: date-time, description: The range used, until rounded up to the minute}
+        granularity_seconds: {type: integer, description: "How long one point of series is: the smallest of 1, 2, 5, 10, 15, 30 minutes, 1, 2, 3, 6, 12 hours, 1 day that gives at most 120 points. Points start at from."}
+        histogram_edges_ms:
+          type: array
+          items: {type: integer}
+          description: The upper edges of the latency histogram buckets, in milliseconds
+        summary:
+          type: object
+          additionalProperties: false
+          required: [requests, classes, gateway_5xx, gateway_5xx_ratio, forwarded, latency, blocked_reasons, minutes, covered_minutes, partial_minutes, changing]
+          properties:
+            requests: {type: integer, nullable: true, description: "Null when no minute of the range has a cell (no data); 0 is a real zero"}
+            classes:
+              nullable: true
+              allOf: [{$ref: "#/components/schemas/StatsCounts"}]
+              description: The five classes of GET /v1/requests; they add up to requests
+            gateway_5xx: {type: integer, nullable: true}
+            gateway_5xx_ratio: {type: number, nullable: true, description: gateway_5xx over requests}
+            forwarded: {type: integer, nullable: true, description: Requests forwarded to the backend or carrier (forwarded yes in /v1/requests)}
+            latency:
+              type: object
+              additionalProperties: false
+              required: [p50_ms, p95_ms, p95_capped]
+              properties:
+                p50_ms: {type: number, nullable: true}
+                p95_ms: {type: number, nullable: true}
+                p95_capped: {type: boolean, description: True when P95 is in the last bucket and is only a lower bound}
+            blocked_reasons:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [reason, count]
+                properties:
+                  reason: {type: string}
+                  count: {type: integer}
+              description: Requests of class blocked or unauthenticated by reason code, most first
+            minutes: {type: integer, description: Minutes in the range, counted per pool that has a log directory}
+            covered_minutes: {type: integer, description: Of those, minutes with a cell}
+            partial_minutes: {type: integer, description: Of those, minutes gateway-logd did not listen in for the whole minute}
+            changing: {type: boolean, description: Some minute counted here is not final yet}
+        series:
+          type: array
+          maxItems: 120
+          items:
+            type: object
+            additionalProperties: false
+            required: [at, seconds, requests, ok, other, minutes, covered_minutes, settled, partial]
+            properties:
+              at: {type: string, format: date-time}
+              seconds: {type: integer, description: Shorter than granularity_seconds only for the last point}
+              requests: {type: integer, nullable: true, description: Null when no minute in the point has a cell}
+              ok: {type: integer, nullable: true, description: Class ok - gateway status 200 to 399 and no denying decision}
+              other: {type: integer, nullable: true, description: Everything but ok (requests minus ok)}
+              minutes: {type: integer}
+              covered_minutes: {type: integer}
+              settled: {type: boolean, description: False when some cell in the point is still changing}
+              partial: {type: boolean, description: Some minute was not listened to for the whole minute, or some minute has no cell while others have}
+        backends:
+          type: array
+          description: One row per pool and backend (the limiter's backend for an ingress pool, the authorization line's provider_id for an egress pool), most requests first
+          items:
+            type: object
+            additionalProperties: false
+            required: [pool, backend, requests, forwarded, gateway_5xx, gateway_5xx_ratio, p95_ms, p95_capped]
+            properties:
+              pool: {type: string}
+              backend: {type: string, nullable: true, description: Null is the "no decision" row - requests with no decision line, or whose decision lines name no backend}
+              requests: {type: integer}
+              forwarded: {type: integer}
+              gateway_5xx: {type: integer}
+              gateway_5xx_ratio: {type: number}
+              p95_ms: {type: number, nullable: true}
+              p95_capped: {type: boolean}
+        backends_truncated: {type: boolean, description: More than 100 rows existed}
+        callers:
+          type: object
+          additionalProperties: false
+          required: [from, to, items, other, truncated, changing]
+          properties:
+            from: {type: string, format: date-time, description: The whole UTC hours counted, start of the first}
+            to: {type: string, format: date-time, description: End of the range of hours counted (exclusive)}
+            items:
+              type: array
+              description: >
+                The busiest callers, most requests first. Caller is subject for an ingress pool; for an egress pool it
+                is the account, with the subject that started it (the last one seen) when the line has one. id null is
+                requests with no caller (no subject in the token, no account in the line).
+              items:
+                type: object
+                additionalProperties: false
+                required: [pool, id, requests, denied, gateway_5xx]
+                properties:
+                  pool: {type: string}
+                  id: {type: string, nullable: true}
+                  subject: {type: string}
+                  requests: {type: integer}
+                  denied: {type: integer, description: Class blocked or unauthenticated}
+                  gateway_5xx: {type: integer}
+            other:
+              nullable: true
+              type: object
+              additionalProperties: false
+              required: [requests, denied, gateway_5xx, merged_callers]
+              properties:
+                requests: {type: integer}
+                denied: {type: integer}
+                gateway_5xx: {type: integer}
+                merged_callers: {type: integer, description: "How many callers gateway-logd merged into other because an hour had more than its cap (200); summed over the hours, so a caller merged in two hours counts twice"}
+              description: Requests of callers beyond the per-hour cap, merged by gateway-logd; null when none
+            truncated: {type: boolean, description: There are more callers than callers asked for}
+            changing: {type: boolean, description: Some hour counted here is not over or not final}
+        pools:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, kind, log_configured, data_until, settled_until, changing_from, computed_at, last_line_at, no_data, covered_minutes, partial_minutes]
+            properties:
+              name: {type: string}
+              kind: {type: string, enum: [egress, ingress]}
+              log_configured: {type: boolean}
+              data_until: {type: string, format: date-time, nullable: true, description: The end of the last minute written to disk (anywhere, not only in the range); null if none}
+              settled_until: {type: string, format: date-time, nullable: true, description: Minutes that end before this are final}
+              changing_from: {type: string, format: date-time, nullable: true, description: Same as settled_until; minutes after it are still changing}
+              computed_at: {type: string, format: date-time, nullable: true, description: When the still-changing minutes were last computed}
+              last_line_at: {type: string, format: date-time, nullable: true, description: "When the last line of this pool was received. Information only - it is old for a pool with no traffic and for a pool whose log path is broken alike"}
+              no_data: {type: boolean, description: No minute of the range has a cell for this pool}
+              covered_minutes: {type: integer}
+              partial_minutes: {type: integer}
+        collection:
+          type: object
+          additionalProperties: false
+          required: [alive, alive_at, started_at, age_seconds, stale_after_seconds]
+          description: Whether gateway-logd itself is running (the oldest alive marker among the pools' log directories)
+          properties:
+            alive: {type: boolean}
+            alive_at: {type: string, format: date-time, nullable: true}
+            started_at: {type: string, format: date-time, nullable: true}
+            age_seconds: {type: integer, nullable: true}
+            stale_after_seconds: {type: integer}
     RequestClass:
       type: string
       enum: [ok, blocked, upstream_error, unauthenticated, other]

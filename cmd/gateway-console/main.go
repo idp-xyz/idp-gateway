@@ -9,7 +9,7 @@
 //	                                       限流服务的管理口与 gateway-authz 的操作员口都出示它）；各池服务端证书的 CA 写在池清单里
 //	    [--authz <host:port> --authz-name <名字> --tls-ca <文件>]      池清单里出站池没写 authz 时的缺省
 //	    [--tls-cert <文件> --tls-key <文件>]                         旧参数：给出站池另用一张证书；不给就用 --client-cert
-//	    [--audit-log <文件>] [--ui <目录>] [--timeout 5s]
+//	    [--audit-log <文件>] [--ui <目录>] [--timeout 5s] [--log-stale-after 2m]
 //
 // 登录：每个 /v1/ 请求要带访问令牌。oauth2-proxy 以 --pass-access-token 启动时放在发往上游的
 // X-Forwarded-Access-Token 里，控制台先认这个头，没有它再认 Authorization: Bearer。控制台自己验 RS256 签名
@@ -87,6 +87,8 @@ type options struct {
 	authzSet                     bool
 
 	timeout time.Duration
+	// logStaleAfter：gateway-logd 的存活标记多久没动就算日志收集没在跑。
+	logStaleAfter time.Duration
 }
 
 func main() {
@@ -208,7 +210,7 @@ func assemble(o options, log *slog.Logger) (*application.Service, http.Handler, 
 	service := application.New(application.Config{
 		Verifier: domain.Verifier{Issuer: o.issuer, Audience: o.audience},
 		Pools:    pools, Keys: keys, Roles: roles,
-		Keeper: keeper.New(keeperTimeout), Certs: files.Certs{}, Logs: logReader{},
+		Keeper: keeper.New(keeperTimeout), Certs: files.Certs{}, Logs: logReader{}, Stats: statsReader{}, LogStaleAfter: o.logStaleAfter,
 		Limiter: limiterClient, Revoker: revoker, Journal: journal, Clock: files.SystemClock{}, Log: log,
 	})
 	api := httpapi.New(httpapi.Options{Service: service, PublicOrigin: o.publicOrigin, AuditLog: o.auditLog, EnvironmentLabel: o.envLabel, Log: log})
@@ -297,12 +299,16 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	flags.StringVar(&o.cert, "tls-cert", "", "旧参数：访问 gateway-authz 撤销者口用的证书（PEM）；不给就用 --client-cert")
 	flags.StringVar(&o.key, "tls-key", "", "旧参数：上面那张证书的私钥（PEM）")
 	flags.StringVar(&o.ca, "tls-ca", "", "验证 gateway-authz 证书的 CA（PEM）；池清单里某个池自己写了 authz.ca 的以它为准")
+	flags.DurationVar(&o.logStaleAfter, "log-stale-after", domain.AliveStaleAfter, "gateway-logd 的存活标记（<log_root>/_logd/alive.json，它每 5 秒写一次）多久没动就算日志收集没在跑，总览里报「要留意」；10 秒到 1 小时")
 	flags.DurationVar(&o.timeout, "timeout", defaultTimeout, "向下游发一次请求最多等多久")
 	if err := flags.Parse(args); err != nil {
 		return o, err
 	}
 	if flags.NArg() > 0 {
 		return o, fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if o.logStaleAfter < 10*time.Second || o.logStaleAfter > time.Hour {
+		return o, errors.New("--log-stale-after must be between 10s and 1h")
 	}
 	if err := validateListen(o.listen); err != nil {
 		return o, err

@@ -1,5 +1,5 @@
 {
- "_comment": "Fixed answers of the stub back end (console/tests/stub/server.mjs). Shapes follow what the real handlers write (internal/opsconsole, internal/ingresslimit/adapters, internal/gatewaylogs/domain/entry.go); every top-level field must be in contracts/console/openapi.yaml (tests/contracts/test_console_stub_fixtures.py). Timestamps are relative to base_time: the stub shifts all of them so the data is always 'now'.",
+ "_comment": "Fixed answers of the stub back end (console/tests/stub/server.mjs). Shapes follow what the real handlers write (internal/opsconsole, internal/ingresslimit/adapters, internal/gatewaylogs/domain/entry.go); every top-level field must be in contracts/console/openapi.yaml (tests/contracts/test_console_stub_fixtures.py). Timestamps are relative to base_time: the stub shifts all of them so the data is always 'now'. /v1/stats is the exception: the stub computes it for the range asked (console/tests/stub/stats.mjs); the entry here is that computation (scenario statsGap, callers=50) for the default range at base_time, so it shows null points, a partial minute and a caller with no id, kept so the shape is checked against the contract.",
  "base_time": "2026-12-09T08:00:00Z",
  "get": {
   "/v1/me": {
@@ -1728,6 +1728,982 @@
      "role": "viewer"
     }
    ]
+  },
+  "/v1/stats": {
+   "generated_at": "2026-12-09T08:00:00Z",
+   "pool": null,
+   "from": "2026-12-09T07:00:00Z",
+   "to": "2026-12-09T08:00:00Z",
+   "granularity_seconds": 60,
+   "histogram_edges_ms": [
+    1,
+    2,
+    5,
+    10,
+    20,
+    50,
+    100,
+    200,
+    500,
+    1000,
+    2000,
+    5000,
+    10000
+   ],
+   "summary": {
+    "requests": 7656,
+    "classes": {
+     "ok": 7045,
+     "blocked": 313,
+     "upstream_error": 59,
+     "unauthenticated": 187,
+     "other": 52
+    },
+    "gateway_5xx": 59,
+    "gateway_5xx_ratio": 0.00770637408568443,
+    "forwarded": 7104,
+    "latency": {
+     "p50_ms": 15.4,
+     "p95_ms": 465.8,
+     "p95_capped": false
+    },
+    "blocked_reasons": [
+     {
+      "reason": "RATE_LIMITED",
+      "count": 162
+     },
+     {
+      "reason": "NO_DECISION",
+      "count": 95
+     },
+     {
+      "reason": "UNAUTHENTICATED",
+      "count": 92
+     },
+     {
+      "reason": "CALLER_BLOCKED",
+      "count": 73
+     },
+     {
+      "reason": "OPERATION_BANNED",
+      "count": 50
+     },
+     {
+      "reason": "TENANT_NOT_GRANTED",
+      "count": 20
+     },
+     {
+      "reason": "ACCOUNT_REVOKED",
+      "count": 8
+     }
+    ],
+    "minutes": 180,
+    "covered_minutes": 138,
+    "partial_minutes": 6,
+    "changing": true
+   },
+   "series": [
+    {
+     "at": "2026-12-09T07:00:00Z",
+     "seconds": 60,
+     "requests": 182,
+     "ok": 172,
+     "other": 10,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:01:00Z",
+     "seconds": 60,
+     "requests": 124,
+     "ok": 114,
+     "other": 10,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:02:00Z",
+     "seconds": 60,
+     "requests": 207,
+     "ok": 196,
+     "other": 11,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:03:00Z",
+     "seconds": 60,
+     "requests": 220,
+     "ok": 202,
+     "other": 18,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:04:00Z",
+     "seconds": 60,
+     "requests": 176,
+     "ok": 163,
+     "other": 13,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:05:00Z",
+     "seconds": 60,
+     "requests": 122,
+     "ok": 109,
+     "other": 13,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:06:00Z",
+     "seconds": 60,
+     "requests": 149,
+     "ok": 141,
+     "other": 8,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:07:00Z",
+     "seconds": 60,
+     "requests": 182,
+     "ok": 168,
+     "other": 14,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:08:00Z",
+     "seconds": 60,
+     "requests": 196,
+     "ok": 184,
+     "other": 12,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:09:00Z",
+     "seconds": 60,
+     "requests": 135,
+     "ok": 126,
+     "other": 9,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:10:00Z",
+     "seconds": 60,
+     "requests": 124,
+     "ok": 115,
+     "other": 9,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:11:00Z",
+     "seconds": 60,
+     "requests": 146,
+     "ok": 134,
+     "other": 12,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:12:00Z",
+     "seconds": 60,
+     "requests": 230,
+     "ok": 215,
+     "other": 15,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:13:00Z",
+     "seconds": 60,
+     "requests": 218,
+     "ok": 197,
+     "other": 21,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:14:00Z",
+     "seconds": 60,
+     "requests": 167,
+     "ok": 151,
+     "other": 16,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:15:00Z",
+     "seconds": 60,
+     "requests": 177,
+     "ok": 163,
+     "other": 14,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": true
+    },
+    {
+     "at": "2026-12-09T07:16:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:17:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:18:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:19:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:20:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:21:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:22:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:23:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:24:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:25:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:26:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:27:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:28:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:29:00Z",
+     "seconds": 60,
+     "requests": null,
+     "ok": null,
+     "other": null,
+     "minutes": 3,
+     "covered_minutes": 0,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:30:00Z",
+     "seconds": 60,
+     "requests": 167,
+     "ok": 154,
+     "other": 13,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": true
+    },
+    {
+     "at": "2026-12-09T07:31:00Z",
+     "seconds": 60,
+     "requests": 114,
+     "ok": 103,
+     "other": 11,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:32:00Z",
+     "seconds": 60,
+     "requests": 166,
+     "ok": 149,
+     "other": 17,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:33:00Z",
+     "seconds": 60,
+     "requests": 151,
+     "ok": 136,
+     "other": 15,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:34:00Z",
+     "seconds": 60,
+     "requests": 169,
+     "ok": 151,
+     "other": 18,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:35:00Z",
+     "seconds": 60,
+     "requests": 143,
+     "ok": 133,
+     "other": 10,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:36:00Z",
+     "seconds": 60,
+     "requests": 141,
+     "ok": 129,
+     "other": 12,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:37:00Z",
+     "seconds": 60,
+     "requests": 206,
+     "ok": 186,
+     "other": 20,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:38:00Z",
+     "seconds": 60,
+     "requests": 162,
+     "ok": 145,
+     "other": 17,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:39:00Z",
+     "seconds": 60,
+     "requests": 135,
+     "ok": 128,
+     "other": 7,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:40:00Z",
+     "seconds": 60,
+     "requests": 138,
+     "ok": 129,
+     "other": 9,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:41:00Z",
+     "seconds": 60,
+     "requests": 171,
+     "ok": 158,
+     "other": 13,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:42:00Z",
+     "seconds": 60,
+     "requests": 146,
+     "ok": 134,
+     "other": 12,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:43:00Z",
+     "seconds": 60,
+     "requests": 147,
+     "ok": 132,
+     "other": 15,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:44:00Z",
+     "seconds": 60,
+     "requests": 125,
+     "ok": 116,
+     "other": 9,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:45:00Z",
+     "seconds": 60,
+     "requests": 180,
+     "ok": 168,
+     "other": 12,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:46:00Z",
+     "seconds": 60,
+     "requests": 190,
+     "ok": 169,
+     "other": 21,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:47:00Z",
+     "seconds": 60,
+     "requests": 155,
+     "ok": 144,
+     "other": 11,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:48:00Z",
+     "seconds": 60,
+     "requests": 182,
+     "ok": 168,
+     "other": 14,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:49:00Z",
+     "seconds": 60,
+     "requests": 180,
+     "ok": 162,
+     "other": 18,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:50:00Z",
+     "seconds": 60,
+     "requests": 131,
+     "ok": 121,
+     "other": 10,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:51:00Z",
+     "seconds": 60,
+     "requests": 205,
+     "ok": 194,
+     "other": 11,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:52:00Z",
+     "seconds": 60,
+     "requests": 175,
+     "ok": 162,
+     "other": 13,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:53:00Z",
+     "seconds": 60,
+     "requests": 151,
+     "ok": 139,
+     "other": 12,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": true,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:54:00Z",
+     "seconds": 60,
+     "requests": 197,
+     "ok": 178,
+     "other": 19,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": false,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:55:00Z",
+     "seconds": 60,
+     "requests": 197,
+     "ok": 180,
+     "other": 17,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": false,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:56:00Z",
+     "seconds": 60,
+     "requests": 141,
+     "ok": 132,
+     "other": 9,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": false,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:57:00Z",
+     "seconds": 60,
+     "requests": 183,
+     "ok": 171,
+     "other": 12,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": false,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:58:00Z",
+     "seconds": 60,
+     "requests": 164,
+     "ok": 152,
+     "other": 12,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": false,
+     "partial": false
+    },
+    {
+     "at": "2026-12-09T07:59:00Z",
+     "seconds": 60,
+     "requests": 189,
+     "ok": 172,
+     "other": 17,
+     "minutes": 3,
+     "covered_minutes": 3,
+     "settled": false,
+     "partial": false
+    }
+   ],
+   "backends": [
+    {
+     "pool": "ingress",
+     "backend": "orders",
+     "requests": 2959,
+     "forwarded": 2746,
+     "gateway_5xx": 25,
+     "gateway_5xx_ratio": 0.00844880027036161,
+     "p95_ms": 482.3,
+     "p95_capped": false
+    },
+    {
+     "pool": "wanbexpress",
+     "backend": "wanbexpress",
+     "requests": 1809,
+     "forwarded": 1691,
+     "gateway_5xx": 10,
+     "gateway_5xx_ratio": 0.00552791597567717,
+     "p95_ms": 461.3,
+     "p95_capped": false
+    },
+    {
+     "pool": "ingress",
+     "backend": "items",
+     "requests": 1636,
+     "forwarded": 1528,
+     "gateway_5xx": 11,
+     "gateway_5xx_ratio": 0.006723716381418093,
+     "p95_ms": 474.7,
+     "p95_capped": false
+    },
+    {
+     "pool": "ingress",
+     "backend": "billing",
+     "requests": 828,
+     "forwarded": 782,
+     "gateway_5xx": 8,
+     "gateway_5xx_ratio": 0.00966183574879227,
+     "p95_ms": 520.5,
+     "p95_capped": false
+    },
+    {
+     "pool": "sfintl",
+     "backend": "sfintl",
+     "requests": 365,
+     "forwarded": 357,
+     "gateway_5xx": 5,
+     "gateway_5xx_ratio": 0.0136986301369863,
+     "p95_ms": 369,
+     "p95_capped": false
+    },
+    {
+     "pool": "ingress",
+     "backend": null,
+     "requests": 49,
+     "forwarded": 0,
+     "gateway_5xx": 0,
+     "gateway_5xx_ratio": 0,
+     "p95_ms": null,
+     "p95_capped": false
+    },
+    {
+     "pool": "wanbexpress",
+     "backend": null,
+     "requests": 6,
+     "forwarded": 0,
+     "gateway_5xx": 0,
+     "gateway_5xx_ratio": 0,
+     "p95_ms": null,
+     "p95_capped": false
+    },
+    {
+     "pool": "sfintl",
+     "backend": null,
+     "requests": 4,
+     "forwarded": 0,
+     "gateway_5xx": 0,
+     "gateway_5xx_ratio": 0,
+     "p95_ms": null,
+     "p95_capped": false
+    }
+   ],
+   "backends_truncated": false,
+   "callers": {
+    "from": "2026-12-09T07:00:00Z",
+    "to": "2026-12-09T08:00:00Z",
+    "items": [
+     {
+      "pool": "ingress",
+      "id": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "subject": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "requests": 2706,
+      "denied": 186,
+      "gateway_5xx": 22
+     },
+     {
+      "pool": "wanbexpress",
+      "id": "acct-wanb-01",
+      "subject": "svc-01",
+      "requests": 1038,
+      "denied": 64,
+      "gateway_5xx": 6
+     },
+     {
+      "pool": "ingress",
+      "id": "b41f0d2c-5e6a-4c11-8f93-0a7d6c2e9b15",
+      "subject": "b41f0d2c-5e6a-4c11-8f93-0a7d6c2e9b15",
+      "requests": 760,
+      "denied": 52,
+      "gateway_5xx": 6
+     },
+     {
+      "pool": "ingress",
+      "id": "9c0e8a47-13d5-4b6f-a2e8-71f4d0c35e69",
+      "subject": "9c0e8a47-13d5-4b6f-a2e8-71f4d0c35e69",
+      "requests": 540,
+      "denied": 37,
+      "gateway_5xx": 4
+     },
+     {
+      "pool": "ingress",
+      "id": "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73",
+      "subject": "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73",
+      "requests": 438,
+      "denied": 30,
+      "gateway_5xx": 4
+     },
+     {
+      "pool": "wanbexpress",
+      "id": "acct-wanb-02",
+      "subject": "svc-02",
+      "requests": 385,
+      "denied": 24,
+      "gateway_5xx": 2
+     },
+     {
+      "pool": "ingress",
+      "id": "5d2a7f10-c9b4-4e83-9a65-f01e3b8d27c4",
+      "subject": "5d2a7f10-c9b4-4e83-9a65-f01e3b8d27c4",
+      "requests": 326,
+      "denied": 23,
+      "gateway_5xx": 2
+     },
+     {
+      "pool": "sfintl",
+      "id": "acct-sf-01",
+      "subject": "svc-01",
+      "requests": 285,
+      "denied": 9,
+      "gateway_5xx": 4
+     },
+     {
+      "pool": "ingress",
+      "id": null,
+      "requests": 261,
+      "denied": 18,
+      "gateway_5xx": 2
+     },
+     {
+      "pool": "wanbexpress",
+      "id": "acct-wanb-03",
+      "subject": "svc-03",
+      "requests": 230,
+      "denied": 14,
+      "gateway_5xx": 1
+     },
+     {
+      "pool": "wanbexpress",
+      "id": "acct-wanb-ops",
+      "subject": "svc-ps",
+      "requests": 162,
+      "denied": 10,
+      "gateway_5xx": 1
+     },
+     {
+      "pool": "sfintl",
+      "id": "acct-sf-02",
+      "subject": "svc-02",
+      "requests": 84,
+      "denied": 3,
+      "gateway_5xx": 1
+     }
+    ],
+    "other": {
+     "requests": 441,
+     "denied": 30,
+     "gateway_5xx": 4,
+     "merged_callers": 3
+    },
+    "truncated": false,
+    "changing": true
+   },
+   "pools": [
+    {
+     "name": "ingress",
+     "kind": "ingress",
+     "log_configured": true,
+     "data_until": "2026-12-09T07:54:00Z",
+     "settled_until": "2026-12-09T07:54:00Z",
+     "changing_from": "2026-12-09T07:54:00Z",
+     "computed_at": "2026-12-09T07:59:50Z",
+     "last_line_at": "2026-12-09T07:59:56Z",
+     "no_data": false,
+     "covered_minutes": 46,
+     "partial_minutes": 2
+    },
+    {
+     "name": "wanbexpress",
+     "kind": "egress",
+     "log_configured": true,
+     "data_until": "2026-12-09T07:54:00Z",
+     "settled_until": "2026-12-09T07:54:00Z",
+     "changing_from": "2026-12-09T07:54:00Z",
+     "computed_at": "2026-12-09T07:59:50Z",
+     "last_line_at": "2026-12-09T07:59:56Z",
+     "no_data": false,
+     "covered_minutes": 46,
+     "partial_minutes": 2
+    },
+    {
+     "name": "sfintl",
+     "kind": "egress",
+     "log_configured": true,
+     "data_until": "2026-12-09T07:54:00Z",
+     "settled_until": "2026-12-09T07:54:00Z",
+     "changing_from": "2026-12-09T07:54:00Z",
+     "computed_at": "2026-12-09T07:59:50Z",
+     "last_line_at": "2026-12-09T07:59:56Z",
+     "no_data": false,
+     "covered_minutes": 46,
+     "partial_minutes": 2
+    }
+   ],
+   "collection": {
+    "alive": true,
+    "alive_at": "2026-12-09T07:59:57Z",
+    "started_at": "2026-12-06T07:59:57Z",
+    "age_seconds": 3,
+    "stale_after_seconds": 120
+   }
   }
  },
  "post": {
@@ -1973,9 +2949,21 @@
     "older_than_days": 7,
     "active_blocks": 3
    }
+  },
+  {
+   "kind": "log_collection_down",
+   "pool": "ingress",
+   "severity": "watch",
+   "since": "2026-12-09T07:15:00Z",
+   "facts": {
+    "marker": "stale",
+    "stale_after_seconds": 120,
+    "last_alive_at": "2026-12-09T07:15:00Z",
+    "seconds_since_alive": 2700
+   }
   }
  ],
- "_comment_attention_all": "One attention item of each of the sixteen kinds, facts as contracts/console/openapi.yaml describes them (scenario allAttention). tests/contracts/test_console_wording.py checks the kinds against internal/opsconsole/application/attention.go.",
+ "_comment_attention_all": "One attention item of each of the seventeen kinds, facts as contracts/console/openapi.yaml describes them (scenario allAttention). tests/contracts/test_console_wording.py checks the kinds against internal/opsconsole/application/attention.go.",
  "requests_egress": [
   {
    "gateway": {

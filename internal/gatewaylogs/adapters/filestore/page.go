@@ -61,6 +61,7 @@ type PageQuery struct {
 	Before   *Position
 	BeforeTs time.Time
 	// DecisionSource 是这个池的判定行的来源（入口是限流服务，出站是 gateway-authz）；别的来源的判定行不认。
+	// 不给（空）时两种都认：一个池里只会有其中一种，gateway-logd 的流量计数不知道池的种类，用这个。
 	DecisionSource domain.Source
 	// DecisionID 不空时只看带这个编号的行（预筛，同时是条件）。
 	DecisionID string
@@ -70,6 +71,9 @@ type PageQuery struct {
 	Limit int
 	// MaxLines 是这一次最多解码多少行；读到了就停下并给出接着读的游标（BudgetHit）。
 	MaxLines int
+	// Sink 不空时，每个定下来的请求交给它，而不是放进 Rows；Limit 不再限制条数（可以给 1），读完整个范围（流量计数用）。
+	// 次序仍是从新到旧；同一个请求只交一次，交出的请求与不带 Sink 时一页页翻出来的是同一批。
+	Sink func(PageRow)
 }
 
 // PageRow 是一页里的一条请求。
@@ -140,8 +144,11 @@ func Page(ctx context.Context, dir string, q PageQuery) (PageResult, error) {
 	if err := domain.ValidatePool(q.Pool); err != nil {
 		return zero, err
 	}
-	if q.Limit < 1 || q.Limit > MaxLimit {
+	if q.Sink == nil && (q.Limit < 1 || q.Limit > MaxLimit) {
 		return zero, errors.New("filestore: the limit must be between 1 and " + strconv.Itoa(MaxLimit))
+	}
+	if q.Sink != nil && q.Limit < 1 {
+		q.Limit = 1
 	}
 	if q.MaxLines < 1 {
 		return zero, errors.New("filestore: MaxLines must be positive")
@@ -430,11 +437,11 @@ func (p *pager) prime(ctx context.Context, dir string, hiDay time.Time) error {
 			if err != nil {
 				return false
 			}
-			switch e.Source {
-			case domain.SourceGateway:
+			switch {
+			case e.Source == domain.SourceGateway:
 				p.claims[e.DecisionID] = struct{}{}
 				claims = append(claims, claim{t, e.DecisionID})
-			case p.q.DecisionSource:
+			case p.isDecision(e.Source):
 				p.after[e.DecisionID] = append(p.after[e.DecisionID], located{Position{day, off}, e})
 			}
 			return false
@@ -452,6 +459,14 @@ func (p *pager) prime(ctx context.Context, dir string, hiDay time.Time) error {
 
 // ---- 拼请求 ----
 
+// isDecision：这一行的来源是不是这个池的判定行的来源。
+func (p *pager) isDecision(s domain.Source) bool {
+	if p.q.DecisionSource == "" {
+		return s == domain.SourceLimiter || s == domain.SourceAuthz
+	}
+	return s == p.q.DecisionSource
+}
+
 func (p *pager) inRange(t time.Time) bool {
 	return !t.Before(p.q.Since) && t.Before(p.q.Until)
 }
@@ -461,10 +476,10 @@ func (p *pager) take(pos Position, nextOff int64, e domain.Entry, t time.Time) {
 	p.hz = t
 	p.evictClaims()
 	loc := located{pos, e}
-	switch e.Source {
-	case domain.SourceGateway:
+	switch {
+	case e.Source == domain.SourceGateway:
 		p.takeGateway(pos, nextOff, e, t)
-	case p.q.DecisionSource:
+	case p.isDecision(e.Source):
 		p.takeDecision(pos, nextOff, loc, t)
 	}
 	p.drain(false)
@@ -592,5 +607,10 @@ func (p *pager) settle(r *pending) {
 	if p.q.Keep != nil && !p.q.Keep(req) {
 		return
 	}
-	p.res.Rows = append(p.res.Rows, PageRow{Anchor: r.anchor, AnchorTs: r.ts, Request: req})
+	row := PageRow{Anchor: r.anchor, AnchorTs: r.ts, Request: req}
+	if p.q.Sink != nil {
+		p.q.Sink(row)
+		return
+	}
+	p.res.Rows = append(p.res.Rows, row)
 }

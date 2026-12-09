@@ -1,5 +1,5 @@
 // 对照表和写话的纯函数（ADR-0032 决策 2、5、12）。不依赖 React 与浏览器接口：单元测试（tests/wording.spec.ts）直接引用它。
-// 码到话的几张表在 wording.json，「需要处理」的十六种在下面的 ATTENTION；tests/contracts/test_console_wording.py 从 Go 源码里找出
+// 码到话的几张表在 wording.json，「需要处理」的十七种在下面的 ATTENTION；tests/contracts/test_console_wording.py 从 Go 源码里找出
 // 这些码，核对每一个在这里都有一句话。对照表里没有的码原样显示并带「未收录」标记（CodeText，见 ui.tsx），不悄悄吞掉。
 import table from "./wording.json" with { type: "json" };
 import type { AttentionItem, AttentionKind, ChangeEvent, Dimension, LimitRule, PoolOverview } from "./api";
@@ -66,7 +66,7 @@ export function whoText(rule: Pick<LimitRule, "key_dimensions" | "match">): stri
   return `${fixed.join("、")} 的${head}` + extra(each.slice(1));
 }
 
-// ---- 「需要处理」：十六种 ----
+// ---- 「需要处理」：十七种 ----
 
 export type AttentionText = { title: string; consequence?: string; detail?: string; list?: string[] };
 
@@ -208,6 +208,19 @@ export const ATTENTION: Record<AttentionKind, (i: AttentionItem) => AttentionTex
     consequence: "这些封禁一直在拦截，回头看一眼还要不要封。",
     detail: `生效中的封禁一共 ${num(i.facts.active_blocks) ?? "?"} 条。`,
   }),
+  log_collection_down: (i) => {
+    const marker = str(i.facts.marker);
+    return {
+      title: `${i.pool} 的日志收集（gateway-logd）没在跑`,
+      consequence: "流量数字和请求查询看不到最近的请求，数字不能当作「没有流量」；池里的转发不受影响。",
+      detail:
+        marker === "stale"
+          ? `控制台最后一次见到它活着是 ${fmtTime(str(i.facts.last_alive_at))}，已经 ${span(num(i.facts.seconds_since_alive) ?? 0)}没有动静。`
+          : marker === "missing"
+            ? "没有找到它的存活标记：这台机器上的 gateway-logd 还是不写标记的旧版本，或者从来没有起过。"
+            : "它的存活标记读不了，权限不对或者文件坏了。",
+    };
+  },
 };
 // END ATTENTION
 

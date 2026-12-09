@@ -60,6 +60,17 @@ type Logs interface {
 	Search(ctx context.Context, pool domain.Pool, query domain.LogQuery) (domain.RequestResult, error)
 }
 
+// Stats 读 gateway-logd 落盘的流量计数与存活标记（ADR-0032 工作包 3）。读的是文件，没有网络口。
+type Stats interface {
+	// Read 读一个池在 [from, to) 里的分钟格子与覆盖这段的小时表，另有这个池的存活标记与数据到哪里。
+	// 一个文件也没有不是错误：读到的格子是空的。
+	Read(ctx context.Context, pool domain.Pool, from, to time.Time) (domain.PoolStats, error)
+	// HistogramEdgesMS 是延迟直方图的档位上界。
+	HistogramEdgesMS() []int64
+	// Alive 读日志目录里的存活标记。没有这个文件是 Present 为假，不是错误；读不了（权限、写坏了）才是错误。
+	Alive(root string) (domain.AliveInfo, error)
+}
+
 // Journal 是控制台自己的审计文件（追加、读）。限流服务的改动记录不在这里：那个文件是 0600、属池的账号，
 // 控制台经管理口的 GET /v1/ops/changes 读它（Limiter 接口）。
 type Journal interface {

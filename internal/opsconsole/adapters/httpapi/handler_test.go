@@ -130,6 +130,11 @@ const rolesJSON = `{"operators":["owner"],"viewers":["viewer"]}`
 
 func newFixture(t *testing.T, keeper map[string]string) *fixture {
 	t.Helper()
+	return newFixtureWith(t, keeper, nil)
+}
+
+func newFixtureWith(t *testing.T, keeper map[string]string, stats ports.Stats) *fixture {
+	t.Helper()
 	dir := t.TempDir()
 	f := &fixture{issuer: tokentest.New("k1"), limiter: &fakeLimiter{}, revoker: &fakeRevoker{}, logs: &fakeLogs{}, dir: dir}
 	f.rolesTxt = filepath.Join(dir, "roles.json")
@@ -158,7 +163,7 @@ func newFixture(t *testing.T, keeper map[string]string) *fixture {
 	service := application.New(application.Config{
 		Verifier: domain.Verifier{Issuer: issuer, Audience: audience}, Pools: pools, Keys: keys, Roles: roles,
 		Keeper: fakeKeeper{keeper}, Certs: fakeCerts{}, Logs: f.logs, Limiter: f.limiter, Revoker: f.revoker,
-		Journal: journal, Clock: fixedClock{}, Log: log,
+		Journal: journal, Clock: fixedClock{}, Log: log, Stats: stats,
 	})
 	f.service = service
 	f.handler = httpapi.New(httpapi.Options{Service: service, PublicOrigin: origin, Log: log})
@@ -964,5 +969,72 @@ func TestChangesEventsMergeAConsoleWriteWithTheLimitersRow(t *testing.T) {
 	if ev.Sub != "owner" || ev.Role != "operator" || ev.Pool != "ingress" || ev.Operation != "block.add" || ev.Result != "ok" || !ev.ViaConsole ||
 		ev.After["id"] != "blk-7" || ev.Console["ref"] != "blk-7" || ev.Limiter["operation"] != "add_block" {
 		t.Fatalf("%+v", ev)
+	}
+}
+
+// ---- GET /v1/stats ----
+
+type fakeStats struct {
+	mu    sync.Mutex
+	reads []string
+}
+
+func (f *fakeStats) HistogramEdgesMS() []int64 {
+	return []int64{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000}
+}
+func (f *fakeStats) Alive(string) (domain.AliveInfo, error) {
+	return domain.AliveInfo{Present: true, At: fixedNow}, nil
+}
+func (f *fakeStats) Read(_ context.Context, p domain.Pool, from, to time.Time) (domain.PoolStats, error) {
+	f.mu.Lock()
+	f.reads = append(f.reads, p.Name+" "+from.Format(time.RFC3339)+" "+to.Format(time.RFC3339))
+	f.mu.Unlock()
+	return domain.PoolStats{Pool: p, Alive: domain.AliveInfo{Present: true, At: fixedNow}}, nil
+}
+
+func TestStatsIsReadableByViewersAndBounded(t *testing.T) {
+	stats := &fakeStats{}
+	f := newFixtureWith(t, nil, stats)
+	for _, sub := range []string{"viewer", "owner"} {
+		got := f.do(req{path: "/v1/stats?pool=ingress", token: f.token(sub)})
+		if got.Code != 200 {
+			t.Fatalf("%s: %d %s", sub, got.Code, got.Body)
+		}
+	}
+	var out map[string]any
+	got := f.do(req{path: "/v1/stats", token: f.token("viewer")})
+	if err := json.Unmarshal(got.Body.Bytes(), &out); err != nil || out["pool"] != nil || len(out["pools"].([]any)) != 2 || out["series"] == nil || out["backends"] == nil {
+		t.Fatalf("%v %s", err, got.Body)
+	}
+	since := func(d time.Duration) string { return fixedNow.Add(-d).Format(time.RFC3339) }
+	cases := map[string]int{
+		"/v1/stats": 200,
+		"/v1/stats?pool=ingress&since=" + since(7*24*time.Hour):                             200,
+		"/v1/stats?pool=ingress&since=" + since(8*24*time.Hour):                             400,
+		"/v1/stats?pool=ingress&since=yesterday":                                            400,
+		"/v1/stats?pool=ingress&callers=51":                                                 400,
+		"/v1/stats?pool=ingress&callers=abc":                                                400,
+		"/v1/stats?pool=ingress&callers=50":                                                 200,
+		"/v1/stats?pool=nope":                                                               404,
+		"/v1/stats?pool=ingress&since=" + since(time.Hour) + "&until=" + since(2*time.Hour): 400,
+	}
+	for path, want := range cases {
+		before := len(stats.reads)
+		if got := f.do(req{path: path, token: f.token("viewer")}); got.Code != want {
+			t.Errorf("%s: %d %s", path, got.Code, got.Body)
+		} else if want != 200 && len(stats.reads) != before {
+			t.Errorf("%s: files were read for a refused query", path)
+		}
+	}
+	if got := f.do(req{path: "/v1/stats"}); got.Code != 401 {
+		t.Errorf("no token: %d", got.Code)
+	}
+	if got := f.do(req{method: http.MethodPost, path: "/v1/stats", body: "{}", token: f.token("owner"), origin: str(origin)}); got.Code != 405 {
+		t.Errorf("post: %d", got.Code)
+	}
+	// 没有配流量读口的控制台：404
+	plain := newFixture(t, nil)
+	if got := plain.do(req{path: "/v1/stats", token: plain.token("viewer")}); got.Code != 404 {
+		t.Errorf("without a stats port: %d", got.Code)
 	}
 }

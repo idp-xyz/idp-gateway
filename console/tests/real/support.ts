@@ -31,6 +31,17 @@ export const fileText = async (request: APIRequestContext, name: string) => {
 export const jsonLines = async (request: APIRequestContext, name: string) =>
   (await fileText(request, name)).split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l) as Record<string, unknown>);
 
+// gateway-logd 的日志目录（架子的控制口）：列出文件、读一个文件、停、起、弄坏一个计数文件。
+export const logFiles = async (request: APIRequestContext) => (await control<{ files: { path: string; size: number }[] }>(request, "/logfiles")).files;
+export const logFile = async (request: APIRequestContext, rel: string) => {
+  const r = await request.get(`${CONTROL}/logfile?path=${encodeURIComponent(rel)}`);
+  if (!r.ok()) throw new Error(`control /logfile?path=${rel}: ${r.status()}`);
+  return r.text();
+};
+export const stopLogd = (request: APIRequestContext, mode: "term" | "kill") => control(request, "/logd/stop", { mode });
+export const startLogd = (request: APIRequestContext) => control(request, "/logd/start", {});
+export const damageStats = (request: APIRequestContext, path: string, mode: "delete" | "garble") => control(request, "/logfile/damage", { path, mode });
+
 export const setKeeper = (request: APIRequestContext, pool: string, state: string) => control(request, "/keeper", { pool, state });
 export const resetKeepers = async (request: APIRequestContext) => {
   await setKeeper(request, "ingress", "healthy");

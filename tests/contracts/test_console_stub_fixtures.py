@@ -103,6 +103,40 @@ class ConsoleStubFixtures(unittest.TestCase):
                 # nor a backend: only the limiter's rows have it (found by console/tests/real, 2026-12-09)
                 self.assertNotIn("backend", row["gateway"])
 
+    def test_stats_fixture_has_the_contract_shape_and_adds_up(self):
+        body = FIXTURES["get"]["/v1/stats"]
+        schema = DOC["components"]["schemas"]["StatsReport"]["properties"]
+
+        def check(obj, spec, where):
+            if spec.get("type") == "object" and "properties" in spec and isinstance(obj, dict):
+                for key in obj:
+                    self.assertIn(key, spec["properties"], f"{where}.{key}")
+                for key in spec.get("required", []):
+                    self.assertIn(key, obj, f"{where}.{key} is required")
+                for key, sub in spec["properties"].items():
+                    if key in obj and obj[key] is not None:
+                        check(obj[key], resolve(sub) if "$ref" in sub else sub, f"{where}.{key}")
+            elif spec.get("type") == "array" and isinstance(obj, list):
+                for i, item in enumerate(obj):
+                    check(item, resolve(spec["items"]) if "$ref" in spec["items"] else spec["items"], f"{where}[{i}]")
+
+        check(body, {"type": "object", "properties": schema, "required": DOC["components"]["schemas"]["StatsReport"]["required"]}, "stats")
+        total = body["summary"]["requests"]
+        self.assertEqual(sum(body["summary"]["classes"].values()), total)
+        self.assertEqual(sum(p["requests"] for p in body["series"] if p["requests"] is not None), total)
+        self.assertEqual(sum(b["requests"] for b in body["backends"]), total)
+        for p in body["series"]:
+            if p["requests"] is not None:
+                self.assertEqual(p["ok"] + p["other"], p["requests"])
+        self.assertLessEqual(len(body["series"]), 120)
+        self.assertEqual(sum(r["count"] for r in body["summary"]["blocked_reasons"]), body["summary"]["classes"]["blocked"] + body["summary"]["classes"]["unauthenticated"])
+        self.assertTrue(any(not p["settled"] for p in body["series"]), "the newest minutes are still changing")
+        self.assertEqual(body["histogram_edges_ms"], [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000])
+        # the edges the stub and the back end use are the same list
+        go = (ROOT / "internal/gatewaylogs/domain/stats.go").read_text(encoding="utf-8")
+        edges = re.search(r"var HistEdgesMS = \[\]int64\{([^}]*)\}", go).group(1)
+        self.assertEqual([int(x) for x in edges.split(",")], body["histogram_edges_ms"])
+
     def test_audit_rows_only_have_fields_the_real_writer_has(self):
         names = go_json_names(AUDIT_GO.read_text(encoding="utf-8"))
         for record in FIXTURES["get"]["/v1/audit"]["records"]:

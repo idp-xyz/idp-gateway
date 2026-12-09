@@ -69,6 +69,7 @@ func New(o Options) http.Handler {
 		"/v1/me":                 {get: h.me},
 		"/v1/overview":           {get: h.overview},
 		"/v1/requests":           {get: h.requests},
+		"/v1/stats":              {get: h.stats},
 		"/v1/blocks":             {get: h.blocks, write: h.addBlock},
 		"/v1/blocks/remove":      {write: h.removeBlock},
 		"/v1/limits":             {get: h.limits},
@@ -251,6 +252,34 @@ func (h *handler) requests(w http.ResponseWriter, r *http.Request, _ application
 		result.MissingDays = []string{}
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// stats 是流量数字（ADR-0032 工作包 3）：读 gateway-logd 落盘的计数文件，不扫日志。
+func (h *handler) stats(w http.ResponseWriter, r *http.Request, _ application.Principal) {
+	q := r.URL.Query()
+	var query domain.StatsQuery
+	var err error
+	if query.Since, err = timeParam(q.Get("since")); err != nil {
+		h.fail(w, badRequest("since is not RFC 3339"))
+		return
+	}
+	if query.Until, err = timeParam(q.Get("until")); err != nil {
+		h.fail(w, badRequest("until is not RFC 3339"))
+		return
+	}
+	if raw := q.Get("callers"); raw != "" {
+		if query.Callers, err = strconv.Atoi(raw); err != nil {
+			h.fail(w, badRequest("callers"))
+			return
+		}
+	}
+	query.Pool = q.Get("pool")
+	report, err := h.Service.Traffic(r.Context(), query)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
 }
 
 func (h *handler) blocks(w http.ResponseWriter, r *http.Request, _ application.Principal) {

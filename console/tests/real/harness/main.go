@@ -67,6 +67,12 @@ type harness struct {
 
 	mu          sync.Mutex
 	consoleArgs []string
+
+	// gateway-logd 可以被测试停掉、杀掉、再起：logdStopping 为真时它退出不算意外。
+	logRoot      string
+	logdArgs     []string
+	logdStopping bool
+	fatal        chan error
 }
 
 func main() {
@@ -78,7 +84,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "harness: --repo is required")
 		os.Exit(2)
 	}
-	h := &harness{repo: *repo, publicPort: *publicPort, controlPort: *controlPort, keepers: map[string]*keeperPool{}}
+	h := &harness{repo: *repo, publicPort: *publicPort, controlPort: *controlPort, keepers: map[string]*keeperPool{}, fatal: make(chan error, 1)}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	code := 0
@@ -91,7 +97,11 @@ func main() {
 }
 
 func (h *harness) cleanup() {
-	for _, p := range []*proc{h.console, h.limiter, h.authz, h.logd} {
+	h.mu.Lock()
+	h.logdStopping = true
+	logd := h.logd
+	h.mu.Unlock()
+	for _, p := range []*proc{h.console, h.limiter, h.authz, logd} {
 		p.stop()
 	}
 	if h.root != "" {
@@ -192,12 +202,12 @@ func (h *harness) run(ctx context.Context) (err error) {
 
 	// 日志收集程序。
 	logRoot := filepath.Join(h.root, "logs")
-	h.logd, err = startProc("logd", filepath.Join(h.root, "logd.log"), nil, h.bins["gateway-logd"],
-		"serve", "--listen", h.logdAddr, "--dir", logRoot, "--pools", "ingress,wanbexpress", "--max-size", "64MiB", "--file-mode", "0600")
-	if err != nil {
-		return err
-	}
-	if err := waitLine(h.logd, "listening on"); err != nil {
+	h.logRoot = logRoot
+	// 计数的时间都缩短（存活标记每秒一次、每 2 秒落盘一轮、一分钟结束 2 秒后就定下来、每小时只留 8 个调用方），测试才等得起；
+	// 线上的缺省是 5 秒、30 秒、6 分钟、200 个。
+	h.logdArgs = []string{"serve", "--listen", h.logdAddr, "--dir", logRoot, "--pools", "ingress,wanbexpress", "--max-size", "64MiB", "--file-mode", "0600",
+		"--alive-every", "1s", "--stats-every", "2s", "--settle-lag", "2s", "--max-callers", "8"}
+	if err := h.startLogd(); err != nil {
 		return err
 	}
 	if h.syslog, err = newSyslog(h.logdAddr); err != nil {
@@ -296,7 +306,7 @@ func (h *harness) run(ctx context.Context) (err error) {
 	h.consoleArgs = []string{"--listen", h.consoleAddr, "--base-path", "/ops", "--ui", uiDir, "--public-origin", h.public,
 		"--issuer", issuer, "--audience", audience, "--jwks-file", filepath.Join(h.root, "jwks.json"), "--roles-file", filepath.Join(h.root, "roles.json"),
 		"--pools-file", filepath.Join(h.root, "pools.json"), "--console-audit", filepath.Join(h.root, "console-audit.jsonl"),
-		"--audit-log", filepath.Join(h.root, "authz", "audit.jsonl"), "--environment-label", envLabel,
+		"--audit-log", filepath.Join(h.root, "authz", "audit.jsonl"), "--environment-label", envLabel, "--log-stale-after", "10s",
 		"--client-cert", filepath.Join(h.root, "console.crt"), "--client-key", filepath.Join(h.root, "console.key")}
 	if err := h.startConsole(); err != nil {
 		return err
@@ -326,10 +336,54 @@ func (h *harness) run(ctx context.Context) (err error) {
 		return fmt.Errorf("limiter died:\n%s", h.limiter.output())
 	case <-h.authz.exit:
 		return fmt.Errorf("authz died:\n%s", h.authz.output())
-	case <-h.logd.exit:
-		return fmt.Errorf("logd died:\n%s", h.logd.output())
+	case err := <-h.fatal:
+		return err
 	}
 	return nil
+}
+
+// startLogd 起一个 gateway-logd（同一个目录、同一个 UDP 端口）。它没被叫停却退出了，整个架子就挂：测试不该在一个死了的 logd 上白等。
+func (h *harness) startLogd() error {
+	h.mu.Lock()
+	h.logdStopping = false
+	h.mu.Unlock()
+	p, err := startProc("logd", filepath.Join(h.root, "logd.log"), nil, h.bins["gateway-logd"], h.logdArgs...)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.logd = p
+	h.mu.Unlock()
+	go func() {
+		<-p.exit
+		h.mu.Lock()
+		expected := h.logdStopping
+		h.mu.Unlock()
+		if !expected {
+			select {
+			case h.fatal <- fmt.Errorf("logd died:\n%s", p.output()):
+			default:
+			}
+		}
+	}()
+	return waitLine(p, "listening on")
+}
+
+// stopLogd 停掉 gateway-logd：term 是 SIGTERM（它记下最后一次心跳再退出），kill 是 SIGKILL（崩了：什么也没来得及记）。
+func (h *harness) stopLogd(kill bool) {
+	h.mu.Lock()
+	h.logdStopping = true
+	p := h.logd
+	h.mu.Unlock()
+	if p == nil || p.cmd.Process == nil {
+		return
+	}
+	if kill {
+		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+		<-p.exit
+		return
+	}
+	p.stop()
 }
 
 func (h *harness) startConsole() error {
@@ -393,7 +447,7 @@ func (h *harness) control() http.Handler {
 		for n, k := range h.keepers {
 			states[n] = k.current()
 		}
-		reply(w, 200, map[string]any{"public": h.public, "environment_label": envLabel, "operator_sub": operatorSub, "viewer_sub": viewerSub,
+		reply(w, 200, map[string]any{"log_root": h.logRoot, "public": h.public, "environment_label": envLabel, "operator_sub": operatorSub, "viewer_sub": viewerSub,
 			"tokens": h.tokens, "keeper_states": states, "keeper_state_names": keeperStates, "root": h.root})
 	})
 	files := map[string]string{"limits": "limiter/limits.json", "blocks": "limiter/blocks.json", "changes": "limiter/changes.jsonl",
@@ -469,6 +523,92 @@ func (h *harness) control() http.Handler {
 			h.syslog.send(l.Tag, l.Text)
 		}
 		reply(w, 200, map[string]int{"sent": len(lines)})
+	})
+	// gateway-logd：停（term 或 kill）、起；列出、读、删日志目录里的文件（只在日志目录里；删只许计数文件）。
+	mux.HandleFunc("/logd/stop", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Mode string }
+		if err := decode(r, &b); err != nil {
+			bad(w, err)
+			return
+		}
+		h.stopLogd(b.Mode == "kill")
+		reply(w, 200, map[string]bool{"stopped": true})
+	})
+	mux.HandleFunc("/logd/start", func(w http.ResponseWriter, _ *http.Request) {
+		if err := h.startLogd(); err != nil {
+			reply(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		reply(w, 200, map[string]bool{"started": true})
+	})
+	inLogs := func(rel string) (string, bool) {
+		full := filepath.Join(h.logRoot, filepath.Clean("/"+rel))
+		return full, strings.HasPrefix(full, h.logRoot+string(filepath.Separator))
+	}
+	mux.HandleFunc("/logfiles", func(w http.ResponseWriter, _ *http.Request) {
+		type f struct {
+			Path string `json:"path"`
+			Size int64  `json:"size"`
+		}
+		var out []f
+		_ = filepath.Walk(h.logRoot, func(p string, info os.FileInfo, err error) error {
+			if err == nil && info.Mode().IsRegular() && !strings.HasPrefix(info.Name(), ".") {
+				rel, _ := filepath.Rel(h.logRoot, p)
+				out = append(out, f{rel, info.Size()})
+			}
+			return nil
+		})
+		reply(w, 200, map[string]any{"files": out})
+	})
+	mux.HandleFunc("/logfile", func(w http.ResponseWriter, r *http.Request) {
+		full, ok := inLogs(r.URL.Query().Get("path"))
+		if !ok {
+			bad(w, fmt.Errorf("not a path under the log directory"))
+			return
+		}
+		raw, err := os.ReadFile(full)
+		if err != nil {
+			reply(w, 404, map[string]string{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write(raw)
+	})
+	// 计数文件删掉，或者写坏中间一行（gateway-logd 停着的时候做）。
+	mux.HandleFunc("/logfile/damage", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Path, Mode string }
+		if err := decode(r, &b); err != nil {
+			bad(w, err)
+			return
+		}
+		full, ok := inLogs(b.Path)
+		if !ok || !strings.HasSuffix(full, ".stats.jsonl") {
+			bad(w, fmt.Errorf("only stats files under the log directory"))
+			return
+		}
+		switch b.Mode {
+		case "delete":
+			if err := os.Remove(full); err != nil {
+				bad(w, err)
+				return
+			}
+		case "garble":
+			raw, err := os.ReadFile(full)
+			if err != nil {
+				bad(w, err)
+				return
+			}
+			lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+			lines[len(lines)/2] = `{"n": broken`
+			if err := os.WriteFile(full, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+				bad(w, err)
+				return
+			}
+		default:
+			bad(w, fmt.Errorf("mode is delete or garble"))
+			return
+		}
+		reply(w, 200, map[string]bool{"damaged": true})
 	})
 	mux.HandleFunc("/console/restart", func(w http.ResponseWriter, _ *http.Request) {
 		h.mu.Lock()

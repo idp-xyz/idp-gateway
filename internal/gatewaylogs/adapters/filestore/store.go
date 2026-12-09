@@ -21,6 +21,12 @@ import (
 const (
 	dayLayout = "2006-01-02"
 	fileExt   = ".jsonl"
+	// statsExt 是计数文件的后缀：<池>/<日期>.stats.jsonl，与天文件放在一起、同样的保留期、算进同一个大小上限。
+	statsExt = ".stats.jsonl"
+	// AuxDir 是目录下放存活标记与未定下的计数的子目录；它不是池（名字以下划线开头，过不了池名的检查）。
+	AuxDir = "_logd"
+	// kindStats 是 key.kind 里计数文件的记号；空是天文件；AuxDir 里的文件用文件名当记号。
+	kindStats = "stats"
 )
 
 // Options 是一个存储的参数。没有默认值：每一项都由调用的人给，不在这里替他定。
@@ -38,7 +44,8 @@ type Options struct {
 	Removed func(pool, day, why string)
 }
 
-type key struct{ pool, day string }
+// key 认一个文件：天文件是 {池, 日期, ""}，计数文件是 {池, 日期, "stats"}，AuxDir 里的文件是 {AuxDir, "", 文件名}。
+type key struct{ pool, day, kind string }
 
 type handle struct {
 	file *os.File
@@ -87,6 +94,21 @@ func (s *Store) rescan() error {
 		return err
 	}
 	for _, p := range pools {
+		if p.IsDir() && p.Name() == AuxDir {
+			files, err := os.ReadDir(filepath.Join(s.opts.Dir, AuxDir))
+			if err != nil {
+				return err
+			}
+			for _, f := range files {
+				info, err := f.Info()
+				if err != nil || !f.Type().IsRegular() || strings.HasPrefix(f.Name(), ".") {
+					continue
+				}
+				sizes[key{AuxDir, "", f.Name()}] = info.Size()
+				total += info.Size()
+			}
+			continue
+		}
 		if !p.IsDir() || domain.ValidatePool(p.Name()) != nil {
 			continue
 		}
@@ -95,7 +117,7 @@ func (s *Store) rescan() error {
 			return err
 		}
 		for _, d := range days {
-			day, ok := dayOf(d.Name())
+			day, kind, ok := fileOf(d.Name())
 			if !ok || !d.Type().IsRegular() {
 				continue
 			}
@@ -103,12 +125,24 @@ func (s *Store) rescan() error {
 			if err != nil {
 				continue // 刚被删了
 			}
-			sizes[key{p.Name(), day}] = info.Size()
+			sizes[key{p.Name(), day, kind}] = info.Size()
 			total += info.Size()
 		}
 	}
 	s.sizes, s.total = sizes, total
 	return nil
+}
+
+// fileOf 认池目录里的一个文件名：天文件还是计数文件，哪一天。
+func fileOf(name string) (day, kind string, ok bool) {
+	if base, found := strings.CutSuffix(name, statsExt); found {
+		if _, err := time.Parse(dayLayout, base); err == nil {
+			return base, kindStats, true
+		}
+		return "", "", false
+	}
+	day, ok = dayOf(name)
+	return day, "", ok
 }
 
 func dayOf(name string) (string, bool) {
@@ -123,7 +157,18 @@ func dayOf(name string) (string, bool) {
 }
 
 func (s *Store) path(k key) string {
+	switch {
+	case k.pool == AuxDir:
+		return filepath.Join(s.opts.Dir, AuxDir, k.kind)
+	case k.kind == kindStats:
+		return filepath.Join(s.opts.Dir, k.pool, k.day+statsExt)
+	}
 	return filepath.Join(s.opts.Dir, k.pool, k.day+fileExt)
+}
+
+// StatsFile 是某池某天的计数文件路径。
+func StatsFile(dir, pool string, day time.Time) string {
+	return filepath.Join(dir, pool, day.UTC().Format(dayLayout)+statsExt)
 }
 
 // DayFile 是某池某天的文件路径（查询用同一个规矩找它）。
@@ -137,7 +182,7 @@ func (s *Store) Append(entry domain.Entry, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	k := key{entry.Pool, at.UTC().Format(dayLayout)}
+	k := key{entry.Pool, at.UTC().Format(dayLayout), ""}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -189,15 +234,27 @@ func (s *Store) evict(keepDay string, need int64) int {
 	return removed
 }
 
-// oldest 是日期最早的天文件（日期相同取池名小的），不含 keepDay 那一天。
+// less：日期早的先；日期相同池名小的先；再相同天文件先于计数文件。
+func less(a, b key) bool {
+	if a.day != b.day {
+		return a.day < b.day
+	}
+	if a.pool != b.pool {
+		return a.pool < b.pool
+	}
+	return a.kind < b.kind
+}
+
+// oldest 是日期最早的文件（日期相同取池名小的，再取天文件在计数文件之前），不含 keepDay 那一天。
+// 计数文件和同一天的天文件一起走：天文件先删，下一轮就轮到它的计数文件。
 func (s *Store) oldest(keepDay string) (key, bool) {
 	var found key
 	ok := false
 	for k := range s.sizes {
-		if k.day >= keepDay {
+		if k.day == "" || k.day >= keepDay { // AuxDir 里的文件没有日期，不按日期删
 			continue
 		}
-		if !ok || k.day < found.day || (k.day == found.day && k.pool < found.pool) {
+		if !ok || less(k, found) {
 			found, ok = k, true
 		}
 	}
@@ -212,7 +269,11 @@ func (s *Store) remove(k key, why string) error {
 	s.total -= s.sizes[k]
 	delete(s.sizes, k)
 	if s.opts.Removed != nil {
-		s.opts.Removed(k.pool, k.day, why)
+		day := k.day
+		if k.kind == kindStats {
+			day += ".stats"
+		}
+		s.opts.Removed(k.pool, day, why)
 	}
 	return nil
 }
@@ -271,14 +332,15 @@ func (s *Store) Sweep(now time.Time) (ports.Swept, error) {
 	var firstErr error
 	var expired []key
 	for k := range s.sizes {
+		if k.day == "" {
+			continue
+		}
 		day, _ := time.Parse(dayLayout, k.day)
 		if int(today.Sub(day).Hours()/24) > s.opts.RetentionDays {
 			expired = append(expired, k)
 		}
 	}
-	sort.Slice(expired, func(a, b int) bool {
-		return expired[a].day < expired[b].day || (expired[a].day == expired[b].day && expired[a].pool < expired[b].pool)
-	})
+	sort.Slice(expired, func(a, b int) bool { return less(expired[a], expired[b]) })
 	for _, k := range expired {
 		if err := s.remove(k, "retention"); err != nil {
 			if firstErr == nil {

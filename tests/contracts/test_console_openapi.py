@@ -28,6 +28,7 @@ class ConsoleOpenAPI(unittest.TestCase):
                 "/v1/me",
                 "/v1/overview",
                 "/v1/requests",
+                "/v1/stats",
                 "/v1/blocks",
                 "/v1/blocks/remove",
                 "/v1/limits",
@@ -124,6 +125,41 @@ class ConsoleOpenAPI(unittest.TestCase):
         cases = json.loads((root / "contracts/console/request-rules.json").read_text(encoding="utf-8"))["rows"]
         self.assertEqual({c["class"] for c in cases}, set(in_go))
         self.assertEqual({c["forwarded"] for c in cases}, {"yes", "no", "unknown"})
+
+    def test_stats_is_read_only_bounded_and_closed(self):
+        self.assertEqual(set(DOC["paths"]["/v1/stats"]), {"get"})
+        params = {p["name"]: p for p in DOC["paths"]["/v1/stats"]["get"]["parameters"]}
+        self.assertEqual(set(params), {"pool", "since", "until", "callers"})
+        self.assertFalse(params["pool"].get("required"))
+        self.assertEqual(params["callers"]["schema"]["maximum"], 50)
+        report = DOC["components"]["schemas"]["StatsReport"]
+        self.assertIs(report["additionalProperties"], False)
+        self.assertEqual(set(report["required"]), set(report["properties"]))
+        self.assertEqual(report["properties"]["series"]["maxItems"], 120)
+        for name in ("summary", "callers", "collection"):
+            self.assertIs(report["properties"][name]["additionalProperties"], False)
+        # the five classes of the summary are the five of the request list
+        counts = DOC["components"]["schemas"]["StatsCounts"]
+        self.assertEqual(set(counts["properties"]), set(DOC["components"]["schemas"]["RequestClass"]["enum"]))
+        # the response fields are the back end's
+        import re
+
+        source = (Path(__file__).resolve().parents[2] / "internal/opsconsole/domain/stats.go").read_text(encoding="utf-8")
+
+        def fields(struct):
+            body = source[source.index(f"type {struct} struct"):]
+            body = body[: body.index("\n}\n")]
+            return set(re.findall(r'`json:"([a-z_0-9]+)[,"]', body))
+
+        self.assertEqual(fields("StatsReport"), set(report["properties"]))
+        self.assertEqual(fields("StatsSummary"), set(report["properties"]["summary"]["properties"]))
+        self.assertEqual(fields("SeriesPoint"), set(report["properties"]["series"]["items"]["properties"]))
+        self.assertEqual(fields("PoolInfo"), set(report["properties"]["pools"]["items"]["properties"]))
+        self.assertEqual(fields("BackendRow"), set(report["properties"]["backends"]["items"]["properties"]))
+        self.assertEqual(fields("CallersBlock"), set(report["properties"]["callers"]["properties"]))
+        self.assertEqual(fields("CallerRow"), set(report["properties"]["callers"]["properties"]["items"]["items"]["properties"]))
+        self.assertEqual(fields("CallersOther"), set(report["properties"]["callers"]["properties"]["other"]["properties"]))
+        self.assertEqual(fields("Collection"), set(report["properties"]["collection"]["properties"]))
 
     def test_attention_kinds_are_the_ones_the_back_end_has(self):
         import re

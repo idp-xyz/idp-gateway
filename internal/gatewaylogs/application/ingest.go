@@ -28,6 +28,8 @@ type Ingest struct {
 
 	mu    sync.Mutex
 	stats Stats
+	// lastLine 是每个池最后一行是什么时候收到的（留下的行，logd 的时钟）。
+	lastLine map[string]time.Time
 }
 
 // NewIngest 构造一个。pools 是认的池名，一个都不给不行：没有这张表，回环上的任何进程都能让它建目录。
@@ -45,13 +47,14 @@ func NewIngest(store ports.Store, pools []string, now func() time.Time) (*Ingest
 		}
 		known[p] = true
 	}
-	return &Ingest{store: store, pools: known, now: now, stats: Stats{Dropped: map[domain.Dropped]uint64{}}}, nil
+	return &Ingest{store: store, pools: known, now: now, stats: Stats{Dropped: map[domain.Dropped]uint64{}}, lastLine: map[string]time.Time{}}, nil
 }
 
 // Handle 处理一个数据报。丢掉的行只进计数，不返回错误：UDP 的另一头没有人听得到。
 func (i *Ingest) Handle(datagram []byte) {
 	var guard domain.Guard
-	kept, why := i.handle(datagram, &guard)
+	at := i.now()
+	kept, pool, why := i.handle(datagram, &guard, at)
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.stats.Received++
@@ -59,24 +62,25 @@ func (i *Ingest) Handle(datagram []byte) {
 	i.stats.Redacted += uint64(guard.Redacted)
 	if kept {
 		i.stats.Kept++
+		i.lastLine[pool] = at
 		return
 	}
 	i.stats.Dropped[why]++
 }
 
-func (i *Ingest) handle(datagram []byte, guard *domain.Guard) (bool, domain.Dropped) {
+func (i *Ingest) handle(datagram []byte, guard *domain.Guard, at time.Time) (bool, string, domain.Dropped) {
 	msg, err := domain.ParseSyslog(datagram)
 	if err == nil {
 		var entry domain.Entry
 		if entry, err = domain.Normalise(msg, i.pools, guard); err == nil {
-			err = i.store.Append(entry, i.now())
+			err = i.store.Append(entry, at)
 			switch {
 			case err == nil:
-				return true, ""
+				return true, entry.Pool, ""
 			case errors.Is(err, ports.ErrFull):
-				return false, domain.DropOverCap
+				return false, "", domain.DropOverCap
 			default:
-				return false, domain.DropWriteError
+				return false, "", domain.DropWriteError
 			}
 		}
 	}
@@ -84,7 +88,18 @@ func (i *Ingest) handle(datagram []byte, guard *domain.Guard) (bool, domain.Drop
 	if !ok {
 		why = domain.DropMalformed
 	}
-	return false, why
+	return false, "", why
+}
+
+// LastLines 是每个池最后一行（留下的）是什么时候收到的。
+func (i *Ingest) LastLines() map[string]time.Time {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	out := make(map[string]time.Time, len(i.lastLine))
+	for k, v := range i.lastLine {
+		out[k] = v
+	}
+	return out
 }
 
 // Stats 是此刻计数的一份副本。

@@ -1,4 +1,4 @@
-// 总览：「需要处理」每一项一行（级别、标题、后果、去处），十六种各有话；池表；没有占位。
+// 总览：「需要处理」每一项一行（级别、标题、后果、去处），十七种各有话；池表；没有占位。
 import { expect, test } from "@playwright/test";
 import { expectClean, lowContrastText, noHorizontalOverflow, shot, shotViewport, smallTargets, start, visit, waitContent } from "./helpers";
 
@@ -70,7 +70,7 @@ test("empty and quiet: a positive sentence, not an empty box", async ({ page, co
   await expectClean(s);
 });
 
-test("all sixteen kinds each render a title and a consequence, none shows as the raw kind", async ({ page, context }) => {
+test("all seventeen kinds each render a title and a consequence, none shows as the raw kind", async ({ page, context }) => {
   const s = await start(page, context, "allAttention");
   await page.setViewportSize({ width: 1440, height: 900 });
   await visit(s, "/overview");
@@ -83,7 +83,7 @@ test("all sixteen kinds each render a title and a consequence, none shows as the
     else expect((await row.locator(".attn-consequence").innerText()).trim().length, `${kind} consequence`).toBeGreaterThan(8);
     await expect(row.getByRole("link")).toHaveCount(1);
   }
-  await expect(page.locator("li.attn")).toHaveCount(16);
+  await expect(page.locator("li.attn")).toHaveCount(17);
   // 一个原始的 kind 名也没有出现在页面上
   const text = await page.locator("main").innerText();
   for (const kind of KINDS) expect(text, `raw kind ${kind} on the page`).not.toContain(kind);

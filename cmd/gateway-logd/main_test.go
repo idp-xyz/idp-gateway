@@ -79,6 +79,9 @@ func TestUsageErrorsExitTwoAndWriteNothing(t *testing.T) {
 		{"权限不是八进制", with("--file-mode", "rw"), "--file-mode"},
 		{"多余的参数", with("extra"), "unexpected argument"},
 		{"保留天数是负的", with("--retention-days", "-1"), "retention"},
+		{"存活间隔是 0", with("--alive-every", "0s"), "--alive-every"},
+		{"落盘间隔是负的", with("--stats-every", "-1s"), "--stats-every"},
+		{"调用方上限是 0", with("--max-callers", "0"), "--max-callers"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -213,4 +216,67 @@ func TestQueryUsage(t *testing.T) {
 	if code := run(context.Background(), []string{"query", "--dir", t.TempDir(), "--pool", "p", "--limit", "0"}, &out, &errOut); code != 1 {
 		t.Errorf("--limit 0：退出码 %d", code)
 	}
+}
+
+// 已经装着的单元不给新参数：照样跑，照样写存活标记；收到一行之后标记里有这个池最后一行的时间；退出时再写一次心跳。
+func TestServeWritesTheAliveMarkerWithoutAnyNewFlag(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	probe, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.LocalAddr().String()
+	probe.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	errOut := &syncBuffer{}
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"--listen", addr, "--dir", dir, "--pools", "ingress,wan", "--max-size", "1MiB"}, &bytes.Buffer{}, errOut)
+	}()
+	alive := filepath.Join(dir, "_logd", "alive.json")
+	read := func() (a struct {
+		V        int               `json:"v"`
+		At       string            `json:"at"`
+		PID      int               `json:"pid"`
+		LastLine map[string]string `json:"last_line"`
+	}) {
+		raw, _ := os.ReadFile(alive)
+		_ = json.Unmarshal(raw, &a)
+		return
+	}
+	for end := time.Now().Add(5 * time.Second); read().At == "" && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	}
+	first := read()
+	if first.V != 1 || first.At == "" || first.PID != os.Getpid() || len(first.LastLine) != 0 {
+		t.Fatalf("%+v：%s", first, errOut.String())
+	}
+	if info, err := os.Stat(filepath.Join(dir, "_logd")); err != nil || info.Mode().Perm() != 0o750 {
+		t.Fatalf("%v %v", info, err)
+	}
+	send(t, addr, "ingress.gateway-limiter", limitLine)
+	// 缺省的心跳是 5 秒；退出时记最后一次心跳，那时标记里有这个池最后一行的时间
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if strings.Contains(errOut.String(), `"received"`) || fileHasLine(dir) {
+			break
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("退出码 %d：%s", code, errOut.String())
+	}
+	last := read()
+	if last.At <= first.At || last.LastLine["ingress"] == "" || last.LastLine["wan"] != "" {
+		t.Fatalf("退出时没有记最后一次心跳：%+v → %+v", first, last)
+	}
+}
+
+func fileHasLine(dir string) bool {
+	entries, _ := filepath.Glob(filepath.Join(dir, "ingress", "*.jsonl"))
+	for _, e := range entries {
+		if info, err := os.Stat(e); err == nil && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
 }

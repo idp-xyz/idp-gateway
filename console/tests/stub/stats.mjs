@@ -1,0 +1,387 @@
+// GET /v1/stats 的替身（ADR-0032 工作包 3）。真的后端从 gateway-logd 落盘的计数文件读（internal/opsconsole/domain/stats.go 的
+// BuildStats）；这里没有文件，就用一个确定的函数给每个池每个分钟造一个格子（同一个池同一分钟总是同一个数，页面反复读不跳），
+// 再照 BuildStats 的规则拼：合计、序列、每个后端一行、调用方、每个池数据到哪里、日志收集在不在跑。
+// 内部自洽是硬要求：五类之和等于总数，序列之和等于总数，各后端之和等于总数，每小时调用方表之和等于那个小时的总数。
+//
+// 情形（server.mjs 里 cookie 选）：
+//   normal / viewer / …  每个池每个分钟都有格子；最近 6 分钟还没定下来（settled false），最近一次算出来是 10 秒前：「还在变」
+//   statsGap       logd 45 分钟前停了 15 分钟：那一段没有格子（序列里是 null），停和起的那两个分钟只听了一部分
+//   statsDown      logd 45 分钟前停的，到现在没起：最后一个格子在 45 分钟前，存活标记 45 分钟前；总览多一项「日志收集没在跑」
+//   statsNone      一个格子也没有，也没有存活标记（从来没跑过这个版本）
+//   quiet          几乎没有流量：每分钟 0 到 2 个请求，多半是 0；池的最后一行是三天前
+//   empty          听着，但一个请求也没有：全是 0，调用方空
+// 数字是造的，不是任何环境的数。
+
+export const EDGES = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
+export const CLASSES = ["ok", "blocked", "upstream_error", "unauthenticated", "other"];
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const SETTLE_LAG = 6 * MINUTE;
+const STALE_AFTER = 120;
+const GRANULARITIES = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
+const MAX_POINTS = 120;
+const MAX_RANGE = 7 * 24 * HOUR + 2 * MINUTE; // 与后端一样多给 2 分钟：范围向外取整，页面的钟与这边差几毫秒
+
+// 池：种类、请求量的基数（每分钟）、后端与份额、拦下的原因。
+const POOLS = {
+  ingress: { kind: "ingress", rate: 90, backends: [["orders", 0.55], ["items", 0.3], ["billing", 0.15]], reasons: [["RATE_LIMITED", 0.7], ["CALLER_BLOCKED", 0.3]], callers: ["3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0", "b41f0d2c-5e6a-4c11-8f93-0a7d6c2e9b15", "9c0e8a47-13d5-4b6f-a2e8-71f4d0c35e69", "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73", "5d2a7f10-c9b4-4e83-9a65-f01e3b8d27c4", null, "service-reporting", "partner-acme", "partner-globex"] },
+  wanbexpress: { kind: "egress", rate: 30, backends: [["wanbexpress", 1]], reasons: [["OPERATION_BANNED", 0.5], ["TENANT_NOT_GRANTED", 0.5]], callers: ["acct-wanb-01", "acct-wanb-02", "acct-wanb-03", "acct-wanb-ops"] },
+  sfintl: { kind: "egress", rate: 6, backends: [["sfintl", 1]], reasons: [["ACCOUNT_REVOKED", 1]], callers: ["acct-sf-01", "acct-sf-02"] },
+};
+export const POOL_KINDS = Object.fromEntries(Object.entries(POOLS).map(([k, v]) => [k, v.kind]));
+
+// 一个 32 位的混合，给「同一个池同一分钟总是同一个数」。
+function mix(...xs) {
+  let h = 0x811c9dc5;
+  for (const x of xs) {
+    for (const c of String(x)) {
+      h ^= c.charCodeAt(0);
+      h = Math.imul(h, 0x01000193);
+    }
+    h ^= h >>> 13;
+    h = Math.imul(h, 0x5bd1e995);
+  }
+  return (h >>> 0) / 4294967296;
+}
+
+// 把 total 按权重分成整数，和恰好是 total。
+function split(total, weights) {
+  const sum = weights.reduce((a, b) => a + b, 0);
+  const out = [];
+  let acc = 0;
+  let given = 0;
+  for (const w of weights) {
+    acc += w;
+    const upto = Math.round((total * acc) / sum);
+    out.push(upto - given);
+    given = upto;
+  }
+  return out;
+}
+
+const HIST_WEIGHTS = [2, 5, 12, 20, 20, 15, 10, 7, 4, 2, 1.5, 0.8, 0.3, 0.1];
+
+function backendCell(poolName, pool, name, share, m, scale, noBackend = false) {
+  const u = mix(poolName, name, m);
+  let n = Math.floor(pool.rate * share * scale * (0.5 + u) * (1 + 0.5 * Math.sin((m / HOUR) * 0.26)));
+  if (noBackend) n = Math.floor(pool.rate * scale * 0.01 * (1 + u) + (scale >= 1 && u > 0.9 ? 1 : 0));
+  if (n <= 0) return null;
+  const v = (k) => mix(poolName, name, m, k);
+  let blocked = noBackend ? 0 : Math.round(n * 0.04 * v(1) * 2);
+  let unauth = noBackend ? n : Math.round(n * 0.02 * v(2) * 2);
+  let upstream = noBackend ? 0 : v(3) > 0.8 ? Math.max(1, Math.round(n * 0.03)) : 0;
+  let other = noBackend ? 0 : Math.round(n * 0.01 * v(4) * 2);
+  blocked = Math.min(blocked, n);
+  unauth = Math.min(unauth, n - blocked);
+  upstream = Math.min(upstream, n - blocked - unauth);
+  other = Math.min(other, n - blocked - unauth - upstream);
+  const ok = n - blocked - unauth - upstream - other;
+  const reasons = {};
+  const addReasons = (count, list) => {
+    split(count, list.map((x) => x[1])).forEach((c, i) => {
+      if (c > 0) reasons[list[i][0]] = (reasons[list[i][0]] ?? 0) + c;
+    });
+  };
+  if (blocked) addReasons(blocked, pool.reasons);
+  if (unauth) reasons[noBackend ? "NO_DECISION" : pool.kind === "ingress" ? "UNAUTHENTICATED" : "NO_DECISION"] = unauth;
+  const forwarded = ok + upstream;
+  const hist = forwarded > 0 ? split(forwarded, HIST_WEIGHTS) : null;
+  return { backend: noBackend ? "" : name, noBackend, n, classes: [ok, blocked, upstream, unauth, other], e5xx: upstream, reasons, hist };
+}
+
+function minuteCell(poolName, m, scale) {
+  const pool = POOLS[poolName];
+  const cells = [];
+  for (const [name, share] of pool.backends) {
+    const c = backendCell(poolName, pool, name, share, m, scale);
+    if (c) cells.push(c);
+  }
+  const none = backendCell(poolName, pool, "", 0, m, scale, true);
+  if (none) cells.push(none);
+  return cells;
+}
+
+// 一个小时里各调用方的数：把这个小时有格子的分钟的总数按权重分给调用方（和恰好等于总数），超过 4 个的并进「其它」。
+function hourCallers(poolName, hour, minutes) {
+  const pool = POOLS[poolName];
+  let total = 0, denied = 0, e5 = 0;
+  for (const cells of minutes) for (const c of cells) {
+    total += c.n;
+    denied += c.classes[1] + c.classes[3];
+    e5 += c.e5xx;
+  }
+  if (total === 0) return null;
+  const weights = pool.callers.map((_, i) => 1 / (i + 1) ** 1.3 * (0.8 + 0.4 * mix(poolName, hour, i)));
+  const n = split(total, weights);
+  const d = split(denied, weights);
+  const e = split(e5, weights);
+  const rows = pool.callers.map((id, i) => ({ id, subject: id == null ? undefined : pool.kind === "egress" ? "svc-" + id.slice(-2) : id, n: n[i], denied: d[i], e5xx: e[i] }));
+  rows.sort((a, b) => b.n - a.n || (String(a.id) < String(b.id) ? -1 : 1));
+  const cap = poolName === "ingress" ? 6 : 99;
+  const kept = rows.slice(0, cap);
+  const rest = rows.slice(cap);
+  const other = rest.length ? { requests: rest.reduce((a, r) => a + r.n, 0), denied: rest.reduce((a, r) => a + r.denied, 0), gateway_5xx: rest.reduce((a, r) => a + r.e5xx, 0), merged: rest.length } : null;
+  return { kept, other };
+}
+
+function quantile(hist, q) {
+  const total = hist.reduce((a, b) => a + b, 0);
+  if (total === 0) return null;
+  const rank = q * total;
+  let before = 0;
+  for (let i = 0; i < hist.length; i++) {
+    const c = hist[i];
+    if (c === 0) continue;
+    if (before + c >= rank) {
+      const lower = i > 0 ? EDGES[i - 1] : 0;
+      if (i >= EDGES.length) return { ms: lower, capped: true };
+      return { ms: lower + ((EDGES[i] - lower) * (rank - before)) / c, capped: false };
+    }
+    before += c;
+  }
+  return { ms: EDGES.at(-1), capped: true };
+}
+const round1 = (v) => Math.round(v * 10) / 10;
+const iso = (t) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
+const isoOrNull = (t) => (t == null ? null : iso(t));
+
+// 一个情形下 logd 听着的分钟：[minute] -> 听了多少毫秒（0 是没听）。
+function listening(scenario, now) {
+  const alive = Math.floor(now / MINUTE) * MINUTE;
+  switch (scenario) {
+    case "statsNone":
+      return () => 0;
+    case "statsDown": {
+      const stoppedAt = now - 45 * MINUTE;
+      return (m) => (m + MINUTE <= stoppedAt ? MINUTE : m < stoppedAt ? stoppedAt - m : 0);
+    }
+    case "statsGap": {
+      const from = Math.floor((now - 45 * MINUTE) / MINUTE) * MINUTE + 25_000; // 停在某分钟的第 25 秒
+      const to = from + 15 * MINUTE + 10_000; // 起在 15 分钟零 10 秒之后
+      return (m) => {
+        if (m + MINUTE <= from || m >= to) return MINUTE;
+        if (m + MINUTE > from && m < from) return from - m;
+        if (m < to && m + MINUTE > to) return m + MINUTE - to;
+        return 0;
+      };
+    }
+    default:
+      return (m) => (m >= alive ? now - m : MINUTE);
+  }
+}
+
+export function stats(params, scenario, pool, now = Date.now()) {
+  const bad = (detail) => ({ status: 400, body: { error: "bad_request", detail } });
+  const time = (k) => {
+    const raw = params.get(k);
+    if (!raw) return null;
+    const t = Date.parse(raw);
+    return Number.isNaN(t) || !/^\d{4}-\d\d-\d\dT/.test(raw) ? NaN : t;
+  };
+  let since = time("since");
+  let until = time("until");
+  if (Number.isNaN(since)) return bad("since is not RFC 3339");
+  if (Number.isNaN(until)) return bad("until is not RFC 3339");
+  const callersN = params.has("callers") ? Number(params.get("callers")) : 10;
+  if (!Number.isInteger(callersN)) return bad("callers");
+  if (until == null || until > now) until = now;
+  if (since == null) since = until - HOUR;
+  if (since >= until || until - since > MAX_RANGE) return bad("bad query: the time range must be positive and at most 7 days");
+  if (callersN < 1 || callersN > 50) return bad("bad query: callers must be 1 to 50");
+  const from = Math.floor(since / MINUTE) * MINUTE;
+  const to = Math.ceil(until / MINUTE) * MINUTE;
+
+  const names = pool ? [pool] : Object.keys(POOLS);
+  const scale = scenario === "quiet" ? 0.015 : scenario === "empty" ? 0 : 1;
+  const listened = listening(scenario, now);
+  const settledUntil = Math.floor((now - SETTLE_LAG) / MINUTE) * MINUTE;
+  const computedAt = now - 10_000;
+  const alive = scenario === "statsNone" ? null : scenario === "statsDown" ? now - 45 * MINUTE : now - 3000;
+  const lastLine = scenario === "quiet" ? now - 3 * 24 * HOUR : now - 4000;
+  const dataUntilOf = () => {
+    // 最后一个已落盘的格子的终点
+    for (let m = Math.floor(settledUntil / MINUTE) * MINUTE; m > now - 8 * 24 * HOUR; m -= MINUTE) if (listened(m) > 0 && m + MINUTE <= settledUntil) return m + MINUTE;
+    return null;
+  };
+  const dataUntil = scenario === "statsNone" ? null : dataUntilOf();
+  // 停着的 logd 不再往前推「定下来到哪里」：最后一次推到的就是最后一个格子的终点。
+  const settledOf = dataUntil == null ? null : scenario === "statsDown" ? dataUntil : Math.max(settledUntil, dataUntil);
+
+  // 格子：有「听」的记录（且已经算出来）的分钟才有。
+  const cellOf = (poolName, m) => {
+    const l = listened(m);
+    if (l <= 0 || m >= computedAt) return null;
+    return { m, listenedMs: Math.min(l, MINUTE), settled: m + MINUTE <= settledUntil, backends: minuteCell(poolName, m, scale) };
+  };
+
+  const granularity = GRANULARITIES.find((g) => Math.ceil((to - from) / 1000 / g) <= MAX_POINTS) ?? GRANULARITIES.at(-1);
+  const step = granularity * 1000;
+  const nPoints = Math.ceil((to - from) / step);
+  const points = Array.from({ length: nPoints }, () => ({ n: 0, ok: 0, covered: 0, partial: false, unsettled: false }));
+  const total = { n: 0, classes: [0, 0, 0, 0, 0], e5: 0, reasons: {}, hist: new Array(EDGES.length + 1).fill(0) };
+  const perBackend = new Map();
+  const poolInfos = [];
+  const callerRows = new Map();
+  let othersAgg = null;
+  let changing = false;
+  let callersChanging = false;
+  let coveredTotal = 0;
+  let partialTotal = 0;
+  const configured = names.length;
+  const hourFrom = Math.floor(from / HOUR) * HOUR;
+  const hourTo = Math.floor((to - 1) / HOUR) * HOUR + HOUR;
+
+  for (const name of names) {
+    let covered = 0;
+    let partial = 0;
+    for (let m = from; m < to; m += MINUTE) {
+      const c = cellOf(name, m);
+      if (!c) continue;
+      const pt = points[Math.floor((m - from) / step)];
+      pt.covered++;
+      covered++;
+      if (c.listenedMs < MINUTE && m + MINUTE <= now) {
+        pt.partial = true;
+        partial++;
+      }
+      if (!c.settled) {
+        pt.unsettled = true;
+        changing = true;
+      }
+      for (const b of c.backends) {
+        pt.n += b.n;
+        pt.ok += b.classes[0];
+        total.n += b.n;
+        total.e5 += b.e5xx;
+        b.classes.forEach((v, i) => (total.classes[i] += v));
+        for (const [k, v] of Object.entries(b.reasons)) total.reasons[k] = (total.reasons[k] ?? 0) + v;
+        if (b.hist) b.hist.forEach((v, i) => (total.hist[i] += v));
+        const key = name + "\0" + (b.noBackend ? "" : b.backend);
+        const row = perBackend.get(key) ?? { pool: name, backend: b.noBackend ? null : b.backend, n: 0, e5: 0, hist: new Array(EDGES.length + 1).fill(0) };
+        perBackend.set(key, row);
+        row.n += b.n;
+        row.e5 += b.e5xx;
+        if (b.hist) b.hist.forEach((v, i) => (row.hist[i] += v));
+      }
+    }
+    coveredTotal += covered;
+    partialTotal += partial;
+    // 调用方：按整小时
+    for (let h = hourFrom; h < hourTo; h += HOUR) {
+      const cells = [];
+      for (let m = h; m < h + HOUR; m += MINUTE) {
+        const c = cellOf(name, m);
+        if (c) cells.push(c.backends);
+      }
+      const t = hourCallers(name, h, cells);
+      if (!t) continue;
+      if (h + HOUR > settledUntil) callersChanging = true;
+      for (const r of t.kept) {
+        const key = name + "\0" + r.id;
+        const row = callerRows.get(key) ?? { pool: name, id: r.id, ...(r.subject ? { subject: r.subject } : {}), requests: 0, denied: 0, gateway_5xx: 0 };
+        callerRows.set(key, row);
+        row.requests += r.n;
+        row.denied += r.denied;
+        row.gateway_5xx += r.e5xx;
+      }
+      if (t.other) {
+        othersAgg ??= { requests: 0, denied: 0, gateway_5xx: 0, merged_callers: 0 };
+        othersAgg.requests += t.other.requests;
+        othersAgg.denied += t.other.denied;
+        othersAgg.gateway_5xx += t.other.gateway_5xx;
+        othersAgg.merged_callers += t.other.merged;
+      }
+    }
+    poolInfos.push({
+      name,
+      kind: POOLS[name].kind,
+      log_configured: true,
+      data_until: isoOrNull(dataUntil),
+      settled_until: isoOrNull(settledOf),
+      changing_from: isoOrNull(settledOf),
+      computed_at: dataUntil == null ? null : iso(Math.min(computedAt, alive ?? computedAt)),
+      last_line_at: scenario === "statsNone" ? null : iso(lastLine),
+      no_data: covered === 0,
+      covered_minutes: covered,
+      partial_minutes: partial,
+    });
+  }
+
+  const hasData = coveredTotal > 0;
+  const p50 = hasData ? quantile(total.hist, 0.5) : null;
+  const p95 = hasData ? quantile(total.hist, 0.95) : null;
+  const reasons = Object.entries(total.reasons).map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count || (a.reason < b.reason ? -1 : 1));
+  const forwarded = total.hist.reduce((a, b) => a + b, 0);
+  const rangeMinutes = (to - from) / MINUTE;
+
+  const series = points.map((p, i) => {
+    const start = from + i * step;
+    const end = Math.min(start + step, to);
+    const minutes = ((end - start) / MINUTE) * configured;
+    return {
+      at: iso(start),
+      seconds: (end - start) / 1000,
+      requests: p.covered > 0 ? p.n : null,
+      ok: p.covered > 0 ? p.ok : null,
+      other: p.covered > 0 ? p.n - p.ok : null,
+      minutes,
+      covered_minutes: p.covered,
+      settled: !p.unsettled,
+      partial: p.partial || (p.covered > 0 && p.covered < minutes),
+    };
+  });
+
+  const backendRows = [...perBackend.values()]
+    .map((r) => {
+      const q = quantile(r.hist, 0.95);
+      return { pool: r.pool, backend: r.backend, requests: r.n, forwarded: r.hist.reduce((a, b) => a + b, 0), gateway_5xx: r.e5, gateway_5xx_ratio: r.n ? r.e5 / r.n : 0, p95_ms: q ? round1(q.ms) : null, p95_capped: q ? q.capped : false };
+    })
+    .sort((a, b) => b.requests - a.requests || (a.pool < b.pool ? -1 : a.pool > b.pool ? 1 : (a.backend ?? "") < (b.backend ?? "") ? -1 : 1));
+
+  const callerList = [...callerRows.values()].sort((a, b) => b.requests - a.requests || (a.pool < b.pool ? -1 : a.pool > b.pool ? 1 : String(a.id) < String(b.id) ? -1 : 1));
+  const aliveAt = alive;
+  const collectionAlive = aliveAt != null && now - aliveAt <= STALE_AFTER * 1000;
+  return {
+    status: 200,
+    body: {
+      generated_at: iso(now),
+      pool: pool || null,
+      from: iso(from),
+      to: iso(to),
+      granularity_seconds: granularity,
+      histogram_edges_ms: EDGES,
+      summary: {
+        requests: hasData ? total.n : null,
+        classes: hasData ? Object.fromEntries(CLASSES.map((c, i) => [c, total.classes[i]])) : null,
+        gateway_5xx: hasData ? total.e5 : null,
+        gateway_5xx_ratio: hasData ? (total.n ? total.e5 / total.n : 0) : null,
+        forwarded: hasData ? forwarded : null,
+        latency: { p50_ms: p50 ? round1(p50.ms) : null, p95_ms: p95 ? round1(p95.ms) : null, p95_capped: p95 ? p95.capped : false },
+        blocked_reasons: reasons,
+        minutes: rangeMinutes * configured,
+        covered_minutes: coveredTotal,
+        partial_minutes: partialTotal,
+        changing,
+      },
+      series,
+      backends: backendRows.slice(0, 100),
+      backends_truncated: backendRows.length > 100,
+      callers: {
+        from: iso(hourFrom),
+        to: iso(hourTo),
+        items: callerList.slice(0, callersN),
+        other: othersAgg,
+        truncated: callerList.length > callersN,
+        changing: callersChanging,
+      },
+      pools: poolInfos,
+      collection: {
+        alive: collectionAlive,
+        alive_at: isoOrNull(aliveAt),
+        started_at: aliveAt == null ? null : iso(aliveAt - 3 * 24 * HOUR),
+        age_seconds: aliveAt == null ? null : Math.floor((now - aliveAt) / 1000),
+        stale_after_seconds: STALE_AFTER,
+      },
+    },
+  };
+}

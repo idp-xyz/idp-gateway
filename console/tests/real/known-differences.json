@@ -49,5 +49,9 @@
   "OPTIONAL $.pools[].keeper.reconcile_outcome stub=always real=sometimes": "keeper fields in the real answer come and go with the keeper's state (unreachable: only health, release null, keeper_error); the stub shows that state through the poolDown scenario in server.mjs, not in the base fixture",
   "TYPE $.pools[].keeper.release stub=object real=null|object": "keeper fields in the real answer come and go with the keeper's state (unreachable: only health, release null, keeper_error); the stub shows that state through the poolDown scenario in server.mjs, not in the base fixture",
   "ONLY_REAL $.pools[].keeper_error string": "keeper fields in the real answer come and go with the keeper's state (unreachable: only health, release null, keeper_error); the stub shows that state through the poolDown scenario in server.mjs, not in the base fixture"
+ },
+ "/v1/stats": {
+  "TYPE $.pool stub=null real=null|string": "the stub's fixed answer is for all pools (pool null); the real run asks for all pools and for one (pool is the name)",
+  "TYPE $.callers.other stub=object real=null|object": "other is null when no hour of the range had more callers than gateway-logd's per-hour cap; the stub's fixed answer is one in which some did, the real run has both (a pool or a range with none)"
  }
 }

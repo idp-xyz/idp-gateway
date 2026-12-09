@@ -62,7 +62,8 @@ export type AttentionKind =
   | "certificates_unreadable"
   | "limiter_unreachable"
   | "limiter_limits_load_failed"
-  | "blocks_stale";
+  | "blocks_stale"
+  | "log_collection_down";
 // action：要处理；watch：要留意。
 export type Severity = "action" | "watch";
 export type AttentionItem = {
@@ -135,6 +136,70 @@ export type RequestQuery = {
   page_size?: number;
   cursor?: string;
 };
+
+// 流量数字（GET /v1/stats，contracts/console/openapi.yaml 的 StatsReport）。null 是「没有数据」，不是 0。
+export type StatsCounts = { ok: number; blocked: number; upstream_error: number; unauthenticated: number; other: number };
+export type StatsReport = {
+  generated_at: string;
+  // null：所有配了日志目录的池。
+  pool: string | null;
+  // 实际用的范围，since 向下、until 向上取到整分钟；请求页拿它们当 since、until，数就对得上。
+  from: string;
+  to: string;
+  granularity_seconds: number;
+  histogram_edges_ms: number[];
+  summary: {
+    requests: number | null;
+    classes: StatsCounts | null;
+    gateway_5xx: number | null;
+    gateway_5xx_ratio: number | null;
+    forwarded: number | null;
+    latency: { p50_ms: number | null; p95_ms: number | null; p95_capped: boolean };
+    blocked_reasons: { reason: string; count: number }[];
+    minutes: number;
+    covered_minutes: number;
+    partial_minutes: number;
+    // 范围里有还没定下来的分钟：合计之后还会变。
+    changing: boolean;
+  };
+  series: {
+    at: string;
+    seconds: number;
+    requests: number | null;
+    ok: number | null;
+    other: number | null;
+    minutes: number;
+    covered_minutes: number;
+    settled: boolean;
+    partial: boolean;
+  }[];
+  backends: { pool: string; backend: string | null; requests: number; forwarded: number; gateway_5xx: number; gateway_5xx_ratio: number; p95_ms: number | null; p95_capped: boolean }[];
+  backends_truncated: boolean;
+  callers: {
+    from: string;
+    to: string;
+    items: { pool: string; id: string | null; subject?: string; requests: number; denied: number; gateway_5xx: number }[];
+    other: { requests: number; denied: number; gateway_5xx: number; merged_callers: number } | null;
+    truncated: boolean;
+    changing: boolean;
+  };
+  pools: {
+    name: string;
+    kind: "egress" | "ingress";
+    log_configured: boolean;
+    data_until: string | null;
+    settled_until: string | null;
+    changing_from: string | null;
+    computed_at: string | null;
+    // 只是一条信息：池很久没有行，可能是真的没有流量，也可能是它的日志路径断了。
+    last_line_at: string | null;
+    no_data: boolean;
+    covered_minutes: number;
+    partial_minutes: number;
+  }[];
+  collection: { alive: boolean; alive_at: string | null; started_at: string | null; age_seconds: number | null; stale_after_seconds: number };
+};
+export type StatsQuery = { pool?: string; since?: string; until?: string; callers?: number };
 
 export type Block = {
   id: string;
@@ -344,6 +409,7 @@ export const getOverview = () => call<Overview>("GET", "overview");
 export const getRequests = (query: Query) => call<RequestResult>("GET", "requests", { query });
 // 翻页：第一页不带 cursor，之后每页带上一页的 next_cursor（since、until 与别的条件不变，可以不再给 since 与 until）。
 export const getRequestPage = (query: RequestQuery) => call<RequestResult>("GET", "requests", { query });
+export const getStats = (query: StatsQuery) => call<StatsReport>("GET", "stats", { query });
 export const getBlocks = (pool: string) => call<BlockList>("GET", "blocks", { query: { pool } });
 export const addBlock = (body: { pool: string; kind: string; value: string; backend?: string; expires_at?: string; reason: string }) =>
   call<Record<string, unknown>>("POST", "blocks", { body });

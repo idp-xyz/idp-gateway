@@ -18,12 +18,16 @@
 //   backendDown 整个后端不应答（连接直接断开）
 //   expired     登录过期：所有 /v1 都是 401
 //   denied      不在名单上：所有 /v1 都是 403（正文是 {"error":"forbidden","sub":…}，和真的一样）
-//   allAttention 正常，但总览的「需要处理」十六种各有一项（fixtures.json 的 attention_all）
+//   allAttention 正常，但总览的「需要处理」十七种各有一项（fixtures.json 的 attention_all）
 //   slow        正常，但每个 GET 慢 1.5 秒（看加载中的占位）
 //   scanLimit   正常，但请求查询带条件（class、q、调用方……）时每次只读 4 行就停下，给 scan_limit_reached 与游标（真的后端的上限是 50 万行）
 //   missingDay  正常，但请求查询的 missing_days 是昨天
 //   noLogs      正常，但请求查询范围里每一天都没有日志文件：没有行，missing_days 是范围里的每个 UTC 日
 //   requestsDown 正常，但请求查询（只有它）答 502
+//   statsGap    正常，但 gateway-logd 45 分钟前停了 15 分钟：流量数字里那一段没有格子（序列里是 null），停和起的那两个分钟只听了一部分
+//   statsDown   gateway-logd 45 分钟前停了，到现在没起：最后一个格子在 45 分钟前；总览的「需要处理」多一项「日志收集没在跑」（每个池一项）
+//   statsNone   一个格子也没有、也没有存活标记（gateway-logd 从来没有跑过这个版本）；总览同样多出「日志收集没在跑」
+//   （流量数字的另两种情形是 quiet、empty，见 stats.mjs；最近 6 分钟「还在变」每个情形都有）
 //   noEnv       正常，但 /v1/me 没有 environment（启动时没给 --environment-label）
 //   evilEnv     正常，但 environment 是一段 HTML（真的后端不会放行这样的值；页面要当文本显示）
 //
@@ -42,6 +46,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { derive, search as searchRequests } from "./requests.mjs";
+import { stats as statsReport } from "./stats.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = new Map();
@@ -277,6 +282,17 @@ async function api(req, res, url, scenario) {
       if (scenario.name === "allAttention") {
         data.attention = shifted(fixtures.attention_all).sort(bySeverity);
       }
+      if (scenario.name === "statsDown" || scenario.name === "statsNone") {
+        // 日志收集没在跑：每个池一项（要留意）。statsDown 的存活标记是 45 分钟前的，statsNone 没有标记。
+        for (const p of data.pools) {
+          data.attention.push(
+            scenario.name === "statsDown"
+              ? { kind: "log_collection_down", pool: p.name, severity: "watch", since: new Date(Date.now() - 45 * 60_000).toISOString().replace(/\.\d+Z$/, "Z"), facts: { marker: "stale", stale_after_seconds: 120, last_alive_at: new Date(Date.now() - 45 * 60_000).toISOString().replace(/\.\d+Z$/, "Z"), seconds_since_alive: 2700 } }
+              : { kind: "log_collection_down", pool: p.name, severity: "watch", facts: { marker: "missing", stale_after_seconds: 120 } },
+          );
+        }
+        data.attention.sort(bySeverity);
+      }
       if (scenario.name === "limiterDown") {
         const p = data.pools.find((x) => x.limiter);
         p.limiter = { reachable: false, error: "limiter admin API is not answering", rules: 0, buckets: 0, last_load_error: null, active_blocks: 0, blocks_older_than_7_days: 0 };
@@ -285,6 +301,11 @@ async function api(req, res, url, scenario) {
         data.attention.sort(bySeverity);
       }
       return reply(200, data);
+    }
+    case "/v1/stats": {
+      if (pool && !(pool in POOLS)) return reply(404, { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` });
+      const out = statsReport(url.searchParams, scenario.name, pool);
+      return reply(out.status, out.body);
     }
     case "/v1/requests": {
       if (!pool) return reply(400, { error: "bad_request", detail: "pool is required" });

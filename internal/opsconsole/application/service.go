@@ -42,11 +42,15 @@ type Config struct {
 	Keeper   ports.Keeper
 	Certs    ports.Certs
 	Logs     ports.Logs
-	Limiter  ports.Limiter
-	Revoker  ports.Revoker
-	Journal  ports.Journal
-	Clock    ports.Clock
-	Log      *slog.Logger
+	// Stats 可以是 nil：没有这一项时 GET /v1/stats 是 404，「日志收集没在跑」也不报。
+	Stats ports.Stats
+	// LogStaleAfter 是 gateway-logd 的存活标记多久没动就算日志收集没在跑；0 是 domain.AliveStaleAfter（2 分钟）。
+	LogStaleAfter time.Duration
+	Limiter       ports.Limiter
+	Revoker       ports.Revoker
+	Journal       ports.Journal
+	Clock         ports.Clock
+	Log           *slog.Logger
 }
 
 // Service 是控制台的用例集合。
@@ -299,6 +303,62 @@ func (s *Service) SearchRequests(ctx context.Context, poolName string, q domain.
 		result.NextCursor, result.Truncated = q.EncodeCursor(*result.Next), true
 	}
 	return result, nil
+}
+
+// Traffic 读流量数字。pool 为空是所有配了 log_root 的池。范围向外取到整分钟（见 domain.StatsQuery.Bound）。
+func (s *Service) Traffic(ctx context.Context, q domain.StatsQuery) (domain.StatsReport, error) {
+	if s.Config.Stats == nil {
+		return domain.StatsReport{}, fmt.Errorf("%w: traffic numbers are not configured", ErrNotConfigured)
+	}
+	var selected []domain.Pool
+	if q.Pool != "" {
+		p, err := s.pool(q.Pool, "")
+		if err != nil {
+			return domain.StatsReport{}, err
+		}
+		if p.LogRoot == "" {
+			return domain.StatsReport{}, fmt.Errorf("%w: pool %q has no log_root", ErrNotConfigured, p.Name)
+		}
+		selected = []domain.Pool{p}
+	} else {
+		for _, p := range s.Config.Pools {
+			if p.LogRoot != "" {
+				selected = append(selected, p)
+			}
+		}
+		if len(selected) == 0 {
+			return domain.StatsReport{}, fmt.Errorf("%w: no pool has a log_root", ErrNotConfigured)
+		}
+	}
+	now := s.Clock.Now()
+	q, err := q.Bound(now)
+	if err != nil {
+		return domain.StatsReport{}, fmt.Errorf("%w: %s", ErrBadRequest, err)
+	}
+	read := make([]domain.PoolStats, len(selected))
+	errs := make([]error, len(selected))
+	var wg sync.WaitGroup
+	for i, p := range selected {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			read[i], errs[i] = s.Config.Stats.Read(ctx, p, q.Since, q.Until)
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return domain.StatsReport{}, err
+		}
+	}
+	return domain.BuildStats(q, now, s.Config.Stats.HistogramEdgesMS(), s.logStaleAfter(), read), nil
+}
+
+func (s *Service) logStaleAfter() time.Duration {
+	if s.Config.LogStaleAfter > 0 {
+		return s.Config.LogStaleAfter
+	}
+	return domain.AliveStaleAfter
 }
 
 // Surfaced 是对下游应答的统一整理，HTTP 层原样写出。下游的 400、404、409、422 与 200 原样透出（409 与 422 是
