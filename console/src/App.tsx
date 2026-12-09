@@ -9,7 +9,6 @@ import { Limits } from "./pages/Limits";
 import { RuleForm } from "./pages/RuleForm";
 import { Pool } from "./pages/Pool";
 import { Changes } from "./pages/Changes";
-import { Audit } from "./pages/Audit";
 import { Roles } from "./pages/Roles";
 
 export function App() {
@@ -133,7 +132,6 @@ export function App() {
         {route.page === "rule" ? <RuleForm key={"rule" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "pool" ? <Pool key={"pool" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "changes" ? <Changes key={"changes" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
-        {route.page === "audit" ? <Audit key={"audit" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "roles" ? <Roles key={"roles" + attempt + route.rev} ctx={ctx} /> : null}
       </Shell>
     </>

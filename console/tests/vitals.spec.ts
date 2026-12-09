@@ -3,11 +3,11 @@
 import { expect, test } from "@playwright/test";
 import { start, visit, waitContent } from "./helpers";
 
-// 总览与限流与封禁各量一次（ADR-0032 工作包 1 的要求）；请求页照旧。
+// 总览与限流与封禁各量一次（ADR-0032 工作包 1 的要求）；请求页（工作包 2）量打开、点一行选中、再按一个键。
 const VIEWS = [
   { id: "overview", hash: "/overview", action: "立即刷新" },
   { id: "limits-blocks", hash: "/limits?pool=ingress&tab=blocks", action: "tab:额度规则" },
-  { id: "requests", hash: "/requests", action: "查询" },
+  { id: "requests", hash: "/requests?pool=ingress", action: "row:" },
 ] as const;
 for (const { id, hash, action } of VIEWS) {
   test(`web vitals on ${id}`, async ({ page, context }) => {
@@ -23,6 +23,7 @@ for (const { id, hash, action } of VIEWS) {
     await waitContent(page, id);
     // 互动：点一下主要的按钮，再按一个键
     if (action.startsWith("tab:")) await page.getByRole("tab", { name: action.slice(4) }).click();
+    else if (action === "row:") await page.locator(".req-pick").first().click(); // 选一行：详情出现
     else await page.getByRole("button", { name: action, exact: true }).click();
     await page.waitForLoadState("networkidle");
     await page.keyboard.press("Tab");

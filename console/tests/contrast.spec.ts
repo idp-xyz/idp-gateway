@@ -45,6 +45,8 @@ const PAIRS: [string, string][] = [
   ["c-ok", "c-ok-bg"], ["c-warn", "c-warn-bg"], ["c-bad", "c-bad-bg"], ["c-neutral", "c-neutral-bg"],
   // 提示条里的按钮：面板底上的状态色
   ["c-ok", "c-panel"], ["c-warn", "c-panel"], ["c-bad", "c-panel"], ["c-neutral", "c-panel"],
+  // 请求页：选中的结果类别（面板色字在正文色底上）、缺日志那一行（注意色字在注意底上，已在上面）、选中行上的状态色
+  ["c-panel", "c-text"], ["c-text-3", "c-selected"],
   // 侧栏
   ["c-side-text", "c-side-bg"], ["c-side-muted", "c-side-bg"], ["c-side-active-text", "c-side-active-bg"], ["c-side-text", "c-side-line"],
   ["c-side-env-text", "c-side-env-bg"],

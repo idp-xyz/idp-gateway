@@ -103,18 +103,20 @@ test("limits and blocks: pool and tab follow the address and are written back, b
   await expectClean(s);
 });
 
-test("requests: pool and filters follow the address", async ({ page, context }) => {
+test("requests: pool, search and class follow the address", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await visit(s, "/requests?pool=ingress");
   await waitContent(page, "requests");
-  await expect(page.getByLabel("池")).toHaveValue("ingress");
-  await go(page, "#/requests?pool=wanbexpress&subject=svc");
-  await expect(page.getByLabel("池")).toHaveValue("wanbexpress");
-  await expect(page.getByLabel("调用方（subject）")).toHaveValue("svc");
-  await staysWith(page, "#/requests?pool=wanbexpress&subject=svc");
+  await expect(page.getByLabel("池", { exact: true })).toHaveValue("ingress");
+  await go(page, "#/requests?pool=wanbexpress&q=acct-wanb&class=blocked");
+  await expect(page.getByLabel("池", { exact: true })).toHaveValue("wanbexpress");
+  await expect(page.getByLabel("搜索", { exact: true })).toHaveValue("acct-wanb");
+  await expect(page.getByRole("button", { name: "被拦下", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await staysWith(page, "#/requests?pool=wanbexpress&q=acct-wanb&class=blocked");
   await page.goBack();
-  await expect(page.getByLabel("池")).toHaveValue("ingress");
-  await expect(page.getByLabel("调用方（subject）")).toHaveValue("");
+  await expect(page.getByLabel("池", { exact: true })).toHaveValue("ingress");
+  await expect(page.getByLabel("搜索", { exact: true })).toHaveValue("");
+  await expect(page.getByRole("button", { name: "全部", exact: true })).toHaveAttribute("aria-pressed", "true");
 });
 
 test("changes: pool, kind and who follow the address", async ({ page, context }) => {
@@ -131,20 +133,6 @@ test("changes: pool, kind and who follow the address", async ({ page, context })
   await page.goBack();
   await expect(page.getByLabel("池")).toHaveValue("ingress");
   await expect(page.getByRole("radio", { name: "封禁" })).toBeChecked();
-});
-
-test("egress audit: the filters follow the address", async ({ page, context }) => {
-  const s = await start(page, context, "normal");
-  await visit(s, "/audit?trace_id=aaa");
-  await waitContent(page, "audit");
-  await expect(page.getByLabel("trace id")).toHaveValue("aaa");
-  await go(page, "#/audit?decision_id=dec-1&outcome=DENY");
-  await expect(page.getByLabel("trace id")).toHaveValue("");
-  await expect(page.getByLabel("判定编号")).toHaveValue("dec-1");
-  await expect(page.getByLabel("结果")).toHaveValue("DENY");
-  await staysWith(page, "#/audit?decision_id=dec-1&outcome=DENY");
-  await page.goBack();
-  await expect(page.getByLabel("trace id")).toHaveValue("aaa");
 });
 
 test("rule form: adding and editing follow the address", async ({ page, context }) => {

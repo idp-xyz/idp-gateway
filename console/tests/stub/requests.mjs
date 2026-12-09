@@ -83,6 +83,16 @@ export function search(rows, params, scenario, fingerprintBase) {
   const q = get("q").trim();
   if (Buffer.byteLength(q) > MAX_Q) return bad("bad query: q is longer than 128 bytes");
   if (get("status") !== "" && !(Number(get("status")) >= 100 && Number(get("status")) <= 599)) return bad("status");
+  // 情形 noLogs：范围里每一天都没有日志文件，一行也没有（日志收集整段时间都停了）。
+  if (scenario === "noLogs") {
+    const since = Date.parse(get("since"));
+    const until = Date.parse(get("until"));
+    const days = [];
+    if (!Number.isNaN(since) && !Number.isNaN(until)) {
+      for (let t = Date.UTC(new Date(since).getUTCFullYear(), new Date(since).getUTCMonth(), new Date(since).getUTCDate()); t < until; t += 86400000) days.push(new Date(t).toISOString().slice(0, 10));
+    }
+    return { status: 200, body: { requests: [], truncated: false, missing_days: days, scan_limit_reached: false, scanned_lines: 0 } };
+  }
   const fingerprint = [fingerprintBase, get("subject"), get("backend"), get("decision_id"), get("status"), cls, q.toLowerCase()].join("\u0000");
   let start = 0;
   if (get("cursor")) {

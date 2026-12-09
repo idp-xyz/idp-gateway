@@ -22,6 +22,8 @@
 //   slow        正常，但每个 GET 慢 1.5 秒（看加载中的占位）
 //   scanLimit   正常，但请求查询带条件（class、q、调用方……）时每次只读 4 行就停下，给 scan_limit_reached 与游标（真的后端的上限是 50 万行）
 //   missingDay  正常，但请求查询的 missing_days 是昨天
+//   noLogs      正常，但请求查询范围里每一天都没有日志文件：没有行，missing_days 是范围里的每个 UTC 日
+//   requestsDown 正常，但请求查询（只有它）答 502
 //   noEnv       正常，但 /v1/me 没有 environment（启动时没给 --environment-label）
 //   evilEnv     正常，但 environment 是一段 HTML（真的后端不会放行这样的值；页面要当文本显示）
 //
@@ -287,6 +289,7 @@ async function api(req, res, url, scenario) {
     case "/v1/requests": {
       if (!pool) return reply(400, { error: "bad_request", detail: "pool is required" });
       if (!(pool in POOLS)) return reply(404, { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` });
+      if (scenario.name === "requestsDown") return reply(502, { error: "downstream_unreachable", detail: "dial tcp 10.0.0.7:9000: connect: connection refused" });
       let rows = POOLS[pool] === "egress" ? shifted(fixtures.requests_egress) : data.requests;
       if (empty) rows = [];
       if (quiet) rows = rows.slice(0, 1);

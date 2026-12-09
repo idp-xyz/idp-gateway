@@ -1,26 +1,42 @@
-// 请求页和出站审计页上的判定结果与原因码：换成对照表里的话；对照表里没有的原样显示并带「未收录」标记；原始的码在 title 里。
+// 请求页（入口与出站，出站审计并在里面）上的判定结果与原因码：换成对照表里的话；对照表里没有的原样显示并带「未收录」标记；原始的码在 title 里。
+// 一行里是状态码加一句短话（request_mark），详情里是一句话的结论（verdict_*）和各步判定的结果与原因（limiter_*、authz_*）。
 import { expect, test } from "@playwright/test";
 import { expectClean, shot, start, visit, waitContent } from "./helpers";
 
-test("requests: decision codes are words; a code the table does not know is shown as it is with a visible mark", async ({ page, context }) => {
+const RAW = ["WITHIN_LIMITS", "RATE_LIMITED", "CALLER_BLOCKED", "ALLOW", "DENY", "ACTIVE_ACCOUNT_GRANT", "ACCOUNT_REVOKED", "NO_MATCHING_ALLOWLIST_OPERATION", "OPERATION_BANNED", "UNAUTHENTICATED"];
+
+test("requests: marks and sentences are words; a code the table does not know is shown as it is with a visible mark", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await page.setViewportSize({ width: 1440, height: 900 });
   await visit(s, "/requests?pool=ingress");
   await waitContent(page, "requests");
   const table = page.locator("table.requests");
-  await expect(table).toContainText("放行 · 在额度之内");
-  await expect(table).toContainText("拒绝 · 超过额度，被限流（429）");
-  await expect(table).toContainText("拒绝 · 调用方或租户被封禁（403）");
-  await expect(table).toContainText("拒绝 · 令牌里没有调用方（sub），没有扣额度（403）");
-  // 认得的码不再以原样出现在页面上（原始值在 title 里）
+  await expect(table).toContainText("429 被限流");
+  await expect(table).toContainText("403 已封禁");
+  await expect(table).toContainText("403 令牌没过");
+  await expect(table).toContainText("502 后端出错");
+  // 认得的码不再以原样出现在页面上
   const visible = await table.innerText();
-  for (const raw of ["WITHIN_LIMITS", "RATE_LIMITED", "CALLER_BLOCKED", "ALLOW", "DENY"]) expect(visible, raw).not.toContain(raw);
-  await expect(table.locator('[title="WITHIN_LIMITS"]').first()).toBeVisible();
-  // 不认得的：原样 + 标记
-  const unknown = table.getByRole("row", { name: /new-code-caller/ });
+  for (const raw of RAW) expect(visible, raw).not.toContain(raw);
+  // 不认得的：一句通用的话加原样的码和标记
+  const unknown = table.getByRole("row", { name: /new-code-caller|BRAND_NEW_REASON/ });
+  await expect(unknown).toContainText("403 被拦下");
   await expect(unknown).toContainText("BRAND_NEW_REASON");
   await expect(unknown.getByText("未收录")).toBeVisible();
   await expect(table.getByText("未收录")).toHaveCount(1);
+  // 详情里：每一步的结果与原因是话，不认得的原因码带标记
+  const detail = page.getByRole("complementary", { name: "请求详情" });
+  await unknown.locator(".req-pick").click();
+  await expect(detail.locator('[data-step="decision-0"]')).toContainText("限流判定：拒绝");
+  await expect(detail.locator('[data-step="decision-0"]').getByText("未收录")).toBeVisible();
+  await expect(detail.locator(".verdict")).toContainText("被拦下：判定拒绝了请求");
+  await expect(detail.locator(".verdict").getByText("未收录")).toBeVisible();
+  await page.getByRole("row", { name: /myshop-0193/ }).first().locator(".req-pick").click();
+  const ok = await detail.innerText();
+  for (const raw of RAW) expect(ok, raw).not.toContain(raw);
+  await expect(detail.locator('[data-step="decision-0"]')).toContainText("放行");
+  await expect(detail.locator('[data-step="decision-0"]')).toContainText("在额度之内");
+  await expect(page.locator('[data-step="decision-0"] [title="WITHIN_LIMITS"]')).toBeVisible(); // 原始的码在 title 里
   await shot(page, "requests-codes", "light", 1440, "normal");
   await expectClean(s);
 });
@@ -31,37 +47,26 @@ test("requests on an egress pool: the rows are the ones gateway-authz and the ga
   await visit(s, "/requests?pool=wanbexpress");
   await waitContent(page, "requests");
   const table = page.locator("table.requests");
-  await expect(table.locator("tbody tr")).toHaveCount(5);
-  await expect(table).toContainText("放行");
-  await expect(table).toContainText("账户在授权范围内");
-  await expect(table).toContainText("账户已被停用");
-  await expect(table).toContainText("请求不在登记的操作清单里");
+  await expect(table.locator("tbody tr[data-row-index]")).toHaveCount(5);
+  await expect(table).toContainText("账户已停用");
+  await expect(table).toContainText("不在操作清单");
+  await expect(table).toContainText("操作已停用");
   await expect(table.getByText("未收录")).toHaveCount(0);
   const visible = await table.innerText();
-  for (const raw of ["ACTIVE_ACCOUNT_GRANT", "ACCOUNT_REVOKED", "NO_MATCHING_ALLOWLIST_OPERATION", "ALLOW", "DENY"]) expect(visible, raw).not.toContain(raw);
-  await expectClean(s);
-});
-
-test("egress audit: outcomes and reasons are words; an unknown reason is marked; an operator's free text is not mistaken for a code", async ({ page, context }) => {
-  const s = await start(page, context, "normal");
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await visit(s, "/audit");
-  await waitContent(page, "audit");
-  const table = page.locator("table");
-  await expect(table).toContainText("放行");
-  await expect(table).toContainText("账户在授权范围内");
-  await expect(table).toContainText("账户已被停用");
-  await expect(table).toContainText("没能做出判定，按拒绝处理");
-  await expect(table).toContainText("问不到账户的使用授权，无法判定，按拒绝处理");
-  const visible = await table.innerText();
-  for (const raw of ["ACTIVE_ACCOUNT_GRANT", "ACCOUNT_REVOKED", "GRANT_STATE_UNAVAILABLE", "INDETERMINATE", "ALLOW"]) expect(visible, raw).not.toContain(raw);
-  const unknown = table.getByRole("row", { name: /NEW_AUTHZ_REASON/ });
-  await expect(unknown.getByText("未收录")).toBeVisible();
-  // 撤销的改动行：outcome 是 ok，reason 是操作员写的话，不是码，不加标记
-  const change = table.getByRole("row", { name: /账户欠费，等财务确认/ });
-  await expect(change).toContainText("改动成功");
-  await expect(change.getByText("未收录")).toHaveCount(0);
-  await expect(table.getByText("未收录")).toHaveCount(1);
-  await shot(page, "audit-codes", "light", 1440, "normal");
+  for (const raw of RAW) expect(visible, raw).not.toContain(raw);
+  const detail = page.getByRole("complementary", { name: "请求详情" });
+  const sentences: [RegExp, string, string][] = [
+    [/账户已停用/, "出站被拒绝：账户已被停用。", "账户已被停用"],
+    [/不在操作清单/, "出站被拒绝：请求不在登记的操作清单里。", "请求不在登记的操作清单里"],
+    [/操作已停用/, "出站被拒绝：这个操作已被停用。", "这个操作已被停用"],
+  ];
+  for (const [row, verdict, step] of sentences) {
+    await page.getByRole("row", { name: row }).locator(".req-pick").click();
+    await expect(detail.locator(".verdict")).toContainText(verdict);
+    await expect(detail.locator('[data-step="decision-0"]')).toContainText(step);
+    await expect(detail.getByText("未收录")).toHaveCount(0);
+    const text = await detail.innerText();
+    for (const raw of RAW) expect(text, raw).not.toContain(raw);
+  }
   await expectClean(s);
 });

@@ -1,6 +1,7 @@
 // 出站停用标签：出站池上停用的承运商账户和操作，一张表。「停用…」开表单（种类、值、理由）并在框里写明后果，恢复是确认框加理由。
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { changeOperationBan, changeRevocation, getOperationBans, getRevocations, type BannedOperation, type Failure, type Outcome, type RevokedAccount } from "../../api";
+import { hrefOf } from "../../router";
 import { classifyWrite, type WriteProblem } from "../../writes";
 import { WriteResult } from "../../writeui";
 import { Field, LoadError, Loading, Modal, Segmented, Time, Trunc, ago, type Ctx } from "../../ui";
@@ -54,7 +55,7 @@ export function EgressTab({ ctx, pool }: { ctx: Ctx; pool: string }) {
 
   return (
     <>
-      <p>出站池上能停的是承运商账户和操作；按调用方封禁只在入口池上有。停用从下一个请求起生效，每一次都记进修改记录。</p>
+      <p>出站池上能停的是承运商账户和操作；按调用方封禁只在入口池上有。停用从下一个请求起生效，每一次都记进修改记录。被拒绝的请求在「请求」页里：<a className="link-inline" href={hrefOf("requests", { pool, class: "blocked" })}>看 {pool} 上被拦下的请求</a>。</p>
       <WriteResult done={done} problem={problem} />
       <LoadError what="停用的账户" error={accError} onRetry={() => void load()} />
       <LoadError what="停用的操作" error={banError} onRetry={() => void load()} />

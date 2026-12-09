@@ -1,5 +1,5 @@
 {
-  "_comment": "Code-to-sentence tables (ADR-0032 decision 2). One section per source of codes. tests/contracts/test_console_wording.py finds the codes in the Go sources and fails when one has no sentence here. Add the sentence when a code is added in Go.",
+  "_comment": "Code-to-sentence tables (ADR-0032 decision 2). One section per source of codes. tests/contracts/test_console_wording.py finds the codes in the Go sources and fails when one has no sentence here. Add the sentence when a code is added in Go. request_mark, verdict_limiter and verdict_authz are the request page's short mark and one-sentence verdict, by reason code of a denying decision line (tests/contracts/test_console_wording.py checks every code that can deny has one).",
   "limiter_result": {
     "ALLOW": "放行",
     "DENY": "拒绝"
@@ -119,5 +119,58 @@
     "UNKNOWN_OPERATION": "不认识这个操作，多半是名字写错了",
     "REQUEST_REFUSED": "请求的格式不对",
     "UNKNOWN": "没有拿到确定的结果"
+  },
+  "request_mark": {
+    "RATE_LIMITED": "被限流",
+    "CALLER_BLOCKED": "已封禁",
+    "UNAUTHENTICATED": "令牌没过",
+    "GATEWAY_WORKLOAD_UNAUTHENTICATED": "网关身份没过",
+    "ENVIRONMENT_MISMATCH": "环境不符",
+    "PATH_NOT_CANONICAL": "路径不规范",
+    "METHOD_NOT_ALLOWED": "方法不允许",
+    "TENANT_NOT_GRANTED": "租户未授权",
+    "SERVICE_NOT_GRANTED": "服务未授权",
+    "ACCOUNT_NOT_GRANTED": "账户未授权",
+    "CREDENTIAL_BINDING_MISSING": "没有绑定凭证",
+    "NO_MATCHING_ALLOWLIST_OPERATION": "不在操作清单",
+    "ACCOUNT_REVOKED": "账户已停用",
+    "OPERATION_BANNED": "操作已停用",
+    "REVOCATION_STATE_UNAVAILABLE": "无法判定",
+    "CREDENTIAL_UNAVAILABLE": "取不到凭证",
+    "GRANT_STATE_UNAVAILABLE": "无法判定",
+    "RATE_LIMIT_STATE_UNAVAILABLE": "无法判定",
+    "REVOKER_WORKLOAD_UNAUTHENTICATED": "证书身份不对",
+    "PUBLISHER_WORKLOAD_UNAUTHENTICATED": "证书身份不对",
+    "AMBIGUOUS_TRUSTED_CONTEXT": "身份头矛盾",
+    "AMBIGUOUS_ACCOUNT_REQUEST": "账户头矛盾"
+  },
+  "verdict_limiter": {
+    "RATE_LIMITED": "被限流：超过了额度规则{rule}的上限，限流服务拒绝了请求（429）。请求没有转给后端。",
+    "CALLER_BLOCKED": "被封禁：这个调用方（或它的租户）在封禁名单上，限流服务拒绝了请求（403）。请求没有转给后端。",
+    "UNAUTHENTICATED": "令牌没过：令牌里没有调用方（sub），限流服务拒绝了请求（403），没有扣额度。请求没有转给后端。",
+    "GATEWAY_WORKLOAD_UNAUTHENTICATED": "被拦下：来问限流服务的不是网关（证书身份不对），限流服务拒绝了请求。请求没有转给后端。"
+  },
+  "verdict_authz": {
+    "RATE_LIMITED": "被限流：超过了账户的出站配额（429）。请求没有转给承运商。",
+    "UNAUTHENTICATED": "令牌没过：没有可信的调用方身份，出站被拒绝。请求没有转给承运商。",
+    "ENVIRONMENT_MISMATCH": "出站被拒绝：令牌的环境和这条路由的环境不一致。请求没有转给承运商。",
+    "PATH_NOT_CANONICAL": "出站被拒绝：路径写法不规范。请求没有转给承运商。",
+    "METHOD_NOT_ALLOWED": "出站被拒绝：这个方法不允许。请求没有转给承运商。",
+    "TENANT_NOT_GRANTED": "出站被拒绝：这个租户没有被授权。请求没有转给承运商。",
+    "SERVICE_NOT_GRANTED": "出站被拒绝：这个服务没有被授权。请求没有转给承运商。",
+    "ACCOUNT_NOT_GRANTED": "出站被拒绝：这个账户没有授权给这个调用方。请求没有转给承运商。",
+    "CREDENTIAL_BINDING_MISSING": "出站被拒绝：这个操作没有绑定凭证。请求没有转给承运商。",
+    "NO_MATCHING_ALLOWLIST_OPERATION": "出站被拒绝：请求不在登记的操作清单里。请求没有转给承运商。",
+    "ACCOUNT_REVOKED": "出站被拒绝：账户已被停用。请求没有转给承运商。",
+    "OPERATION_BANNED": "出站被拒绝：这个操作已被停用。请求没有转给承运商。",
+    "REVOCATION_STATE_UNAVAILABLE": "出站被拒绝：读不到停用表，无法判定，按拒绝处理。请求没有转给承运商。",
+    "CREDENTIAL_UNAVAILABLE": "出站被拒绝：取不到承运商凭证，按拒绝处理。请求没有转给承运商。",
+    "GRANT_STATE_UNAVAILABLE": "出站被拒绝：问不到账户的使用授权，无法判定，按拒绝处理。请求没有转给承运商。",
+    "RATE_LIMIT_STATE_UNAVAILABLE": "出站被拒绝：读不到配额状态，无法判定，按拒绝处理。请求没有转给承运商。",
+    "GATEWAY_WORKLOAD_UNAUTHENTICATED": "出站被拒绝：来问授权的不是网关（证书身份不对）。请求没有转给承运商。",
+    "REVOKER_WORKLOAD_UNAUTHENTICATED": "出站被拒绝：改停用表的证书身份不对。",
+    "PUBLISHER_WORKLOAD_UNAUTHENTICATED": "出站被拒绝：读登记表版本的证书身份不对。",
+    "AMBIGUOUS_TRUSTED_CONTEXT": "出站被拒绝：网关送来的身份头重复或互相矛盾。请求没有转给承运商。",
+    "AMBIGUOUS_ACCOUNT_REQUEST": "出站被拒绝：请求里申请账户的头重复或互相矛盾。请求没有转给承运商。"
   }
 }

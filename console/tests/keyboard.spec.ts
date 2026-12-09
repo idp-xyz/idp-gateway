@@ -18,7 +18,7 @@ test("the navigation, the user and the sign-out link are all reachable by keyboa
   const s = await start(page, context, "normal");
   await visit(s, "/overview");
   await waitContent(page, "overview");
-  await tabTo(page, page.getByRole("link", { name: "出站审计", exact: true }));
+  await tabTo(page, page.getByRole("link", { name: "修改记录", exact: true }));
   expect(await focusIsVisible(page)).toBe(true);
   await tabTo(page, page.getByRole("link", { name: "退出登录" }));
   expect(await focusIsVisible(page)).toBe(true);
@@ -38,25 +38,51 @@ test("overview: refresh and auto-refresh by keyboard", async ({ page, context })
   await expect(page.getByRole("checkbox", { name: /自动刷新/ })).not.toBeChecked();
 });
 
-test("requests: segmented control by arrow keys, search by Enter", async ({ page, context }) => {
+test("requests: segmented control by arrow keys, search by Enter, the chips by keyboard", async ({ page, context }) => {
   const s = await start(page, context, "normal");
-  await visit(s, "/requests");
+  await visit(s, "/requests?pool=ingress");
   await waitContent(page, "requests");
+  const count = async () => (await log(s)).filter((r) => r.path === "/v1/requests").length;
+  const before = await count();
   await tabTo(page, page.getByRole("radio", { name: "1 小时" }));
   expect(await focusIsVisible(page)).toBe(true);
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("radio", { name: "24 小时" })).toBeChecked();
-  await tabTo(page, page.getByRole("button", { name: "查询", exact: true }));
+  await expect.poll(count).toBeGreaterThan(before); // 范围一换就重新查，不用再点什么
+  // 搜索框里打字、回车
+  await tabTo(page, page.getByLabel("搜索", { exact: true }));
+  expect(await focusIsVisible(page)).toBe(true);
+  await page.keyboard.type("load-test");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("已显示 1 条")).toBeVisible();
+  await expect(page).toHaveURL(/q=load-test/);
+  // 类别的选项是按钮，空格或回车选中
+  await tabTo(page, page.getByRole("button", { name: "后端出错", exact: true }));
   expect(await focusIsVisible(page)).toBe(true);
   await page.keyboard.press("Enter");
-  await expect(page.locator("table.requests")).toBeVisible();
-  const reqs = (await log(s)).filter((r) => r.path === "/v1/requests");
-  expect(reqs.length).toBeGreaterThan(0);
-  // 表里的复制按钮和「详情」都是键盘能到的
-  await tabTo(page, page.getByRole("button", { name: /^复制路径/ }).first());
-  await tabTo(page, page.getByRole("button", { name: "详情" }).first());
+  await expect(page.getByRole("button", { name: "后端出错", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(/class=upstream_error/);
+});
+
+test("requests: Tab into the list, Enter selects a row, the actions in the detail are reachable", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/requests?pool=ingress");
+  await waitContent(page, "requests");
+  const rowButton = page.getByRole("row", { name: /load-test-client/ }).locator(".req-pick");
+  await tabTo(page, rowButton);
+  expect(await focusIsVisible(page)).toBe(true);
+  await expect(rowButton).toHaveAttribute("aria-pressed", "false");
   await page.keyboard.press("Enter");
-  await expect(page.locator(".detail-row pre")).toBeVisible();
+  await expect(rowButton).toHaveAttribute("aria-pressed", "true");
+  const detail = page.getByRole("complementary", { name: "请求详情" });
+  await expect(detail).toContainText("被封禁");
+  // 路径的复制按钮、详情里的操作都够得到
+  await tabTo(page, page.getByRole("button", { name: /^复制路径/ }).first());
+  await tabTo(page, detail.getByRole("button", { name: "只看这个调用方" }));
+  expect(await focusIsVisible(page)).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/q=load-test-client/);
+  await expect(page.getByText("已显示 1 条")).toBeVisible();
 });
 
 const REASON = "理由（必填，会记进修改记录）";
@@ -248,16 +274,6 @@ test("changes: the filters work by keyboard", async ({ page, context }) => {
   const before = (await log(s)).filter((r) => r.path === "/v1/changes").length;
   await page.keyboard.press("ArrowDown");
   await expect.poll(async () => (await log(s)).filter((r) => r.path === "/v1/changes").length).toBeGreaterThan(before);
-});
-
-test("audit: search by keyboard", async ({ page, context }) => {
-  const s = await start(page, context, "normal");
-  await visit(s, "/audit");
-  await waitContent(page, "audit");
-  const before = (await log(s)).filter((r) => r.path === "/v1/audit").length;
-  await tabTo(page, page.getByRole("form", { name: "审计筛选" }).getByRole("button", { name: "查询" }));
-  await page.keyboard.press("Enter");
-  await expect.poll(async () => (await log(s)).filter((r) => r.path === "/v1/audit").length).toBeGreaterThan(before);
 });
 
 test("the other dialogs close with Esc too, and focus goes back to the opener", async ({ page, context }) => {

@@ -1,24 +1,45 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 // 用 URL 的 hash：静态服务器只认 /ops/ 这一个页面，换路径会 404；hash 不经过服务器，链接也能分享。
-// 页面（ADR-0032 工作包 1）：总览、请求、限流与封禁（limits，三个标签）、添加与修改额度规则（limits/rule）、池、修改记录、出站审计、
-// 谁能用控制台（roles）。旧书签在 LEGACY 里指到新页：#/blocks 是限流与封禁的封禁标签，#/egress 是出站审计；
+// 页面（ADR-0032 工作包 1、2）：总览、请求（出站审计并在里面）、限流与封禁（limits，三个标签）、添加与修改额度规则（limits/rule）、池、修改记录、
+// 谁能用控制台（roles）。旧书签在 LEGACY 里指到新页：#/blocks 是限流与封禁的封禁标签，#/audit 与 #/egress 是请求页的第一个出站池；
 // #/limits 原来是额度，现在没写 tab 时落在额度规则标签，所以原样有效。以后合并页面时在 LEGACY 里加一行，不要删旧名。
-export const PAGES = ["overview", "requests", "limits", "rule", "pool", "changes", "audit", "roles"] as const;
+export const PAGES = ["overview", "requests", "limits", "rule", "pool", "changes", "roles"] as const;
 export type Page = (typeof PAGES)[number];
 export type Route = { page: Page; params: URLSearchParams };
 
 // 地址里的名字；rule 在地址里写成 limits/rule。
 const NAME: Record<Page, string> = {
-  overview: "overview", requests: "requests", limits: "limits", rule: "limits/rule", pool: "pool", changes: "changes", audit: "audit", roles: "roles",
+  overview: "overview", requests: "requests", limits: "limits", rule: "limits/rule", pool: "pool", changes: "changes", roles: "roles",
 };
 const BY_NAME = new Map(PAGES.map((p) => [NAME[p], p] as const));
 
-// 旧名到现名，带上要补的参数。
-const LEGACY: Record<string, { page: Page; params: Record<string, string> }> = {
+// 旧名到现名，带上要补的参数；rewrite 把旧参数改成新参数。
+const LEGACY: Record<string, { page: Page; params: Record<string, string>; rewrite?: (p: URLSearchParams) => void }> = {
   blocks: { page: "limits", params: { tab: "blocks" } },
-  egress: { page: "audit", params: {} },
+  // 出站审计并进请求页：kind=egress 是「第一个出站池」（路由不知道池的清单，请求页读到清单后换成 pool=…并去掉 kind）。
+  egress: { page: "requests", params: { kind: "egress" }, rewrite: auditToRequests },
+  audit: { page: "requests", params: { kind: "egress" }, rewrite: auditToRequests },
 };
+
+// 出站审计的旧参数：trace_id、decision_id 成了搜索词（q；两个都有时 trace id 是搜索词，判定编号留作精确的 decision_id 条件，
+// 请求页照旧支持它）；outcome 成了结果类别（DENY 是被拦下，ALLOW 是成功；别的值对不上，丢掉）；limit 是 page_size 的旧名。
+export function auditToRequests(p: URLSearchParams) {
+  const trace = (p.get("trace_id") ?? "").trim();
+  const decision = (p.get("decision_id") ?? "").trim();
+  p.delete("trace_id");
+  if (trace && !p.get("q")) p.set("q", trace);
+  else if (decision && !p.get("q")) {
+    p.set("q", decision);
+    p.delete("decision_id");
+  }
+  const outcome = (p.get("outcome") ?? "").trim().toUpperCase();
+  p.delete("outcome");
+  if (!p.get("class")) {
+    if (outcome === "DENY") p.set("class", "blocked");
+    else if (outcome === "ALLOW") p.set("class", "ok");
+  }
+}
 
 export function parseHash(hash: string): Route & { legacy?: boolean } {
   const raw = hash.replace(/^#\/?/, "");
@@ -28,6 +49,7 @@ export function parseHash(hash: string): Route & { legacy?: boolean } {
   if (known) return { page: known, params };
   const old = LEGACY[name];
   if (old) {
+    old.rewrite?.(params);
     for (const [k, v] of Object.entries(old.params)) if (!params.has(k)) params.set(k, v);
     return { page: old.page, params, legacy: true };
   }
@@ -86,6 +108,14 @@ export function updateParams(page: Page, patch: Record<string, string | undefine
   if (current.page === page) current.params.forEach((v, k) => (next[k] = v));
   for (const [k, v] of Object.entries(patch)) next[k] = v;
   window.history.replaceState(null, "", hrefOf(page, next));
+  const state = snapshot();
+  routeSetters.forEach((set) => set(state));
+}
+
+// 条件变了、要能用「后退」回到上一个条件时用：和 updateParams 一样不触发 hashchange（页面自己管自己的状态），但写成一条新的历史，
+// 参数整个换掉（不是在原有的上面改）。「后退」会触发 hashchange，页面按那个地址重新挂载、重新查。
+export function pushParams(page: Page, params: Record<string, string | undefined>) {
+  window.history.pushState(null, "", hrefOf(page, params));
   const state = snapshot();
   routeSetters.forEach((set) => set(state));
 }

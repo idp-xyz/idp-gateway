@@ -199,3 +199,63 @@ dialog.modal::backdrop { background: rgba(10, 12, 16, 0.55); }
 .clip { display: block; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .decision { display: block; max-width: 15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attn-list-items { margin: 2px 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: 2px; }
+
+/* ---- 请求页 ---- */
+/* 结果类别：一排可点的选项；选中的反色并加粗（不只靠颜色） */
+.chips { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.chip { min-height: 2rem; padding: 0 0.875rem; border-radius: var(--r-pill); border: 1px solid var(--c-line-strong); background: var(--c-panel); color: var(--c-text-3); font-weight: 400; }
+.chip[aria-pressed="true"] { background: var(--c-text); border-color: var(--c-text); color: var(--c-panel); font-weight: 600; }
+.chip[aria-pressed="true"]:hover:not(:disabled) { background: var(--c-text); }
+
+/* 列表：固定列宽，「请求」一列拿剩下的全部宽度，路径用足它再省略；窄屏时表在自己的框里横向滚 */
+table.requests { table-layout: fixed; min-width: 44rem; }
+table.requests td, table.requests th { overflow: hidden; text-overflow: ellipsis; }
+table.requests col.c-time { width: 5.75rem; }
+table.requests col.c-result { width: 9.75rem; }
+table.requests col.c-caller { width: 9.5rem; }
+table.requests col.c-dur { width: 5.5rem; }
+table.requests td.num, table.requests th.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.requests td:first-child { font-variant-numeric: tabular-nums; }
+.clip-fill { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unlisted-line { display: flex; align-items: center; gap: var(--s-1); min-width: 0; }
+.unlisted-line .badge { flex: none; }
+.req-cell { display: flex; align-items: center; gap: var(--s-1); min-width: 0; }
+.req-cell:focus-within .copy { opacity: 1; }
+.req-pick { flex: 1 1 auto; min-width: 0; justify-content: flex-start; gap: 0.5rem; min-height: var(--target-min); padding: 0 var(--s-1); border-color: transparent; background: transparent; font-weight: 400; text-align: left; overflow: hidden; }
+.req-pick:hover:not(:disabled) { background: var(--c-neutral-bg); }
+.req-pick[aria-pressed="true"] { font-weight: 600; }
+.req-method { flex: none; }
+.req-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+tr.is-selected td { background: var(--c-selected); }
+tr.is-selected td:first-child { box-shadow: inset 3px 0 0 var(--c-accent); }
+tr.day-row td { background: var(--c-bg); color: var(--c-text-3); font-size: var(--fs-sm); font-weight: 600; }
+tr.missing-row td, tr.missing-row:hover td { background: var(--c-warn-bg); color: var(--c-warn); white-space: normal; }
+.unlisted-line .mono { min-width: 0; }
+
+/* 列表加详情：宽屏时详情在右边并跟着滚动，窄屏时在列表下面 */
+.req-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); align-items: start; }
+.req-filter { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s-3) var(--s-4); }
+.req-filter > .field:first-child { flex: 0 1 14rem; }
+.req-search { flex: 1 1 18rem; }
+.field-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--s-2); }
+.req-split > * { min-width: 0; }
+@media (min-width: 90rem) {
+  .req-split.has-detail { grid-template-columns: minmax(0, 1fr) 21rem; }
+  .req-detail { position: sticky; top: var(--s-4); max-height: calc(100vh - 2rem); overflow-y: auto; }
+}
+.req-detail { display: flex; flex-direction: column; gap: var(--s-3); }
+.req-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); color: var(--c-text-2); }
+.req-title { overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); }
+.req-full { font-weight: 500; }
+.verdict { font-weight: 500; overflow-wrap: anywhere; }
+.steps { list-style: none; margin: var(--s-2) 0 0; padding: 0; display: flex; flex-direction: column; }
+.step { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); gap: var(--s-2); padding: var(--s-2) 0; border-top: 1px solid var(--c-line-soft); }
+.step:first-child { border-top: 0; }
+.step-dot { display: inline-flex; align-items: center; justify-content: center; width: 1.25rem; height: 1.25rem; border-radius: 50%; background: var(--tone-bg); color: var(--tone); font-size: var(--fs-xs); font-weight: 700; }
+.step-title { font-weight: 600; overflow-wrap: anywhere; }
+.step-text { color: var(--c-text-2); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.fields { margin: 0; display: flex; flex-direction: column; gap: var(--s-1); }
+.fields .kv-row { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: var(--s-1) var(--s-2); align-items: start; }
+.fields dt { color: var(--c-text-2); }
+.fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1); }
+.req-actions { gap: var(--s-2); }

@@ -1,246 +1,437 @@
+// 请求（ADR-0032 决策 6、工作包 2）：打开就查所选池最近的请求，能往前翻，能按结果类别筛，一个框搜；点一行，右边（窄屏时在下面）是这一条经过了什么。
+// 入口池与出站池是同一个页面：出站的行里是 gateway-authz 的判定（原来的「出站审计」并进了这里）。
+// 条件全在地址里（池、时间范围、结果类别、搜索词、自定义起止，以及旧书签带来的 subject、backend、decision_id、status、page_size）：
+// 改条件写一条新的历史（pushParams）并重新查，所以「后退」回到上一个条件；刷新还原；地址被别人改了页面重新挂载（router.ts）。
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { getRequests, type Failure, type LogEntry, type RequestResult, type RequestRow } from "../api";
-import { hrefOf, updateParams } from "../router";
-import { decisionSection } from "../wording";
-import { Badge, CodeText, ErrorNotice, ExpandableRow, Field, LoadError, Loading, Notice, PoolSelect, Segmented, Time, Trunc, fromLocalInput, toLocalInput, usePoolChoice, type Ctx, type Tone } from "../ui";
+import { REQUEST_CLASSES, getRequests, type Failure, type RequestClass, type RequestRow } from "../api";
+import { getSharedPool, pushParams, updateParams } from "../router";
+import { callerCell, listItems, markOf, missingDayText, noLogsAtAll, pick, rowKey, type PoolKind } from "../requestwords";
+import { Badge, CopyButton, ErrorNotice, Field, LoadError, Loading, Notice, PoolSelect, Segmented, Time, fmtSecond, fromLocalInput, toLocalInput, type Ctx } from "../ui";
+import { RequestDetail } from "./RequestDetail";
 
 const MAX_RANGE_MS = 7 * 24 * 3600 * 1000;
+const MAX_Q_BYTES = 128;
 const PRESETS: { id: string; label: string; ms: number }[] = [
   { id: "15m", label: "15 分钟", ms: 15 * 60 * 1000 },
   { id: "1h", label: "1 小时", ms: 3600 * 1000 },
   { id: "24h", label: "24 小时", ms: 24 * 3600 * 1000 },
 ];
+const CLASS_OPTIONS: { id: RequestClass | ""; label: string }[] = [
+  { id: "", label: "全部" },
+  { id: "ok", label: "成功" },
+  { id: "blocked", label: "被拦下" },
+  { id: "upstream_error", label: "后端出错" },
+  { id: "unauthenticated", label: "令牌没过" },
+  { id: "other", label: "其它" },
+];
+// 旧书签里的条件：不并进搜索词（搜索是子串匹配，旧的是精确匹配，并进去会查出别的东西），照旧当参数传给后端，页面上写明并能去掉。
+const LEGACY_FILTERS = [
+  ["subject", "调用方"],
+  ["backend", "后端"],
+  ["decision_id", "判定编号"],
+  ["status", "状态码"],
+] as const;
 
-function statusTone(s?: number): Tone {
-  if (!s) return "unknown";
-  if (s >= 500) return "alarm";
-  if (s >= 400) return "warn";
-  return "ok";
+type Cond = {
+  pool: string;
+  range: string;
+  since: string;
+  until: string;
+  cls: RequestClass | "";
+  q: string;
+  size: string;
+  legacy: Record<string, string>;
+};
+
+function condOf(params: URLSearchParams): Cond {
+  const range = params.get("range") ?? "1h";
+  const cls = params.get("class") ?? "";
+  const size = params.get("page_size") ?? params.get("limit") ?? "";
+  const legacy: Record<string, string> = {};
+  for (const [k] of LEGACY_FILTERS) if (params.get(k)) legacy[k] = params.get(k) ?? "";
+  return {
+    pool: params.get("pool") ?? "",
+    range: range === "custom" || PRESETS.some((p) => p.id === range) ? range : "1h",
+    since: params.get("since") ?? "",
+    until: params.get("until") ?? "",
+    cls: (REQUEST_CLASSES as string[]).includes(cls) ? (cls as RequestClass) : "",
+    q: params.get("q") ?? "",
+    size: /^\d+$/.test(size) && Number(size) >= 1 && Number(size) <= 200 ? size : "",
+    legacy,
+  };
 }
 
-// 一行请求要的字段：网关行没有的（入口的 backend 在限流服务的行里）从判定行里补。
-function pick(row: RequestRow, key: keyof LogEntry): string {
-  const from = [row.gateway, ...row.decisions];
-  for (const e of from) {
-    const v = e?.[key];
-    if (v !== undefined && v !== null && v !== "") return String(v);
+function paramsOf(c: Cond): Record<string, string | undefined> {
+  return {
+    pool: c.pool,
+    range: c.range === "1h" ? undefined : c.range,
+    since: c.range === "custom" ? c.since : undefined,
+    until: c.range === "custom" ? c.until : undefined,
+    class: c.cls || undefined,
+    q: c.q || undefined,
+    page_size: c.size || undefined,
+    ...c.legacy,
+  };
+}
+
+// 查哪一段：预设是「到现在为止的最近一段」，每次查都按现在算；自定义是填的起止。出错时返回话。
+function windowOf(c: Cond): { since: Date; until: Date } | string {
+  if (c.range === "custom") {
+    const f = fromLocalInput(c.since);
+    const t = fromLocalInput(c.until);
+    if (!f || !t) return "自定义时间范围要填开始和结束";
+    if (t <= f) return "结束时间要晚于开始时间";
+    if (t.getTime() - f.getTime() > MAX_RANGE_MS) return "时间范围最多 7 天";
+    return { since: f, until: t };
   }
-  return "";
+  const until = new Date();
+  return { since: new Date(until.getTime() - (PRESETS.find((p) => p.id === c.range)?.ms ?? 3600_000)), until };
 }
+
+// 地址里的参数，键排好序、去掉空的：比较两个条件是不是同一个。
+const canon = (p: Record<string, string | undefined>) => JSON.stringify(Object.entries(p).filter(([, v]) => v).sort(([a], [b]) => (a < b ? -1 : 1)));
+
+function filtersOf(c: Cond, pool: string): Record<string, string | number | undefined> {
+  return { pool, class: c.cls || undefined, q: c.q || undefined, page_size: c.size || undefined, ...c.legacy };
+}
+
+type Loaded = {
+  rows: RequestRow[];
+  cursor?: string;
+  scanReached: boolean;
+  scanLines: number;
+  missing: string[];
+  since: Date;
+  until: Date;
+  at: Date;
+};
 
 export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
-  const [pools, effectivePool, setPool] = usePoolChoice(ctx.pools, "any", params, "requests");
-  const [range, setRange] = useState(params.get("range") ?? "1h");
-  const [since, setSince] = useState(params.get("since") ?? "");
-  const [until, setUntil] = useState(params.get("until") ?? "");
-  const [subject, setSubject] = useState(params.get("subject") ?? "");
-  const [backend, setBackend] = useState(params.get("backend") ?? "");
-  const [status, setStatus] = useState(params.get("status") ?? "");
-  const [decisionID, setDecisionID] = useState(params.get("decision_id") ?? "");
-  const [limit, setLimit] = useState(params.get("limit") ?? "50");
-  const [result, setResult] = useState<RequestResult | null>(null);
-  const [error, setError] = useState<Failure | string | null>(null);
+  const initial = useRef(condOf(params)).current;
+  const kindHint = params.get("kind");
+  const [cond, setCond] = useState<Cond>(initial);
+  const [draftQ, setDraftQ] = useState(initial.q);
+  const [draftSince, setDraftSince] = useState(initial.since);
+  const [draftUntil, setDraftUntil] = useState(initial.until);
   const [formError, setFormError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [searched, setSearched] = useState<{ pool: string; at: Date } | null>(null);
-  const first = useRef(true);
+  const [nonce, setNonce] = useState(0);
 
-  async function search(event?: FormEvent) {
-    event?.preventDefault();
-    setError(null);
-    setFormError(null);
-    let from: Date, to: Date;
-    if (range === "custom") {
-      const f = fromLocalInput(since);
-      const t = fromLocalInput(until);
-      if (!f || !t) return setFormError("自定义时间范围要填开始和结束");
-      if (t <= f) return setFormError("结束时间要晚于开始时间");
-      if (t.getTime() - f.getTime() > MAX_RANGE_MS) return setFormError("时间范围最多 7 天");
-      from = f;
-      to = t;
-    } else {
-      to = new Date();
-      from = new Date(to.getTime() - (PRESETS.find((p) => p.id === range)?.ms ?? 3600_000));
-    }
-    if (!effectivePool) return setFormError("没有可查的池");
-    updateParams("requests", {
-      pool: effectivePool, range, subject, backend, status, decision_id: decisionID, limit,
-      since: range === "custom" ? since : undefined, until: range === "custom" ? until : undefined,
-    });
-    setBusy(true);
-    const r = await getRequests({
-      pool: effectivePool, since: from.toISOString(), until: to.toISOString(),
-      subject: subject.trim(), backend: backend.trim(), status: status.trim(), decision_id: decisionID.trim(), limit,
-    });
-    setBusy(false);
-    if (!r.ok) {
-      setResult(null);
-      return setError(r);
-    }
-    setResult(r.data);
-    setSearched({ pool: effectivePool, at: new Date() });
-  }
+  const list = ctx.pools ?? [];
+  // 池：地址里的；旧的出站审计书签说「第一个出站池」（kind=egress）；再是最近选过的；都不在清单里就用第一个。
+  const preferred = cond.pool || (kindHint === "egress" ? list.find((p) => p.kind === "egress")?.name : undefined) || getSharedPool();
+  const pool = list.some((p) => p.name === preferred) ? preferred : (list[0]?.name ?? "");
+  const poolKind: PoolKind = list.find((p) => p.name === pool)?.kind;
 
-  // 池清单到了之后，若链接里带着筛选条件（调用方、判定编号，或上一次查询留下的 pool 加 range）就直接查一次；
-  // 只有导航带来的 pool 不算：那样等人点「查询」。
   useEffect(() => {
-    if (!first.current || pools.length === 0) return;
-    first.current = false;
-    if ((params.get("pool") && params.get("range")) || params.get("subject") || params.get("decision_id")) void search();
+    const cur = new URLSearchParams(window.location.hash.split("?")[1] ?? "");
+    if (pool && (cur.get("pool") !== pool || cur.has("kind"))) updateParams("requests", { pool, kind: undefined });
+  }, [pool]);
+
+  const [data, setData] = useState<Loaded | null>(null);
+  const [phase, setPhase] = useState<"loading" | "more" | "idle">("loading");
+  const [error, setError] = useState<Failure | null>(null);
+  const [moreError, setMoreError] = useState<Failure | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const seq = useRef(0);
+  const focusFrom = useRef<number | null>(null);
+  const detailRef = useRef<HTMLElement>(null);
+
+  const key = JSON.stringify([pool, paramsOf(cond), nonce]);
+  useEffect(() => {
+    if (!pool) return;
+    const mine = ++seq.current;
+    setData(null);
+    setError(null);
+    setMoreError(null);
+    setSelected(null);
+    const win = windowOf(cond);
+    if (typeof win === "string") {
+      setFormError(win);
+      setPhase("idle");
+      return;
+    }
+    setFormError(null);
+    setPhase("loading");
+    void getRequests({ ...filtersOf(cond, pool), since: win.since.toISOString(), until: win.until.toISOString() }).then((r) => {
+      if (mine !== seq.current) return;
+      setPhase("idle");
+      if (!r.ok) return setError(r);
+      setData({ rows: r.data.requests, cursor: r.data.next_cursor, scanReached: r.data.scan_limit_reached, scanLines: r.data.scanned_lines, missing: r.data.missing_days, since: win.since, until: win.until, at: new Date() });
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pools.length]);
+  }, [key]);
+
+  // 往前翻：游标接着上一页，条件不变；加载的接在后面（后端保证不丢不重）。
+  async function more() {
+    if (!data?.cursor || phase !== "idle") return;
+    const mine = seq.current;
+    setPhase("more");
+    setMoreError(null);
+    const r = await getRequests({ ...filtersOf(cond, pool), cursor: data.cursor });
+    if (mine !== seq.current) return;
+    setPhase("idle");
+    if (!r.ok) return setMoreError(r);
+    focusFrom.current = data.rows.length;
+    setData({ ...data, rows: [...data.rows, ...r.data.requests], cursor: r.data.next_cursor, scanReached: r.data.scan_limit_reached, scanLines: r.data.scanned_lines, missing: r.data.missing_days });
+  }
+  // 接上之后把焦点放到新加载的第一行，键盘和读屏的人不会停在一个消失了的按钮上。
+  useEffect(() => {
+    if (focusFrom.current === null) return;
+    document.querySelector<HTMLElement>(`[data-row-index="${focusFrom.current}"] .req-pick`)?.focus();
+    focusFrom.current = null;
+  }, [data?.rows.length]);
+
+  // 改条件：和现在的一样就只是重新查；否则写一条新的历史、换条件、重新查。
+  function apply(patch: Partial<Cond>) {
+    const next: Cond = { ...cond, pool, q: draftQ.trim(), since: draftSince, until: draftUntil, ...patch };
+    if (new TextEncoder().encode(next.q).length > MAX_Q_BYTES) return setFormError("搜索词最长 128 个字节（大约 40 个汉字）");
+    if (/[\u0000-\u001f\u007f]/.test(next.q)) return setFormError("搜索词里不能有控制字符");
+    if (next.range === "custom") {
+      const bad = windowOf(next);
+      if (typeof bad === "string") return setFormError(bad);
+    }
+    setFormError(null);
+    setDraftQ(next.q);
+    const nextParams = paramsOf(next);
+    if (canon(nextParams) === canon(Object.fromEntries(new URLSearchParams(window.location.hash.split("?")[1] ?? "")))) {
+      setNonce((n) => n + 1);
+      return;
+    }
+    pushParams("requests", nextParams);
+    setCond(next);
+  }
 
   function pickRange(id: string) {
-    setRange(id);
-    if (id === "custom" && !since) {
+    if (id === "custom") {
       const now = new Date();
-      setUntil(toLocalInput(now));
-      setSince(toLocalInput(new Date(now.getTime() - 3600_000)));
+      const until = draftUntil || toLocalInput(now);
+      const since = draftSince || toLocalInput(new Date(now.getTime() - 3600_000));
+      setDraftUntil(until);
+      setDraftSince(since);
+      return apply({ range: "custom", since, until });
     }
+    apply({ range: id });
   }
 
-  const poolKind = pools.find((p) => p.name === effectivePool)?.kind;
+  function select(row: RequestRow) {
+    const k = rowKey(row);
+    const on = selected !== k;
+    setSelected(on ? k : null);
+    // 窄屏时详情在列表下面：选中后让它进到视野里（宽屏时它在右边，一直在）
+    if (on && !window.matchMedia("(min-width: 90rem)").matches) window.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: "nearest" }));
+  }
+
+  const selectedRow = data?.rows.find((r) => rowKey(r) === selected) ?? null;
+  const canBlock = ctx.canWrite && poolKind === "ingress";
+  const legacyActive = LEGACY_FILTERS.filter(([k]) => cond.legacy[k]);
+  const items = data ? listItems(data.rows, data.missing, !data.cursor) : [];
+  const noLogs = data ? data.rows.length === 0 && noLogsAtAll(data.since, data.until, data.missing) : false;
+  const unfinished = !!data && data.scanReached && !!data.cursor;
+
+  if (ctx.pools && list.length === 0) return <p className="empty">池清单是空的，没有可查的池。</p>;
 
   return (
     <div className="stack">
-      <form onSubmit={(e) => void search(e)} className="panel" aria-label="请求筛选">
-        <div className="form-grid">
-          <PoolSelect pools={pools} value={effectivePool} onChange={setPool} />
+      <form
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          apply({});
+        }}
+        className="panel"
+        aria-label="请求筛选"
+      >
+        <div className="req-filter">
+          <PoolSelect pools={list} value={pool} onChange={(v) => apply({ pool: v })} />
+          <div className="field req-search">
+            <div className="field-head">
+              <label className="field-label" htmlFor="req-q">搜索</label>
+              <span className="hint" id="req-q-hint">不分大小写，按回车查询</span>
+            </div>
+            <input
+              id="req-q"
+              type="search"
+              value={draftQ}
+              maxLength={128}
+              placeholder="调用方、租户、路径、后端、判定编号、账户、操作、trace id"
+              aria-describedby="req-q-hint"
+              onChange={(e) => setDraftQ(e.target.value)}
+            />
+          </div>
           <Segmented
             legend="时间范围"
             name="range"
-            value={range}
+            value={cond.range}
             onChange={pickRange}
             options={[...PRESETS.map((p) => ({ id: p.id, label: p.label })), { id: "custom", label: "自定义" }]}
           />
-          {range === "custom" ? (
-            <>
-              <Field label="开始（本地时间）">
-                <input type="datetime-local" value={since} onChange={(e) => setSince(e.target.value)} required />
-              </Field>
-              <Field label="结束（本地时间）" hint="最长 7 天">
-                <input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} required />
-              </Field>
-            </>
-          ) : null}
-          <Field label="调用方（subject）">
-            <input value={subject} maxLength={256} onChange={(e) => setSubject(e.target.value)} />
-          </Field>
-          <Field label="后端（backend）">
-            <input value={backend} maxLength={256} onChange={(e) => setBackend(e.target.value)} />
-          </Field>
-          <Field label="状态码">
-            <input type="number" min={100} max={599} value={status} onChange={(e) => setStatus(e.target.value)} />
-          </Field>
-          <Field label="判定编号（decision id）">
-            <input value={decisionID} maxLength={256} onChange={(e) => setDecisionID(e.target.value)} />
-          </Field>
-          <Field label="最多几条">
-            <select value={limit} onChange={(e) => setLimit(e.target.value)}>
-              {["20", "50", "100", "200"].map((n) => (
-                <option key={n}>{n}</option>
-              ))}
-            </select>
-          </Field>
-        </div>
-        {formError ? <div className="section-gap"><ErrorNotice error={formError} /></div> : null}
-        <div className="form-actions">
-          <button type="submit" className="btn btn-primary" disabled={busy || !effectivePool}>
-            {busy ? "查询中…" : "查询"}
+          <button type="submit" className="btn btn-primary" disabled={!pool}>
+            {phase === "loading" ? "查询中…" : "查询"}
           </button>
         </div>
+        {cond.range === "custom" ? (
+          <div className="form-grid section-gap">
+            <Field label="开始（本地时间）">
+              <input type="datetime-local" value={draftSince} onChange={(e) => setDraftSince(e.target.value)} required />
+            </Field>
+            <Field label="结束（本地时间）" hint="最长 7 天">
+              <input type="datetime-local" value={draftUntil} onChange={(e) => setDraftUntil(e.target.value)} required />
+            </Field>
+          </div>
+        ) : null}
+        {formError ? <div className="section-gap"><ErrorNotice error={formError} /></div> : null}
       </form>
-      <LoadError what="请求记录" error={error} onRetry={() => void search()} />
-      {busy && !result ? <Loading label="正在查询" lines={4} /> : null}
-      {result ? (
+
+      <div className="chips" role="group" aria-label="结果类别">
+        {CLASS_OPTIONS.map((o) => (
+          <button key={o.id || "all"} type="button" className="chip" aria-pressed={cond.cls === o.id} onClick={() => apply({ cls: o.id })}>
+            {o.label}
+          </button>
+        ))}
+      </div>
+
+      {legacyActive.length > 0 ? (
+        <div className="row">
+          <span className="muted">还限定了（来自旧链接）：</span>
+          {legacyActive.map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                const rest = { ...cond.legacy };
+                delete rest[k];
+                apply({ legacy: rest });
+              }}
+            >
+              {label} {cond.legacy[k]}（去掉）
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      <LoadError what="请求记录" error={error} onRetry={() => setNonce((n) => n + 1)} />
+      {!data && !error && !formError && ((pool && phase === "loading") || (!pool && !ctx.pools && !ctx.poolsError)) ? <Loading label="正在查询" lines={5} /> : null}
+
+      {data ? (
         <>
-          <p role="status">
-            {result.requests.length} 条，新的在前。池 {searched?.pool}，查于 <Time iso={searched?.at.toISOString()} />。
+          <p role="status" className="muted">
+            {noLogs ? "这段时间没有日志。" : `新的在前 · 已显示 ${data.rows.length} 条 · 池 ${pool} · 点一行看它经过了什么 · 查于 `}
+            {noLogs ? null : <Time iso={data.at.toISOString()} />}
           </p>
-          {result.truncated ? <Notice tone="warn">命中的比这里列出的多（truncated），更早的被略去了。缩小时间范围或加筛选条件。</Notice> : null}
-          {result.missing_days.length > 0 ? (
-            <Notice tone="warn">这几天没有日志文件（日志收集程序没在听，或已过期）：{result.missing_days.join("、")}。这些天的请求查不到，不代表没有请求。</Notice>
-          ) : null}
-          <RequestTable rows={result.requests} canBlock={ctx.canWrite && poolKind === "ingress"} pool={searched?.pool ?? ""} poolKind={poolKind} />
+          {noLogs ? (
+            <div className="panel no-logs">
+              <h2>这段时间没有日志</h2>
+              <p className="section-gap">日志收集在这段时间停过，或者日志已经过期，所以这段时间的请求查不到。<strong>没有数据不等于没有请求。</strong></p>
+              <ul className="check-list section-gap">
+                {data.missing.map((d) => <li key={d}>{missingDayText(d)}</li>)}
+              </ul>
+            </div>
+          ) : (
+            <div className={selectedRow ? "req-split has-detail" : "req-split"}>
+              <div className="stack">
+                {data.rows.length === 0 && !unfinished ? (
+                  <>
+                    <p className="empty">没有符合条件的请求。</p>
+                    {data.missing.map((d) => <Notice key={d} tone="warn">{missingDayText(d)}</Notice>)}
+                  </>
+                ) : null}
+                {data.rows.length > 0 ? (
+                  <div className="panel panel-flush table-wrap">
+                    <table className="requests">
+                      <caption className="sr-only">请求，新的在前</caption>
+                      <colgroup>
+                        <col className="c-time" />
+                        <col className="c-request" />
+                        <col className="c-result" />
+                        <col className="c-caller" />
+                        <col className="c-dur" />
+                      </colgroup>
+                      <thead>
+                        <tr>
+                          <th scope="col">时间</th>
+                          <th scope="col">请求</th>
+                          <th scope="col">结果</th>
+                          <th scope="col">调用方</th>
+                          <th scope="col" className="num">耗时</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {items.map((it) =>
+                          it.kind === "day" ? (
+                            <tr key={it.key} className="day-row"><td colSpan={5}>{it.label}</td></tr>
+                          ) : it.kind === "missing" ? (
+                            <tr key={it.key} className="missing-row">
+                              <td colSpan={5}><span aria-hidden="true">! </span>{missingDayText(it.day)}</td>
+                            </tr>
+                          ) : (
+                            <Row key={it.key} row={it.row} index={it.index} kind={poolKind} selected={selected === rowKey(it.row)} onPick={() => select(it.row)} />
+                          ),
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
+
+                {phase === "more" ? <Loading label="正在加载更早的" lines={2} /> : null}
+                <LoadError what="更早的请求" error={moreError} onRetry={() => void more()} />
+                {unfinished ? (
+                  <Notice
+                    tone="warn"
+                    action={<button type="button" className="btn btn-sm" disabled={phase !== "idle"} onClick={() => void more()}>继续查</button>}
+                  >
+                    这一次只查了一部分日志（{data.scanLines.toLocaleString("en-US")} 行），还没查完。
+                    {data.rows.length === 0 ? "查过的这一部分里还没找到符合条件的，不代表后面没有。" : ""}
+                  </Notice>
+                ) : data.cursor ? (
+                  <div className="row">
+                    <button type="button" className="btn" disabled={phase !== "idle"} onClick={() => void more()}>继续加载更早的</button>
+                  </div>
+                ) : data.rows.length > 0 ? (
+                  <p className="muted">已经到这段时间的开头。</p>
+                ) : null}
+              </div>
+              <RequestDetail ref={detailRef} row={selectedRow} kind={poolKind} pool={pool} canBlock={canBlock} onSearch={(q) => apply({ q })} />
+            </div>
+          )}
         </>
       ) : null}
     </div>
   );
 }
 
-function RequestTable({ rows, canBlock, pool, poolKind }: { rows: RequestRow[]; canBlock: boolean; pool: string; poolKind?: string }) {
-  if (rows.length === 0) return <p className="empty">没有符合条件的请求。</p>;
+function Row({ row, index, kind, selected, onPick }: { row: RequestRow; index: number; kind: PoolKind; selected: boolean; onPick: () => void }) {
+  const mark = markOf(row, kind);
+  const caller = callerCell(row, kind);
+  const method = row.gateway?.method;
+  const path = row.gateway?.path ?? "";
   return (
-    <div className="panel panel-flush table-wrap">
-      <table className="requests">
-        <thead>
-          <tr>
-            <th scope="col">时间</th>
-            <th scope="col">请求（方法、路径；后端、耗时）</th>
-            <th scope="col">结果（状态码；判定）</th>
-            <th scope="col">调用方（租户）</th>
-            <th scope="col" className="actions-cell">
-              <span className="sr-only">操作</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, i) => {
-            const status = row.gateway?.status ?? row.decisions[0]?.status;
-            const subject = pick(row, "subject");
-            const dur = row.gateway?.duration_ms;
-            const backend = pick(row, "backend");
-            const meta = [backend, dur !== undefined ? `${dur} ms` : ""].filter(Boolean).join(" · ");
-            return (
-              <ExpandableRow
-                key={i}
-                colSpan={5}
-                detail={row}
-                extra={
-                  canBlock && subject ? (
-                    <a className="btn btn-sm" href={hrefOf("limits", { pool, tab: "blocks", kind: "subject", value: subject })}>封禁此调用方</a>
-                  ) : null
-                }
-                cells={
-                  <>
-                    <td>
-                      <Time iso={pick(row, "ts")} />
-                    </td>
-                    <td>
-                      <span className="cell">
-                        <span className="mono">{pick(row, "method") || "—"}</span>
-                        <Trunc value={pick(row, "path")} size="md" copy label="路径" />
-                      </span>
-                      {meta ? <span className="cell-sub">{meta}</span> : null}
-                    </td>
-                    <td>
-                      {status ? <Badge tone={statusTone(status)}>{status}</Badge> : "—"}
-                      {row.decisions.length === 0 ? <span className="cell-sub">无判定行</span> : row.decisions.map((d, j) => <Decision key={j} d={d} kind={poolKind} />)}
-                      {!row.gateway ? <span className="cell-sub">只有判定行，没有网关行</span> : null}
-                    </td>
-                    <td>
-                      <Trunc value={subject} size="md" copy label="调用方" />
-                      {pick(row, "tenant") ? <span className="cell-sub">{pick(row, "tenant")}</span> : null}
-                    </td>
-                  </>
-                }
-              />
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-// 判定行：「结果 · 原因（拒绝的规则：…）」一行小字，码换成话（wording.json），认不得的原样显示并带「未收录」；原始的码在 title 里。
-function Decision({ d, kind }: { d: LogEntry; kind?: string }) {
-  const side = decisionSection(d.source, kind);
-  return (
-    <span className="cell-sub decision">
-      <CodeText section={side === "limiter" ? "limiter_result" : "authz_result"} code={d.result} />
-      {d.reason ? <> · <CodeText section={side === "limiter" ? "limiter_reason" : "authz_reason"} code={d.reason} /></> : null}
-      {d.refused_by ? `（拒绝的规则：${d.refused_by}）` : ""}
-    </span>
+    <tr className={selected ? "is-selected" : undefined} data-row-index={index}>
+      <td className="nw">
+        <time dateTime={row.at} title={row.at}>{fmtSecond(row.at)}</time>
+      </td>
+      <td>
+        <span className="req-cell">
+          <button type="button" className="req-pick" aria-pressed={selected} aria-controls={selected ? "request-detail" : undefined} title={path || undefined} onClick={onPick}>
+            <span className="mono req-method">{method || "—"}</span>
+            {path ? <span className="mono req-path">{path}</span> : <span className="req-path muted">只有判定行{pick(row, "route") ? ` · ${pick(row, "route")}` : ""}</span>}
+          </button>
+          {path ? <CopyButton value={path} label="路径" /> : null}
+        </span>
+      </td>
+      <td>
+        <Badge tone={mark.tone}>{mark.text}</Badge>
+        {mark.unlisted ? (
+          <span className="cell-sub unlisted-line" title={`对照表里没有这个码：${mark.unlisted}`}>
+            <span className="badge tone-warn"><span aria-hidden="true">!</span> 未收录</span>
+            <span className="mono clip-fill">{mark.unlisted}</span>
+          </span>
+        ) : null}
+      </td>
+      <td>
+        <span className="clip-fill" title={caller.main || undefined}>{caller.main || "—"}</span>
+        {caller.sub ? <span className="cell-sub clip-fill" title={caller.sub}>{caller.sub}</span> : null}
+      </td>
+      <td className="num">{row.duration_ms !== null && row.duration_ms !== undefined ? `${row.duration_ms.toLocaleString("en-US")} ms` : "—"}</td>
+    </tr>
   );
 }

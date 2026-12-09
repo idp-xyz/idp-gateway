@@ -143,6 +143,31 @@ class Wording(unittest.TestCase):
         for must in ("downstream_unreachable", "downstream_error", "block_in_effect_not_persisted", "REVOKED_NOT_WRITTEN", "version_conflict", "already_blocked"):
             self.assertIn(must, found_codes, f"the pattern in this test no longer finds '{must}'")
 
+    # ---- the requests page: the short mark in a row and the one-sentence verdict in the detail ----
+    def test_request_page_marks_and_verdicts(self):
+        """Every reason code a denying decision line can carry has a mark (the words after the status code in a row) and a verdict.
+
+        The codes come from the limiter_reason and authz_reason tables, which the tests above tie to the Go source. A decision that
+        allows (WITHIN_LIMITS, ACTIVE_ACCOUNT_GRANT) has none: an allowed request is written by its status alone. The lower-case
+        authz reasons are client errors (a request that was not a decision), not decision lines. A reason without these sentences
+        is shown by the page as a generic 'blocked' mark with the code as it is and a visible 'not listed' mark, never swallowed.
+        """
+        limiter = set(table("limiter_reason")) - {"WITHIN_LIMITS"}
+        authz = {c for c in table("authz_reason") if c.isupper()} - {"ACTIVE_ACCOUNT_GRANT"}
+        self.assertTrue(limiter and authz)
+        marks = table("request_mark")
+        self.assertEqual(sorted(limiter - set(table("verdict_limiter"))), [], "limiter reasons without a verdict sentence")
+        self.assertEqual(sorted(authz - set(table("verdict_authz"))), [], "gateway-authz reasons without a verdict sentence")
+        self.assertEqual(sorted((limiter | authz) - marks), [], "reasons without a mark")
+        self.assertEqual(sorted(marks - (limiter | authz)), [], "a mark for a code that is not a reason")
+        self.assertEqual(sorted(set(table("verdict_limiter")) - limiter), [], "a limiter verdict for a code that is not a reason")
+        self.assertEqual(sorted(set(table("verdict_authz")) - authz), [], "an authz verdict for a code that is not a reason")
+        # the one verdict that names a rule has the place for it
+        self.assertIn("{rule}", TABLE["verdict_limiter"]["RATE_LIMITED"])
+        # the page's list of marks is short: a status code and a few characters fit in the result column
+        for code, text in TABLE["request_mark"].items():
+            self.assertLessEqual(len(text), 8, f"request_mark.{code} is too long for a table cell: {text}")
+
     # ---- the table itself ----
     def test_every_sentence_is_a_sentence(self):
         for section, rows in TABLE.items():

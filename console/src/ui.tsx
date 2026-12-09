@@ -6,7 +6,7 @@ import { getSharedPool, setSharedPool, updateParams, type Page } from "./router"
 export type Ctx = { canWrite: boolean; sub: string; pools: PoolOverview[] | null; poolsError: string };
 
 // ---- 时间（纯函数在 time.ts，这里转出去，页面都从 ui 引） ----
-export { ago, fmtTime, fmtShort, fmtDate, fmtClock, fromLocalInput, toLocalInput, until, span } from "./time";
+export { ago, fmtTime, fmtShort, fmtDate, fmtClock, fmtSecond, fromLocalInput, toLocalInput, until, span } from "./time";
 import { fmtDate, fmtShort, fmtTime } from "./time";
 
 export function Time({ iso, short = false, date = false }: { iso?: string; short?: boolean; date?: boolean }) {

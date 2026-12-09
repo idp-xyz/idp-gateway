@@ -26,7 +26,7 @@ test("the viewer: no write controls on any page, and a direct POST is a 403 that
   const request = context.request; // 带着 cookie（real_user=viewer）的那一个；测试自带的 request 没有 cookie，代理当它是操作员
   const views = [
     "/overview", "/requests?pool=ingress", "/pool?pool=ingress", "/limits?pool=ingress&tab=blocks", "/limits?pool=ingress&tab=rules", "/limits?pool=wanbexpress&tab=egress",
-    "/limits/rule?pool=ingress", "/limits/rule?pool=ingress&id=default-per-subject", "/changes", "/audit", "/roles",
+    "/limits/rule?pool=ingress", "/limits/rule?pool=ingress&id=default-per-subject", "/changes", "/roles",
   ];
   const controls = /^(封禁…|解封…|停用…|恢复…|删除…|修改…|添加规则|保存规则…|立即停用)$/;
   for (const hash of views) {

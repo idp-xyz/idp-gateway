@@ -10,15 +10,14 @@ export const TITLES: Record<Page, string> = {
   rule: "限流与封禁",
   pool: "池",
   changes: "修改记录",
-  audit: "出站审计",
   roles: "谁能用控制台",
 };
 // 页面的标题（h1 与浏览器标签）：添加与修改规则是同一个页面，按地址里有没有 id 区分。
 export const titleOf = (page: Page, params: URLSearchParams) => (page === "rule" ? (params.get("id") ? "修改额度规则" : "添加额度规则") : TITLES[page]);
 
 // 左侧导航：次序固定。「谁能用控制台」在用户那一块里，添加与修改规则算在限流与封禁下面。
-const NAV: Page[] = ["overview", "requests", "limits", "pool", "changes", "audit"];
-const NO_POOL: Page[] = ["overview", "audit", "roles"];
+const NAV: Page[] = ["overview", "requests", "limits", "pool", "changes"];
+const NO_POOL: Page[] = ["overview", "roles"];
 
 export function SkipLink() {
   return (

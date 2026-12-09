@@ -2,8 +2,8 @@
 import { expect, test } from "@playwright/test";
 import { PAGES, expectClean, posts, start, visit, waitContent } from "./helpers";
 
-const READ_ONLY_BUTTONS = /^(查询|查询中…|立即刷新|重试|详情|收起|复制.+|技术细节)$/;
-const READ_ONLY_FORMS = ["请求筛选", "修改记录筛选", "审计筛选"];
+const READ_ONLY_BUTTONS = /^(查询|查询中…|立即刷新|重试|详情|收起|复制.+|技术细节|全部|成功|被拦下|后端出错|令牌没过|其它|继续加载更早的|继续查|只看这个调用方|只看这个后端|按 trace id 找|.+（去掉）)$/;
+const READ_ONLY_FORMS = ["请求筛选", "修改记录筛选"];
 
 for (const p of PAGES) {
   test(`viewer: ${p.id} has the read-only notice and no write control`, async ({ page, context }) => {
@@ -15,7 +15,8 @@ for (const p of PAGES) {
     await expect(page.locator(".side-user")).toContainText("查看者");
 
     // 每一个按钮都是读的：名字都在白名单里
-    const names = await page.getByRole("button").evaluateAll((els) => els.map((e) => (e.getAttribute("aria-label") ?? e.textContent ?? "").trim()));
+    // （请求列表里每一行的那个按钮是「选中这一行」，名字是方法加路径；它不写任何东西，单独核对）
+    const names = await page.getByRole("button").and(page.locator(":not(.req-pick)")).evaluateAll((els) => els.map((e) => (e.getAttribute("aria-label") ?? e.textContent ?? "").trim()));
     for (const n of names) expect(n, `button "${n}"`).toMatch(READ_ONLY_BUTTONS);
     // 写的入口一个也没有
     for (const text of ["封禁…", "解封…", "添加规则", "修改…", "删除…", "停用…", "恢复…", "确认", "保存规则…"]) {
@@ -33,10 +34,14 @@ for (const p of PAGES) {
 
 test("viewer: the request table has no 'block this caller' link either", async ({ page, context }) => {
   const s = await start(page, context, "viewer");
-  await visit(s, "/requests");
+  await visit(s, "/requests?pool=ingress");
   await waitContent(page, "requests");
   await expect(page.locator("table.requests")).toBeVisible();
+  // 选一行，详情里的操作也是读的：没有「封禁此调用方」
+  await page.getByRole("row", { name: /load-test-client/ }).locator(".req-pick").click();
+  await expect(page.getByRole("complementary", { name: "请求详情" })).toContainText("被封禁");
   await expect(page.getByRole("link", { name: "封禁此调用方" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "封禁此调用方" })).toHaveCount(0);
 });
 
 test("viewer: a hand-made write request is refused and does nothing", async ({ page, context }) => {

@@ -26,7 +26,7 @@ for (const who of ["operator", "viewer"] as const) {
 
 test("the old bookmarks land on the new pages against the real console", async ({ page, context }) => {
   const s = await begin(page, context);
-  for (const [from, to] of [["#/blocks", /#\/limits\?.*tab=blocks/], ["#/limits", /#\/limits\?.*tab=rules/], ["#/egress", /#\/audit/]] as const) {
+  for (const [from, to] of [["#/blocks", /#\/limits\?.*tab=blocks/], ["#/limits", /#\/limits\?.*tab=rules/], ["#/egress", /#\/requests\?pool=wanbexpress/], ["#/audit?trace_id=abc", /#\/requests\?.*pool=wanbexpress.*q=abc|#\/requests\?.*q=abc.*pool=wanbexpress/]] as const) {
     await page.goto("about:blank"); // 只改 hash 不重新挂载，页面里的标签选择不跟着走（下一个用例单独记这一点）
     await page.goto(`/ops/${from}`);
     await expect(page).toHaveURL(to);

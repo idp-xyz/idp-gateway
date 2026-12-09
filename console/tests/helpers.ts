@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
 export type Scenario =
-  | "normal" | "viewer" | "empty" | "quiet" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "keeperStale" | "scanLimit" | "missingDay";
+  | "normal" | "viewer" | "empty" | "quiet" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "keeperStale" | "scanLimit" | "missingDay" | "noLogs" | "requestsDown";
 
 // 每一页、每个标签、规则表单页都是一个「视图」：通用的断言（pages.spec、tables.spec、viewer.spec）对每个视图跑一遍。
 // nav 是导航里应该是当前页的那一项；user 为真表示它在用户那一块里（谁能用控制台），不在 nav 里。
@@ -18,7 +18,6 @@ export const PAGES = [
   { id: "rule-new", hash: "/limits/rule?pool=ingress", title: "添加额度规则", nav: "限流与封禁" },
   { id: "rule-edit", hash: "/limits/rule?pool=ingress&id=default-per-subject", title: "修改额度规则", nav: "限流与封禁" },
   { id: "changes", hash: "/changes", title: "修改记录", nav: "修改记录" },
-  { id: "audit", hash: "/audit", title: "出站审计", nav: "出站审计" },
   { id: "roles", hash: "/roles", title: "谁能用控制台", nav: "", user: true },
 ] as const;
 export type PageId = (typeof PAGES)[number]["id"];
@@ -99,12 +98,11 @@ export async function shotViewport(page: Page, name: string, scheme: string, wid
   await page.screenshot({ path: path.join(SHOTS, `${name}-${width}-${scheme}-${scenario}-viewport.png`) });
 }
 
-// 把一页带到「有内容」的状态：请求页要点「查询」，其余页打开就读。
+// 把一页带到「有内容」的状态：每一页打开就读（请求页也是，不用点「查询」）。
 export async function prepare(page: Page, id: PageId) {
   switch (id) {
     case "requests":
-      await page.getByRole("button", { name: "查询", exact: true }).click();
-      await expect(page.locator("table.requests, .empty")).toBeVisible();
+      await expect(page.locator("table.requests, p.empty, .req-split, .no-logs, [role=alert]").first()).toBeVisible();
       break;
     case "overview":
       await expect(page.getByRole("heading", { name: "需要处理" })).toBeVisible();
@@ -130,7 +128,6 @@ export async function prepare(page: Page, id: PageId) {
       await expect(page.locator("#pv, .notice").first()).toBeVisible();
       break;
     case "changes":
-    case "audit":
     case "roles":
       await expect(page.locator("table, .events, .empty").first()).toBeVisible();
       break;

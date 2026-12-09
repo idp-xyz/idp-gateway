@@ -13,7 +13,7 @@ test("the navigation has the final order and the roles link sits with the user",
   await visit(s, "/overview");
   await waitContent(page, "overview");
   const nav = page.locator('nav[aria-label="页面"] a');
-  await expect(nav).toHaveText(["总览", "请求", "限流与封禁", "池", "修改记录", "出站审计"]);
+  await expect(nav).toHaveText(["总览", "请求", "限流与封禁", "池", "修改记录"]);
   await expect(page.getByRole("link", { name: "调用方", exact: true })).toHaveCount(0);
   await expect(page.locator(".side-user").getByRole("link", { name: "谁能用控制台" })).toHaveAttribute("href", "#/roles");
 });
@@ -51,11 +51,13 @@ test("old bookmarks land on the right page and tab, and the address is rewritten
   await expect(page.getByRole("tab", { name: "额度规则" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText(/现在生效的是版本/)).toBeVisible();
   await expect(page.getByLabel("池", { exact: true })).toHaveValue("ingress");
-  // #/egress → 出站审计，页上有指到出站停用的链接
-  await visit(s, "#/egress");
-  await settledHeading(page, "出站审计");
-  await expect(page).toHaveURL(/#\/audit/);
-  await expect(page.getByRole("link", { name: "去出站停用" })).toHaveAttribute("href", "#/limits?tab=egress");
+  // #/egress 与 #/audit → 请求页，选中第一个出站池（出站审计并进了请求页，下面单独有一条测各个旧参数）
+  for (const old of ["#/egress", "#/audit"]) {
+    await visit(s, old);
+    await settledHeading(page, "请求");
+    await expect(page).toHaveURL(/#\/requests\?pool=wanbexpress$/);
+    await expect(page.getByLabel("池", { exact: true })).toHaveValue("wanbexpress");
+  }
   // #/overview、#/requests、#/changes 照旧
   for (const [hash, title] of [["#/overview", "总览"], ["#/requests", "请求"], ["#/changes", "修改记录"]] as const) {
     await visit(s, hash);
@@ -98,9 +100,9 @@ test("the pool choice follows you from page to page and is in the address", asyn
   await page.getByLabel("池", { exact: true }).selectOption("ingress");
   await expect(page.getByRole("tab")).toHaveText(["封禁", "额度规则"]);
   await expect(page).toHaveURL(/pool=ingress/);
-  // 总览与出站审计的导航链接不带池
+  // 总览的导航链接不带池；导航里没有出站审计
   await expect(nav.getByRole("link", { name: "总览" })).toHaveAttribute("href", "#/overview");
-  await expect(nav.getByRole("link", { name: "出站审计" })).toHaveAttribute("href", "#/audit");
+  await expect(nav.getByRole("link", { name: "出站审计" })).toHaveCount(0);
 });
 
 test("the tab of the limits page is in the address", async ({ page, context }) => {
@@ -113,33 +115,45 @@ test("the tab of the limits page is in the address", async ({ page, context }) =
   await expect(page.getByRole("tab", { name: "额度规则" })).toHaveAttribute("aria-selected", "true");
 });
 
-test("the requests filters are in the address: a search writes them, a reload restores them and searches again", async ({ page, context }) => {
+test("the requests conditions are in the address: a change writes them, a reload restores them and searches again; back goes to the earlier condition", async ({ page, context }) => {
   const s = await start(page, context, "normal");
-  await visit(s, "/requests?pool=ingress"); // 出站池给出站的行（tests/real 查出替身原来对每个池都给入口的行），这条要入口池的
+  await visit(s, "/requests?pool=ingress"); // 出站池给出站的行，这条要入口池的
   await waitContent(page, "requests");
-  // 导航带来的 pool 不会自己去查（和以前一样：打开是空的，等人点「查询」）
-  expect((await log(s)).filter((r) => r.path === "/v1/requests")).toHaveLength(1); // 只有 waitContent 里点的那一次
+  // 打开就查了，没有点任何按钮
+  expect((await log(s)).filter((r) => r.path === "/v1/requests")).toHaveLength(1);
   await page.getByRole("radio", { name: "24 小时" }).check();
-  await page.getByLabel("调用方（subject）").fill("load-test-client");
-  await page.getByLabel("状态码").fill("403");
-  await page.getByRole("button", { name: "查询", exact: true }).click();
-  await expect(page.getByText("1 条，新的在前")).toBeVisible();
   await expect(page).toHaveURL(/range=24h/);
-  await expect(page).toHaveURL(/subject=load-test-client/);
-  await expect(page).toHaveURL(/status=403/);
+  await page.getByRole("button", { name: "被拦下", exact: true }).click();
+  await expect(page).toHaveURL(/class=blocked/);
+  await page.getByLabel("搜索", { exact: true }).fill("load-test-client");
+  await page.getByRole("button", { name: "查询", exact: true }).click();
+  await expect(page).toHaveURL(/q=load-test-client/);
+  await expect(page.getByText("已显示 1 条")).toBeVisible();
   await page.reload();
-  await expect(page.getByLabel("调用方（subject）")).toHaveValue("load-test-client");
-  await expect(page.getByLabel("状态码")).toHaveValue("403");
+  await expect(page.getByLabel("搜索", { exact: true })).toHaveValue("load-test-client");
   await expect(page.getByRole("radio", { name: "24 小时" })).toBeChecked();
-  await expect(page.getByText("1 条，新的在前")).toBeVisible();
+  await expect(page.getByRole("button", { name: "被拦下", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("已显示 1 条")).toBeVisible();
+  // 后退：回到上一个条件（没有搜索词），并重新查
+  await page.goBack();
+  await expect(page.getByLabel("搜索", { exact: true })).toHaveValue("");
+  await expect(page.getByRole("button", { name: "被拦下", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText(/已显示 [2-9] 条/)).toBeVisible();
+  await page.goForward();
+  await expect(page.getByLabel("搜索", { exact: true })).toHaveValue("load-test-client");
+  await expect(page.getByText("已显示 1 条")).toBeVisible();
 });
 
-test("a plain link to #/requests?pool=… does not search by itself", async ({ page, context }) => {
+test("a plain link to #/requests?pool=… searches by itself, the latest hour of that pool", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await visit(s, "/requests?pool=ingress");
   await settledHeading(page, "请求");
   await expect(page.getByRole("form", { name: "请求筛选" })).toBeVisible();
-  expect((await log(s)).filter((r) => r.path === "/v1/requests")).toHaveLength(0);
+  await expect(page.locator("table.requests")).toBeVisible();
+  const reqs = (await log(s)).filter((r) => r.path === "/v1/requests");
+  expect(reqs).toHaveLength(1);
+  const span = Date.parse(reqs[0].query.until) - Date.parse(reqs[0].query.since);
+  expect(span).toBe(3600_000);
 });
 
 test("the changes filters are in the address: kind, pool, who, count", async ({ page, context }) => {
@@ -161,25 +175,60 @@ test("the changes filters are in the address: kind, pool, who, count", async ({ 
   await expect(page.getByLabel("最多几条")).toHaveValue("20");
 });
 
-test("the audit filters are in the address too", async ({ page, context }) => {
+// 出站审计并进了请求页：旧书签落到第一个出站池，旧参数变成搜索词和结果类别，对不上的丢掉。
+test("old #/audit and #/egress bookmarks: the first egress pool, trace_id and decision_id become the search, outcome becomes the class", async ({ page, context }) => {
   const s = await start(page, context, "normal");
-  await visit(s, "/audit");
-  await waitContent(page, "audit");
-  const form = page.getByRole("form", { name: "审计筛选" });
-  await form.getByLabel("结果").fill("DENY");
-  await form.getByRole("button", { name: "查询" }).click();
-  await expect(page).toHaveURL(/outcome=DENY/);
-  await page.reload();
-  await expect(page.getByRole("form", { name: "审计筛选" }).getByLabel("结果")).toHaveValue("DENY");
-  await expect(page.getByText("账户已被停用")).toBeVisible();
-  await expect(page.getByText("账户在授权范围内")).toHaveCount(0);
+  await visit(s, "#/audit?trace_id=4bf92f3577b34da6a3ce929d0e0e4736");
+  await settledHeading(page, "请求");
+  await expect(page).toHaveURL(/#\/requests\?/);
+  await expect(page).toHaveURL(/pool=wanbexpress/);
+  await expect(page).toHaveURL(/q=4bf92f3577b34da6a3ce929d0e0e4736/);
+  await expect(page).not.toHaveURL(/trace_id|kind=/);
+  await expect(page.getByLabel("搜索", { exact: true })).toHaveValue("4bf92f3577b34da6a3ce929d0e0e4736");
+  await expect(page.getByText("已显示 1 条")).toBeVisible();
+
+  await visit(s, "#/audit?decision_id=dec-da4b9237bacc&outcome=DENY");
+  await expect(page).toHaveURL(/q=dec-da4b9237bacc/);
+  await expect(page).toHaveURL(/class=blocked/);
+  await expect(page.getByLabel("搜索", { exact: true })).toHaveValue("dec-da4b9237bacc");
+  await expect(page.getByRole("button", { name: "被拦下", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("已显示 1 条")).toBeVisible();
+
+  // 对不上的结果值丢掉，不报错
+  await visit(s, "#/egress?outcome=INDETERMINATE");
+  await settledHeading(page, "请求");
+  await expect(page).not.toHaveURL(/class=|outcome/);
+  await expect(page.getByRole("button", { name: "全部", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expectClean(s);
 });
 
-test("'block this caller' on the requests page opens the limits page with the form filled in", async ({ page, context }) => {
+test("old #/requests bookmarks with subject, backend, decision_id and status still find the right rows, and say what they limit", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "#/requests?pool=ingress&subject=load-test-client&status=403");
+  await waitContent(page, "requests");
+  await expect(page.getByText("已显示 1 条")).toBeVisible();
+  await expect(page.getByRole("button", { name: /调用方 load-test-client（去掉）/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /状态码 403（去掉）/ })).toBeVisible();
+  const q = (await log(s)).filter((r) => r.path === "/v1/requests").at(-1)!.query;
+  expect(q).toMatchObject({ subject: "load-test-client", status: "403" });
+  // 去掉一个条件：地址跟着变，查询跟着变
+  await page.getByRole("button", { name: /状态码 403（去掉）/ }).click();
+  await expect(page).not.toHaveURL(/status=/);
+  await expect(page).toHaveURL(/subject=load-test-client/);
+  // 旧的 limit 是 page_size
+  await visit(s, "#/requests?pool=ingress&limit=2");
+  await waitContent(page, "requests");
+  await expect(page.getByText("已显示 2 条")).toBeVisible();
+  await expect(page.getByRole("button", { name: "继续加载更早的" })).toBeVisible();
+});
+
+test("'block this caller' in the detail of a request opens the limits page with the form filled in", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await visit(s, "/requests?pool=ingress");
   await waitContent(page, "requests");
-  await page.getByRole("row", { name: /load-test-client/ }).getByRole("link", { name: "封禁此调用方" }).first().click();
+  await page.getByRole("row", { name: /load-test-client/ }).locator(".req-pick").click();
+  await page.getByRole("link", { name: "封禁此调用方…" }).click();
   await settledHeading(page, "限流与封禁");
   await expect(page.getByRole("tab", { name: "封禁" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByLabel("调用方的 id")).toHaveValue("load-test-client");

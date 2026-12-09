@@ -1,7 +1,10 @@
-// 请求页与出站审计页：往真的限流服务与 gateway-authz 灌一批真的判定（它们的日志经 gateway-logd 落盘，审计行是 gateway-authz 自己写的），
-// 页面读得出来，原因码都换成了话，没有「未收录」的标记（有的话说明对照表缺了真的会出现的码）。
-import { expect, test, type APIRequestContext } from "@playwright/test";
+// 请求页（出站审计并在里面）：往真的限流服务与 gateway-authz 灌一批真的判定（它们的日志经 gateway-logd 落盘，审计行是 gateway-authz 自己写的；
+// 网关行是架子照网关的写法拼的，真的网关不在），页面打开就查到真的行，原因码都换成了话，没有「未收录」的标记
+// （有的话说明对照表缺了真的会出现的码）；翻页、五类、点开真的被限流的与真的出站被拒的、出站行按 trace id 找。
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { apiPost, begin, control, expectClean, traffic, visit, waitContent, type Call } from "./support";
+
+const TRACE = "9c1d0e4a8b2f4c6d9e7a1b3c5d7e9f01";
 
 // 一批覆盖面尽量广的判定：入口——放行、被限流、被封禁、没有调用方；出站——放行、账户被停用、操作被停用、租户没授权、没有这个操作、环境不符、方法不对。
 async function generate(request: APIRequestContext) {
@@ -18,7 +21,7 @@ async function generate(request: APIRequestContext) {
   expect((await apiPost(request, "/blocks/remove", { pool: "ingress", id, reason: "real: requests fixture done" })).status).toBe(200);
 
   const eg = { pool: "wanbexpress" };
-  await one("egress allow", { ...eg, tenant: "t1", operation: "tracking.get" });
+  await one("egress allow", { ...eg, tenant: "t1", operation: "tracking.get", traceparent: `00-${TRACE}-00f067aa0ba902b7-01` });
   expect((await apiPost(request, "/revocations", { pool: "wanbexpress", account_id: "acct-2", revoked: true, reason: "real: requests fixture" })).status).toBe(200);
   await one("egress account revoked", { ...eg, tenant: "t2", operation: "tracking.get" });
   expect((await apiPost(request, "/revocations", { pool: "wanbexpress", account_id: "acct-2", revoked: false, reason: "real: requests fixture done" })).status).toBe(200);
@@ -26,95 +29,221 @@ async function generate(request: APIRequestContext) {
   await one("egress operation banned", { ...eg, operation: "order.cancel" });
   expect((await apiPost(request, "/operation-bans", { pool: "wanbexpress", operation_id: "order.cancel", banned: false, reason: "real: requests fixture done" })).status).toBe(200);
   await one("egress tenant not granted", { ...eg, tenant: "t3", operation: "tracking.get" });
-  await one("egress no operation", { ...eg, operation: "no.such.op" });
+  await one("egress no operation", { ...eg, operation: "no.such.op", traceparent: `00-${TRACE}-11f067aa0ba902b7-01` }); // 同一个 trace id 的另一个请求
   await one("egress env mismatch", { ...eg, operation: "tracking.get", environment: "PROD" });
   await one("egress method", { ...eg, operation: "tracking.get", method: "DELETE" });
+  // 入口里网关写的、限流服务不写的：没有匹配路由的 404（只有网关行）、令牌没过的 401（没有判定）、转给后端而后端出错的 502（放行判定加网关行）、
+  // 只有判定行的两条（网关行没写进去；来问限流服务的不是网关）
+  const now = new Date().toISOString();
+  await control(request, "/logs", [
+    { tag: "ingress.agentgateway", text: `${now}\tinfo\trequest listener=https http.method=GET http.status=404 http.path="/no/such/route" duration=1ms` },
+    { tag: "ingress.agentgateway", text: `${now}\tinfo\trequest listener=https http.method=GET http.status=401 http.path="/no/token" duration=1ms` },
+    { tag: "ingress.gateway-limiter", text: JSON.stringify({ time: now, level: "INFO", msg: "ingress limit", decision_id: "dec-real-502", status: 200, result: "ALLOW", reason: "WITHIN_LIMITS", backend: "inventory", route_id: "r", subject: "real-req-up", tenant: "t1" }) },
+    { tag: "ingress.agentgateway", text: `${now}\tinfo\trequest listener=https http.method=PUT http.status=502 http.path="/real/upstream" duration=9ms tenant_ref="t1" subject_ref="real-req-up" limit_decision_id="dec-real-502"` },
+    { tag: "ingress.gateway-limiter", text: JSON.stringify({ time: now, level: "INFO", msg: "ingress limit", decision_id: "dec-no-gateway-line", status: 403, result: "DENY", reason: "CALLER_BLOCKED", backend: "orders", route_id: "r", subject: "no-gateway-line", tenant: "t1" }) },
+    { tag: "ingress.gateway-limiter", text: JSON.stringify({ time: now, level: "WARN", msg: "ingress limit refused", decision_id: "dec-workload", caller: "spiffe://idp.xyz/other", status: 401, result: "DENY", reason: "GATEWAY_WORKLOAD_UNAUTHENTICATED" }) },
+  ]);
   return out;
 }
 
+
 const RAW_CODE = /\b[A-Z][A-Z0-9]{2,}(?:_[A-Z0-9]+)+\b|\b(?:ALLOW|DENY|INDETERMINATE)\b/g;
+const MS = /\d[\d,]*\s*(毫秒|ms)/;
 
 test.describe.configure({ mode: "serial" });
 let judged: Awaited<ReturnType<typeof generate>>;
 
-test("the real judgements, all of them, are on the requests page in words: no 'not catalogued' mark, no raw code", async ({ page, context, request }) => {
+const rowsOf = (page: Page) => page.locator("table.requests tbody tr[data-row-index]");
+const detailOf = (page: Page) => page.getByRole("complementary", { name: "请求详情" });
+const stepTitles = (page: Page) => detailOf(page).locator(".step-title").allInnerTexts();
+async function search(page: Page, q: string) {
+  const box = page.getByLabel("搜索", { exact: true });
+  await box.fill(q);
+  await box.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`q=${encodeURIComponent(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+}
+
+test("the real judgements, all of them, are found by opening the page, in words: no 'not catalogued' mark, no raw code, in the rows or in the detail", async ({ page, context, request }) => {
   judged = await generate(request);
   console.log("real decisions: " + JSON.stringify(Object.fromEntries(Object.entries(judged).map(([k, v]) => [k, `${v.status} ${v.reason || "-"}`]))));
   const s = await begin(page, context);
   for (const pool of ["ingress", "wanbexpress"]) {
-    await visit(s, `/requests?pool=${pool}`);
-    await waitContent(page, "requests");
+    await visit(s, `/requests?pool=${pool}&page_size=200`);
+    await waitContent(page, "requests"); // 打开就查，没有点任何按钮
     const table = page.locator("table.requests");
     await expect(table).toBeVisible();
-    const rows = await table.locator("tbody tr").count();
-    expect(rows, `${pool} rows`).toBeGreaterThanOrEqual(pool === "ingress" ? 10 : 7);
+    const n = await rowsOf(page).count();
+    expect(n, `${pool} rows`).toBeGreaterThanOrEqual(pool === "ingress" ? 14 : 7);
     const text = await table.innerText();
     expect(await table.getByText("未收录").count(), `${pool}: codes the table does not know`).toBe(0);
-    const raw = text.match(RAW_CODE) ?? [];
-    expect(raw, `${pool}: raw codes shown as text`).toEqual([]);
-    console.log(`${pool}: ${rows} rows, sentences: ${[...new Set(text.match(/(放行|拒绝|没有)[^\n\t]*/g) ?? [])].join(" | ")}`);
+    expect(text.match(RAW_CODE) ?? [], `${pool}: raw codes shown as text`).toEqual([]);
+    // 每一行点开：话里没有原样的码、没有「未收录」，除了「总共」没有别的毫秒数
+    for (let i = 0; i < Math.min(n, 40); i++) {
+      await page.locator(`[data-row-index="${i}"] .req-pick`).click();
+      const d = detailOf(page);
+      await expect(d.locator(".verdict")).toBeVisible();
+      const detailText = await d.innerText();
+      expect(detailText.match(RAW_CODE) ?? [], `${pool} row ${i}: raw codes in the detail`).toEqual([]);
+      expect(await d.getByText("未收录").count(), `${pool} row ${i}`).toBe(0);
+      const timed = await d.locator(".step").evaluateAll((els) => els.filter((e) => /\d[\d,]*\s*(毫秒|ms)/.test((e as HTMLElement).innerText)).map((e) => e.getAttribute("data-step")));
+      expect(timed.every((k) => k === "total"), `${pool} row ${i}: ${timed}`).toBe(true);
+      expect(detailText).not.toContain("令牌有效");
+    }
+    console.log(`${pool}: ${n} rows, marks: ${[...new Set((await table.innerText()).match(/\d{3} [^\n\t\d]+/g) ?? [])].join(" | ")}`);
   }
   await visit(s, "/requests?pool=ingress");
   await waitContent(page, "requests");
-  const table = page.locator("table.requests");
-  await expect(table).toContainText("放行 · 在额度之内");
-  await expect(table).toContainText("拒绝 · 超过额度，被限流（429）");
-  await expect(table).toContainText("拒绝 · 调用方或租户被封禁（403）");
-  // 按调用方查
-  await page.getByLabel("调用方（subject）").fill("real-req-b");
-  await page.getByRole("button", { name: "查询", exact: true }).click();
-  await expect(table.locator("tbody tr")).toHaveCount(8);
-  // 详情里是原始的记录
-  await table.getByRole("button", { name: "详情" }).first().click();
-  await expect(page.locator(".detail-row pre").first()).toContainText("decision_id");
+  await search(page, "real-req-b");
+  // 八次判定，加上前面的用例里同一个名字留下的
+  await expect.poll(async () => {
+    const t = await rowsOf(page).allInnerTexts();
+    return t.length >= 8 && t.every((x) => x.includes("real-req-b"));
+  }).toBe(true);
   await expectClean(s);
 });
 
-test("a request that matched no route has a gateway line and no decision; a decision whose gateway line is missing shows only when searched by its id", async ({ page, context, request }) => {
-  const now = new Date().toISOString();
-  await control(request, "/logs", [
-    { tag: "ingress.agentgateway", text: `${now}\tinfo\trequest listener=https http.method=GET http.status=404 http.path="/no/such/route" duration=1ms` },
-    { tag: "ingress.gateway-limiter", text: JSON.stringify({ time: now, level: "INFO", msg: "ingress limit", decision_id: "dec-no-gateway-line", status: 403, result: "DENY", reason: "CALLER_BLOCKED", backend: "orders", route_id: "r", subject: "no-gateway-line", tenant: "t1" }) },
-    { tag: "ingress.gateway-limiter", text: JSON.stringify({ time: now, level: "WARN", msg: "ingress limit refused", decision_id: "dec-workload", caller: "spiffe://idp.xyz/other", status: 401, result: "DENY", reason: "GATEWAY_WORKLOAD_UNAUTHENTICATED" }) },
-  ]);
+test("the five classes, one click each, against the real rows: each row's mark agrees with its class and the classes add up to all", async ({ page, context }) => {
+  const s = await begin(page, context);
+  await visit(s, "/requests?pool=ingress&page_size=200");
+  await waitContent(page, "requests");
+  const all = await rowsOf(page).count();
+  const label: Record<string, string> = { ok: "成功", blocked: "被拦下", upstream_error: "后端出错", unauthenticated: "令牌没过", other: "其它" };
+  let total = 0;
+  for (const [cls, name] of Object.entries(label)) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`class=${cls}`));
+    await expect(page.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
+    const rule: Record<string, RegExp> = {
+      ok: /^[23]\d\d$/,
+      upstream_error: /^5\d\d 后端出错$/,
+      unauthenticated: /^40[13] 令牌没过$/,
+      other: /^\d{3} (其它|无网关行)$/,
+      blocked: /^\d{3} (?!令牌没过|后端出错|其它|无网关行)\S+$/,
+    };
+    const readMarks = () => rowsOf(page).evaluateAll((els) => els.map((e) => (e.querySelector(".badge") as HTMLElement).innerText.replace(/^\S\s*/, "").trim()));
+    // 点下去之后列表换成这一类的行：等到每一行的标记都合这一类（换之前是上一类的行）
+    await expect.poll(async () => {
+      const m = await readMarks();
+      return m.length > 0 && m.every((x) => rule[cls].test(x));
+    }, { message: `every mark of class ${cls} agrees` }).toBe(true);
+    const marks = await readMarks();
+    expect(marks.length, `${cls} has rows in the real batch`).toBeGreaterThan(0);
+    console.log(`class ${cls}: ${marks.length} rows, marks ${[...new Set(marks)].join(" | ")}`);
+    total += marks.length;
+  }
+  expect(total).toBe(all);
+  await expectClean(s);
+});
+
+test("paging against the real rows: older rows are added below, the same rows in the same order as one big page, and the end is said", async ({ page, context }) => {
+  const s = await begin(page, context);
+  const cells = (p: Page) => rowsOf(p).evaluateAll((els) => els.map((e) => (e as HTMLElement).innerText));
+  await visit(s, "/requests?pool=ingress&page_size=200");
+  await waitContent(page, "requests");
+  const once = await cells(page);
+  expect(once.length).toBeGreaterThan(8);
+  await visit(s, "/requests?pool=ingress&page_size=4");
+  await waitContent(page, "requests");
+  await expect(rowsOf(page)).toHaveCount(4);
+  let clicks = 0;
+  for (; clicks < 40; clicks++) {
+    const more = page.getByRole("button", { name: "继续加载更早的" });
+    if ((await more.count()) === 0) break;
+    const before = await rowsOf(page).count();
+    await more.click();
+    await expect(rowsOf(page)).toHaveCount(Math.min(before + 4, once.length));
+  }
+  await expect(page.getByText("已经到这段时间的开头。")).toBeVisible();
+  expect(clicks).toBe(Math.ceil(once.length / 4) - 1);
+  expect(await cells(page)).toEqual(once);
+  await expectClean(s);
+});
+
+test("a real rate-limited request: the words, the steps and the fields are the ones the real rows give", async ({ page, context }) => {
   const s = await begin(page, context);
   await visit(s, "/requests?pool=ingress");
   await waitContent(page, "requests");
+  await search(page, judged["ingress limited"].decision_id);
+  await expect(rowsOf(page)).toHaveCount(1);
+  await expect(rowsOf(page).first()).toContainText("429 被限流");
+  await rowsOf(page).first().locator(".req-pick").click();
+  const d = detailOf(page);
+  await expect(d.locator(".verdict")).toContainText(/^被限流：超过了额度规则「.+」的上限，限流服务拒绝了请求（429）。请求没有转给后端。$/);
+  expect(await stepTitles(page)).toEqual(["网关收到请求", "限流判定：拒绝", "没有转给后端", "总共 3 毫秒"]);
+  await expect(d.locator('[data-step="decision-0"]')).toContainText("超过额度，被限流（429）");
+  await expect(d.locator(".fields")).toContainText("real-req-b");
+  await expect(d.locator(".fields")).toContainText(judged["ingress limited"].decision_id);
+  await d.getByText("原始记录（JSON）").click();
+  await expect(d.locator("pre")).toContainText('"result": "DENY"');
+  await expect(d.getByRole("link", { name: "封禁此调用方…" })).toBeVisible(); // 操作员
+  await expectClean(s);
+});
+
+test("a real request refused by gateway-authz: the words, the steps, account and operation; its trace id finds the same request and the other one that carried it", async ({ page, context }) => {
+  const s = await begin(page, context);
+  await visit(s, "/requests?pool=wanbexpress");
+  await waitContent(page, "requests");
+  await search(page, judged["egress account revoked"].decision_id);
+  await expect(rowsOf(page)).toHaveCount(1);
+  await rowsOf(page).first().locator(".req-pick").click();
+  let d = detailOf(page);
+  await expect(d.locator(".verdict")).toHaveText("出站被拒绝：账户已被停用。请求没有转给承运商。");
+  expect(await stepTitles(page)).toEqual(["网关收到请求", "授权判定：拒绝", "没有转给承运商", "总共 7 毫秒"]);
+  await expect(d.locator('[data-step="decision-0"]')).toContainText("账户已被停用");
+  await expect(d.locator(".fields")).toContainText("acct-2");
+  await expect(d.locator(".fields")).toContainText("tracking.get");
+  await expect(d.getByRole("link", { name: /封禁此调用方/ })).toHaveCount(0);
+  // 带 trace id 的：按 trace id 找，找得到它自己和另一个带着同一个 trace id 的请求
+  await page.getByLabel("搜索", { exact: true }).fill("");
+  await page.getByLabel("搜索", { exact: true }).press("Enter");
+  await search(page, judged["egress allow"].decision_id);
+  await rowsOf(page).first().locator(".req-pick").click();
+  d = detailOf(page);
+  await expect(d.locator(".fields")).toContainText(TRACE);
+  await d.getByRole("button", { name: "按 trace id 找" }).click();
+  await expect(page).toHaveURL(new RegExp(`q=${TRACE}`));
+  await expect(rowsOf(page)).toHaveCount(2);
+  const text = await page.locator("table.requests").innerText();
+  expect(text).toContain("tracking.get");
+  expect(text).toContain("no.such.op");
+  await expectClean(s);
+});
+
+test("a request that matched no route has a gateway line and no decision; a decision whose gateway line is missing says so", async ({ page, context }) => {
+  const s = await begin(page, context);
+  await visit(s, "/requests?pool=ingress&page_size=200");
+  await waitContent(page, "requests");
   const row404 = page.getByRole("row", { name: /\/no\/such\/route/ }).first();
-  await expect(row404).toContainText("404");
-  await expect(row404).toContainText("无判定行");
-  // 判定行单独的：按判定编号才查得到，写着「只有判定行，没有网关行」
-  await expect(page.getByText("dec-no-gateway-line")).toHaveCount(0);
-  await page.getByLabel("判定编号（decision id）").fill("dec-no-gateway-line");
-  await page.getByRole("button", { name: "查询", exact: true }).click();
-  const only = page.locator("table.requests tbody tr").first();
-  await expect(only).toContainText("只有判定行，没有网关行");
-  await expect(only).toContainText("调用方或租户被封禁");
-  await page.getByLabel("判定编号（decision id）").fill("dec-workload");
-  await page.getByRole("button", { name: "查询", exact: true }).click();
-  await expect(page.locator("table.requests tbody tr").first()).toContainText("来问限流服务的不是网关");
+  await expect(row404).toContainText("404 其它");
+  await row404.locator(".req-pick").click();
+  expect(await stepTitles(page)).toEqual(["网关收到请求", "有没有转给后端：不知道", "总共 1 毫秒"]);
+  await search(page, "dec-no-gateway-line");
+  await expect(rowsOf(page)).toHaveCount(1);
+  await rowsOf(page).first().locator(".req-pick").click();
+  expect(await stepTitles(page)).toEqual(["没有对应的网关行", "限流判定：拒绝", "没有转给后端"]);
+  await expect(detailOf(page).locator(".verdict")).toContainText("被封禁：");
+  await search(page, "dec-workload");
+  await expect(rowsOf(page)).toHaveCount(1);
+  await expect(rowsOf(page).first()).toContainText("网关身份没过");
+  await rowsOf(page).first().locator(".req-pick").click();
+  await expect(detailOf(page).locator(".verdict")).toContainText("来问限流服务的不是网关");
+  await search(page, "dec-real-502");
+  await rowsOf(page).first().locator(".req-pick").click();
+  await expect(detailOf(page).locator(".verdict")).toContainText("这是写操作（PUT），结果未知");
+  expect(await detailOf(page).locator(".step-title").allInnerTexts()).toEqual(["网关收到请求", "限流判定：放行", "已转给后端", "总共 9 毫秒"]);
   await expect(page.locator("table.requests").getByText("未收录")).toHaveCount(0);
   await expectClean(s);
 });
 
-test("the egress audit page reads gateway-authz's own audit file: outcomes and reasons are words, nothing is 'not catalogued'", async ({ page, context }) => {
+test("the old audit bookmark finds a real gateway-authz decision by its id on the egress pool", async ({ page, context }) => {
   const s = await begin(page, context);
-  await visit(s, "/audit");
-  await waitContent(page, "audit");
-  const table = page.locator("table");
-  await expect(table).toBeVisible();
-  const rows = await table.locator("tbody tr").count();
-  expect(rows).toBeGreaterThanOrEqual(8);
-  const text = await table.innerText();
-  expect(await table.getByText("未收录").count(), "codes the table does not know").toBe(0);
-  expect(text.match(RAW_CODE) ?? [], "raw codes shown as text").toEqual([]);
-  console.log(`audit: ${rows} rows, sentences: ${[...new Set(text.match(/[^\n\t]*(放行|拒绝|停用|授权|没有|无法|改动)[^\n\t]*/g) ?? [])].join(" | ")}`);
-  await expect(table).toContainText("放行");
-  // 一条一条按判定编号找
   const denied = judged["egress tenant not granted"];
-  await page.getByRole("form", { name: "审计筛选" }).getByLabel("判定编号").fill(denied.decision_id);
-  await page.getByRole("form", { name: "审计筛选" }).getByRole("button", { name: "查询" }).click();
-  await expect(table.locator("tbody tr")).toHaveCount(1);
-  await expect(table).toContainText("这个租户没有被授权");
+  await page.goto("about:blank");
+  await page.goto(`/ops/#/audit?decision_id=${denied.decision_id}&outcome=DENY`);
+  await expect(page).toHaveURL(/#\/requests\?.*pool=wanbexpress/);
+  await expect(page).toHaveURL(/class=blocked/);
+  await expect(rowsOf(page)).toHaveCount(1);
+  await rowsOf(page).first().locator(".req-pick").click();
+  await expect(detailOf(page).locator(".verdict")).toHaveText("出站被拒绝：这个租户没有被授权。请求没有转给承运商。");
   await expectClean(s);
 });

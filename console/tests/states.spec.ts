@@ -28,7 +28,6 @@ test("empty: every page says there is nothing, in words", async ({ page, context
     ["/limits?pool=ingress&tab=rules", /ingress 上没有额度规则/, "limits-rules"],
     ["/limits?pool=wanbexpress&tab=egress", /wanbexpress 上没有停用的账户和操作/, "limits-egress"],
     ["/changes", /没有记录/, "changes"],
-    ["/audit", /没有符合条件的记录/, "audit"],
   ];
   for (const [hash, text, id] of expectations) {
     await visit(s, hash);

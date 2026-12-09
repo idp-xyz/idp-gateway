@@ -9,6 +9,14 @@ export function fmtTime(iso?: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+// 时:分:秒（本地时间），请求列表的时间列用；日期由分日的小标题给，完整的在 title 里。
+export function fmtSecond(iso?: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 // 年-月-日（本地），证书到期这种以天计的用。
 export function fmtDate(iso?: string): string {
   if (!iso) return "—";
