@@ -262,6 +262,7 @@ export type ChangeOperation =
   | "account.restore"
   | "operation.ban"
   | "operation.unban"
+  | "pool.rollback"
   | "other";
 export type ChangeResult = "ok" | "refused" | "failed" | "forbidden" | "unknown";
 export type ChangeEvent = {
@@ -531,3 +532,41 @@ export const getCallerNames = () => call<CallerNames>("GET", "callers/names");
 // 出站池没有限流服务：404，正文的 error 是 no_limiter。perRule 不给就是限流服务的缺省（10），最多 50。
 export const getLimitUsage = (pool: string, perRule?: number) =>
   call<LimitUsage>("GET", "limits/usage", { query: perRule === undefined ? { pool } : { pool, per_rule: String(perRule) } });
+
+// ---- 池回滚（ADR-0032 工作包 6；页面下一轮接）----
+// 三种结果分得开，页面按 Result 的样子认：
+//   做成      Success<PoolRollbackDone>（200）
+//   拒绝了    Failure，status 400、404、409、422，body.result 为 "rejected" 的是看守的拒绝（pool_touched 为假：池没有被碰过；为真：error not_effective，
+//             换上去没有生效、上一份已放回去），没有 result 的是控制台自己的拒绝（fabric_published、not_configured、bad_request…）
+//   不知道    Failure，status 502：downstream_unreachable（没有应答），或 downstream_error 而 body.downstream.result 为 "unknown"
+//             （看守自己也不知道，downstream.history 是历史记到哪一步）；还有 500 change_in_effect_console_audit_not_written（做成了，控制台的记录没写成）
+export type PoolRollbackDone = {
+  result: "done";
+  /** ACTIVE_NOT_RECORDED：池在跑目标的快照，但历史的最后一行没有写进去（history_complete 为假），对账会补上 */
+  outcome: "ACTIVE" | "ACTIVE_NOT_RECORDED";
+  /** 新的发布编号，历史里记成一条 rollback */
+  release: number;
+  rolled_back_to: number;
+  previous_snapshot_id?: string;
+  snapshot: string;
+  /** 现在在用的快照 */
+  snapshot_id: string;
+  observed_digest: string;
+  history_complete: boolean;
+  warnings?: number;
+  detail?: string;
+};
+/** 拒绝时的正文（看守的，或控制台自己的）。 */
+export type PoolRollbackRefusal = {
+  result?: "rejected";
+  error: string;
+  detail?: string;
+  pool_touched?: boolean;
+  /** current_changed：现在在用的那一条 */
+  current?: number;
+  /** not_effective：这次失败的尝试在历史里的编号 */
+  release?: number;
+  restart?: string[];
+};
+export type PoolRollbackRequest = { pool: string; to: number; expect_current: number; reason: string };
+export const rollbackPool = (body: PoolRollbackRequest) => call<PoolRollbackDone>("POST", "pools/rollback", { body });

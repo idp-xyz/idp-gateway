@@ -2774,6 +2774,17 @@
    "banned": true,
    "changed": true,
    "revocation_epoch": 4
+  },
+  "/v1/pools/rollback": {
+   "result": "done",
+   "outcome": "ACTIVE",
+   "release": 22,
+   "rolled_back_to": 19,
+   "previous_snapshot_id": "96c5e8c32deca07f7985f14390419b00d559c795b3f507670f2886491ffc7030",
+   "snapshot": "5a3d1e7c9b20",
+   "snapshot_id": "5a3d1e7c9b20f4e8a6c1d3b5e7f90a2c4d6e8f0a1b3c5d7e9f1a2b4c6d8e0f13",
+   "observed_digest": "c4953897dd65ebf3ed5a2736517c3eb7c5711f3d01f74724ea9fccf845381d58",
+   "history_complete": true
   }
  },
  "attention_all": [

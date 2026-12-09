@@ -29,6 +29,9 @@ import (
 
 type opsOptions struct {
 	listen, clientCA, identity, tlsCert, tlsKey string
+	// 回滚的写路径（keep_rollback.go）：开关和一次最多做多久。
+	allowRollback   bool
+	rollbackTimeout time.Duration
 }
 
 func (o opsOptions) on() bool { return o.listen != "" }
@@ -69,7 +72,7 @@ func checkOpsFlags(o options) error {
 }
 
 // startOps 开操作员口。返回关它的函数；没有给参数时什么都不做。占不了地址、证书读不成就不启动。
-func startOps(o options, stderr io.Writer) (stop func(), err error) {
+func startOps(o options, stderr io.Writer, docker dockerRunner) (stop func(), err error) {
 	if !o.ops.on() {
 		return func() {}, nil
 	}
@@ -89,6 +92,9 @@ func startOps(o options, stderr io.Writer) (stop func(), err error) {
 	}, o.poolName, o.ops.identity)
 	if err != nil {
 		return nil, err
+	}
+	if o.ops.allowRollback {
+		handler.WithRollback(rollbackRoller(o, docker), o.ops.rollbackTimeout, log.New(stderr, "gateway-control: ops port: ", 0))
 	}
 	listener, err := net.Listen("tcp", o.ops.listen)
 	if err != nil {

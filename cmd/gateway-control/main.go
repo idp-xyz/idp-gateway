@@ -289,6 +289,8 @@ type options struct {
 	// rollback：回到历史里的哪一条，要不要在需要时重启网关
 	rollbackTo  uint64
 	withRestart bool
+	// rollbackExpect 不为 0 时是运维控制台经看守的口回滚（keep_rollback.go）：占着池之后核对历史里在用的是不是它。
+	rollbackExpect uint64
 }
 
 // tended 是看守另外照看的全部服务：钉住的在前。
@@ -348,6 +350,7 @@ func parse(command string, args []string, output io.Writer) (options, error) {
 			"它有了没记下的地址，先 egress forget，再停下前置代理和网关、跑启动命令")
 		flags.StringVar(&o.metricsListen, "metrics-listen", "", "在这个地址的 "+telemetry.Path+" 上给出指标（Prometheus 的文本格式），host:port；不给就不开")
 		addOpsFlags(flags, &o.ops)
+		addKeepRollbackFlags(flags, &o, text)
 	}
 	staged := command == commandPublish || command == commandRestart || command == commandRollback
 	if command != commandPlace {
@@ -374,17 +377,7 @@ func parse(command string, args []string, output io.Writer) (options, error) {
 			text(&o.container, "container", "池里的网关容器的名字或 ID：--with-restart 时要重启的就是它", false)
 			flags.DurationVar(&o.stopTimeout, "stop-timeout", 0, "让 docker 等网关多久才杀掉它（整秒）；不设则用容器自己设的")
 		}
-		text(&o.image, "image", "池里跑的网关镜像，按摘要引用（仓库@sha256:…）；离线加载用同一个", true)
-		text(&o.staging.address, "staging-publish", "离线加载用的临时容器，回读口映射到本机的哪个回环地址，host:port", true)
-		text(&o.stagingTLSDir, "staging-tls-dir", "挂进临时容器 "+scratch.TLSMount+" 的目录（绝对路径）", true)
-		text(&o.stagingWorkDir, "staging-work-dir", "放候选配置的目录（绝对路径），docker 要能挂载它", true)
-		text(&o.stagingName, "staging-name", "临时容器的名字", true)
-		flags.IntVar(&o.stagingPort, "staging-container-port", 0, "回读口在容器里的端口（由配置里的回读监听决定）")
-		text(&o.staging.name, "staging-read-back-name", "临时容器回读口证书上的名字；不设则与 --read-back-name 相同", false)
-		text(&o.staging.cert, "staging-tls-cert", "读临时容器回读口用的证书；不设则与 --tls-cert 相同", false)
-		text(&o.staging.key, "staging-tls-key", "读临时容器回读口用的私钥；不设则与 --tls-key 相同", false)
-		text(&o.staging.ca, "staging-tls-ca", "签发临时容器回读口证书的 CA；不设则与 --tls-ca 相同", false)
-		flags.DurationVar(&o.stagingTimeout, "staging-timeout", 20*time.Second, "最多等临时容器里的网关这么久")
+		addStagingFlags(flags, &o, text, true)
 	}
 	if err := flags.Parse(args); err != nil {
 		return o, err
@@ -444,6 +437,9 @@ func parse(command string, args []string, output io.Writer) (options, error) {
 		if err := checkOpsFlags(o); err != nil {
 			return o, err
 		}
+		if err := checkRollbackFlags(&o); err != nil {
+			return o, err
+		}
 	}
 	if !staged {
 		return o, nil
@@ -454,22 +450,8 @@ func parse(command string, args []string, output io.Writer) (options, error) {
 	if o.stopTimeout < 0 || o.stopTimeout%time.Second != 0 {
 		return o, errors.New("--stop-timeout must be a whole number of seconds")
 	}
-	// 读临时容器的证书要么整套另给，要么整套沿用池的：混着用多半是写错了。
-	own := 0
-	for _, value := range []string{o.staging.cert, o.staging.key, o.staging.ca} {
-		if value != "" {
-			own++
-		}
-	}
-	switch own {
-	case 0:
-		o.staging.cert, o.staging.key, o.staging.ca = o.pool.cert, o.pool.key, o.pool.ca
-	case 3:
-	default:
-		return o, errors.New("--staging-tls-cert, --staging-tls-key and --staging-tls-ca go together")
-	}
-	if o.staging.name == "" {
-		o.staging.name = o.pool.name
+	if err := finishStaging(&o); err != nil {
+		return o, err
 	}
 	return o, nil
 }
@@ -530,6 +512,9 @@ func publish(ctx context.Context, o options, docker dockerRunner) (application.R
 	}
 	if o.command == commandPublish {
 		return publisher.Publish(ctx, snapshot)
+	}
+	if o.command == commandRollback && !o.withRestart && o.rollbackExpect != 0 {
+		return publisher.RollbackExpecting(ctx, o.rollbackTo, o.rollbackExpect)
 	}
 	if o.command == commandRollback && !o.withRestart {
 		return publisher.Rollback(ctx, o.rollbackTo, false)
@@ -677,7 +662,7 @@ func keep(ctx context.Context, o options, stdout, stderr io.Writer, docker docke
 		keeper.Watch(func(tending application.Tending) { metrics.Observe(tending, time.Now()) })
 	}
 	// 给运维控制台的只读口：占不了地址、证书读不成就不启动，与指标口一样。
-	stopOps, err := startOps(o, stderr)
+	stopOps, err := startOps(o, stderr, docker)
 	if err != nil {
 		return fail(err)
 	}

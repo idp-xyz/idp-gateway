@@ -17,6 +17,7 @@ WRITES = {
     "/v1/limits/remove_rule": "RemoveRule",
     "/v1/revocations": "RevocationChange",
     "/v1/operation-bans": "OperationBanChange",
+    "/v1/pools/rollback": "PoolRollback",
 }
 
 
@@ -45,6 +46,7 @@ class ConsoleOpenAPI(unittest.TestCase):
                 "/v1/pools/fabric",
                 "/v1/callers/names",
                 "/v1/limits/usage",
+                "/v1/pools/rollback",
             },
         )
 
@@ -202,9 +204,13 @@ class ConsoleOpenAPI(unittest.TestCase):
         self.assertTrue(event["properties"]["console_record"]["nullable"])
         self.assertTrue(event["properties"]["limiter_record"]["nullable"])
 
-    def test_publish_and_rollback_are_absent(self):
+    def test_publish_is_absent_and_rollback_is_the_one_pool_write(self):
+        # ADR-0032 decision 11 (owner, 2026-12-09) brought the pool rollback into the console; it is the only path with "rollback" in it
+        self.assertEqual([p for p in DOC["paths"] if "rollback" in p], ["/v1/pools/rollback"])
+        self.assertEqual(set(DOC["paths"]["/v1/pools/rollback"]), {"post"})
+        self.assertNotIn("restart", DOC["components"]["schemas"]["PoolRollback"]["properties"], "a rollback with a restart is not offered")
+        self.assertEqual(set(DOC["components"]["schemas"]["PoolRollback"]["required"]), {"pool", "to", "expect_current", "reason"})
         for path in DOC["paths"]:
-            self.assertNotIn("rollback", path)
             self.assertNotIn("publish", path)
             self.assertNotIn("/v1/routes", path)
             self.assertNotIn("/admin", path)

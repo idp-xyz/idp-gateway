@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -41,6 +42,10 @@ type Handler struct {
 	open     Open
 	pool     string
 	identity string
+	// 回滚的写路径（rollback.go）；roll 为 nil 表示开关没开。
+	roll        Roller
+	rollTimeout time.Duration
+	logger      *log.Logger
 }
 
 // New 构造处理器：pool 是历史里这个池的标识（没给历史时为空串），identity 是唯一允许读的客户端身份。
@@ -57,6 +62,14 @@ type errorBody struct {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == PathRollback {
+		if workloadtls.PeerIdentity(r.TLS) != h.identity {
+			write(w, http.StatusUnauthorized, errorBody{Error: "unauthorized"})
+			return
+		}
+		h.rollbackServe(w, r)
+		return
+	}
 	number, kind, ok := route(r.URL.Path)
 	if !ok {
 		write(w, http.StatusNotFound, errorBody{Error: "not_found"})

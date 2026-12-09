@@ -83,3 +83,9 @@ type Journal interface {
 
 // Clock 取现在。
 type Clock interface{ Now() time.Time }
+
+// KeeperWriter 是看守操作员口上的写（docs/adr/ADR-0032.md 决策 11，工作包 6）：只有回滚一个路径。
+// err 非 nil 表示没有拿到应答（连不上、TLS 不对、超时）：回滚做没做成不知道。
+type KeeperWriter interface {
+	Post(ctx context.Context, pool, path string, body []byte) (Reply, error)
+}

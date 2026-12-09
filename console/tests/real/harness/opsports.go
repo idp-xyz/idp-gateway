@@ -233,6 +233,14 @@ func (o *opsPorts) serveKeeper(pool, address, historyDir, cert, key, clientCA st
 	if err != nil {
 		return err
 	}
+	// 回滚的写路径（rollback.go）：只有人发布的入口池打开，万邦池由 Fabric 发布，看守不开这个开关。
+	if pool == "ingress" {
+		roller, err := o.rollbackRoller(pool, historyDir)
+		if err != nil {
+			return err
+		}
+		handler.WithRollback(roller, 0, nil)
+	}
 	tlsConfig, err := workloadtls.ServerConfig(cert, key, clientCA)
 	if err != nil {
 		return err

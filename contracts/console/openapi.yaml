@@ -698,6 +698,69 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {description: Unknown pool, or an egress pool (error no_limiter - it has no limiter)}
         "502": {$ref: "#/components/responses/Downstream"}
+  /v1/pools/rollback:
+    post:
+      summary: Roll a pool back to an earlier release that was ACTIVE (operator only; ADR-0032 work package 6)
+      description: >
+        The console only forwards the request: the pool's keeper does it (POST /v1/ops/rollback on its operator port,
+        with the same application code as gateway-control rollback --to: every check of a publication, and the pool
+        is untouched when the target never reached ACTIVE, the history cannot be read or a stored snapshot no longer
+        matches its digest). A rollback with a gateway restart is not offered. The operator is the token's sub;
+        reason is required (1 to 512 bytes, and short enough to be written into the history note together with the
+        sub). expect_current is the release the operator saw in use when confirming; the keeper checks it inside the
+        pool's lock, so a rollback that is no longer what was confirmed is refused (409 current_changed).
+        To show what the rollback will change before confirming, read release-diff with release set to the target and
+        against set to the release in use now: that is the difference the rollback applies (routes added, removed,
+        changed by going from the one in use to the target).
+
+
+        Refused before anything is sent (no audit row): not an operator 403, wrong Origin 403, no reason 400, a pool
+        published by Fabric 422 fabric_published, a pool whose list entry has no keeper_ops 422 not_configured.
+
+
+        Three kinds of answer from the keeper are told apart. Done: 200, body result done (release is the new release
+        number, snapshot_id the snapshot in use now, observed_digest what the gateway reports). Refused: 400, 404,
+        409 or 422 with result rejected and an error code; pool_touched false means the pool was not touched, true
+        (error not_effective) means the snapshot was swapped in, did not take effect and the previous one was put back
+        and confirmed. Not known: 502 downstream_unreachable (no answer within the console's rollback timeout), or
+        502 downstream_error whose downstream is the keeper's own body (result unknown, with history: how far the
+        keeper's history got); the page must tell the operator to read the release history. Every outcome after the
+        request left the console is one audit row, operation pool.rollback, target the release rolled back to, ref the
+        new release number (done) or the error code.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PoolRollback"}
+      responses:
+        "200":
+          description: Rolled back; the pool runs the target's snapshot
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PoolRollbackDone"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404":
+          description: Unknown pool, or the keeper's body (release_not_found, rollback_disabled)
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PoolRollbackRefused"}
+        "409":
+          description: The keeper refused and the pool was not touched - current_changed (the release in use is no longer expect_current; current says which) or busy
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PoolRollbackRefused"}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422":
+          description: >
+            fabric_published or not_configured (the console, nothing sent), or the keeper's refusal - never_active,
+            already_current, refused, restart_required, pool_not_ready, not_done, history_unavailable, not_effective
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PoolRollbackRefused"}
+        "500": {description: The rollback went through but the console's own audit row could not be written (error change_in_effect_console_audit_not_written, downstream is the keeper's body)}
+        "502": {$ref: "#/components/responses/Downstream"}
 components:
   securitySchemes:
     bearer:
@@ -837,7 +900,7 @@ components:
         pool: {type: string}
         operation:
           type: string
-          enum: [block.add, block.remove, limits.upsert_rule, limits.remove_rule, account.revoke, account.restore, operation.ban, operation.unban, other]
+          enum: [block.add, block.remove, limits.upsert_rule, limits.remove_rule, account.revoke, account.restore, operation.ban, operation.unban, other, pool.rollback]
           description: other is a limiter operation this version does not know; the raw row is in limiter_record
         target: {type: string}
         reason: {type: string}
@@ -1512,3 +1575,39 @@ components:
         remaining: {type: number, minimum: 0}
         capacity: {type: number}
         seconds_to_full: {type: number, minimum: 0, description: At the current refill rate; 0 when full}
+    PoolRollback:
+      type: object
+      additionalProperties: false
+      required: [pool, to, expect_current, reason]
+      properties:
+        pool: {type: string}
+        to: {type: integer, minimum: 1, description: The release to go back to; it must have reached ACTIVE}
+        expect_current: {type: integer, minimum: 1, description: The release in use that the operator saw when confirming}
+        reason: {type: string, minLength: 1, maxLength: 512}
+    PoolRollbackDone:
+      type: object
+      additionalProperties: false
+      required: [result, outcome, release, rolled_back_to, snapshot, snapshot_id, observed_digest, history_complete]
+      properties:
+        result: {type: string, enum: [done]}
+        outcome: {type: string, enum: [ACTIVE, ACTIVE_NOT_RECORDED], description: ACTIVE_NOT_RECORDED - the pool runs the snapshot but the history's last line could not be written (history_complete false); a reconcile completes it}
+        release: {type: integer, description: The new release, recorded in the history as a rollback}
+        rolled_back_to: {type: integer}
+        previous_snapshot_id: {type: string}
+        snapshot: {type: string, description: The first 12 characters of snapshot_id}
+        snapshot_id: {type: string, description: The snapshot in use now}
+        observed_digest: {type: string, description: The running-configuration digest the gateway reported after the swap}
+        history_complete: {type: boolean}
+        warnings: {type: integer, description: How many warnings the keeper logged for this rollback}
+        detail: {type: string}
+    PoolRollbackRefused:
+      type: object
+      required: [error]
+      properties:
+        result: {type: string, enum: [rejected], description: Present when the keeper refused}
+        error: {type: string}
+        detail: {type: string}
+        pool_touched: {type: boolean}
+        current: {type: integer, description: With current_changed - the release in use now}
+        release: {type: integer, description: With not_effective - the release the failed attempt was recorded as}
+        restart: {type: array, items: {type: string}, description: With restart_required - the startup settings that differ}

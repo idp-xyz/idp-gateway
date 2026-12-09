@@ -42,6 +42,10 @@ SH-20 和 SH-21 看告警：看守在一个地址上给出指标（--metrics-lis
 是不是跟着变；SH-21 起一个真的 Prometheus（按摘要引用的镜像，主机网络，只听回环）来读同一个看守，装着部署目录里的
 那份规则，看各条规则对着真的看守响不响，并在同一个镜像里跑 promtool（规则的写法，和 rules.test.yml 里造的数）。
 告警送到谁那里（Alertmanager）不在这里。
+SH-31 看看守给运维控制台的回滚口（docs/adr/ADR-0032.md 决策 11）：看守带着操作员口和 --ops-allow-rollback 起来，本脚本拿运维控制台的
+证书经这个口回滚到前一条生效过的发布，看历史、池的记录、网关实际加载的配置；别的身份、池的 CA 签的证书、没有证书都不通；expect_current
+不对是 409，池不动；同时来两个，只有一个做成；开关没开的看守上这个路径是 404。
+
 SH-23 到 SH-30 看发布历史（docs/adr/ADR-0013.md）：真的发布器和真的看守带着 --history-dir，历史目录现建在本次运行的池的目录下
 （compose.yml 不改，哪个容器都不挂它）。SH-23 排在 SH-19 前面跑：要在历史目录出现之前查"不给 --history-dir 时什么都不写"；
 别的排在告警的用例后面。它们看带历史的发布、先写后做、发布器被杀之后看守补结局、收尾那一行没写上、回滚、漏给参数，以及开机
@@ -61,6 +65,7 @@ DEPLOY = ROOT / 'deploy/compose'   # 正式的部署文件：这套用例跑的�
 BLACKBOX = ROOT / 'tests/acceptance/blackbox'
 KUBERNETES = ROOT / 'tests/integration/kubernetes'
 sys.path[:0] = [str(BLACKBOX), str(KUBERNETES)]
+import opsport  # noqa: E402  本目录的：SH-31 的操作员口的证书和客户端
 import pin  # noqa: E402
 import pki  # noqa: E402
 import probe  # noqa: E402  Kubernetes 套件的那个：这里用它发"两个 Host 头"的函数，它的 echo 也是这里的后端
@@ -90,7 +95,8 @@ NEGATIVE_TTL = 600   # 秒。替身对每个名字答"不存在"，SOA 里的否
 HISTORY = POOL / 'history'
 HISTORY_LOG = HISTORY / 'releases.log'
 HISTORY_SNAPSHOTS = HISTORY / 'snapshots'
-STALE = (POOL, PKI, CONTROL, HOSTED, MONITOR, RESOLVER, RUN / 'staging', RUN / 'single', RUN / 'expansion')   # 每次运行前后都清掉
+OPS_PKI = RUN / 'opsport'   # SH-31：看守给运维控制台的操作员口用的证书
+STALE = (POOL, PKI, CONTROL, HOSTED, MONITOR, RESOLVER, RUN / 'staging', RUN / 'single', RUN / 'expansion', OPS_PKI)   # 每次运行前后都清掉
 LOCK = pin.lock()
 # 两个镜像都不由本脚本交给 compose：部署文件自己按摘要写着。这里的两个值是拿来核对的（SH-01）。
 GATEWAY_IMAGE = pin.image_reference(LOCK)   # 上游镜像，按多平台索引的摘要引用
@@ -441,7 +447,7 @@ def control_result(code: int, stdout: str, stderr: str, started: float) -> dict:
         report = json.loads(stdout) if stdout.strip() else {}
     except ValueError:
         report = {'unparsed': stdout[:300]}
-    return {'exit': code, 'report': report, 'stderr': stderr.strip()[-300:], 'seconds': round(time.monotonic() - started, 2)}
+    return {'exit': code, 'report': report, 'stderr': stderr.strip()[-700:], 'seconds': round(time.monotonic() - started, 2)}
 
 
 def run_control(command: list[str]) -> dict:
@@ -2905,6 +2911,7 @@ def keeper_cases(r: Results, confirmed: Snapshot):
     unit_command_case(r, opening)
     alerting_cases(r, opening)
     history_cases(r, opening)
+    rollback_port_case(r)   # SH-31：接着 SH-30 的池和历史
 
 
 def unit_command_case(r: Results, confirmed: Snapshot):
@@ -3702,6 +3709,164 @@ def history_cases(r: Results, confirmed: Snapshot):
             '历史目录是 0700',
             all(container(service).get('running') for service in LONG_RUNNING) and answering() and leftovers() == CLEAN
             and sorted(p.name for p in POOL.iterdir()) == ['config', 'gateway.env', 'history', 'tls'] and mode(HISTORY) == 0o700)
+
+
+
+def rollback_port_case(r: Results):
+    """SH-31（docs/adr/ADR-0032.md 决策 11，工作包 6）。接着 SH-30：池好好地在跑，历史里有好几条 ACTIVE 的发布，看守都停了。
+    这一条自己起看守：一个带操作员口和 --ops-allow-rollback（离线加载用的参数同 rollback 命令），一个只有操作员口。
+    证书现做（opsport.py）：运维控制台客户端 CA 签的控制台身份、同一个 CA 签的另一个身份；池的 CA 签的 publisher 和不被信任的 CA 签的
+    rogue-publisher（pki.issue 给的）；口的服务端证书另有一个 CA。"""
+    shutil.rmtree(OPS_PKI, ignore_errors=True)
+    opsport.issue(OPS_PKI)
+
+    def ops_flags(port: int, allow: bool) -> list[str]:
+        return ['--ops-listen', f'127.0.0.1:{port}', '--ops-client-ca', str(OPS_PKI / 'ops-ca.crt'), '--ops-identity', opsport.CONSOLE_IDENTITY,
+                '--ops-tls-cert', str(OPS_PKI / 'server.crt'), '--ops-tls-key', str(OPS_PKI / 'server.key'), *history_flags(),
+                *(['--ops-allow-rollback', *staging_flags()] if allow else [])]
+
+    def ask(port: int, who, method: str, path: str, body=None, **extra) -> dict:
+        return opsport.request(port, OPS_PKI, who, method, path, body, **extra)
+
+    def rolling(port: int, to: int, expect: int, reason: str, who: str = 'console', **extra) -> dict:
+        return ask(port, who, 'POST', '/v1/ops/rollback', {'to': to, 'expect_current': expect, 'reason': reason, 'by': 'sh31-operator'}, **extra)
+
+    def listing(port: int) -> dict:
+        answer = ask(port, 'console', 'GET', '/v1/ops/releases')
+        return answer['body'] if answer.get('status') == 200 and isinstance(answer['body'], dict) else {}
+
+    def route_names(text: str) -> list[str]:
+        return sorted(h[:-5] for item in yaml.safe_load(text)['routes'] for h in item.get('hostnames', []) if h.endswith('.test') and not h.startswith('pdp-shaped'))
+
+    def snapshot_text(release: dict) -> str:
+        return (HISTORY_SNAPSHOTS / f"{release['snapshot_id']}.yaml").read_text(encoding='utf-8')
+
+    # ---- SH-31 -----------------------------------------------------------------------------------------
+    r.case('SH-31', '看守的回滚口：运维控制台的证书经 POST /v1/ops/rollback 回滚到前一条生效过的发布，在用的发布变成目标的那一份、历史多一条 rollback 带着操作者和理由、'
+                    '网关实际加载的配置摘要是目标的；别的身份握手不过或 401；expect_current 不对是 409，池不动；同时来两个只有一个做成；开关没开的看守上这个路径是 404')
+    port = opsport.free_port()
+    keeper = Keeper('--interval', '1s', '--reconcile-interval', '3s', *ops_flags(port, True))
+    first_line = keeper.next(lambda line: True, 30)
+    r.check('带着操作员口和 --ops-allow-rollback 的看守起来了：第一行说三个常驻容器都在跑（whole），账对得上（IN_SYNC）；标准错误上什么都没有',
+            whole(first_line) and reconciled(first_line).get('outcome') == 'IN_SYNC' and not keeper.said)
+    before_list = listing(port)
+    rows = before_list.get('releases') or []
+    current = next((row for row in rows if row['number'] == before_list.get('current')), {})
+    on_disk_config = yaml.safe_load(on_disk())['config']
+    candidates = [row for row in rows if row['recorded_state'] == 'ACTIVE' and not row['current'] and row['snapshot_id'] != current.get('snapshot_id')
+                  and row['command'] in ('publish', 'rollback') and yaml.safe_load(snapshot_text(row))['config'] == on_disk_config and shown(row['number']).get('observed_digest')]
+    target = candidates[0] if candidates else {}
+    failed = next((row for row in rows if row['recorded_state'] == 'FAILED'), {})
+    r.note('回滚之前：现在在用的、要回到的、一条没有生效过的', {'current': current.get('number'), 'target': target.get('number'), 'failed': failed.get('number')})
+    r.check('经操作员口读发布列表（控制台的证书，GET）：现在在用的有一条，前面有一条生效过的、启动设置相同的发布可以回去，也有一条没有生效过的',
+            bool(current) and bool(target) and bool(failed) and target['number'] < current['number'])
+    if not (current and target and failed):
+        keeper.stop()
+        return
+    target_text = snapshot_text(target)
+    target_digest = shown(target['number']).get('observed_digest')
+    # ---- 拒绝：池一点没动 ----
+    pool_before, gateway_before = pool_now(), container('agentgateway')
+    refused = {
+        '别的身份（同一个 CA 签的）': rolling(port, target['number'], current['number'], 'sh31 other identity', who='someone-else'),
+        '池的 CA 签的 publisher': rolling(port, target['number'], current['number'], 'sh31 pool ca', who='publisher', cert_dir=PKI),
+        '不被信任的 CA 签的': rolling(port, target['number'], current['number'], 'sh31 rogue ca', who='rogue-publisher', cert_dir=PKI),
+        '没有证书': rolling(port, target['number'], current['number'], 'sh31 no certificate', who=None),
+    }
+    r.note('身份不对的几种', {name: answer.get('status') or answer.get('error', '')[:60] for name, answer in refused.items()})
+    r.check('别的身份（同一个运维控制台 CA 签的）：握手过，401 unauthorized；池的 CA 签的 publisher、不被信任的 CA 签的、不出示证书：握手就过不了（没有 HTTP 应答）；'
+            '池一点没动（配置文件、记录、网关进程、回读的摘要、历史日志、存下的快照都没变）',
+            refused['别的身份（同一个 CA 签的）'].get('status') == 401 and (refused['别的身份（同一个 CA 签的）'].get('body') or {}).get('error') == 'unauthorized'
+            and all('error' in refused[name] for name in ('池的 CA 签的 publisher', '不被信任的 CA 签的', '没有证书')) and pool_now() == pool_before)
+    stale = rolling(port, target['number'], current['number'] - 1, 'sh31 stale confirmation')
+    never = rolling(port, failed['number'], current['number'], 'sh31 never active')
+    missing = rolling(port, 9999, current['number'], 'sh31 no such release')
+    same = rolling(port, current['number'], current['number'], 'sh31 already in use')
+    odd = [ask(port, 'console', 'POST', '/v1/ops/rollback', body, **extra) for body, extra in (
+        ({'to': target['number'], 'expect_current': current['number'], 'reason': 'x'}, {}),
+        ({'to': target['number'], 'expect_current': current['number'], 'reason': '', 'by': 'b'}, {}),
+        ({'to': target['number'], 'expect_current': current['number'], 'reason': 'x', 'by': 'b', 'with_restart': True}, {}),
+        ('not json', {}), ({'to': target['number'], 'expect_current': current['number'], 'reason': 'x', 'by': 'b'}, {'content_type': 'text/plain'}))]
+    wrong_method = [ask(port, 'console', method, '/v1/ops/rollback') for method in ('GET', 'PUT', 'DELETE')]
+    r.note('各种拒绝', {'stale': stale.get('body'), 'never': never.get('body'), 'missing': missing.get('body'), 'same': same.get('body')})
+    r.check('expect_current 不是现在在用的：409 current_changed，应答里说现在在用的是哪一条；没有生效过的、没有的编号、现在在用的：422 never_active、404 release_not_found、'
+            '422 already_current；每一条都说 pool_touched 为假；池一点没动',
+            (stale.get('status'), (stale.get('body') or {}).get('error'), (stale.get('body') or {}).get('current')) == (409, 'current_changed', current['number'])
+            and (never.get('status'), (never.get('body') or {}).get('error')) == (422, 'never_active')
+            and (missing.get('status'), (missing.get('body') or {}).get('error')) == (404, 'release_not_found')
+            and (same.get('status'), (same.get('body') or {}).get('error')) == (422, 'already_current')
+            and all((answer.get('body') or {}).get('pool_touched') is False for answer in (stale, never, missing, same)) and pool_now() == pool_before)
+    r.check('请求不合格（缺 expect_current、理由是空的、多余的字段、不是 JSON、内容类型不对）都是 400，GET、PUT、DELETE 都是 405（Allow: POST）；池一点没动',
+            [answer.get('status') for answer in odd] == [400] * 5 and [answer.get('status') for answer in wrong_method] == [405] * 3
+            and all(answer.get('allow') == 'POST' for answer in wrong_method) and pool_now() == pool_before)
+    # ---- 回滚 ----
+    log_before = HISTORY_LOG.read_bytes()
+    reason = 'SH-31：回到前一份，检查回滚口'
+    started = time.monotonic()
+    done = rolling(port, target['number'], current['number'], reason)
+    seconds = round(time.monotonic() - started, 2)
+    body = done.get('body') if isinstance(done.get('body'), dict) else {}
+    new = body.get('release', 0)
+    detail, seen = shown(new), observe()
+    appended = [json.loads(line) for line in HISTORY_LOG.read_bytes()[len(log_before):].splitlines() if line.strip()]
+    r.note('经操作员口回滚：应答和用了多少秒', {'body': body, 'seconds': seconds})
+    r.check('回滚到前一条生效过的发布（第 %s 条，现在在用的是第 %s 条）：200，result done，ACTIVE；新的发布编号是历史里最大的一个，应答里的 snapshot_id 是目标那一份'
+            % (target['number'], current['number']),
+            done.get('status') == 200 and body.get('result') == 'done' and body.get('outcome') == 'ACTIVE' and new == history_newest() and new > current['number']
+            and body.get('rolled_back_to') == target['number'] and body.get('snapshot_id') == target['snapshot_id'] and body.get('history_complete') is True
+            and body.get('previous_snapshot_id') == current['snapshot_id'])
+    r.check('池里是目标那一份：配置文件一字不差，池的记录确认的是它；网关在跑的配置摘要是目标当时确认的那一个，也是应答里的 observed_digest；网关没有重启；'
+            '目标有而现在在用的没有的路由回来了，只在回滚之前那一份里有的路由没有了',
+            on_disk() == target_text and record().get('snapshot') == target['snapshot_id'] and seen['reload'] == LOADED and seen['digest'] == target_digest == body.get('observed_digest')
+            and same_process(gateway_before, container('agentgateway'))
+            and all(get(f'{name}.test', '/quick')['status'] == 200 for name in route_names(target_text))
+            and all(get(f'{name}.test', '/quick')['status'] == 404 for name in set(route_names(snapshot_text(current))) - set(route_names(target_text))))
+    r.check('历史里多了一条：命令 rollback，回到的是目标，取代的是回滚之前在用的；备注标明来自运维控制台，带着操作者和理由；各步 STAGED、APPLYING、OBSERVING、ACTIVE；'
+            '已有的各行一个字没变；经读口看，它是在用的那一条，原来的是 SUPERSEDED',
+            detail.get('command') == 'rollback' and detail.get('rolled_back_to') == target['number'] and detail.get('supersedes') == current['number']
+            and detail.get('note') == f'ops-console (sh31-operator): {reason}' and [s['state'] for s in detail.get('steps') or []] == ['STAGED', 'APPLYING', 'OBSERVING', 'ACTIVE']
+            and HISTORY_LOG.read_bytes().startswith(log_before) and {row.get('release') for row in appended} == {new}
+            and listing(port).get('current') == new and next((x for x in listing(port)['releases'] if x['number'] == current['number']), {}).get('state') == 'SUPERSEDED')
+    # ---- 同时来两个 ----
+    older = current   # 刚才在用的，现在是 SUPERSEDED、生效过：回到它
+    results = {}
+
+    def go(name: str):
+        results[name] = rolling(port, older['number'], new, f'sh31 at once {name}')
+
+    pool_before_two, threads = pool_now(), [threading.Thread(target=go, args=(name,)) for name in ('a', 'b')]
+    started = time.monotonic()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(200)
+    both = round(time.monotonic() - started, 2)
+    statuses = sorted(answer.get('status') for answer in results.values())
+    loser = next((answer for answer in results.values() if answer.get('status') != 200), {})
+    winner = next((answer for answer in results.values() if answer.get('status') == 200), {})
+    rows_after = [json.loads(line) for line in HISTORY_LOG.read_text(encoding='utf-8').splitlines() if line.strip()]
+    r.note('同时来两个回滚', {'statuses': statuses, 'loser': loser.get('body'), 'seconds': both})
+    r.check('同时来两个回滚（都以刚才那一条为现在在用的）：只有一个 200，另一个明确被拒（409，busy 或 current_changed），池没有被碰过两次；历史里只多了一条 rollback',
+            statuses == [200, 409] and (loser.get('body') or {}).get('error') in ('busy', 'current_changed') and (loser.get('body') or {}).get('pool_touched') is False
+            and (winner.get('body') or {}).get('rolled_back_to') == older['number'] and on_disk() == snapshot_text(older)
+            and sum(1 for row in rows_after if row.get('release', 0) > new and row.get('state') == 'STAGED') == 1 and pool_now() != pool_before_two)
+    stopped = keeper.stop()
+    r.check('叫停看守以 0 退出；离线加载的临时容器没有留下', stopped['exit'] == 0 and scratch_containers() == [])
+    # ---- 开关没开 ----
+    quiet_port = opsport.free_port()
+    quiet_keeper = Keeper('--interval', '1s', '--reconcile-interval', '3s', *ops_flags(quiet_port, False))
+    quiet_keeper.next(lambda line: True, 30)
+    pool_off = pool_now()
+    off = rolling(quiet_port, target['number'], listing(quiet_port).get('current') or 0, 'sh31 switch is off')
+    off_other = rolling(quiet_port, target['number'], 1, 'sh31 switch is off', who='someone-else')
+    off_read = ask(quiet_port, 'console', 'GET', '/v1/ops/releases')
+    r.check('没有 --ops-allow-rollback 的看守：同一个请求得 404 rollback_disabled，别的身份仍是 401；读路径照常（发布列表 200）；池一点没动',
+            (off.get('status'), (off.get('body') or {}).get('error')) == (404, 'rollback_disabled') and off_other.get('status') == 401
+            and off_read.get('status') == 200 and pool_now() == pool_off)
+    stopped = quiet_keeper.stop()
+    r.check('叫停它以 0 退出；这一条用例做完之后池是好的：三个常驻容器都在跑，请求照常，配置目录里没有多出东西',
+            stopped['exit'] == 0 and all(container(service).get('running') for service in LONG_RUNNING)
+            and get('a.test', '/quick')['status'] == 200 and leftovers() == CLEAN and scratch_containers() == [])
 
 
 if __name__ == '__main__':

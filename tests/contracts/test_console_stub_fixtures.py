@@ -409,5 +409,32 @@ class PoolDetailFixtures(unittest.TestCase):
         self.assertIn(status["last_intent"]["state"], states)
 
 
+class PoolRollbackStub(unittest.TestCase):
+    """ADR-0032 work package 6: the stub's pool rollback answers only with words the real back ends have, and the fixed success keeps to the contract."""
+
+    def test_the_stub_uses_only_codes_the_real_back_ends_send(self):
+        stub = (ROOT / "console/tests/stub/rollback.mjs").read_text(encoding="utf-8")
+        used = set(re.findall(r'rejected\(\d+, "([a-z_]+)"', stub)) | set(re.findall(r'error: "([a-z_]+)"', stub))
+        keeper = (ROOT / "internal/gatewayconfig/adapters/opsapi/rollback.go").read_text(encoding="utf-8")
+        expecting = (ROOT / "internal/gatewayconfig/application/rollback_expecting.go").read_text(encoding="utf-8")
+        console = (ROOT / "internal/opsconsole/application/poolrollback.go").read_text(encoding="utf-8")
+        real = set(re.findall(r'rejected\("([a-z_]+)"', keeper)) | set(re.findall(r'Result: "rejected", Error: "([a-z_]+)"', keeper)) | set(re.findall(r'Code\w+\s*=\s*"([a-z_]+)"', expecting))
+        real |= set(re.findall(r'refusal\("([a-z_]+)"', console)) | {"downstream_unreachable", "downstream_error", "not_found", "bad_request",
+                                                                    "change_in_effect_console_audit_not_written"}
+        self.assertTrue(used)
+        self.assertEqual(sorted(used - real), [], "the stub says something the real back ends never say")
+
+    def test_the_fixed_success_is_the_contracts_and_says_what_the_keeper_says(self):
+        done = FIXTURES["post"]["/v1/pools/rollback"]
+        schema = DOC["components"]["schemas"]["PoolRollbackDone"]
+        self.assertEqual(sorted(set(schema["required"]) - set(done)), [])
+        self.assertEqual(sorted(set(done) - set(schema["properties"])), [])
+        self.assertEqual(done["result"], "done")
+        self.assertEqual(done["snapshot"], done["snapshot_id"][:12])
+        keeper = (ROOT / "internal/gatewayconfig/adapters/opsapi/rollback.go").read_text(encoding="utf-8")
+        fields = set(re.findall(r'`json:"([a-z_]+)[,"]', keeper[keeper.index("type reply struct"): keeper.index("// historyPosition")]))
+        self.assertEqual(sorted(set(schema["properties"]) - fields), [], "the contract has a field the keeper does not send")
+
+
 if __name__ == "__main__":
     unittest.main()

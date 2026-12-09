@@ -81,6 +81,11 @@ type Result struct {
 	Release  uint64
 	Settled  []uint64
 	Warnings []string
+	// Code 是回滚被挡下时的一个固定的原因码（release_not_found、never_active、already_current、current_changed）；
+	// 没有给码的挡下（加载不了之类）和别的结局为空。运维控制台的写口（opsapi）认它。
+	Code string
+	// Current 是 OutcomeCurrentChanged 时历史里此刻在用的那一条的编号（没有时 0）。
+	Current uint64
 }
 
 // Timing 是换上文件之后等网关的几个时限。
@@ -351,12 +356,16 @@ func (p *Publisher) publish(ctx context.Context, snapshot domain.Snapshot, opts 
 	}
 	defer release()
 
+	if opts.expectCurrent != 0 && p.staleExpectation(ctx, opts.expectCurrent, &result) {
+		return result, nil
+	}
 	if opts.refuseInPlace {
 		// 回滚：目标就是现在放着的这一份，没有什么可回的。读不成文件的，让后面的检查去说。
 		if current, has, err := p.delivery.Current(ctx); err == nil && has && current.ID() == snapshot.ID() {
 			result.Outcome = OutcomeRefused
 			result.Previous = current.ID()
 			result.Reason = "this is the snapshot in place now: there is nothing to roll back to"
+			result.Code = CodeAlreadyCurrent
 			return result, nil
 		}
 	}

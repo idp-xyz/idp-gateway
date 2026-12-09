@@ -39,6 +39,8 @@ type releaseOptions struct {
 	// refuseInPlace 为真时，目标就是现在放着的那一份，不发布（回滚：没有什么可回的）。
 	refuseInPlace bool
 	command       string // 不为空时盖过 meta.Command
+	// expectCurrent 不为 0 时，占着池之后先核对：历史里此刻在用的那一条必须是它，否则不发布（OutcomeCurrentChanged）。
+	expectCurrent uint64
 }
 
 // ledger 是一次发布在历史里的那一条。nil 表示没有历史：它的每个方法都不做事。

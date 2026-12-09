@@ -220,5 +220,28 @@ class PoolPageWording(unittest.TestCase):
                 self.assertNotRegex(text, r"[A-Za-z_]{4,}", f"{section}.{code} shows a raw code: {text}")
 
 
+class PoolRollbackWording(unittest.TestCase):
+    """Pool rollback (ADR-0032 work package 6): every code the keeper's write path and the console can answer with has a sentence."""
+
+    def codes(self):
+        found_codes = set()
+        keeper = go("internal/gatewayconfig/adapters/opsapi/rollback.go")
+        found_codes |= set(re.findall(r'rejected\("([a-z_]+)"', keeper))
+        found_codes |= set(re.findall(r'Result: "rejected", Error: "([a-z_]+)"', keeper))
+        found_codes |= set(re.findall(r'^\s*Code\w+\s*=\s*"([a-z_]+)"', go("internal/gatewayconfig/application/rollback_expecting.go"), re.MULTILINE))
+        found_codes |= set(re.findall(r'refusal\("([a-z_]+)"', go("internal/opsconsole/application/poolrollback.go")))
+        return found_codes
+
+    def test_every_code_of_a_rollback_has_a_sentence(self):
+        codes = self.codes()
+        self.assertGreaterEqual(codes, {"busy", "current_changed", "never_active", "fabric_published", "not_configured", "rollback_disabled", "not_effective"},
+                                "the patterns in this test no longer find the rollback codes")
+        self.assertEqual(sorted(codes - table("console_error")), [], "rollback codes without a sentence")
+
+    def test_the_operation_is_named_in_the_source_and_the_table(self):
+        self.assertIn('Operation: "pool.rollback"', go("internal/opsconsole/application/poolrollback.go"))
+        self.assertIn("pool.rollback", table("console_operation"))
+
+
 if __name__ == "__main__":
     unittest.main()

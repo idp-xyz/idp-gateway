@@ -22,6 +22,11 @@ const CommandRollback = "rollback"
 //
 // 读不到历史、存下的快照与它的 SHA-256 对不上，返回错误，池没有被碰过。要先给 WithHistory。
 func (p *Publisher) Rollback(ctx context.Context, number uint64, withRestart bool) (Result, error) {
+	return p.rollback(ctx, number, withRestart, 0)
+}
+
+// rollback 是 Rollback 与 RollbackExpecting 共同的那一段；expectCurrent 不为 0 时只用于不带重启的回滚。
+func (p *Publisher) rollback(ctx context.Context, number uint64, withRestart bool, expectCurrent uint64) (Result, error) {
 	var result Result
 	if p.history == nil {
 		return result, errors.New("gatewayconfig: a rollback needs the release history")
@@ -31,6 +36,7 @@ func (p *Publisher) Rollback(ctx context.Context, number uint64, withRestart boo
 	case errors.Is(err, ports.ErrReleaseNotFound):
 		result.Outcome = OutcomeRefused
 		result.Reason = fmt.Sprintf("there is no release %d in the history of this pool", number)
+		result.Code = CodeReleaseNotFound
 		return result, nil
 	case err != nil:
 		return result, fmt.Errorf("the release history could not be read, so nothing was done to the pool: %w", err)
@@ -39,13 +45,14 @@ func (p *Publisher) Rollback(ctx context.Context, number uint64, withRestart boo
 	if !target.ReachedActive() {
 		result.Outcome = OutcomeRefused
 		result.Reason = fmt.Sprintf("release %d never reached ACTIVE (it ended %s): only a release that was ACTIVE can be rolled back to", number, target.State())
+		result.Code = CodeNeverActive
 		return result, nil
 	}
 	snapshot, err := p.history.Snapshot(ctx, target.Snapshot)
 	if err != nil {
 		return result, fmt.Errorf("the snapshot of release %d could not be read from the history, so nothing was done to the pool: %w", number, err)
 	}
-	opts := releaseOptions{rollbackTo: number, command: CommandRollback}
+	opts := releaseOptions{rollbackTo: number, command: CommandRollback, expectCurrent: expectCurrent}
 	if withRestart {
 		return p.restart(ctx, &snapshot, opts)
 	}

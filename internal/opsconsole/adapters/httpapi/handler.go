@@ -49,6 +49,10 @@ type Options struct {
 	Log              *slog.Logger
 	// PoolDetail 是池页的路由、发布历史与 Fabric 状态（pooldetail.go）；不给则这几个路径是 404。
 	PoolDetail *application.PoolDetail
+	// PoolRollback 是池回滚（poolrollback.go）；不给则 POST /v1/pools/rollback 是 404。
+	PoolRollback *application.PoolRollback
+	// RollbackTimeout 是等看守做完一次回滚最多多久（写应答的期限据此延长）；0 用 DefaultRollbackTimeout。
+	RollbackTimeout time.Duration
 }
 
 type handler struct {
@@ -86,6 +90,7 @@ func New(o Options) http.Handler {
 		"/v1/limits/usage":       {get: h.limitsUsage},
 	}
 	h.addPoolDetailRoutes()
+	h.addPoolRollbackRoute()
 	return h
 }
 

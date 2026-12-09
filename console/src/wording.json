@@ -55,7 +55,8 @@
     "account.restore": "恢复账户",
     "operation.ban": "停用操作",
     "operation.unban": "恢复操作",
-    "other": "其他改动"
+    "other": "其他改动",
+    "pool.rollback": "回滚池"
   },
   "console_result": {
     "ok": "已生效",
@@ -118,7 +119,26 @@
     "UNKNOWN_ACCOUNT": "不认识这个账户，多半是名字写错了",
     "UNKNOWN_OPERATION": "不认识这个操作，多半是名字写错了",
     "REQUEST_REFUSED": "请求的格式不对",
-    "UNKNOWN": "没有拿到确定的结果"
+    "UNKNOWN": "没有拿到确定的结果",
+    "fabric_published": "这个池由 Fabric 发布，回滚在 Fabric 里做",
+    "not_configured": "池清单里没有给这个池配看守的操作员口，控制台没法替它回滚",
+    "rollback_disabled": "这个池的看守没有打开回滚",
+    "current_changed": "现在在用的发布已经不是确认时看到的那一条了",
+    "never_active": "这一条发布从来没有生效过，不能回到它",
+    "already_current": "池里现在放的就是这一份，没有什么可回的",
+    "release_not_found": "发布历史里没有这个编号",
+    "busy": "池正被另一次发布、回滚或看守的对账占着，什么也没有做",
+    "not_done": "回滚没有开始，池没有被动过",
+    "restart_required": "回到这一份要重启网关，控制台不做带重启的回滚",
+    "pool_not_ready": "池现在的状态不对，要先对账",
+    "refused": "这一份快照离线加载没有通过，池没有被动过",
+    "not_effective": "换上去之后没有生效，上一份已经放回去",
+    "history_unavailable": "读不了发布历史，池没有被动过",
+    "bad_to": "要回到的发布编号不对",
+    "bad_expect_current": "确认时看到的在用发布编号不对",
+    "bad_reason": "理由不合格",
+    "bad_by": "操作者的标识不合格",
+    "reason_too_long": "理由太长，写不进发布历史的备注"
   },
   "request_mark": {
     "RATE_LIMITED": "被限流",

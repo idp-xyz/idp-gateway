@@ -61,12 +61,14 @@ const (
 	exitError = 1
 	exitUsage = 2
 
-	defaultListen   = "127.0.0.1:19100"
-	defaultBase     = "/ops"
-	defaultTimeout  = 5 * time.Second
-	keeperTimeout   = 2 * time.Second
-	maxConfigBytes  = 1 << 20
-	flagMustBeGiven = "is required"
+	defaultListen  = "127.0.0.1:19100"
+	defaultBase    = "/ops"
+	defaultTimeout = 5 * time.Second
+	// defaultRollbackTimeout 比看守的 90 秒多一点。宿主机前面的代理（nginx、oauth2-proxy）读超时默认 60 秒，要同时放宽。
+	defaultRollbackTimeout = 100 * time.Second
+	keeperTimeout          = 2 * time.Second
+	maxConfigBytes         = 1 << 20
+	flagMustBeGiven        = "is required"
 )
 
 type options struct {
@@ -90,6 +92,8 @@ type options struct {
 	timeout time.Duration
 	// logStaleAfter：gateway-logd 的存活标记多久没动就算日志收集没在跑。
 	logStaleAfter time.Duration
+	// rollbackTimeout：等看守做完一次回滚最多多久（poolrollback.go）。
+	rollbackTimeout time.Duration
 }
 
 func main() {
@@ -219,7 +223,12 @@ func assemble(o options, log *slog.Logger) (*application.Service, http.Handler, 
 		Limiter: limiterClient, Revoker: revoker, Journal: journal, Clock: files.SystemClock{}, Log: log,
 		Callers: files.OpenCallers(o.callersFile, log),
 	})
-	api := httpapi.New(httpapi.Options{Service: service, PublicOrigin: o.publicOrigin, AuditLog: o.auditLog, EnvironmentLabel: o.envLabel, Log: log, PoolDetail: detail})
+	rollback, err := buildPoolRollback(o, pools, journal, log)
+	if err != nil {
+		return nil, nil, err
+	}
+	api := httpapi.New(httpapi.Options{Service: service, PublicOrigin: o.publicOrigin, AuditLog: o.auditLog, EnvironmentLabel: o.envLabel, Log: log, PoolDetail: detail,
+		PoolRollback: rollback, RollbackTimeout: o.rollbackTimeout})
 	s := &server{api: api, base: o.basePath}
 	if o.ui != "" {
 		s.ui = &uiHandler{root: o.ui}
@@ -308,6 +317,7 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	flags.StringVar(&o.ca, "tls-ca", "", "验证 gateway-authz 证书的 CA（PEM）；池清单里某个池自己写了 authz.ca 的以它为准")
 	flags.DurationVar(&o.logStaleAfter, "log-stale-after", domain.AliveStaleAfter, "gateway-logd 的存活标记（<log_root>/_logd/alive.json，它每 5 秒写一次）多久没动就算日志收集没在跑，总览里报「要留意」；10 秒到 1 小时")
 	flags.DurationVar(&o.timeout, "timeout", defaultTimeout, "向下游发一次请求最多等多久")
+	flags.DurationVar(&o.rollbackTimeout, "rollback-timeout", defaultRollbackTimeout, "池回滚：等看守做完一次回滚最多多久（看守要离线加载、换上去、等网关回读）；到时没有应答就记成不知道做成没有。要比看守的 --ops-rollback-timeout 长；10 秒到 10 分钟")
 	if err := flags.Parse(args); err != nil {
 		return o, err
 	}
@@ -367,6 +377,9 @@ func parse(args []string, stderr io.Writer) (options, error) {
 		}
 	}
 	o.authzSet = o.address != ""
+	if o.rollbackTimeout < 10*time.Second || o.rollbackTimeout > 10*time.Minute {
+		return o, errors.New("--rollback-timeout must be between 10s and 10m")
+	}
 	if o.timeout <= 0 {
 		return o, errors.New("--timeout must be positive")
 	}

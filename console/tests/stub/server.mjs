@@ -36,6 +36,7 @@
 //   historyMismatch 正常，但看守报告万邦池在跑的快照与发布历史里最后生效的那一条的不一致
 //
 // 写操作的几个固定的触发（理由写成这几个词；形状照 internal/opsconsole 的 Surface 与 Mutate 写出来的，见 console/src/writes.ts）：
+//   池回滚的几种结果见 rollback.mjs 开头（做成之后发布列表真的多一条 rollback）
 //   dup（封禁的值）           409 already_blocked
 //   stale-test                409 version_conflict（额度表）
 //   max_requests 为 1 的规则  422 invalid_rules
@@ -52,6 +53,7 @@ import { fileURLToPath } from "node:url";
 import { derive, search as searchRequests } from "./requests.mjs";
 import { stats as statsReport } from "./stats.mjs";
 import { poolDetail } from "./pooldetail.mjs";
+import { rollback, view } from "./rollback.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = new Map();
@@ -88,6 +90,7 @@ const bySeverity = (a, b) =>
 const POOL_DETAIL_ROUTES = new Set(["/v1/pools/releases", "/v1/pools/release-routes", "/v1/pools/release-diff", "/v1/pools/fabric"]);
 const POOLS = { wanbexpress: "egress", sfintl: "egress", ingress: "ingress" };
 const log = new Map(); // 编号 -> 请求记录
+const rolledBack = new Map(); // 编号 -> 这个测试做过的池回滚（rollback.mjs）
 
 function scenarioOf(req) {
   const m = /(?:^|;\s*)idp_stub=([a-zA-Z]+)\.([\w-]+)/.exec(req.headers.cookie ?? "");
@@ -179,7 +182,7 @@ async function api(req, res, url, scenario) {
   if (POOL_DETAIL_ROUTES.has(route)) {
     bucket.push(record);
     if (req.method !== "GET") return reply(405, { error: "method_not_allowed" }, { Allow: "GET" });
-    const out = poolDetail(fixtures, scenario.name, route, url.searchParams, shifted);
+    const out = poolDetail({ ...fixtures, pool_detail: view(fixtures.pool_detail, rolledBack.get(scenario.id)) }, scenario.name, route, url.searchParams, shifted);
     return reply(out.status, out.body);
   }
   const known = route in fixtures.get || route in fixtures.post;
@@ -206,6 +209,11 @@ async function api(req, res, url, scenario) {
     if (req.headers.origin !== ORIGIN) return reply(403, { error: "origin_not_allowed" });
     if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return reply(415, { error: "content_type_must_be_json" });
     const b = record.body ?? {};
+    // 池回滚（rollback.mjs）：理由与别的检查在那里，应答是几种固定结果，做成之后池页的读口跟着变。
+    if (route === "/v1/pools/rollback") {
+      const out = rollback(fixtures, scenario, b, rolledBack, shifted);
+      return reply(out.status, out.body);
+    }
     const reason = typeof b.reason === "string" ? b.reason : "";
     if (!reason || Buffer.byteLength(reason) > 512) return reply(400, { error: "bad_request", detail: "reason must be 1 to 512 bytes" });
     // 几个固定的触发：值叫 dup 的封禁已经存在；理由写成 stale-test 的额度表改动得到 409（别人刚改过）。
@@ -462,6 +470,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/__stub/log") return send(res, 200, log.get(url.searchParams.get("id") ?? "default") ?? []);
   if (url.pathname === "/__stub/reset") {
     log.delete(url.searchParams.get("id") ?? "default");
+    rolledBack.delete(url.searchParams.get("id") ?? "default");
     return send(res, 200, {});
   }
   // 登录代理（oauth2-proxy）在 /ops/oauth2/ 下：只做到测试要看的程度。
