@@ -1,12 +1,12 @@
 {
   "title": "IDP Gateway black-box suite: real agentgateway, gateway-authz (acceptance build), mock provider",
-  "started_at_utc": "2026-12-03T16:01:15.927281+00:00",
-  "finished_at_utc": "2026-12-03T16:02:28.106604+00:00",
+  "started_at_utc": "2026-12-09T04:34:58.773319+00:00",
+  "finished_at_utc": "2026-12-09T04:36:11.619528+00:00",
   "operator": "tops",
   "host": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.39",
   "python": "3.12.3",
   "command": ".venv/bin/python tests/acceptance/blackbox/run.py",
-  "repository_commit": "4a8367aeec369d3127978fc901158440bc149e5e",
+  "repository_commit": "4dc20257a27ecad2416a2ae78791fa1f47f2dcbf",
   "repository_dirty_files": 0,
   "repository_dirty_files_ignores": "tests/acceptance/blackbox/evidence/",
   "agentgateway": {
@@ -111,9 +111,9 @@
     "what_ran": "cmd/gateway-authz built with the acceptance tag; not the product build",
     "build_command": "go build -trimpath -tags acceptance -o tests/acceptance/blackbox/.run/gateway-authz ./cmd/gateway-authz",
     "go": "go version go1.26.8 linux/amd64",
-    "source_sha256": "b47549209b246d5287a7d862f55447d7e996aadd1d1fb41aed5f50a723c6d06c",
+    "source_sha256": "7a5bbf82fc5800d2b0626d2f74da9afc6173cefe4a713ef9a1dd08b02abd17df",
     "source_sha256_covers": "go.mod and every non-test .go file under cmd/ and internal/",
-    "binary_sha256": "42509d895a7e08131de04a20d904d609bb5ee9633324427f103eeaba6bbf50da",
+    "binary_sha256": "ccd8baff0f74754e126e1027e600ea0cbd12e5912bf2c2d2c8874a8bc6da4eae",
     "policy_from": "tests/acceptance/blackbox/policy.poc.json",
     "credentials_from": "three files written for the run, not recorded: Bearer tokens (--credentials), account numbers with developer tokens (--developer-tokens), and OAuth2 clients (--oauth-clients)",
     "revocations": "a file written for the run (--revocations), empty at the start; changed through the acceptance controls and, in P1-RV-02 to 05, through the product interface and, in P1-RV-06 to 11, through gateway-control",
@@ -124,7 +124,7 @@
   "gateway_control": {
     "what_ran": "cmd/gateway-control, the product build (no tag); P1-RV-06 to 11 run its revoke, restore and revocations commands against the gateway-authz above, under the revoker certificate made for the run",
     "build_command": "go build -trimpath -o tests/acceptance/blackbox/.run/gateway-control ./cmd/gateway-control",
-    "binary_sha256": "0e3a38139601a553d2d415ee4fad5c73c5dde9c1b5e4a6103fd99df1d55e2875"
+    "binary_sha256": "6ea49b5da1b3335593ff13e738f94f04e0a20baafe5f0cfc3e0c9b0209dcad4a"
   },
   "mocks_sha256": {
     "mock_broker.py": "2eed2fca25e57907ccfb7a45acb0c77974cf3597a80fa9600a90699fe3cfff02",
@@ -1121,7 +1121,7 @@
           "x-client-trace"
         ],
         "traceparent_the_provider_received": [
-          "00-0af7651916cd43dd8537bf50925c1ba0-b9ed6d09ba97af65-01"
+          "00-0af7651916cd43dd8537bf50925c1ba0-45edc1e43e5d2fa5-01"
         ]
       },
       "indicative_for": [
@@ -1572,7 +1572,7 @@
       ],
       "observed": {
         "status": 500,
-        "seconds": 0.001
+        "seconds": 0.002
       },
       "indicative_for": [
         "GW-ST-008",
@@ -2332,7 +2332,7 @@
             503
           ]
         },
-        "seconds_slow": 2.002,
+        "seconds_slow": 2.003,
         "provider_hits": 3
       },
       "indicative_for": [
@@ -2688,11 +2688,11 @@
       "observed": {
         "Gatekeeper answers 500": {
           "status": 503,
-          "seconds": 0.045
+          "seconds": 0.044
         },
         "Gatekeeper slower than the broker waits": {
           "status": 503,
-          "seconds": 0.744
+          "seconds": 0.749
         },
         "Gatekeeper down": {
           "status": 503,
@@ -3194,7 +3194,7 @@
       ],
       "observed": {
         "log_lines": {
-          "agentgateway": 188,
+          "agentgateway": 190,
           "gateway-authz": 145
         }
       },
@@ -3338,7 +3338,7 @@
           "revoked_accounts": [
             {
               "account_id": "account-blue",
-              "revoked_at": "2026-12-03T16:01:52Z",
+              "revoked_at": "2026-12-09T04:35:35Z",
               "revoked_by": "spiffe://idp.test/egress/revoker",
               "reason": "black-box: credential reported leaked"
             }
@@ -3663,7 +3663,7 @@
         },
         "revocations": {
           "exit": 0,
-          "stdout": "{\"command\":\"revocations\",\"outcome\":\"LISTED\",\"http_status\":200,\"revocation_epoch\":17,\"revoked_accounts\":[{\"account_id\":\"account-blue\",\"revoked_at\":\"2026-12-03T16:01:53Z\",\"revoked_by\":\"spiffe://idp.test/egress/revoker\",\"reason\":\"black-box: revoked with gateway-control\"}]}\n",
+          "stdout": "{\"command\":\"revocations\",\"outcome\":\"LISTED\",\"http_status\":200,\"revocation_epoch\":17,\"revoked_accounts\":[{\"account_id\":\"account-blue\",\"revoked_at\":\"2026-12-09T04:35:36Z\",\"revoked_by\":\"spiffe://idp.test/egress/revoker\",\"reason\":\"black-box: revoked with gateway-control\"}]}\n",
           "stderr": "gateway-control: LISTED: 1 revoked account(s), revocation epoch 17\n"
         },
         "revoke_again": {
@@ -4332,7 +4332,7 @@
         }
       ],
       "observed": {
-        "log_lines": 275,
+        "log_lines": 277,
         "routes_exercised": 4
       },
       "indicative_for": [
@@ -4471,10 +4471,10 @@
         "gateway_line_fields": {
           "route": "default/mockcarrier-labels-create",
           "http.status": "201",
-          "authz_decision_id": "dec-34cf6369aa59",
+          "authz_decision_id": "dec-8e8489f2010f",
           "tenant_ref": "tenant-blue",
-          "provider_reference_id": "CO-9291906497",
-          "provider_request_id": "PC-f893cec1b808"
+          "provider_reference_id": "CO-01ded24526",
+          "provider_request_id": "PC-00768a033948"
         },
         "gateway_authz_lines_with_the_decision": 1
       },
@@ -4841,36 +4841,36 @@
         "a tenant with no grant: the gateway line": {
           "http.status": "403",
           "reason": "DirectResponse",
-          "authz_decision_id": "dec-11fb11dd308c",
+          "authz_decision_id": "dec-5da99861de13",
           "tenant_ref": "tenant-red",
           "provider_reference_id": null
         },
         "a tenant with no grant: the 403 body": {
-          "decision_id": "dec-11fb11dd308c",
+          "decision_id": "dec-5da99861de13",
           "result": "DENY",
           "reason_code": "TENANT_NOT_GRANTED",
           "policy_version": "poc-p1",
           "revocation_epoch": 24
         },
         "a tenant with no grant: the X-Idp-Decision-Id header of the 403": [
-          "dec-11fb11dd308c"
+          "dec-5da99861de13"
         ],
         "a revoked account: the gateway line": {
           "http.status": "403",
           "reason": "DirectResponse",
-          "authz_decision_id": "dec-d2ef5c8596b7",
+          "authz_decision_id": "dec-c1ecd4925e3f",
           "tenant_ref": "tenant-blue",
           "provider_reference_id": null
         },
         "a revoked account: the 403 body": {
-          "decision_id": "dec-d2ef5c8596b7",
+          "decision_id": "dec-c1ecd4925e3f",
           "result": "DENY",
           "reason_code": "ACCOUNT_REVOKED",
           "policy_version": "poc-p1",
           "revocation_epoch": 25
         },
         "a revoked account: the X-Idp-Decision-Id header of the 403": [
-          "dec-d2ef5c8596b7"
+          "dec-c1ecd4925e3f"
         ],
         "the PDP cannot be asked: the gateway line": {
           "http.status": "503",
@@ -5019,7 +5019,7 @@
         },
         "header_forged_after_allow_gateway_line_fields": {
           "route": "default/mockcarrier-tracking-get",
-          "authz_decision_id": "dec-1abd75fe1d04",
+          "authz_decision_id": "dec-64e2892f0faf",
           "tenant_ref": "tenant-blue"
         }
       },
@@ -5099,18 +5099,18 @@
           "http.status": "403",
           "reason": "DirectResponse",
           "route": "default/mockcarrier-manifests-get-broker",
-          "authz_decision_id": "dec-b7d40efa42f1",
+          "authz_decision_id": "dec-08ebba224d8d",
           "tenant_ref": "tenant-blue"
         },
         "a tenant asking for another tenant's account: the 403 body": {
-          "decision_id": "dec-b7d40efa42f1",
+          "decision_id": "dec-08ebba224d8d",
           "result": "DENY",
           "reason_code": "ACCOUNT_NOT_GRANTED",
           "policy_version": "poc-p1",
           "revocation_epoch": 26
         },
         "a tenant asking for another tenant's account: the X-Idp-Decision-Id header of the 403": [
-          "dec-b7d40efa42f1"
+          "dec-08ebba224d8d"
         ],
         "a tenant asking for another tenant's account: the gateway-authz line": {
           "endpoint": "/v1/egress/authorizations/decision",
@@ -5120,18 +5120,18 @@
           "http.status": "403",
           "reason": "DirectResponse",
           "route": "default/mockcarrier-manifests-get-broker",
-          "authz_decision_id": "dec-2246f384e2ad",
+          "authz_decision_id": "dec-c179526e0a24",
           "tenant_ref": "tenant-blue"
         },
         "a revoked account: the 403 body": {
-          "decision_id": "dec-2246f384e2ad",
+          "decision_id": "dec-c179526e0a24",
           "result": "DENY",
           "reason_code": "ACCOUNT_REVOKED",
           "policy_version": "poc-p1",
           "revocation_epoch": 27
         },
         "a revoked account: the X-Idp-Decision-Id header of the 403": [
-          "dec-2246f384e2ad"
+          "dec-c179526e0a24"
         ],
         "a revoked account: the gateway-authz line": {
           "endpoint": "/v1/egress/authorizations/decision",
@@ -5308,7 +5308,7 @@
           200,
           200
         ],
-        "seconds_slowest": 0.468
+        "seconds_slowest": 0.427
       },
       "indicative_for": [
         "GW-FR-018",
@@ -5518,13 +5518,13 @@
         "the endpoint answers 500": {
           "status": 503,
           "reason_code": "CREDENTIAL_UNAVAILABLE",
-          "seconds": 0.002,
+          "seconds": 0.003,
           "endpoint_asked": 1
         },
         "the endpoint answers 401": {
           "status": 503,
           "reason_code": "CREDENTIAL_UNAVAILABLE",
-          "seconds": 0.002,
+          "seconds": 0.003,
           "endpoint_asked": 1
         },
         "the endpoint redirects": {
@@ -5536,7 +5536,7 @@
         "token_type is not Bearer": {
           "status": 503,
           "reason_code": "CREDENTIAL_UNAVAILABLE",
-          "seconds": 0.044,
+          "seconds": 0.043,
           "endpoint_asked": 1
         },
         "there is no token_type": {
@@ -5548,7 +5548,7 @@
         "there is no expires_in": {
           "status": 503,
           "reason_code": "CREDENTIAL_UNAVAILABLE",
-          "seconds": 0.048,
+          "seconds": 0.049,
           "endpoint_asked": 1
         },
         "expires_in is 0": {
@@ -5560,25 +5560,25 @@
         "expires_in is a string": {
           "status": 503,
           "reason_code": "CREDENTIAL_UNAVAILABLE",
-          "seconds": 0.049,
+          "seconds": 0.046,
           "endpoint_asked": 1
         },
         "the access token is empty": {
           "status": 503,
           "reason_code": "CREDENTIAL_UNAVAILABLE",
-          "seconds": 0.047,
+          "seconds": 0.05,
           "endpoint_asked": 1
         },
         "the answer is not JSON": {
           "status": 503,
           "reason_code": "CREDENTIAL_UNAVAILABLE",
-          "seconds": 0.043,
+          "seconds": 0.046,
           "endpoint_asked": 1
         },
         "the answer is a JSON array": {
           "status": 503,
           "reason_code": "CREDENTIAL_UNAVAILABLE",
-          "seconds": 0.045,
+          "seconds": 0.048,
           "endpoint_asked": 1
         },
         "the endpoint closes the connection without answering": {
@@ -5590,7 +5590,7 @@
         "the endpoint answers after the timeout": {
           "status": 503,
           "reason_code": "CREDENTIAL_UNAVAILABLE",
-          "seconds": 0.802,
+          "seconds": 0.803,
           "endpoint_asked": 1
         },
         "nobody listens at the token endpoint": {
@@ -5604,7 +5604,7 @@
             503
           ],
           "endpoint_asked": 3,
-          "seconds_into_its_life_when_asked": 5.76
+          "seconds_into_its_life_when_asked": 5.9
         }
       },
       "indicative_for": [
@@ -5770,7 +5770,7 @@
       ],
       "observed": {
         "log_lines": {
-          "agentgateway": 365,
+          "agentgateway": 367,
           "gateway-authz": 422
         },
         "answers_looked_at": {
