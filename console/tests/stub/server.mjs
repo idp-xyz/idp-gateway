@@ -30,6 +30,9 @@
 //   （流量数字的另两种情形是 quiet、empty，见 stats.mjs；最近 6 分钟「还在变」每个情形都有）
 //   noEnv       正常，但 /v1/me 没有 environment（启动时没给 --environment-label）
 //   evilEnv     正常，但 environment 是一段 HTML（真的后端不会放行这样的值；页面要当文本显示）
+//   historyDown 正常，但看守读不到发布历史（池页的发布列表、路由、差别：502 downstream_error，下游 503 history_unavailable）
+//   fabricIdle  正常，但 Fabric 的状态口还没有收到过任何发布意图
+//   fabricDown  正常，但 Fabric 的状态口读不到（502 downstream_unreachable）
 //
 // 写操作的几个固定的触发（理由写成这几个词；形状照 internal/opsconsole 的 Surface 与 Mutate 写出来的，见 console/src/writes.ts）：
 //   dup（封禁的值）           409 already_blocked
@@ -47,6 +50,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { derive, search as searchRequests } from "./requests.mjs";
 import { stats as statsReport } from "./stats.mjs";
+import { poolDetail } from "./pooldetail.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = new Map();
@@ -80,6 +84,7 @@ function shifted(value, now = Date.now()) {
 const bySeverity = (a, b) =>
   (a.severity === b.severity ? 0 : a.severity === "action" ? -1 : 1) || (a.pool < b.pool ? -1 : a.pool > b.pool ? 1 : 0) || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0);
 
+const POOL_DETAIL_ROUTES = new Set(["/v1/pools/releases", "/v1/pools/release-routes", "/v1/pools/release-diff", "/v1/pools/fabric"]);
 const POOLS = { wanbexpress: "egress", sfintl: "egress", ingress: "ingress" };
 const log = new Map(); // 编号 -> 请求记录
 
@@ -165,6 +170,13 @@ async function api(req, res, url, scenario) {
   if (scenario.name === "slow" && req.method === "GET") await sleep(1500);
 
   const route = url.pathname.replace(/^\/v1/, "/v1");
+  // 池页的四个读口（pooldetail.mjs）：固定数据在 fixtures.json 的 pool_detail 里，不在 get 里
+  if (POOL_DETAIL_ROUTES.has(route)) {
+    bucket.push(record);
+    if (req.method !== "GET") return reply(405, { error: "method_not_allowed" }, { Allow: "GET" });
+    const out = poolDetail(fixtures, scenario.name, route, url.searchParams, shifted);
+    return reply(out.status, out.body);
+  }
   const known = route in fixtures.get || route in fixtures.post;
   if (!known) {
     bucket.push(record);

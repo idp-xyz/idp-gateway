@@ -32,6 +32,10 @@ type Pool struct {
 	Limiter *LimiterTarget `json:"limiter,omitempty"`
 	// Authz 只有出站池有，没有时用命令行里的 --authz 与 --authz-name。
 	Authz *AuthzTarget `json:"authz,omitempty"`
+	// KeeperOps 是看守的操作员口（发布列表、路由）；FabricStatus 是 Fabric 适配器的状态口，只有 Fabric 发布的出站池有。
+	// 都可以不写，不写就是「没有配」（pooldetail.go）。
+	KeeperOps    *OpsTarget `json:"keeper_ops,omitempty"`
+	FabricStatus *OpsTarget `json:"fabric_status,omitempty"`
 }
 
 // LimiterTarget 是限流服务的管理接口。
@@ -90,6 +94,9 @@ func ParsePools(raw []byte) ([]Pool, error) {
 			}
 		default:
 			return nil, fmt.Errorf("pools: pool %q: kind must be egress or ingress", p.Name)
+		}
+		if err := p.checkOps(); err != nil {
+			return nil, err
 		}
 		if p.KeeperMetricsURL != "" && !strings.HasPrefix(p.KeeperMetricsURL, "http://") {
 			return nil, fmt.Errorf("pools: pool %q: keeper_metrics_url must be http://…", p.Name)

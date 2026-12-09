@@ -19,6 +19,7 @@ DOC = yaml.safe_load((ROOT / "contracts/console/openapi.yaml").read_text(encodin
 FIXTURES = json.loads((ROOT / "console/tests/stub/fixtures.json").read_text(encoding="utf-8"))
 ENTRY_GO = (ROOT / "internal/gatewaylogs/domain/entry.go").read_text(encoding="utf-8")
 AUDIT_GO = (ROOT / "internal/platform/audit/audit.go")
+POOL_DETAIL_PATHS = {"/v1/pools/releases", "/v1/pools/release-routes", "/v1/pools/release-diff", "/v1/pools/fabric"}
 
 
 def resolve(schema):
@@ -48,6 +49,8 @@ class ConsoleStubFixtures(unittest.TestCase):
             self.assertIn("post", DOC["paths"][path], path)
         # and the other way round: every readable or writable path has a fixed answer
         for path, item in DOC["paths"].items():
+            if "get" in item and path in POOL_DETAIL_PATHS:
+                continue  # pool_detail answers these (see PoolDetailFixtures)
             if "get" in item:
                 self.assertIn(path, FIXTURES["get"], f"no fixture for GET {path}")
             if "post" in item:
@@ -225,6 +228,108 @@ class ConsoleStubFixtures(unittest.TestCase):
     def test_the_me_fixture_matches_the_label_rules(self):
         me = FIXTURES["get"]["/v1/me"]
         self.assertLessEqual(len(me["environment"]), DOC["paths"]["/v1/me"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["environment"]["maxLength"])
+
+
+class PoolDetailFixtures(unittest.TestCase):
+    """ADR-0032 work package 5: the pool page's fixed answers keep to the contract and the real writers' words."""
+
+    DETAIL = FIXTURES["pool_detail"]
+    SCHEMAS = DOC["components"]["schemas"]
+
+    def test_the_four_paths_have_their_answers_in_pool_detail_not_in_get(self):
+        for path in POOL_DETAIL_PATHS:
+            self.assertIn("get", DOC["paths"][path])
+            self.assertNotIn(path, FIXTURES["get"])
+        self.assertEqual(set(self.DETAIL["releases"]), {"ingress", "wanbexpress"}, "sfintl's keeper is the one that cannot be read")
+        self.assertEqual(set(self.DETAIL["fabric"]), {"wanbexpress"}, "only the Fabric pool has a status")
+
+    def test_release_rows_are_the_contracts_and_use_the_real_state_words(self):
+        schema = self.SCHEMAS["ReleaseView"]
+        release_go = (ROOT / "internal/gatewayconfig/domain/release.go").read_text(encoding="utf-8")
+        states = set(re.findall(r'State\w+\s+ReleaseState\s*=\s*"([A-Z]+)"', release_go))
+        for pool, listing in self.DETAIL["releases"].items():
+            for key in listing:
+                self.assertIn(key, self.SCHEMAS["PoolReleases"]["properties"], key)
+            for key in self.SCHEMAS["PoolReleases"]["required"]:
+                self.assertIn(key, listing, key)
+            rows = listing["releases"]
+            self.assertEqual([r["number"] for r in rows], sorted((r["number"] for r in rows), reverse=True), "newest first")
+            self.assertEqual(listing["total"], len(rows))
+            self.assertIn(len(rows), (3, 4))
+            self.assertEqual(listing["current"], [r["number"] for r in rows if r["current"]][0])
+            self.assertEqual(sum(1 for r in rows if r["current"]), 1)
+            self.assertTrue(any(r["recorded_state"] == "FAILED" for r in rows), f"{pool}: one release did not take effect")
+            for row in rows:
+                for key in row:
+                    self.assertIn(key, schema["properties"], f"release field {key}")
+                for key in schema["required"]:
+                    self.assertIn(key, row, f"release lacks {key}")
+                self.assertIn(row["recorded_state"], states)
+                self.assertIn(row["state"], states | {"SUPERSEDED"})
+                self.assertIn(row["command"], ("publish", "restart", "rollback"))
+                self.assertEqual(row["snapshot"], row["snapshot_id"][:12])
+                self.assertEqual(len(row["snapshot_id"]), 64)
+                self.assertEqual(row["has_note"], row["note"] != "")
+                self.assertEqual(row["finished_at"] != "", row["recorded_state"] in ("ACTIVE", "FAILED", "OVERTAKEN"))
+                if row["state"] == "SUPERSEDED":
+                    self.assertEqual(row["recorded_state"], "ACTIVE")
+                    later = [r for r in rows if r["number"] == row["superseded_by"]]
+                    self.assertTrue(later and later[0]["recorded_state"] == "ACTIVE", "superseded by a later ACTIVE release")
+                    self.assertGreater(row["superseded_by"], row["number"])
+                else:
+                    self.assertNotIn("superseded_by", row)
+                if row["state"] == "FAILED":
+                    self.assertTrue(row["reason"])
+                    self.assertFalse(row["current"])
+
+    def test_the_current_release_is_the_one_the_overview_shows(self):
+        for pool in FIXTURES["get"]["/v1/overview"]["pools"]:
+            if pool["name"] in self.DETAIL["releases"]:
+                listing = self.DETAIL["releases"][pool["name"]]
+                current = [r for r in listing["releases"] if r["current"]][0]
+                self.assertEqual(str(current["number"]), pool["keeper"]["release"]["id"], pool["name"])
+                self.assertEqual(current["snapshot_id"], pool["keeper"]["release"]["snapshot"], pool["name"])
+
+    def test_routes_use_the_contracts_fields_and_cover_every_release(self):
+        schema = self.SCHEMAS["SnapshotRoute"]
+        for pool, per_release in self.DETAIL["routes"].items():
+            numbers = {str(r["number"]) for r in self.DETAIL["releases"][pool]["releases"]}
+            self.assertEqual(set(per_release), numbers, pool)
+            for number, routes in per_release.items():
+                self.assertTrue(3 <= len(routes) <= 15, f"{pool} {number}: {len(routes)} routes")
+                self.assertEqual([r["name"] for r in routes], sorted(r["name"] for r in routes), "sorted by name, as the reader gives them")
+                self.assertEqual(len({r["name"] for r in routes}), len(routes))
+                for route in routes:
+                    self.assertEqual(set(route), set(schema["properties"]))
+                    self.assertIn(route["path_match"], schema["properties"]["path_match"]["enum"])
+                    if route["path_match"] == "template":
+                        self.assertIn("{*}", route["path"])
+
+    def test_the_fixed_routes_have_adds_removals_and_changes(self):
+        def diff(a, b):
+            before = {r["name"]: r for r in a}
+            after = {r["name"]: r for r in b}
+            changed = [n for n in after if n in before and before[n] != after[n]]
+            return [n for n in after if n not in before], [n for n in before if n not in after], changed
+
+        for pool, per_release in self.DETAIL["routes"].items():
+            added = removed = changed = 0
+            ordered = sorted(per_release, key=int)
+            for a, b in zip(ordered, ordered[1:]):
+                x, y, z = diff(per_release[a], per_release[b])
+                added, removed, changed = added + len(x), removed + len(y), changed + len(z)
+            self.assertTrue(added and removed and changed, f"{pool}: needs an add, a removal and a change ({added}/{removed}/{changed})")
+
+    def test_the_fabric_status_is_the_contracts(self):
+        status = self.DETAIL["fabric"]["wanbexpress"]
+        schema = self.SCHEMAS["FabricStatus"]
+        self.assertEqual(set(status), set(schema["properties"]))
+        self.assertEqual(set(status["last_intent"]), set(self.SCHEMAS["FabricIntent"]["properties"]))
+        self.assertTrue(status["configured"] and status["connected"])
+        for item in status["active_intents"]:
+            self.assertEqual(set(item), set(schema["properties"]["active_intents"]["items"]["properties"]))
+        states = set(re.findall(r'State\w+\s+ReleaseState\s*=\s*"([A-Z_]+)"', (ROOT / "internal/fabricpub/domain/state.go").read_text(encoding="utf-8")))
+        self.assertIn(status["last_intent"]["state"], states)
 
 
 if __name__ == "__main__":

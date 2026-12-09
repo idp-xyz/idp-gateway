@@ -280,6 +280,8 @@ type options struct {
 	tend, tendPinned list
 	// 看守在哪个地址上给出指标；空表示不给
 	metricsListen string
+	// 给运维控制台的只读口（keep_ops.go）；ops.listen 为空表示不开
+	ops opsOptions
 	// 发布历史（ADR-0013）：历史目录；池的标识；操作员的备注（未经核实）。historyDir 为空表示没有历史。
 	historyDir string
 	poolName   string
@@ -345,6 +347,7 @@ func parse(command string, args []string, output io.Writer) (options, error) {
 		flags.Var(&o.tendPinned, "tend-pinned", "另外照看、并且网关经出口规则按名字连的服务（gateway-authz、provider-signer），可以给多次：包含 --tend；"+
 			"它有了没记下的地址，先 egress forget，再停下前置代理和网关、跑启动命令")
 		flags.StringVar(&o.metricsListen, "metrics-listen", "", "在这个地址的 "+telemetry.Path+" 上给出指标（Prometheus 的文本格式），host:port；不给就不开")
+		addOpsFlags(flags, &o.ops)
 	}
 	staged := command == commandPublish || command == commandRestart || command == commandRollback
 	if command != commandPlace {
@@ -437,6 +440,9 @@ func parse(command string, args []string, output io.Writer) (options, error) {
 			if host, port, err := net.SplitHostPort(o.metricsListen); err != nil || host == "" || port == "" {
 				return o, fmt.Errorf("--metrics-listen must be host:port, with the host written out; got %q", o.metricsListen)
 			}
+		}
+		if err := checkOpsFlags(o); err != nil {
+			return o, err
 		}
 	}
 	if !staged {
@@ -670,6 +676,12 @@ func keep(ctx context.Context, o options, stdout, stderr io.Writer, docker docke
 		defer server.Close()
 		keeper.Watch(func(tending application.Tending) { metrics.Observe(tending, time.Now()) })
 	}
+	// 给运维控制台的只读口：占不了地址、证书读不成就不启动，与指标口一样。
+	stopOps, err := startOps(o, stderr)
+	if err != nil {
+		return fail(err)
+	}
+	defer stopOps()
 	encoder := json.NewEncoder(stdout)
 	keeper.Run(ctx, func(tending application.Tending) {
 		if err := encoder.Encode(describe(tending, time.Now())); err != nil {

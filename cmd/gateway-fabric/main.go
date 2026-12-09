@@ -100,6 +100,9 @@ type options struct {
 	stagingBinary   string
 	stagingLockFile string
 	stagingListen   string
+
+	// 给运维控制台的只读状态口（ops.go）；ops.listen 为空表示不开
+	ops opsOptions
 }
 
 func parse(args []string, output io.Writer) (options, error) {
@@ -147,6 +150,7 @@ func parse(args []string, output io.Writer) (options, error) {
 	add(&o.stagingBinary, "staging-binary", "离线加载用的锁定 agentgateway 二进制。和 --staging-image 二选一", false)
 	add(&o.stagingLockFile, "staging-lock-file", "核对 --staging-binary 的锁文件", false)
 	add(&o.stagingListen, "staging-listen", "本机二进制回读口的回环地址；不设则用 127.0.0.1 加目录里的 readback_port", false)
+	addOpsFlags(flags, &o.ops)
 	if err := flags.Parse(args); err != nil {
 		return o, err
 	}
@@ -187,6 +191,9 @@ func parse(args []string, output io.Writer) (options, error) {
 		return o, errors.New("--authz must be host:port or https://host:port")
 	}
 	if err := stagingMode(&o); err != nil {
+		return o, err
+	}
+	if err := checkOpsOptions(o); err != nil {
 		return o, err
 	}
 	return o, nil
@@ -373,6 +380,13 @@ func run(ctx context.Context, args []string, stderr io.Writer, ready func(net.Ad
 		IdleTimeout:       60 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
+	// 运维口晚于主口开、早于 ready：占不了地址或证书读不成就整个不启动，与主口一样。
+	stopOps, err := startOps(ctx, o, svc, logger)
+	if err != nil {
+		_ = listener.Close()
+		return err
+	}
+	defer stopOps()
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Serve(listener) }()
 	if ready != nil {

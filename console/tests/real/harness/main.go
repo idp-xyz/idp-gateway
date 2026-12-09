@@ -73,6 +73,8 @@ type harness struct {
 	logdArgs     []string
 	logdStopping bool
 	fatal        chan error
+	// 池页的只读口：看守的操作员口与 gateway-fabric（opsports.go）
+	opsp *opsPorts
 }
 
 func main() {
@@ -104,6 +106,7 @@ func (h *harness) cleanup() {
 	for _, p := range []*proc{h.console, h.limiter, h.authz, logd} {
 		p.stop()
 	}
+	h.opsp.stop()
 	if h.root != "" {
 		_ = os.RemoveAll(h.root)
 	}
@@ -139,7 +142,7 @@ func (h *harness) run(ctx context.Context) (err error) {
 	h.bins = map[string]string{}
 	binDir := filepath.Join(h.root, "bin")
 	must(os.MkdirAll(binDir, 0o755))
-	for _, pkg := range []string{"gateway-console", "gateway-limiter", "gateway-logd", "gateway-authz"} {
+	for _, pkg := range []string{"gateway-console", "gateway-limiter", "gateway-logd", "gateway-authz", "gateway-fabric"} {
 		bin, err := goBuild(h.repo, binDir, "./cmd/"+pkg)
 		if err != nil {
 			return err
@@ -300,6 +303,9 @@ func (h *harness) run(ctx context.Context) (err error) {
 	   "authz":{"address":%[7]q,"server_name":"authz.test","ca":%[8]q}}]`,
 		h.keeperAddr, filepath.Join(h.root, "pki", "ingress"), logRoot, h.limiterAdmin, filepath.Join(pki, "ca.crt"),
 		filepath.Join(h.root, "pki", "wanbexpress"), h.authzOps, filepath.Join(apki, "ca.crt"))
+	if pools, err = h.addOpsPorts(pools); err != nil {
+		return err
+	}
 	h.write("pools.json", []byte(pools), 0o600)
 
 	// 控制台。
@@ -621,6 +627,7 @@ func (h *harness) control() http.Handler {
 		}
 		reply(w, 200, map[string]bool{"restarted": true})
 	})
+	h.opsp.controls(mux, reply, bad, decode)
 	// 把入口池 pki 目录里的 gateway.crt 换成一张还剩 days 天的（0 表示换回 400 天的）：总览要看到证书到期的项时用。
 	mux.HandleFunc("/cert", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Days int }

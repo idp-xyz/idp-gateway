@@ -428,3 +428,76 @@ export const changeRevocation = (body: { pool: string; account_id: string; revok
 export const getOperationBans = (pool: string) => call<Outcome>("GET", "operation-bans", { query: { pool } });
 export const changeOperationBan = (body: { pool: string; operation_id: string; banned: boolean; reason: string }) =>
   call<Outcome>("POST", "operation-bans", { body });
+
+// ---- 池页的发布历史、路由与 Fabric 状态（ADR-0032 工作包 5 的后端；页面下一轮做） ----
+// 「没有配」是一种正常的答案：池清单里没有写那个口，应答是 { pool, configured: false }，不是错误。
+export type PortNotConfigured = { pool: string; configured: false };
+export const isNotConfigured = (v: unknown): v is PortNotConfigured => !!v && typeof v === "object" && (v as { configured?: unknown }).configured === false;
+
+export type ReleaseCommand = "publish" | "restart" | "rollback";
+export type ReleaseView = {
+  number: number;
+  /** 给人看的状态：生效过、后来又有更晚一次生效的是 SUPERSEDED（读的时候算出来的，不是写下来的） */
+  state: string;
+  /** 历史里写下的最后一步：STAGED、APPLYING、OBSERVING、ACTIVE、FAILED、UNKNOWN、OVERTAKEN */
+  recorded_state: string;
+  started_at: string;
+  /** 还没有结局时是空串 */
+  finished_at: string;
+  command: ReleaseCommand;
+  /** 谁：发布器证书里的身份和操作系统账号，都是进程自己报的，没有人核实 */
+  initiator_workload: string;
+  initiator_account: string;
+  has_note: boolean;
+  /** 操作员自己的话，没有人核实；Fabric 发布的备注固定是 gateway-fabric */
+  note: string;
+  snapshot: string;
+  snapshot_id: string;
+  rolled_back_to?: number;
+  superseded_by?: number;
+  /** 历史认为现在在用的那一条（编号最大的 ACTIVE）；池里实际是什么以池的记录为准 */
+  current: boolean;
+  reason: string;
+};
+export type PoolReleases = { pool: string; current: number | null; total: number; truncated: boolean; releases: ReleaseView[] };
+
+export type PathMatch = "exact" | "prefix" | "template" | "regex" | "";
+export type SnapshotRoute = { name: string; method: string; path_match: PathMatch; path: string; backend: string; timeout: string };
+export type ReleaseRoutes = { pool: string; release: number; snapshot: string; routes: SnapshotRoute[] };
+
+export type RouteField = "method" | "path" | "backend" | "timeout";
+export type RouteChange = { name: string; fields: RouteField[]; before: SnapshotRoute; after: SnapshotRoute };
+export type RouteDiff = { added: SnapshotRoute[]; removed: SnapshotRoute[]; changed: RouteChange[] };
+/** against 与 diff 都是 null：这一条之前没有生效过的发布，没有东西可比 */
+export type ReleaseDiff = { pool: string; release: number; against: number | null; against_default: boolean; diff: RouteDiff | null };
+
+export type FabricIntent = {
+  intent_id: string;
+  release_ref: string;
+  state: string;
+  /** 为假：还在往前走，或者（UNKNOWN、PARTIAL）等对账 */
+  terminal: boolean;
+  received_at: string;
+  desired_digest: string;
+  observed_digest: string;
+};
+export type FabricActiveIntent = { intent_id: string; operation_id: string; method: string; logical_path: string };
+/** 读到了：已连接。没收到过意图时 received 为假、last_intent 为 null。读不到是 502（Failure），池清单里没有配是 PortNotConfigured。 */
+export type FabricStatus = {
+  pool: string;
+  configured: true;
+  connected: true;
+  target_id: string;
+  received: boolean;
+  last_intent: FabricIntent | null;
+  active_intents: FabricActiveIntent[];
+};
+
+export const getPoolReleases = (pool: string, limit?: number) =>
+  call<PoolReleases | PortNotConfigured>("GET", "pools/releases", { query: limit ? { pool, limit } : { pool } });
+export const getReleaseRoutes = (pool: string, release: number) =>
+  call<ReleaseRoutes | PortNotConfigured>("GET", "pools/release-routes", { query: { pool, release } });
+/** against 不给：与它前一条生效过的发布比 */
+export const getReleaseDiff = (pool: string, release: number, against?: number) =>
+  call<ReleaseDiff | PortNotConfigured>("GET", "pools/release-diff", { query: against ? { pool, release, against } : { pool, release } });
+export const getFabricStatus = (pool: string) => call<FabricStatus | PortNotConfigured>("GET", "pools/fabric", { query: { pool } });

@@ -537,6 +537,127 @@ paths:
         "415": {$ref: "#/components/responses/UnsupportedMedia"}
         "422": {description: gateway-authz does not know the operation}
         "502": {$ref: "#/components/responses/Downstream"}
+  /v1/pools/releases:
+    get:
+      summary: A pool's release history, newest first (read only; ADR-0032 work package 5)
+      description: >
+        Read through the keeper's operator port (gateway-control keep --ops-listen); the console never reads the
+        history directory itself. Every release of the pool up to limit: number, state, start and end time, the
+        command (publish, restart, rollback), who (the publisher certificate's identity and the operating-system
+        account, both reported by the process itself and unverified), the operator's note (unverified; a pool
+        published by gateway-fabric carries the fixed note gateway-fabric), the snapshot digest and whether this is
+        the release the history says is in use now (the highest ACTIVE one). A viewer reads it too.
+
+
+        Three situations are told apart. The pool list has no keeper_ops for the pool: 200 with configured false.
+        The keeper answers: its body, passed through. The keeper cannot be read: 502 downstream_unreachable, or
+        downstream_error with downstream_status 503 and downstream.error history_unavailable when the keeper was
+        given no history directory or cannot read it.
+      parameters:
+        - {$ref: "#/components/parameters/pool"}
+        - in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        "200":
+          description: The release list, or configured false
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: "#/components/schemas/PoolReleases"}
+                  - {$ref: "#/components/schemas/PoolPortNotConfigured"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool}
+        "502": {$ref: "#/components/responses/Downstream"}
+  /v1/pools/release-routes:
+    get:
+      summary: The routes in one release's snapshot (read only)
+      description: >
+        Name, method, path (or path template), backend and timeout of every business route in the snapshot the release
+        put on the pool, read from the stored snapshot. A field the snapshot does not carry is left empty, never made
+        up: an egress route's path is the registered prefix, an ingress template variable is shown as {*} (the
+        compiled form has lost its name), a route has no human title (the name is all there is), an AI MCP route has no
+        timeout. The read-back route is not a business route and is not listed.
+      parameters:
+        - {$ref: "#/components/parameters/pool"}
+        - in: query
+          name: release
+          required: true
+          schema: {type: integer, minimum: 1}
+      responses:
+        "200":
+          description: The routes, or configured false
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: "#/components/schemas/ReleaseRoutes"}
+                  - {$ref: "#/components/schemas/PoolPortNotConfigured"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: "Unknown pool, or the keeper's body {error release_not_found}"}
+        "502": {$ref: "#/components/responses/Downstream"}
+  /v1/pools/release-diff:
+    get:
+      summary: Routes added, removed and changed between two releases (read only)
+      description: >
+        Computed by the keeper from the two stored snapshots, by route name. A changed route says which fields
+        changed (method, path, backend, timeout) and carries the route before and after. Without against, the release
+        is compared with the latest release before it that reached ACTIVE; when there is none, against and diff are
+        null.
+      parameters:
+        - {$ref: "#/components/parameters/pool"}
+        - in: query
+          name: release
+          required: true
+          schema: {type: integer, minimum: 1}
+        - in: query
+          name: against
+          schema: {type: integer, minimum: 1}
+      responses:
+        "200":
+          description: The difference, or configured false
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: "#/components/schemas/ReleaseDiff"}
+                  - {$ref: "#/components/schemas/PoolPortNotConfigured"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: "Unknown pool, or the keeper's body {error release_not_found}"}
+        "502": {$ref: "#/components/responses/Downstream"}
+  /v1/pools/fabric:
+    get:
+      summary: Whether the pool is published by API Fabric, and the last publication intent it received (read only)
+      description: >
+        Whether a pool is published by Fabric is decided by the pool list (a fabric_status entry), not by the release
+        history (route_intent there is always empty). Three answers are told apart. No fabric_status for the pool:
+        200 with configured false (the pool is published by hand with gateway-control). Read: 200 with configured and
+        connected true, received (false when gateway-fabric has never received an intent, last_intent null) and
+        the targets gateway-fabric remembers (active_intents). Not readable: 502 downstream_unreachable or
+        downstream_error.
+      parameters:
+        - {$ref: "#/components/parameters/pool"}
+      responses:
+        "200":
+          description: The status, or configured false
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: "#/components/schemas/FabricStatus"}
+                  - {$ref: "#/components/schemas/PoolPortNotConfigured"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool}
+        "502": {$ref: "#/components/responses/Downstream"}
 components:
   securitySchemes:
     bearer:
@@ -1143,3 +1264,143 @@ components:
               banned_at: {type: string}
               banned_by: {type: string}
               reason: {type: string}
+    PoolPortNotConfigured:
+      type: object
+      additionalProperties: false
+      required: [pool, configured]
+      properties:
+        pool: {type: string}
+        configured: {type: boolean, enum: [false]}
+    ReleaseView:
+      type: object
+      additionalProperties: false
+      required: [number, state, recorded_state, started_at, finished_at, command, initiator_workload, initiator_account, has_note, note, snapshot, snapshot_id, current, reason]
+      properties:
+        number: {type: integer, minimum: 1}
+        state:
+          type: string
+          description: What a person is shown. ACTIVE with a later ACTIVE is SUPERSEDED (derived on reading, never written).
+        recorded_state:
+          type: string
+          description: The last state written to the history (STAGED, APPLYING, OBSERVING, ACTIVE, FAILED, UNKNOWN or OVERTAKEN).
+        started_at: {type: string}
+        finished_at: {type: string, description: Empty until the release has an outcome}
+        command: {type: string, enum: [publish, restart, rollback]}
+        initiator_workload: {type: string, description: "Reported by the publisher process itself; nobody verified it"}
+        initiator_account: {type: string, description: "Reported by the publisher process itself; nobody verified it"}
+        has_note: {type: boolean}
+        note: {type: string, description: "The operator's own words; unverified. gateway-fabric writes the fixed note gateway-fabric"}
+        snapshot: {type: string, description: First 12 hex digits of the snapshot's SHA-256}
+        snapshot_id: {type: string, description: The whole SHA-256}
+        rolled_back_to: {type: integer}
+        superseded_by: {type: integer}
+        current:
+          type: boolean
+          description: The highest ACTIVE release in the history, which the history takes to be in use now (the pool's own record decides what really is)
+        reason: {type: string, description: Why a release did not take effect; empty when there is nothing to say}
+    PoolReleases:
+      type: object
+      additionalProperties: false
+      required: [pool, current, total, truncated, releases]
+      properties:
+        pool: {type: string}
+        current: {type: integer, nullable: true}
+        total: {type: integer}
+        truncated: {type: boolean}
+        releases:
+          type: array
+          items: {$ref: "#/components/schemas/ReleaseView"}
+    SnapshotRoute:
+      type: object
+      additionalProperties: false
+      required: [name, method, path_match, path, backend, timeout]
+      properties:
+        name: {type: string}
+        method: {type: string, description: "One method, or several joined by a comma and a space in alphabetical order"}
+        path_match: {type: string, enum: [exact, prefix, template, regex, ""]}
+        path: {type: string}
+        backend: {type: string}
+        timeout: {type: string}
+    ReleaseRoutes:
+      type: object
+      additionalProperties: false
+      required: [pool, release, snapshot, routes]
+      properties:
+        pool: {type: string}
+        release: {type: integer}
+        snapshot: {type: string}
+        routes:
+          type: array
+          items: {$ref: "#/components/schemas/SnapshotRoute"}
+    RouteChange:
+      type: object
+      additionalProperties: false
+      required: [name, fields, before, after]
+      properties:
+        name: {type: string}
+        fields:
+          type: array
+          items: {type: string, enum: [method, path, backend, timeout]}
+        before: {$ref: "#/components/schemas/SnapshotRoute"}
+        after: {$ref: "#/components/schemas/SnapshotRoute"}
+    ReleaseDiff:
+      type: object
+      additionalProperties: false
+      required: [pool, release, against, against_default, diff]
+      properties:
+        pool: {type: string}
+        release: {type: integer}
+        against: {type: integer, nullable: true}
+        against_default: {type: boolean, description: True when against was chosen as the latest earlier release that reached ACTIVE}
+        diff:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [added, removed, changed]
+          properties:
+            added:
+              type: array
+              items: {$ref: "#/components/schemas/SnapshotRoute"}
+            removed:
+              type: array
+              items: {$ref: "#/components/schemas/SnapshotRoute"}
+            changed:
+              type: array
+              items: {$ref: "#/components/schemas/RouteChange"}
+    FabricIntent:
+      type: object
+      additionalProperties: false
+      required: [intent_id, release_ref, state, terminal, received_at, desired_digest, observed_digest]
+      properties:
+        intent_id: {type: string}
+        release_ref: {type: string}
+        state: {type: string, description: One of Fabric's ReleaseState words}
+        terminal: {type: boolean, description: "False while the release is still moving or waiting for a reconcile (UNKNOWN, PARTIAL)"}
+        received_at: {type: string}
+        desired_digest: {type: string}
+        observed_digest: {type: string}
+    FabricStatus:
+      type: object
+      additionalProperties: false
+      required: [pool, configured, connected, target_id, received, last_intent, active_intents]
+      properties:
+        pool: {type: string}
+        configured: {type: boolean, enum: [true]}
+        connected: {type: boolean, enum: [true]}
+        target_id: {type: string}
+        received: {type: boolean}
+        last_intent:
+          nullable: true
+          allOf:
+            - {$ref: "#/components/schemas/FabricIntent"}
+        active_intents:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [intent_id, operation_id, method, logical_path]
+            properties:
+              intent_id: {type: string}
+              operation_id: {type: string}
+              method: {type: string}
+              logical_path: {type: string}

@@ -3163,5 +3163,706 @@
    ]
   }
  ],
- "_comment_requests_egress": "Rows for the egress pools in the shape the real writers give: gateway-authz's 'egress authorization' line (decision_id, no method or path) and the gateway's request line (authz_decision_id, no subject, no backend). server.mjs serves them when the pool is an egress pool. Five rows: allowed (with a trace id), denied (account revoked), allowed then 504 (upstream error), denied (no such operation), and a decision with no gateway line (operation banned)."
+ "_comment_requests_egress": "Rows for the egress pools in the shape the real writers give: gateway-authz's 'egress authorization' line (decision_id, no method or path) and the gateway's request line (authz_decision_id, no subject, no backend). server.mjs serves them when the pool is an egress pool. Five rows: allowed (with a trace id), denied (account revoked), allowed then 504 (upstream error), denied (no such operation), and a decision with no gateway line (operation banned).",
+ "pool_detail": {
+  "_comment": "Fixed answers of the pool page's read-only ports (ADR-0032 work package 5): the keeper's operator port (release list and the routes of each release; the stub works the differences out from the routes with the same rules as internal/gatewayconfig/domain/routes.go DiffRoutes) and gateway-fabric's status port. Shapes follow what internal/gatewayconfig/adapters/opsapi and internal/fabricpub/adapters/httpapi write and what the console passes on (internal/opsconsole/application/pooldetail.go). Three pools: ingress is published by hand, wanbexpress by Fabric (it has a fabric_status entry in the pool list), sfintl by hand and its keeper cannot be read. Each readable pool has four releases, one of which did not take effect (FAILED).",
+  "releases": {
+   "ingress": {
+    "pool": "ingress",
+    "current": 21,
+    "total": 4,
+    "truncated": false,
+    "releases": [
+     {
+      "number": 21,
+      "state": "ACTIVE",
+      "recorded_state": "ACTIVE",
+      "started_at": "2026-12-01T07:58:40Z",
+      "finished_at": "2026-12-01T08:00:00Z",
+      "command": "publish",
+      "initiator_workload": "spiffe://idp.test/gateway-control/publisher",
+      "initiator_account": "tops (uid 1000)",
+      "has_note": true,
+      "note": "drop the slash route, move orders to the second backend",
+      "snapshot": "96c5e8c32dec",
+      "snapshot_id": "96c5e8c32deca07f7985f14390419b00d559c795b3f507670f2886491ffc7030",
+      "current": true,
+      "reason": ""
+     },
+     {
+      "number": 20,
+      "state": "FAILED",
+      "recorded_state": "FAILED",
+      "started_at": "2026-11-30T09:10:05Z",
+      "finished_at": "2026-11-30T09:11:20Z",
+      "command": "publish",
+      "initiator_workload": "spiffe://idp.test/gateway-control/publisher",
+      "initiator_account": "tops (uid 1000)",
+      "has_note": true,
+      "note": "add returns",
+      "snapshot": "95ef5d933ff1",
+      "snapshot_id": "95ef5d933ff1c5a62b24fd6b87f3f9613e6ee6de4b195e5d0712ca37e7867230",
+      "current": false,
+      "reason": "the gateway did not load the staged configuration: route returns-item-get: no such backend"
+     },
+     {
+      "number": 19,
+      "state": "SUPERSEDED",
+      "recorded_state": "ACTIVE",
+      "started_at": "2026-11-20T10:02:11Z",
+      "finished_at": "2026-11-20T10:03:30Z",
+      "command": "publish",
+      "initiator_workload": "spiffe://idp.test/gateway-control/publisher",
+      "initiator_account": "tops (uid 1000)",
+      "has_note": true,
+      "note": "labels and tracking",
+      "snapshot": "95c213ba74f7",
+      "snapshot_id": "95c213ba74f7600e28c541ef0d0f9d56c4d6e3bc4bac32bb9836656c1e8d0f22",
+      "superseded_by": 21,
+      "current": false,
+      "reason": ""
+     },
+     {
+      "number": 18,
+      "state": "SUPERSEDED",
+      "recorded_state": "ACTIVE",
+      "started_at": "2026-11-10T08:30:00Z",
+      "finished_at": "2026-11-10T08:31:15Z",
+      "command": "publish",
+      "initiator_workload": "spiffe://idp.test/gateway-control/publisher",
+      "initiator_account": "tops (uid 1000)",
+      "has_note": false,
+      "note": "",
+      "snapshot": "e07dc678d7d5",
+      "snapshot_id": "e07dc678d7d5c4e777d1a896c17c2a0870f7ce333d839c51fd0be6a84b6a4a38",
+      "superseded_by": 19,
+      "current": false,
+      "reason": ""
+     }
+    ]
+   },
+   "wanbexpress": {
+    "pool": "wanbexpress",
+    "current": 12,
+    "total": 4,
+    "truncated": false,
+    "releases": [
+     {
+      "number": 12,
+      "state": "ACTIVE",
+      "recorded_state": "ACTIVE",
+      "started_at": "2026-12-01T07:59:30Z",
+      "finished_at": "2026-12-01T08:00:00Z",
+      "command": "publish",
+      "initiator_workload": "spiffe://idp.test/gateway-control/publisher",
+      "initiator_account": "idp-fabric",
+      "has_note": true,
+      "note": "gateway-fabric",
+      "snapshot": "0848684eff14",
+      "snapshot_id": "0848684eff14a751a1c6af433d5757182068e567f00c37030081194f0a588a88",
+      "current": true,
+      "reason": ""
+     },
+     {
+      "number": 11,
+      "state": "FAILED",
+      "recorded_state": "FAILED",
+      "started_at": "2026-11-28T14:20:00Z",
+      "finished_at": "2026-11-28T14:21:10Z",
+      "command": "publish",
+      "initiator_workload": "spiffe://idp.test/gateway-control/publisher",
+      "initiator_account": "idp-fabric",
+      "has_note": true,
+      "note": "gateway-fabric",
+      "snapshot": "d6134bde4768",
+      "snapshot_id": "d6134bde47681f60f322232fe48f6721841297c93edfb1e740a63e94274fc64a",
+      "current": false,
+      "reason": "the pool's gateway did not report the staged digest within the time allowed; the previous snapshot was put back"
+     },
+     {
+      "number": 10,
+      "state": "SUPERSEDED",
+      "recorded_state": "ACTIVE",
+      "started_at": "2026-11-20T11:00:00Z",
+      "finished_at": "2026-11-20T11:00:45Z",
+      "command": "publish",
+      "initiator_workload": "spiffe://idp.test/gateway-control/publisher",
+      "initiator_account": "idp-fabric",
+      "has_note": true,
+      "note": "gateway-fabric",
+      "snapshot": "d562b64b6988",
+      "snapshot_id": "d562b64b6988e370fc7ee8adfb842c00c1ace0962fafc9b8d8353c9685aa4940",
+      "superseded_by": 12,
+      "current": false,
+      "reason": ""
+     },
+     {
+      "number": 9,
+      "state": "SUPERSEDED",
+      "recorded_state": "ACTIVE",
+      "started_at": "2026-11-10T09:00:00Z",
+      "finished_at": "2026-11-10T09:00:40Z",
+      "command": "publish",
+      "initiator_workload": "spiffe://idp.test/gateway-control/publisher",
+      "initiator_account": "idp-fabric",
+      "has_note": true,
+      "note": "gateway-fabric",
+      "snapshot": "376e7a23858d",
+      "snapshot_id": "376e7a23858dc52321d90044dfffc47ccb35dd7d0e991e0e1d1e3a6262c0308d",
+      "superseded_by": 10,
+      "current": false,
+      "reason": ""
+     }
+    ]
+   }
+  },
+  "routes": {
+   "ingress": {
+    "18": [
+     {
+      "name": "orders-collection-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/orders",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "orders-collection-post",
+      "method": "POST",
+      "path_match": "exact",
+      "path": "/v1/orders",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "orders-collection-slash-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/orders/",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "orders-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/orders/{*}",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "orders-item-items-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/orders/{*}/items",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "public-shipment-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/shipments/{*}",
+      "backend": "shipment-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "public-shipments-get-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/shipments",
+      "backend": "shipment-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "public-shipments-get-head",
+      "method": "HEAD",
+      "path_match": "exact",
+      "path": "/v1/shipments",
+      "backend": "shipment-api.example:443",
+      "timeout": "9s"
+     }
+    ],
+    "19": [
+     {
+      "name": "labels-create",
+      "method": "POST",
+      "path_match": "exact",
+      "path": "/v1/labels",
+      "backend": "labels-api.example:443",
+      "timeout": "15s"
+     },
+     {
+      "name": "labels-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/labels/{*}",
+      "backend": "labels-api.example:443",
+      "timeout": "15s"
+     },
+     {
+      "name": "orders-collection-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/orders",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "orders-collection-post",
+      "method": "POST",
+      "path_match": "exact",
+      "path": "/v1/orders",
+      "backend": "orders-api.example:443",
+      "timeout": "20s"
+     },
+     {
+      "name": "orders-collection-slash-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/orders/",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "orders-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/orders/{*}",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "orders-item-items-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/orders/{*}/items",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "public-shipment-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/shipments/{*}",
+      "backend": "shipment-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "public-shipments-get-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/shipments",
+      "backend": "shipment-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "public-shipments-get-head",
+      "method": "HEAD",
+      "path_match": "exact",
+      "path": "/v1/shipments",
+      "backend": "shipment-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "tracking-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/tracking",
+      "backend": "tracking-api.example:443",
+      "timeout": "5s"
+     },
+     {
+      "name": "tracking-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/tracking/{*}",
+      "backend": "tracking-api.example:443",
+      "timeout": "5s"
+     }
+    ],
+    "20": [
+     {
+      "name": "labels-create",
+      "method": "POST",
+      "path_match": "exact",
+      "path": "/v1/labels",
+      "backend": "labels-api.example:443",
+      "timeout": "15s"
+     },
+     {
+      "name": "labels-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/labels/{*}",
+      "backend": "labels-api.example:443",
+      "timeout": "15s"
+     },
+     {
+      "name": "orders-collection-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/orders",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "orders-collection-post",
+      "method": "POST",
+      "path_match": "exact",
+      "path": "/v1/orders",
+      "backend": "orders-api.example:443",
+      "timeout": "20s"
+     },
+     {
+      "name": "orders-collection-slash-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/orders/",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "orders-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/orders/{*}",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "orders-item-items-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/orders/{*}/items",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "public-shipment-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/shipments/{*}",
+      "backend": "shipment-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "public-shipments-get-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/shipments",
+      "backend": "shipment-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "public-shipments-get-head",
+      "method": "HEAD",
+      "path_match": "exact",
+      "path": "/v1/shipments",
+      "backend": "shipment-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "returns-create",
+      "method": "POST",
+      "path_match": "exact",
+      "path": "/v1/returns",
+      "backend": "returns-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "returns-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/returns/{*}",
+      "backend": "returns-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "tracking-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/tracking",
+      "backend": "tracking-api.example:443",
+      "timeout": "3s"
+     },
+     {
+      "name": "tracking-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/tracking/{*}",
+      "backend": "tracking-api.example:443",
+      "timeout": "5s"
+     }
+    ],
+    "21": [
+     {
+      "name": "labels-create",
+      "method": "POST",
+      "path_match": "exact",
+      "path": "/v1/labels",
+      "backend": "labels-api.example:443",
+      "timeout": "10s"
+     },
+     {
+      "name": "labels-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/labels/{*}",
+      "backend": "labels-api.example:443",
+      "timeout": "15s"
+     },
+     {
+      "name": "orders-collection-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/orders",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "orders-collection-post",
+      "method": "POST",
+      "path_match": "exact",
+      "path": "/v1/orders",
+      "backend": "orders-api.example:443",
+      "timeout": "20s"
+     },
+     {
+      "name": "orders-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/orders/{*}",
+      "backend": "orders-api-2.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "orders-item-items-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/orders/{*}/items",
+      "backend": "orders-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "public-shipment-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/shipments/{*}/detail",
+      "backend": "shipment-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "public-shipments-get-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/shipments",
+      "backend": "shipment-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "public-shipments-get-head",
+      "method": "HEAD",
+      "path_match": "exact",
+      "path": "/v1/shipments",
+      "backend": "shipment-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "returns-create",
+      "method": "POST",
+      "path_match": "exact",
+      "path": "/v1/returns",
+      "backend": "returns-api.example:443",
+      "timeout": "9s"
+     },
+     {
+      "name": "tracking-get",
+      "method": "GET",
+      "path_match": "exact",
+      "path": "/v1/tracking",
+      "backend": "tracking-api.example:443",
+      "timeout": "5s"
+     },
+     {
+      "name": "tracking-item-get",
+      "method": "GET",
+      "path_match": "template",
+      "path": "/v1/tracking/{*}",
+      "backend": "tracking-api.example:443",
+      "timeout": "5s"
+     }
+    ]
+   },
+   "wanbexpress": {
+    "9": [
+     {
+      "name": "wanbexpress-parcels-create",
+      "method": "POST",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/parcels",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "9s"
+     },
+     {
+      "name": "wanbexpress-parcels-get",
+      "method": "GET",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/parcels",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "9s"
+     },
+     {
+      "name": "wanbexpress-whoami-get",
+      "method": "GET",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/whoami",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "9s"
+     }
+    ],
+    "10": [
+     {
+      "name": "wanbexpress-parcels-create",
+      "method": "POST",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/parcels",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "6s"
+     },
+     {
+      "name": "wanbexpress-parcels-delete",
+      "method": "DELETE",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/parcels",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "9s"
+     },
+     {
+      "name": "wanbexpress-parcels-get",
+      "method": "GET",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/parcels",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "9s"
+     },
+     {
+      "name": "wanbexpress-whoami-get",
+      "method": "GET",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/whoami",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "9s"
+     }
+    ],
+    "11": [
+     {
+      "name": "wanbexpress-parcels-create",
+      "method": "POST",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/parcels",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "6s"
+     },
+     {
+      "name": "wanbexpress-parcels-delete",
+      "method": "DELETE",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/parcels",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "9s"
+     },
+     {
+      "name": "wanbexpress-parcels-get",
+      "method": "GET",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/parcels",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "9s"
+     },
+     {
+      "name": "wanbexpress-tracking-get",
+      "method": "GET",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/tracking",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "9s"
+     },
+     {
+      "name": "wanbexpress-whoami-get",
+      "method": "GET",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/whoami",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "9s"
+     }
+    ],
+    "12": [
+     {
+      "name": "wanbexpress-parcels-create",
+      "method": "POST",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/parcels",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "6s"
+     },
+     {
+      "name": "wanbexpress-parcels-get",
+      "method": "GET",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/parcels/lookup",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "9s"
+     },
+     {
+      "name": "wanbexpress-whoami-get",
+      "method": "GET",
+      "path_match": "prefix",
+      "path": "/providers/wanbexpress/v1/whoami",
+      "backend": "api-sbx.wanbexpress.com:80",
+      "timeout": "9s"
+     }
+    ]
+   }
+  },
+  "fabric": {
+   "wanbexpress": {
+    "pool": "wanbexpress",
+    "configured": true,
+    "connected": true,
+    "target_id": "fabric-target:egress-wanbexpress",
+    "received": true,
+    "last_intent": {
+     "intent_id": "gwi-wanbexpress-parcels-get",
+     "release_ref": "fabric-release:wanbexpress/0042",
+     "state": "ACTIVE",
+     "terminal": true,
+     "received_at": "2026-12-01T07:59:28Z",
+     "desired_digest": "0848684eff14a751a1c6af433d5757182068e567f00c37030081194f0a588a88",
+     "observed_digest": "0848684eff14a751a1c6af433d5757182068e567f00c37030081194f0a588a88"
+    },
+    "active_intents": [
+     {
+      "intent_id": "gwi-wanbexpress-whoami-get",
+      "operation_id": "whoami.get",
+      "method": "GET",
+      "logical_path": "/providers/wanbexpress/v1/whoami"
+     },
+     {
+      "intent_id": "gwi-wanbexpress-parcels-create",
+      "operation_id": "parcels.create",
+      "method": "POST",
+      "logical_path": "/providers/wanbexpress/v1/parcels"
+     },
+     {
+      "intent_id": "gwi-wanbexpress-parcels-get",
+      "operation_id": "parcels.get",
+      "method": "GET",
+      "logical_path": "/providers/wanbexpress/v1/parcels/lookup"
+     }
+    ]
+   }
+  }
+ }
 }

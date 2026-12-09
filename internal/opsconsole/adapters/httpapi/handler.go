@@ -47,6 +47,8 @@ type Options struct {
 	// 内容已经由 cmd/gateway-console 检查过长度与字符；页面把它当文本显示。
 	EnvironmentLabel string
 	Log              *slog.Logger
+	// PoolDetail 是池页的路由、发布历史与 Fabric 状态（pooldetail.go）；不给则这几个路径是 404。
+	PoolDetail *application.PoolDetail
 }
 
 type handler struct {
@@ -81,6 +83,7 @@ func New(o Options) http.Handler {
 		"/v1/revocations":        {get: h.revocations, write: h.revoke},
 		"/v1/operation-bans":     {get: h.bans, write: h.ban},
 	}
+	h.addPoolDetailRoutes()
 	return h
 }
 

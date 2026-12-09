@@ -39,6 +39,10 @@ class ConsoleOpenAPI(unittest.TestCase):
                 "/v1/audit",
                 "/v1/revocations",
                 "/v1/operation-bans",
+                "/v1/pools/releases",
+                "/v1/pools/release-routes",
+                "/v1/pools/release-diff",
+                "/v1/pools/fabric",
             },
         )
 
@@ -202,6 +206,68 @@ class ConsoleOpenAPI(unittest.TestCase):
             self.assertNotIn("publish", path)
             self.assertNotIn("/v1/routes", path)
             self.assertNotIn("/admin", path)
+
+
+class PoolDetailReads(unittest.TestCase):
+    """ADR-0032 work package 5: the release list, the routes of a release, the difference, the Fabric status."""
+
+    ROOT = Path(__file__).resolve().parents[2]
+    PATHS = ("/v1/pools/releases", "/v1/pools/release-routes", "/v1/pools/release-diff", "/v1/pools/fabric")
+
+    def go_tags(self, relative, struct):
+        import re
+
+        source = (self.ROOT / relative).read_text(encoding="utf-8")
+        start = source.index(f"type {struct} struct")
+        body = source[start: source.index("\n}\n", start)]
+        return set(re.findall(r'`json:"([a-z_]+)[,"]', body))
+
+    def test_the_four_reads_are_get_only_and_say_502(self):
+        for path in self.PATHS:
+            self.assertEqual(set(DOC["paths"][path]), {"get"}, path)
+            responses = DOC["paths"][path]["get"]["responses"]
+            self.assertIn("502", responses, path)
+            self.assertIn("400", responses, path)
+
+    def test_the_schemas_have_the_fields_the_back_ends_write(self):
+        schemas = DOC["components"]["schemas"]
+        pairs = {
+            "ReleaseView": ("internal/gatewayconfig/adapters/opsapi/handler.go", "releaseView"),
+            "PoolReleases": ("internal/gatewayconfig/adapters/opsapi/handler.go", "listBody"),
+            "SnapshotRoute": ("internal/gatewayconfig/domain/routes.go", "SnapshotRoute"),
+            "ReleaseRoutes": ("internal/gatewayconfig/adapters/opsapi/handler.go", "routesBody"),
+            "RouteChange": ("internal/gatewayconfig/domain/routes.go", "RouteChange"),
+            "ReleaseDiff": ("internal/gatewayconfig/adapters/opsapi/handler.go", "diffBody"),
+            "FabricIntent": ("internal/fabricpub/adapters/httpapi/ops.go", "opsIntentBody"),
+        }
+        for name, (relative, struct) in pairs.items():
+            self.assertIs(schemas[name]["additionalProperties"], False, name)
+            self.assertEqual(set(schemas[name]["properties"]), self.go_tags(relative, struct), name)
+        # what the console adds on top of the Fabric adapter's answer
+        fabric = set(schemas["FabricStatus"]["properties"])
+        self.assertEqual(fabric - {"configured", "connected"}, self.go_tags("internal/fabricpub/adapters/httpapi/ops.go", "opsStatusBody"))
+        self.assertEqual(
+            set(schemas["FabricStatus"]["properties"]["active_intents"]["items"]["properties"]),
+            self.go_tags("internal/fabricpub/adapters/httpapi/ops.go", "opsActiveBody"),
+        )
+        diff = schemas["ReleaseDiff"]["properties"]["diff"]
+        self.assertEqual(set(diff["properties"]), self.go_tags("internal/gatewayconfig/domain/routes.go", "RouteDiff"))
+
+    def test_the_keepers_command_words_and_the_diff_fields_are_the_contracts(self):
+        import re
+
+        schemas = DOC["components"]["schemas"]
+        fields = re.findall(r'Field\w+\s*=\s*"([a-z]+)"', (self.ROOT / "internal/gatewayconfig/domain/routes.go").read_text(encoding="utf-8"))
+        self.assertEqual(set(fields), set(schemas["RouteChange"]["properties"]["fields"]["items"]["enum"]))
+        kinds = re.findall(r'Path\w+\s*=\s*"([a-z]+)"', (self.ROOT / "internal/gatewayconfig/domain/routes.go").read_text(encoding="utf-8"))
+        self.assertEqual(set(kinds) | {""}, set(schemas["SnapshotRoute"]["properties"]["path_match"]["enum"]))
+
+    def test_not_configured_is_an_answer_not_an_error(self):
+        for path in self.PATHS:
+            options = DOC["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["oneOf"]
+            self.assertIn({"$ref": "#/components/schemas/PoolPortNotConfigured"}, options, path)
+        schema = DOC["components"]["schemas"]["PoolPortNotConfigured"]
+        self.assertEqual(schema["properties"]["configured"]["enum"], [False])
 
 
 if __name__ == "__main__":

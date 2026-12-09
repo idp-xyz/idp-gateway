@@ -207,13 +207,17 @@ func assemble(o options, log *slog.Logger) (*application.Service, http.Handler, 
 	if err != nil {
 		return nil, nil, err
 	}
+	detail, err := buildPoolDetail(o, pools)
+	if err != nil {
+		return nil, nil, err
+	}
 	service := application.New(application.Config{
 		Verifier: domain.Verifier{Issuer: o.issuer, Audience: o.audience},
 		Pools:    pools, Keys: keys, Roles: roles,
 		Keeper: keeper.New(keeperTimeout), Certs: files.Certs{}, Logs: logReader{}, Stats: statsReader{}, LogStaleAfter: o.logStaleAfter,
 		Limiter: limiterClient, Revoker: revoker, Journal: journal, Clock: files.SystemClock{}, Log: log,
 	})
-	api := httpapi.New(httpapi.Options{Service: service, PublicOrigin: o.publicOrigin, AuditLog: o.auditLog, EnvironmentLabel: o.envLabel, Log: log})
+	api := httpapi.New(httpapi.Options{Service: service, PublicOrigin: o.publicOrigin, AuditLog: o.auditLog, EnvironmentLabel: o.envLabel, Log: log, PoolDetail: detail})
 	s := &server{api: api, base: o.basePath}
 	if o.ui != "" {
 		s.ui = &uiHandler{root: o.ui}
