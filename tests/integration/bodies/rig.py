@@ -291,10 +291,10 @@ def raw_request(port: int, data: bytes) -> bytes:
 class Tap:
     """A TCP relay in front of logd's OTLP port that keeps every byte the gateway sends: what leaves the gateway on the OTLP channel."""
 
-    def __init__(self, target_port: int):
-        self.target, self.captured = target_port, bytearray()
+    def __init__(self, target_port: int, bind='127.0.0.1', target_host='127.0.0.1'):
+        self.target, self.captured, self.target_host, self.posts = target_port, bytearray(), target_host, []
         self.server = socket.socket()
-        self.server.bind(('127.0.0.1', 0))
+        self.server.bind((bind, 0))
         self.server.listen(16)
         self.port = self.server.getsockname()[1]
         self.lock = threading.Lock()
@@ -310,7 +310,7 @@ class Tap:
 
     def _pump(self, client):
         try:
-            up = socket.create_connection(('127.0.0.1', self.target), timeout=30)
+            up = socket.create_connection((self.target_host, self.target), timeout=30)
         except OSError:
             client.close()
             return
@@ -329,6 +329,8 @@ class Tap:
             while (d := client.recv(65536)):
                 with self.lock:
                     self.captured += d
+                    if d.startswith(b'POST '):
+                        self.posts.append((time.time(), d[:200].split(b'\r\n')[0]))
                 up.sendall(d)
         except OSError:
             pass

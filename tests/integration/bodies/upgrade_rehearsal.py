@@ -690,7 +690,7 @@ def main_otlp(args) -> int:
         # 1. site.env gets OTLP_ADDR; layout makes the pool's token (nothing running changes)
         for name, p in pools.items():
             with open(p.site, 'a') as f:
-                f.write(f'OTLP_ADDR={HOST_IP}:{otlp_port}\nOTLP_STDOUT={os.environ.get("OTLP_STDOUT", "local")}\n')
+                f.write(f'OTLP_ADDR={HOST_IP}:{otlp_port}\nOTLP_STDOUT={os.environ.get("OTLP_STDOUT", "syslog")}\n')
             t = time.time()
             p.install(new, 'layout')
             p.fix_logd_address(logd_port)

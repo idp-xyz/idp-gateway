@@ -33,7 +33,7 @@
 #              入口池此时有一次短暂的 503（README「运维控制台」里的量）
 #   OTLP_ADDR  可空（ADR-0033 工作包 4）。写了就是这个池的头与正文走 OTLP：地址:端口，是这台机器上池的网络够得着的地址（docker0 的 172.17.0.1:4318 一类，
 #              不是 127.0.0.1：网关的容器够不着宿主机的回环），与 ops.env 的 OTLP_LISTEN 相同。要同时写 LOGD_ADDR。layout 做 $ROOT/secrets/otlp-token
-#              （令牌，进路径 /otlp/<池>/<令牌>），网关配置多一段 accessLog.otlp 和标记；网关的容器的日志驱动按 OTLP_STDOUT：local（缺省，logging-otlp.yml，
+#              （令牌，进路径 /otlp/<池>/<令牌>），网关配置多一段 accessLog.otlp 和标记；网关的容器的日志驱动按 OTLP_STDOUT：syslog（缺省，不换驱动、不重建容器，OTLP 靠热发布切上去：第一阶段）；local（第二阶段，logging-otlp.yml，
 #              2 个 1 MiB 的文件滚动）、none（logging-otlp-none.yml）或 syslog（不换驱动，logd 按标记丢副本）。换驱动要重建网关的容器。不写就一项都不加，池与没有这个开关时一字不差
 #   LOG_POOL   可空，写了 LOGD_ADDR 时才读：这个池在日志与控制台里的名字，缺省是 POOL_NAME 去掉 idp-gateway-pool- 前缀
 #   OPS_CA_FILE, OPS_AUTHZ_PORT  可空，一起决定这个池让不让运维控制台管（ADR-0031）。OPS_CA_FILE 是整机一份的「运维控制台客户端 CA」的证书
@@ -116,14 +116,16 @@ if [ -n "${LOGD_ADDR:-}" ]; then
   # 限流服务与 gateway-authz 的行仍走原来的通道。
   GWLOG=logging.yml
   if [ -n "${OTLP_ADDR:-}" ]; then
-    case "${OTLP_STDOUT:-local}" in
+    case "${OTLP_STDOUT:-syslog}" in
       local) GWLOG=logging-otlp.yml;;
       none) GWLOG=logging-otlp-none.yml;;
       syslog) GWLOG=logging.yml;;   # 标准输出的副本仍去 logd，被它按标记丢掉：不重建网关的容器，但每个大请求有几百个数据报（ADR-0033「做出来了（工作包 4）」）
-      *) echo "site.env：OTLP_STDOUT 写 local（缺省）、none 或 syslog" >&2; exit 2;;
+      *) echo "site.env：OTLP_STDOUT 写 syslog（缺省）、local 或 none" >&2; exit 2;;
     esac
   fi
-  FILES="$FILES $GWLOG ${OTLP_ADDR:+otlp-env.yml} $([ "$KIND" = ingress ] && echo logging-limiter.yml || echo logging-authz.yml)"
+  # otlp-env.yml（批次设置）与换驱动同属第二阶段：缺省（OTLP_STDOUT=syslog）网关容器的创建参数一点不变，切到 OTLP 只是热发布，不重建、没有 502。
+  TUNE=; [ -z "${OTLP_ADDR:-}" ] || [ "${OTLP_STDOUT:-syslog}" = syslog ] || TUNE=otlp-env.yml
+  FILES="$FILES $GWLOG $TUNE $([ "$KIND" = ingress ] && echo logging-limiter.yml || echo logging-authz.yml)"
 fi
 OTLP=
 if [ -n "${OTLP_ADDR:-}" ]; then
@@ -541,7 +543,7 @@ start)
   [ ! -e "$F/state/state.json" ] || echo "start: --force-hand-snapshot：手写快照会盖掉 Fabric 发的配置，登记表（authz/policy/policy.json）和状态文件不动，三处从此不一致；由 Fabric 重发一条意图，或 fabric-rollback 收拾" >&2
   [ -z "$FABRIC" ] || [ -s "$ROOT/authz/policy/policy.json" ] || { echo "start: 缺 $ROOT/authz/policy/policy.json，先跑 fabric（gateway-authz 的叠加文件挂的是这个目录）" >&2; exit 2; }
   compose config -q
-  # 切到 OTLP 通道（ADR-0033 工作包 4）：网关容器的日志驱动要从 syslog 换成 local。驱动是容器的创建参数，换驱动就是重建容器，而重建出来的
+  # 切到 OTLP 通道（ADR-0033 工作包 4）：缺省（OTLP_STDOUT=syslog）这里什么容器都不重建，只是下面的热发布。选了 local 或 none，网关容器的日志驱动要从 syslog 换掉。驱动是容器的创建参数，换驱动就是重建容器，而重建出来的
   # 容器起来时放的是「最后一次确认的配置」。所以次序要保证没有一刻是「驱动已经是 local、在跑的配置里却还没有 otlp」：那一刻没有任何请求记录
   # （2026-12-10 宿主机上入口池就是这样丢了三分半钟的记录）。办法：在跑的网关里没有 otlp 而这个池要 otlp 时，先不重建网关容器（--no-recreate），
   # 先发布带 otlp 的配置（网关热换，记录经 OTLP 来，标准输出的副本被 logd 按标记丢掉），发布成功了才在最后的 compose up -d 里重建网关换驱动；
@@ -579,7 +581,7 @@ start)
   publish_snapshot "${NOTE:-install}"
   # 先发布后换驱动（上面的 GW_UP 为空）：旧容器的出口规则要等 egress-watch 看到配置里的 otlp 地址才放行（每 2 秒一轮），网关导出的批次每秒一发；
   # 等到规则放行、再多等 3 秒让队列里的记录发出去，才重建容器，不然旧容器收到终止信号时队列里最后那一秒的记录就没了。
-  if [ -z "$GW_UP" ]; then
+  if [ -z "$GW_UP" ] && [ "${OTLP_STDOUT:-syslog}" != syslog ]; then
     for i in $(seq 1 30); do compose logs --no-log-prefix egress-watch 2>/dev/null | grep -q "pinned $OTLP_ADDR" && break; sleep 1; done
     sleep 3
   fi

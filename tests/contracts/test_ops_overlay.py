@@ -807,7 +807,8 @@ class OTLPInstall(unittest.TestCase):
         text_ = text('deploy/install/install/install.sh')
         self.assertIn('GWLOG=logging-otlp.yml', text_)
         self.assertIn('GWLOG=logging-otlp-none.yml', text_)
-        self.assertIn('${OTLP_ADDR:+otlp-env.yml}', text_)
+        self.assertIn('TUNE=otlp-env.yml', text_)
+        self.assertIn('${OTLP_STDOUT:-syslog}', text_)
         env = yaml.safe_load(text('deploy/install/compose/otlp-env.yml'))['services']['agentgateway']['environment']
         self.assertEqual(env, {'OTEL_BLRP_MAX_EXPORT_BATCH_SIZE': '4', 'OTEL_BLRP_SCHEDULE_DELAY': '200', 'OTEL_BLRP_MAX_QUEUE_SIZE': '128'})
         otlp = yaml.safe_load(text('deploy/install/compose/logging-otlp.yml'))
