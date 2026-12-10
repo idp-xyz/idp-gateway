@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 // 假的值，每个都不同，所以「输出里有没有它的一段」查得出来。字段名与形状取自 tests/integration/wanbexpress/run.py 的 parcel_body、
@@ -266,5 +268,87 @@ func TestHintIsOnlyForBodiesNoRuleMatched(t *testing.T) {
 	}
 	if m := MaskBody(`{"a":"b"}`, "", false); m.Hint() {
 		t.Errorf("no digits: %+v", m)
+	}
+}
+
+// ---- 工作包 4：大正文、分段 ----
+
+// 各段接起来就是遮过的整份；每一段里遮住的值是完整的（起始与结束标记成对）、字符是完整的；任何一段里都没有命中字段的原值。
+// 对三种真形状的正文、每一个 limit（1 到全长）和中文正文都跑。
+func TestPartsOfTheMaskedBodyAddUpAndNeverCutAValueOrACharacter(t *testing.T) {
+	cn := `{"receiverInfo":{"contact":"张三丰","phoneNo":"13800138000","address":"广东省深圳市宝安区新安街道测试路88号","company":"测试公司"},"备注":"这是一段中文，不命中任何规则"}`
+	for name, c := range map[string]struct {
+		body    string
+		secrets []string
+	}{"wanbexpress": {wanbBody, wanbSecrets}, "sfintl": {sfBody, sfSecrets}, "stand-in": {echoBody, echoSecrets}, "chinese": {cn, []string{"张三丰", "13800138000", "新安街道测试路88号", "测试公司"}}} {
+		whole := MaskBody(c.body, "application/json", false).Text
+		for limit := 1; limit <= len(whole)+1; limit++ {
+			var got strings.Builder
+			for off, steps := 0, 0; off >= 0; steps++ {
+				if steps > len(whole)+2 {
+					t.Fatalf("%s limit %d: the parts do not move forward", name, limit)
+				}
+				part, next := cutPart(whole, off, limit)
+				if !utf8.ValidString(part) {
+					t.Fatalf("%s limit %d: a part cuts a character: %q", name, limit, part)
+				}
+				if strings.Count(part, string(MaskStart)) != strings.Count(part, string(MaskEnd)) {
+					t.Fatalf("%s limit %d: a part cuts a masked value: %q", name, limit, part)
+				}
+				for _, s := range c.secrets {
+					if l := leaks(unmark(part), s, 5); l != "" {
+						t.Fatalf("%s limit %d: a part leaks %q", name, limit, l)
+					}
+				}
+				got.WriteString(part)
+				off = next
+			}
+			if got.String() != whole {
+				t.Fatalf("%s limit %d: the parts do not add up to the whole", name, limit)
+			}
+		}
+	}
+}
+
+// 最坏的输入，2 MiB：嵌套两三百万层、深而窄的对象、一个键下一整个 2 MiB 的值、满是转义的字符串、几十万个键、几十万对表单。
+// 扫描是线性的：每种输入都在几秒之内，并且 2 MiB 的时间不超过 256 KiB 的 40 倍（平方的话是 64 倍以上）。
+func TestMaskIsLinearOnTheWorstInputs(t *testing.T) {
+	const big, small = 2 << 20, 256 << 10
+	inputs := map[string]func(n int) string{
+		"nested arrays":          func(n int) string { return strings.Repeat("[", n) },
+		"nested objects":         func(n int) string { return strings.Repeat(`{"a":`, n/5) },
+		"nested under a name":    func(n int) string { return strings.Repeat(`{"contact":[`, n/12) },
+		"one huge matched value": func(n int) string { return `{"Notes":"` + strings.Repeat("x", n) + `"}` },
+		"escapes":                func(n int) string { return `{"company":"` + strings.Repeat(`\\u00e9\n\"`, n/10) + `"}` },
+		"many keys":              func(n int) string { return "{" + strings.Repeat(`"k":1,`, n/6) + `"z":1}` },
+		"many matched keys":      func(n int) string { return "[" + strings.Repeat(`{"phone":"13800138000"},`, n/24) + "{}]" },
+		"deep and wide": func(n int) string {
+			return strings.Repeat(`{"a":{"b":{"c":{"d":{"e":{"f":{"g":{"h":1,"contact":"x"}}}}}}}},`, n/60)
+		},
+		"a form of many pairs":    func(n int) string { return strings.Repeat("a=1&", n/4) + "tel=13800138000" },
+		"a form with long values": func(n int) string { return "email=" + strings.Repeat("a%40", n/4) },
+		"private-use characters":  func(n int) string { return `{"a":"` + strings.Repeat("", n/6) + `"}` },
+		"digits":                  func(n int) string { return strings.Repeat("1", n) },
+	}
+	timeOf := func(in string) time.Duration {
+		best := time.Hour
+		for i := 0; i < 3; i++ {
+			t0 := time.Now()
+			MaskBody(in, "", false)
+			if d := time.Since(t0); d < best {
+				best = d
+			}
+		}
+		return best
+	}
+	for name, gen := range inputs {
+		tb, ts := timeOf(gen(big)), timeOf(gen(small))
+		t.Logf("%-26s 2 MiB %8s   256 KiB %8s", name, tb.Round(time.Millisecond), ts.Round(100*time.Microsecond))
+		if tb > 3*time.Second {
+			t.Errorf("%s: %s for 2 MiB", name, tb)
+		}
+		if ts > 0 && tb > 40*ts+50*time.Millisecond {
+			t.Errorf("%s: 2 MiB took %s, 256 KiB took %s: not linear", name, tb, ts)
+		}
 	}
 }

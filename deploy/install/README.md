@@ -617,6 +617,17 @@ NOTE='adr-0033 headers and bodies' install.sh <site.env> start
 - 混合：一个池 OTLP、一个池 syslog，同一个 logd：入口池 4 行、出站池 3 行，各自的 `req_id` 都在；logd 计数行里 `otlp_copy` 是入口池标准输出的副本数。
 - 没有做：真机；systemd 与 root 下的单元；Fabric 的池（只在 Fabric 套件上量了「重启不重发」，OTLP 的切换没有走）；`ops` 脚本本身没有跑（单元和令牌文件的生成靠契约测试）；从容器里够到 `172.17.0.1:4318` 是演练里的网关容器做到的，没有另外在宿主机的防火墙下量。
 
+### 大正文在控制台里（ADR-0033 工作包 4 的控制台一半）：宿主机上要手改的
+
+OTLP 池的正文每个方向可以到 2 MiB。控制台这一边不让它整个走一遍：**请求详情只给每个方向遮过的头 100 KiB**（应答约 0.2 MB，不是 4 MB），「显示全部」再取剩下的（仍然遮过，一次最多 8 MiB），「显示完整」（展开没遮的整份，写一行审计）一次给整份，最多约 2.4 MB（两个方向的正文各最多 2 MiB，JSON 转义之后更大一点）。所以路上能碰到的是这几个 2 到 8 MB 的 JSON 应答，对着本机的真镜像量过（`nginx:1.27-alpine` 加 `deploy/install/nginx-ops-location.example.conf` 里 `/ops/` 的那几行指令，`oauth2-proxy` 用 `compose/oauth2-proxy.yml` 钉的镜像，后面是个吐 8 MiB JSON 的小服务）：
+
+- 8 MiB 的 JSON 一次到齐，逐字节相同，72 毫秒；
+- 应答中间停 5 秒再接着给：照样到齐（`proxy_read_timeout 15s` 是两次读之间的间隔，不是整个应答的时限）；
+- 应答停了 20 秒：nginx 在 15 秒切掉（`upstream timed out`）。控制台自己读正文的时限是 12 秒（原来 15 秒，与 nginx 的一样长，会抢跑），所以读不出时先答 `unreadable`，不会被切成半截 JSON；
+- 缓冲：`proxy_buffers 8 16k`（128 KB）装不下的应答 nginx 写到临时文件（`proxy_max_temp_file_size` 缺省 1 GB），要 nginx 的临时目录（缺省 `/var/lib/nginx/proxy` 一类）可写、有地方放几个 8 MB；**没有要改的**，除非你的站点配置里关了 `proxy_buffering` 或设了很小的 `proxy_max_temp_file_size`（那样 8 MB 的应答会被切，要么放开要么别关）。
+
+**已装的宿主机不用手改任何东西**：`/ops/` 的指令、`oauth2-proxy.yaml` 的 120 秒、控制台的单元都够用；新的是控制台二进制与页面（`ops` 再跑一遍、重启控制台）。没有开 gzip（也不要为了这个开：应答里有个人信息的片段，压缩加 TLS 是 BREACH 的条件，2.4 MB 在回环到 nginx 之后的那一跳上不算大）。
+
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 
 - 控制台自己验访问令牌：RS256、签发者、受众 `idp-ops-console`（`ops.env` 的 `AUDIENCE`）、`exp`；取 `sub`。令牌放在 oauth2-proxy 发给上游的 `X-Forwarded-Access-Token` 里（`oauth2-proxy.yaml` 的 `injectRequestHeaders`：用 alpha 配置时 `--pass-access-token` **不起作用**，上游收到的头是空的）。控制台不读任何身份头。

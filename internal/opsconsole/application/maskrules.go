@@ -209,12 +209,20 @@ func companyKey(ws []string) bool {
 
 // classify：key 在 ancestors（外层的键，从外到里，不分大小写）之下算不算个人信息，算的话按哪一种显示。
 func classify(key string, ancestors []string) class {
-	k := strings.ToLower(key)
+	lower := make([]string, len(ancestors))
+	for i, a := range ancestors {
+		lower[i] = strings.ToLower(a)
+	}
+	return classifyLower(key, strings.ToLower(key), lower)
+}
+
+// classifyLower 与 classify 一样，祖先与键的小写由调用的人给（扫描器在每个容器上只算一次）。
+func classifyLower(key, k string, lowerAncestors []string) class {
 	if c, ok := namedAnywhere[k]; ok {
 		return c
 	}
-	for _, a := range ancestors {
-		if fields, ok := namedUnder[strings.ToLower(a)]; ok {
+	for _, a := range lowerAncestors {
+		if fields, ok := namedUnder[a]; ok {
 			if c, ok := fields[k]; ok {
 				return c
 			}

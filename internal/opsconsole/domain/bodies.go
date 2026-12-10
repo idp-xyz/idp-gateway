@@ -81,10 +81,15 @@ type FullSide struct {
 	Body         *string        `json:"body"`
 	BodyMasked   bool           `json:"body_masked"`
 	MaskedCount  int            `json:"masked_count"` // body 里有几个值被遮了（body_masked 为真时 ≥ 1）
-	DigitHint    bool           `json:"digit_hint"`   // 没有任何规则命中、而正文里有 8 位以上的数字串：页面提示「这里可能有没遮住的个人信息」
-	BodySize     *int64         `json:"body_size"`
-	BodyTrunc    bool           `json:"body_truncated"`
-	Why          *string        `json:"why"`
+	// Body 只是遮过的正文的头一段（至多 DefaultBodyPart 个字节，在字符和遮住的值的边界上断）；BodyTotal 是遮过的整份的字节数，
+	// BodyShown 是 Body 的字节数，BodyMore 为真是还有，要另取（GET /v1/requests/body）。整份未遮的正文永远不在这个应答里。
+	BodyTotal int     `json:"body_total"`
+	BodyShown int     `json:"body_shown"`
+	BodyMore  bool    `json:"body_more"`
+	DigitHint bool    `json:"digit_hint"` // 没有任何规则命中、而正文里有 8 位以上的数字串：页面提示「这里可能有没遮住的个人信息」
+	BodySize  *int64  `json:"body_size"`
+	BodyTrunc bool    `json:"body_truncated"`
+	Why       *string `json:"why"`
 }
 
 // FactsSide 是查看者看到的一个方向：头记没记、正文的状态与大小、有没有被截、没记的原因。没有头的名字，没有头的值，没有正文，
@@ -125,4 +130,24 @@ type RevealedBody struct {
 	Body      *string     `json:"body"`
 	BodySize  *int64      `json:"body_size"`
 	BodyTrunc bool        `json:"body_truncated"`
+}
+
+// 一次给多少正文（ADR-0033 工作包 4）：2 MiB 的正文整个放进应答和页面又慢又没有必要，默认给头 100 KiB。
+// 100 KiB 的 JSON 缩进后约 3000 行、遮住的值几百个，页面在一帧里排得完（工作包 4 的控制台量过）；再要就另取，最多一次 8 MiB。
+const (
+	DefaultBodyPart = 100 << 10
+	MinBodyPart     = 1 << 10
+	MaxBodyPart     = 8 << 20
+)
+
+// BodyPart 是 GET /v1/requests/body 的应答：遮过的正文从 Offset 起的一段。Text 是这一段；Next 是下一段从哪里起（没有了是 nil）；
+// Total 是遮过的整份的字节数。操作员才有（查看者 403）。
+type BodyPart struct {
+	State  BodiesState `json:"state"`
+	ReqID  string      `json:"req_id"`
+	Side   string      `json:"side"`
+	Offset int         `json:"offset"`
+	Text   *string     `json:"text"`
+	Next   *int        `json:"next"`
+	Total  int         `json:"total"`
 }

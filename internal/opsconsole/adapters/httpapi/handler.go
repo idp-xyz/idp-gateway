@@ -76,6 +76,7 @@ func New(o Options) http.Handler {
 		"/v1/overview":             {get: h.overview},
 		"/v1/requests":             {get: h.requests},
 		"/v1/requests/detail":      {get: h.requestDetail},
+		"/v1/requests/body":        {get: h.requestBodyPart},
 		"/v1/requests/body/reveal": {write: h.revealBody},
 		"/v1/stats":                {get: h.stats},
 		"/v1/blocks":               {get: h.blocks, write: h.addBlock},

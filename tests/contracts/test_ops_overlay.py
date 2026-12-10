@@ -465,6 +465,41 @@ class SiteChecks(unittest.TestCase):
         # and the real compiler reads the key under that name
         self.assertIn('json:"record_bodies,omitempty"', text('internal/routecompile/domain/ingress.go'))
 
+    def test_the_ingress_spec_install_sh_writes_goes_through_the_real_compiler(self):
+        """The first version of the RECORD_BODIES=0 step wrote record_bodies at the top level, which the compiler refuses as an unknown field,
+        and no test fed the script's output to the compiler. This one does: the spec install.sh produces for 0 and for 1 is compiled by
+        the real gateway-control; with 0 the snapshot has none of the headers-and-bodies fields, with 1 it has them."""
+        go = shutil.which('go') or '/usr/local/go/bin/go'
+        if not os.access(go, os.X_OK):
+            self.skipTest('no go')
+        sh = text('deploy/install/install/install.sh')
+        snippet = re.search(r"<<'PY' \|\| exit 2\n(.*?)\nPY\n", sh, re.S).group(1)
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            built = subprocess.run([go, 'build', '-o', str(t / 'gateway-control'), './cmd/gateway-control'], cwd=R, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            fields = {}
+            for want in ('1', '0'):
+                spec = t / f'spec-{want}.json'
+                done = subprocess.run(['python3', '-I', '-c', snippet, str(R / 'contracts/gateway/ingress-compile-spec.example.json'), str(spec), want], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                compiled = subprocess.run([str(t / 'gateway-control'), 'compile', '--spec', str(spec), '--output-gateway', str(t / f'g-{want}.yaml'),
+                                           '--output-policy', str(t / f'p-{want}.json')], capture_output=True, text=True)
+                self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+                self.assertIn('"outcome":"COMPILED"', compiled.stdout)
+                fields[want] = (t / f'g-{want}.yaml').read_text()
+            self.assertIn('req_body', fields['1'])
+            self.assertIn('resp_body', fields['1'])
+            for name in ('req_body', 'resp_body', 'req_h', 'req_id'):
+                self.assertNotIn(name, fields['0'], f'{name} is still in the snapshot compiled from a spec with RECORD_BODIES=0')
+            # and a top-level record_bodies is what the compiler refuses (the mistake this test is for)
+            wrong = json.loads((R / 'contracts/gateway/ingress-compile-spec.example.json').read_text())
+            wrong['record_bodies'] = False
+            (t / 'wrong.json').write_text(json.dumps(wrong))
+            refused = subprocess.run([str(t / 'gateway-control'), 'compile', '--spec', str(t / 'wrong.json'), '--output-gateway', str(t / 'w.yaml'), '--output-policy', str(t / 'w.json')],
+                                     capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0, 'the compiler must refuse a top-level record_bodies')
+
     def test_the_keeper_port_needs_the_ops_ca_and_a_port_of_its_own(self):
         self.refused('OPS_CA_FILE', KEEPER_OPS_PORT='9651', OPS_CA_FILE='', OPS_AUTHZ_PORT='')
         self.refused('KEEPER_OPS_PORT', KEEPER_OPS_PORT='abc')

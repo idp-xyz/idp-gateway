@@ -4,13 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.idp.xyz/idp-gateway/internal/opsconsole/domain"
 )
 
 // bodiesTimeout：一次找正文最多花多久。带正文的一天很大时是秒的量级（ADR-0033 量到的第 28 条），读不完就当读不了。
-const bodiesTimeout = 15 * time.Second
+const bodiesTimeout = 12 * time.Second
 
 // RequestBodies 取一个请求的请求头与正文（ADR-0033 决策 1、8）。ts 与 reqID 来自请求列表里这一条网关行的 ts 与 req_id。
 //
@@ -87,10 +89,114 @@ func present(view domain.BodiesView, in domain.StoredSide) any {
 	}
 	if in.BodyState == "recorded" {
 		m := MaskBody(in.Body, contentTypeOf(in.Headers), in.BodyTrunc)
-		side.Body = &m.Text
+		first, next := cutPart(m.Text, 0, domain.DefaultBodyPart)
+		side.Body = &first
+		side.BodyTotal, side.BodyShown, side.BodyMore = len(m.Text), len(first), next >= 0
 		side.BodyMasked, side.MaskedCount, side.DigitHint = m.Count > 0, m.Count, m.Hint()
 	}
 	return side
+}
+
+// cutPart 从遮过的文字 text 的 offset 起取至多 limit 个字节：在字符的边界上断（不把一个 UTF-8 字符断开），也不断在一个遮住的值
+// 里面（MaskStart 与 MaskEnd 之间，页面靠它们标出遮住的值；断在里面，下一段开头就没有起始标记了）。返回这一段和下一段的起点（没有了是 -1）。
+// offset 必须是字符的开头；limit 至少 MinBodyPart（所以一定往前走）。遮罩是对整份做的，这里只是切输出，所以各段接起来就是整份。
+func cutPart(text string, offset, limit int) (string, int) {
+	if offset >= len(text) {
+		return "", -1
+	}
+	end := offset + limit
+	if end >= len(text) || end < offset {
+		return text[offset:], -1
+	}
+	for end > offset && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	if end == offset { // limit 比一个字符还小：至少给一个字符，一定往前走
+		for end++; end < len(text) && !utf8.RuneStart(text[end]); end++ {
+		}
+	}
+	seg := text[offset:end]
+	if ls := strings.LastIndex(seg, string(MaskStart)); ls > strings.LastIndex(seg, string(MaskEnd)) { // 断在遮住的值里
+		if ls > 0 {
+			end = offset + ls
+		} else if i := strings.Index(text[offset:], string(MaskEnd)); i >= 0 {
+			end = offset + i + len(string(MaskEnd))
+		} else {
+			end = len(text)
+		}
+	}
+	if end >= len(text) {
+		return text[offset:], -1
+	}
+	return text[offset:end], end
+}
+
+// RequestBodyPart 取一个请求的一个方向的遮过的正文的一段（GET /v1/requests/body）。只有操作员（正文文字只给操作员，查看者 403）；
+// 给的永远是遮过的；整份没遮的只有 RevealBody 给，而且要写审计。offset 与 limit 的意思见 cutPart；limit 缺省是 DefaultBodyPart。
+// 每次都是读一遍、遮一遍整份再切（遮罩要上下文，从中间的一段是遮不了的）：2 MiB 的正文约 90 毫秒。
+func (s *Service) RequestBodyPart(ctx context.Context, who Principal, poolName, ts, reqID, side string, offset, limit int) (domain.BodyPart, error) {
+	if !who.Role.CanWrite() {
+		return domain.BodyPart{}, ErrForbidden
+	}
+	if side != "req" && side != "resp" {
+		return domain.BodyPart{}, fmt.Errorf("%w: side must be req or resp", ErrBadRequest)
+	}
+	if limit == 0 {
+		limit = domain.DefaultBodyPart
+	}
+	if offset < 0 || limit < domain.MinBodyPart || limit > domain.MaxBodyPart {
+		return domain.BodyPart{}, fmt.Errorf("%w: offset or limit out of range", ErrBadRequest)
+	}
+	if !validReqID(reqID) {
+		return domain.BodyPart{}, fmt.Errorf("%w: req_id", ErrBadRequest)
+	}
+	p, err := s.pool(poolName, "")
+	if err != nil {
+		return domain.BodyPart{}, err
+	}
+	if p.LogRoot == "" || s.Bodies == nil {
+		return domain.BodyPart{}, fmt.Errorf("%w: pool %q has no log_root", ErrNotConfigured, p.Name)
+	}
+	at, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return domain.BodyPart{}, fmt.Errorf("%w: ts is not RFC 3339", ErrBadRequest)
+	}
+	out := domain.BodyPart{State: domain.BodiesOK, ReqID: reqID, Side: side, Offset: offset}
+	ctx, cancel := context.WithTimeout(ctx, bodiesTimeout)
+	defer cancel()
+	stored, err := s.Bodies.Find(ctx, domain.BodiesKey{Pool: p, Ts: at, ReqID: reqID})
+	switch {
+	case err == nil:
+	case errors.Is(err, domain.ErrBodiesFileMissing):
+		out.State = domain.BodiesFileMissing
+		return out, nil
+	case errors.Is(err, domain.ErrBodiesNotInFile):
+		out.State = domain.BodiesNotInFile
+		return out, nil
+	default:
+		s.Log.Warn("bodies file unreadable", "pool", p.Name, "error", err.Error())
+		out.State = domain.BodiesUnreadable
+		return out, nil
+	}
+	chosen := stored.Req
+	if side == "resp" {
+		chosen = stored.Resp
+	}
+	if chosen.BodyState != "recorded" {
+		out.State = domain.RevealNoBody
+		return out, nil
+	}
+	m := MaskBody(chosen.Body, contentTypeOf(chosen.Headers), chosen.BodyTrunc)
+	out.Total = len(m.Text)
+	if offset > len(m.Text) || (offset < len(m.Text) && !utf8.RuneStart(m.Text[offset])) {
+		return domain.BodyPart{}, fmt.Errorf("%w: offset is not the start of a character", ErrBadRequest)
+	}
+	text, next := cutPart(m.Text, offset, limit)
+	out.Text = &text
+	if next >= 0 {
+		out.Next = &next
+	}
+	return out, nil
 }
 
 func contentTypeOf(h map[string]any) string {

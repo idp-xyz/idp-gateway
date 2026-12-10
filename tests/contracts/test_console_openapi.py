@@ -30,6 +30,7 @@ class ConsoleOpenAPI(unittest.TestCase):
                 "/v1/overview",
                 "/v1/requests",
                 "/v1/requests/detail",
+                "/v1/requests/body",
                 "/v1/requests/body/reveal",
                 "/v1/stats",
                 "/v1/blocks",

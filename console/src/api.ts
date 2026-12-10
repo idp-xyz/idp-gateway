@@ -142,6 +142,10 @@ export type BodiesFull = BodiesFacts & {
   // 真：body 里有值被局部遮住了（夹在 \uE000 与 \uE001 之间），存下来的整份是完整的；假：没有命中任何规则，原文
   body_masked: boolean;
   masked_count: number;
+  // body 只是遮过的正文的头一段（至多 100 KiB）：body_total 是整份（遮过的）的字节数，body_shown 是 body 的，body_more 为真是还有
+  body_total: number;
+  body_shown: number;
+  body_more: boolean;
   // 没遮的部分里还有 8 位以上的数字串
   digit_hint: boolean;
 };
@@ -450,6 +454,9 @@ export const getRequests = (query: Query) => call<RequestResult>("GET", "request
 // 翻页：第一页不带 cursor，之后每页带上一页的 next_cursor（since、until 与别的条件不变，可以不再给 since 与 until）。
 export const getRequestPage = (query: RequestQuery) => call<RequestResult>("GET", "requests", { query });
 export const getRequestBodies = (query: { pool: string; ts: string; req_id: string }) => call<RequestBodies>("GET", "requests/detail", { query });
+// 遮过的正文的一段（GET /v1/requests/body）：从 offset 起；next 是下一段的起点，没有了是 null。永远是遮过的；只有操作员。
+export type BodyPart = { state: BodiesState | "no_body"; req_id: string; side: "req" | "resp"; offset: number; text: string | null; next: number | null; total: number };
+export const getBodyPart = (query: { pool: string; ts: string; req_id: string; side: "req" | "resp"; offset: number; limit: number }) => call<BodyPart>("GET", "requests/body", { query });
 // 「显示完整」：要操作员；后端先写一行审计才给正文。
 export const revealBody = (body: { pool: string; ts: string; req_id: string; side: "req" | "resp" }) => call<RevealedBody>("POST", "requests/body/reveal", { body });
 export const getStats = (query: StatsQuery) => call<StatsReport>("GET", "stats", { query });

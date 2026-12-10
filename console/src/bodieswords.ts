@@ -135,3 +135,20 @@ export function headersText(headers: Record<string, string | string[]>, masked: 
   const plain = Object.entries(headers).flatMap(([k, v]) => valuesOf(v).map((x) => `${k}: ${x}`));
   return [...plain, ...masked.map((m) => `${m.name}: ${m.value}`)].join("\n");
 }
+
+// 字节数写成人看的：1024 以内写字节，再往上 KB、MB（1 KB = 1024 字节）。
+export function fmtSize(n: number): string {
+  if (n < 1024) return `${n} 字节`;
+  if (n < 1024 * 1024) return `${Number((n / 1024).toFixed(n < 10 * 1024 ? 1 : 0))} KB`;
+  return `${(n / 1024 / 1024).toFixed(2)} MB`;
+}
+
+// 头的记录可能被网关这一路的上限截过吗？文件里没有「被截」的标记，只能看存下来的长度：syslog 一路的 req_h 全文至多 500 个字符、
+// req_h_masked 至多 1100 个（internal/routecompile/domain/bodylog.go 的 headerPlainChars、headerMaskedChars），被截的正好停在上限上。
+// OTLP 一路的上限是 65536，到不了。所以只有存下来的文字长到贴着 syslog 的上限才可能被截；贴着上限的 OTLP 池的头也会被说「可能」，
+// 要分清得有一个「头被截」的标记（流水线一边要在 bodies 文件的 side 里写它），在那之前这句话只在贴着上限时出现。
+export function headersMayBeCut(headers: Record<string, string | string[]>, masked: { name: string; value: string }[]): boolean {
+  const plain = Object.entries(headers).flatMap(([k, v]) => valuesOf(v).map((x) => `${k}: ${x}`)).join("\n").length;
+  const shortened = masked.map((m) => `${m.name}: ${m.value}`).join("\n").length;
+  return (plain >= 470 && plain <= 520) || (shortened >= 1030 && shortened <= 1110);
+}

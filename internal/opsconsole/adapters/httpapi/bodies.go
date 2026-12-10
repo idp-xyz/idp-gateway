@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"strconv"
 
 	"go.idp.xyz/idp-gateway/internal/opsconsole/application"
 )
@@ -24,6 +25,37 @@ func (h *handler) revealBody(w http.ResponseWriter, r *http.Request, p applicati
 		return
 	}
 	out, err := h.Service.RevealBody(r.Context(), p, body.Pool, body.Ts, body.ReqID, body.Side)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// requestBodyPart 是遮过的正文的一段（ADR-0033 工作包 4）：详情只给头一段，页面要看更多就来这里取。只有操作员；永远是遮过的。
+func (h *handler) requestBodyPart(w http.ResponseWriter, r *http.Request, who application.Principal) {
+	q := r.URL.Query()
+	for _, name := range []string{"pool", "ts", "req_id", "side"} {
+		if q.Get(name) == "" {
+			h.fail(w, badRequest(name+" is required"))
+			return
+		}
+	}
+	num := func(name string) (int, bool) {
+		raw := q.Get(name)
+		if raw == "" {
+			return 0, true
+		}
+		n, err := strconv.Atoi(raw)
+		return n, err == nil && n >= 0 && strconv.Itoa(n) == raw
+	}
+	offset, ok1 := num("offset")
+	limit, ok2 := num("limit")
+	if !ok1 || !ok2 {
+		h.fail(w, badRequest("offset and limit are non-negative integers"))
+		return
+	}
+	out, err := h.Service.RequestBodyPart(r.Context(), who, q.Get("pool"), q.Get("ts"), q.Get("req_id"), q.Get("side"), offset, limit)
 	if err != nil {
 		h.fail(w, err)
 		return

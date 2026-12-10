@@ -2,9 +2,9 @@
 // 只在打开详情时才取（列表不带）。操作员得到头与正文，查看者只得到事实（后端定，这里只是把得到的显示出来）。
 // 正文是后端给的那段文字：个人信息的值已经在后端遮过（夹在 MASK_START 与 MASK_END 之间，这里标出来）；
 // 「显示完整」是另一个请求，后端先写审计才给；展开的整份只放在这一块的状态里，离开这个请求或刷新就没有了。
-import { useEffect, useRef, useState } from "react";
-import { getRequestBodies, revealBody, type BodiesFacts, type BodiesFull, type Failure, type RequestBodies as Bodies, type RequestRow } from "../api";
-import { KIND_WORD, contentTypeOf, headersText, segments, shapeOf, stripMarks, valuesOf, type BodyShape } from "../bodieswords";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { getBodyPart, getRequestBodies, revealBody, type BodiesFacts, type BodiesFull, type Failure, type RequestBodies as Bodies, type RequestRow } from "../api";
+import { KIND_WORD, contentTypeOf, fmtSize, headersMayBeCut, headersText, segments, shapeOf, stripMarks, valuesOf, type BodyShape } from "../bodieswords";
 import { lookup } from "../wording";
 import { Badge, ErrorNotice, LoadError, Modal, Notice } from "../ui";
 
@@ -65,15 +65,55 @@ function Why({ why, size }: { why: string | null; size?: number | null }) {
   return l.known ? <>{l.text}{sizeText}</> : <>没有记；原因码 {l.raw}（对照表里没有）。{sizeText}</>;
 }
 
+const byteLen = (t: string) => new TextEncoder().encode(t).length;
+const WHOLE_LIMIT = 8 << 20; // 一次取到底（后端的上限）
+
 function Block({ title, side, early, where }: { title: string; side: BodiesFacts | BodiesFull; early: boolean; where: Where }) {
   const full = isFull(side) ? side : null;
   const [revealed, setRevealed] = useState<string | null>(null); // 展开的整份正文：只在这里，随这个请求一起没有
   const [wide, setWide] = useState(false);
-  const text = revealed ?? full?.body ?? null;
-  const shape = full && full.body_state === "recorded" && text !== null ? shapeOf(text, contentTypeOf(full.headers), side.body_truncated) : null;
+  // 遮过的正文：详情只给头一段（body_more 为真时），「显示全部」按需再取，仍然是遮过的；已取到多少字节记在 loaded
+  const [maskedText, setMaskedText] = useState(full?.body ?? "");
+  const [loaded, setLoaded] = useState(full?.body_shown ?? 0);
+  const [more, setMore] = useState(full?.body_more ?? false);
+  const [loading, setLoading] = useState(false);
+  const [loadErr, setLoadErr] = useState<Failure | string | null>(null);
+  const wasPaged = full?.body_more ?? false;
+  const partial = revealed === null && more;
+  const text = full && full.body_state === "recorded" ? (revealed ?? maskedText) : null;
+  const ct = full ? contentTypeOf(full.headers) : "";
+  const shape = useMemo(() => (text !== null ? shapeOf(text, ct, !!full?.body_truncated || partial) : null), [text, ct, full?.body_truncated, partial]);
+  async function showAll() {
+    setLoading(true);
+    setLoadErr(null);
+    let acc = maskedText;
+    let at = loaded;
+    for (let round = 0; round < 8; round++) {
+      const r = await getBodyPart({ ...where, offset: at, limit: WHOLE_LIMIT });
+      if (!r.ok) {
+        setLoadErr(r);
+        break;
+      }
+      if (r.data.state !== "ok" || r.data.text === null) {
+        setLoadErr(lookup(r.data.state === "no_body" ? "reveal_state" : "bodies_state", r.data.state).text);
+        break;
+      }
+      acc += r.data.text;
+      at += byteLen(r.data.text);
+      setMaskedText(acc);
+      setLoaded(at);
+      if (r.data.next === null) {
+        setMore(false);
+        break;
+      }
+      at = r.data.next;
+    }
+    setLoading(false);
+  }
+  const paging = { wasPaged, partial, loaded, total: full?.body_total ?? 0, loading, loadErr, onShowAll: () => void showAll() };
   const summary = full
     ? full.body_state === "recorded"
-      ? `${shape ? KIND_WORD[shape.kind] : ""}${side.body_size !== null ? `，${bytes(side.body_size)}` : ""}${side.body_truncated ? "，已截断" : ""}`
+      ? `${shape ? KIND_WORD[shape.kind] : ""}${side.body_size !== null ? `，${bytes(side.body_size)}` : ""}${side.body_truncated ? "，已截断" : ""}${partial ? `，显示前 ${fmtSize(loaded)}` : ""}`
       : full.body_state === "empty"
         ? "没有正文"
         : "正文没有记"
@@ -86,10 +126,10 @@ function Block({ title, side, early, where }: { title: string; side: BodiesFacts
       </summary>
       {full ? (
         <>
-          <FullBlock title={title} side={full} early={early} shape={shape} where={where} revealed={revealed} onReveal={setRevealed} onWide={() => setWide(true)} />
+          <FullBlock title={title} side={full} early={early} shape={shape} where={where} revealed={revealed} onReveal={setRevealed} paging={paging} onWide={() => setWide(true)} />
           <Modal open={wide} onClose={() => setWide(false)} title={`${title}：请求头与正文`}>
             <div className="bd-wide">
-              <FullBlock title={title} side={full} early={early} shape={shape} where={where} revealed={revealed} onReveal={setRevealed} inModal />
+              <FullBlock title={title} side={full} early={early} shape={shape} where={where} revealed={revealed} onReveal={setRevealed} paging={paging} inModal />
             </div>
             <div className="form-actions">
               <button type="button" className="btn" data-autofocus onClick={() => setWide(false)}>关闭</button>
@@ -129,8 +169,61 @@ function FactsBlock({ title, side }: { title: string; side: BodiesFacts }) {
   );
 }
 
+// 渐进地排：一大段文字（几 MB）不一次放进页面，先排前面的行，滚到底再排后面的（IntersectionObserver，没有它就一次排完）。
+// 每一块 LINES_PER_CHUNK 行；遮住的值不跨行，所以按行切不会把一个标记切开。
+const LINES_PER_CHUNK = 400;
+const FIRST_CHUNKS = 3;
+function useProgressive(total: number, step: number, first: number) {
+  const [count, setCount] = useState(Math.min(total, first));
+  const sentinel = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => setCount((c) => Math.min(total, Math.max(c, first))), [total, first]);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || count >= total) return;
+    if (typeof IntersectionObserver === "undefined") return setCount(total);
+    const root = el.closest<HTMLElement>(".bd-view");
+    const io = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && setCount((c) => Math.min(total, c + step)), { root, rootMargin: "600px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [count, total, step]);
+  return { count, sentinel };
+}
+
+function ChunkedText({ text }: { text: string }) {
+  const chunks = useMemo(() => {
+    const lines = text.split("\n");
+    const out: string[] = [];
+    for (let i = 0; i < lines.length; i += LINES_PER_CHUNK) out.push(lines.slice(i, i + LINES_PER_CHUNK).join("\n") + (i + LINES_PER_CHUNK < lines.length ? "\n" : ""));
+    return out;
+  }, [text]);
+  const { count, sentinel } = useProgressive(chunks.length, 4, FIRST_CHUNKS);
+  return (
+    <>
+      {chunks.slice(0, count).map((c, i) => (
+        <Marked key={i} text={c} />
+      ))}
+      {count < chunks.length ? <span ref={sentinel} className="bd-sentinel" aria-hidden="true" data-more-lines={chunks.length - count} /> : null}
+    </>
+  );
+}
+
+function FormRows({ rows }: { rows: { key: string; value: string }[] }) {
+  const { count, sentinel } = useProgressive(rows.length, 1000, 1000);
+  return (
+    <dl className="bd-form">
+      {rows.slice(0, count).map((r, i) => (
+        <div key={i} className="bd-h">
+          <dt className="mono"><Marked text={r.key} /></dt>
+          <dd className="mono"><Marked text={r.value} /></dd>
+        </div>
+      ))}
+      {count < rows.length ? <span ref={sentinel} className="bd-sentinel" aria-hidden="true" /> : null}
+    </dl>
+  );
+}
+
 // 遮住的值标出来（不只是文字里的星号：读的人要分得出遮住的值和正文里真有的 ****）
-function Marked({ text }: { text: string }) {
+const Marked = memo(function Marked({ text }: { text: string }) {
   return (
     <>
       {segments(text).map((s, i) =>
@@ -142,7 +235,7 @@ function Marked({ text }: { text: string }) {
       )}
     </>
   );
-}
+});
 
 function FullBlock(p: {
   title: string;
@@ -152,10 +245,11 @@ function FullBlock(p: {
   where: Where;
   revealed: string | null;
   onReveal: (whole: string) => void;
+  paging: { wasPaged: boolean; partial: boolean; loaded: number; total: number; loading: boolean; loadErr: Failure | string | null; onShowAll: () => void };
   onWide?: () => void;
   inModal?: boolean;
 }) {
-  const { title, side, early, shape, where, revealed } = p;
+  const { title, side, early, shape, where, revealed, paging } = p;
   const names = Object.keys(side.headers);
   const hasHeaders = names.length > 0 || side.masked.length > 0;
   const [busy, setBusy] = useState(false);
@@ -171,6 +265,7 @@ function FullBlock(p: {
   }
   const hidden = side.body_masked && revealed === null;
   const copyText = shape ? stripMarks(shape.text) : "";
+  const copyWhat = paging.partial ? `已显示的前 ${fmtSize(paging.loaded)}` : `${title}正文`;
   const inM = p.inModal ? "（放大）" : "";
   return (
     <div className="bd-body-wrap">
@@ -188,12 +283,27 @@ function FullBlock(p: {
             {side.body_truncated ? <Badge tone="warn" icon="✂">已截断，原始 {side.body_size ?? "?"} 字节</Badge> : null}
             {revealed !== null ? <Badge tone="unknown" icon="i">已显示完整，已记入修改记录</Badge> : null}
           </p>
+          {paging.wasPaged ? (
+            <div className="bd-partline" data-partial={paging.partial ? "true" : "false"}>
+              <p>
+                正文共 {fmtSize(revealed !== null ? new TextEncoder().encode(revealed).length : side.body_total)}，
+                {paging.partial ? `现在显示前 ${fmtSize(paging.loaded)}` : "已全部显示"}
+                {revealed !== null ? "（整份，没遮）" : ""}。
+              </p>
+              {paging.partial ? (
+                <button type="button" className="btn btn-sm" disabled={paging.loading} onClick={paging.onShowAll}>
+                  {paging.loading ? "正在取…" : "显示全部"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {paging.loadErr ? <ErrorNotice error={paging.loadErr} /> : null}
           {side.body_truncated && shape.kind === "json" && shape.partial ? <p className="hint">只记了前面一部分，JSON 在这里断了，缩进只排到断的地方。</p> : null}
           {side.body_truncated && shape.kind === "text" && /^\s*[{[]/.test(side.body ?? "") ? <p className="hint">只记了前面一部分，不是完整的 JSON，所以按文字显示。</p> : null}
           {hidden ? (
             <div className="bd-maskline" data-masked-count={side.masked_count}>
               <p>
-                有 {side.masked_count} 个值被局部遮住了，遮住的值是这个样子：<mark className="bd-mask" data-legend="true">138****0123</mark>。存下来的整份是完整的。
+                {paging.partial ? "整份正文里" : ""}有 {side.masked_count} 个值被局部遮住了，遮住的值是这个样子：<mark className="bd-mask" data-legend="true">138****0123</mark>。存下来的整份是完整的。
               </p>
               <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void reveal()}>
                 {busy ? "正在显示…" : "显示完整"}
@@ -205,21 +315,15 @@ function FullBlock(p: {
           {revealed === null && side.digit_hint ? <p className="hint bd-digit">这里可能有没遮住的个人信息：没遮的部分里有 8 位以上的数字串，不在任何字段规则里。</p> : null}
           {shape.kind === "form" ? (
             <div className="bd-view" role="region" aria-label={`${title}正文（表单）${inM}`} tabIndex={0}>
-              <dl className="bd-form">
-                {shape.rows.map((r, i) => (
-                  <div key={i} className="bd-h">
-                    <dt className="mono"><Marked text={r.key} /></dt>
-                    <dd className="mono"><Marked text={r.value} /></dd>
-                  </div>
-                ))}
-              </dl>
+              <FormRows rows={shape.rows} />
             </div>
           ) : (
-            <pre className="bd-view" role="region" aria-label={`${title}正文${inM}`} tabIndex={0} data-kind={shape.kind}><Marked text={shape.text} /></pre>
+            <pre className="bd-view" role="region" aria-label={`${title}正文${inM}`} tabIndex={0} data-kind={shape.kind}><ChunkedText text={shape.text} /></pre>
           )}
           <div className="bd-actions">
-            <CopyText text={copyText} what={`${title}正文`} />
+            <CopyText text={copyText} what={copyWhat} />
           </div>
+          {paging.partial ? <p className="hint bd-copy-note">复制的只是已显示的这一部分，不是正文的全部；要全部先点「显示全部」。</p> : null}
           {revealed !== null ? <p className="hint bd-reveal-note">这一次展开已经记入修改记录。离开这个请求或刷新页面就回到遮住的样子。</p> : null}
           {err ? <ErrorNotice error={err} /> : null}
         </>
@@ -262,7 +366,7 @@ function FullBlock(p: {
             ))}
           </dl>
           {side.masked.length > 0 ? <p className="hint bd-why">已缩短：网关在记下之前就把这个值缩短了，完整的值哪里也没有存。</p> : null}
-          <p className="hint bd-headers-note">头很多或很长时，这里只有前面一部分，列表可能不完整。</p>
+          {headersMayBeCut(side.headers, side.masked) ? <p className="hint bd-headers-note">头的记录长到了日志一路的上限，后面的头可能没有记下来。</p> : null}
           <CopyText text={headersText(side.headers, side.masked)} what={`${title}头`} />
         </>
       )}

@@ -57,7 +57,7 @@ import { derive, search as searchRequests } from "./requests.mjs";
 import { stats as statsReport } from "./stats.mjs";
 import { poolDetail } from "./pooldetail.mjs";
 import { rollback, view } from "./rollback.mjs";
-import { detail as bodiesDetail, reveal as bodiesReveal, withReqIds } from "./bodies.mjs";
+import { bodyPart, detail as bodiesDetail, reveal as bodiesReveal, withReqIds } from "./bodies.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = new Map();
@@ -195,6 +195,12 @@ async function api(req, res, url, scenario) {
     bucket.push(record);
     if (req.method !== "GET") return reply(405, { error: "method_not_allowed" }, { Allow: "GET" });
     const out = bodiesDetail(fixtures.request_bodies, url.searchParams, scenario.name === "viewer" ? "viewer" : "operator", POOLS, scenario.name === "poolBodiesOff");
+    return reply(out.status, out.body);
+  }
+  if (route === "/v1/requests/body") {
+    bucket.push(record);
+    if (req.method !== "GET") return reply(405, { error: "method_not_allowed" }, { Allow: "GET" });
+    const out = bodyPart(fixtures.request_bodies, url.searchParams, scenario.name === "viewer" ? "viewer" : "operator", POOLS);
     return reply(out.status, out.body);
   }
   const known = route in fixtures.get || route in fixtures.post || route === "/v1/requests/body/reveal";

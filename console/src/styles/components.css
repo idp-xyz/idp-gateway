@@ -371,3 +371,9 @@ div.bd-view { white-space: normal; }
 .bd-wide .bd-h { grid-template-columns: minmax(0, 12rem) minmax(0, 1fr); }
 dialog.modal:has(.bd-wide) { width: min(64rem, calc(100vw - 2rem)); }
 @media (max-width: 40rem) { .bd-wide .bd-h { grid-template-columns: minmax(0, 1fr); } }
+
+/* 大正文：头一段加「显示全部」；渐进地排的哨兵不占地方 */
+.bd-partline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-3); font-size: var(--fs-sm); }
+.bd-partline > p { flex: 1 1 14rem; min-width: 0; margin: 0; }
+.bd-sentinel { display: block; height: 1px; }
+.bd-copy-note { margin: 0; }

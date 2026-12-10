@@ -239,7 +239,7 @@ paths:
         and tell it from a literal ****. A body cut by the gateway at 2000 characters is masked by a scanner that tolerates the cut: a matched
         value that is cut off is hidden whole. view facts (viewers): per direction only whether the headers were recorded, the
         body state, size, truncation and why - no header names, no values, no body text, and the fields for them do not exist.
-        The work is bounded: one day file is read once, sequentially, at most 15 seconds.
+        The work is bounded: the line is found by the day's req_id index when there is one (else one day file is read once, sequentially), at most 15 seconds.
       parameters:
         - {in: query, name: pool, required: true, schema: {type: string}}
         - {in: query, name: ts, required: true, description: "The gateway line's ts", schema: {type: string, format: date-time}}
@@ -250,6 +250,35 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/RequestBodies"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool, or the pool has no log directory}
+  /v1/requests/body:
+    get:
+      summary: A part of one side's masked body (ADR-0033 work package 4; operators only)
+      description: >
+        GET /v1/requests/detail gives only the first part of each body (at most 100 KiB of the masked text, cut between characters
+        and never inside a hidden value) with body_total, body_shown and body_more. This gives the rest, or any part: the masked text
+        from offset (a byte offset the previous answer gave as next, or 0), at most limit bytes (default 102400, 1024 to 8388608; an
+        answer may be a few bytes longer to finish a character or a hidden value). The text is always the masked one, however it is
+        asked for: the whole unmasked body is only given by POST /v1/requests/body/reveal, which writes an audit line. Reading parts
+        writes none. Operators only (a viewer gets 403 and nothing is read). Masking needs the whole body for context, so each call
+        reads and masks the whole body and cuts the output (about 90 ms for 2 MiB); the parts of one body add up to exactly the masked
+        text. States as for the detail, plus no_body (this side has no recorded body).
+      parameters:
+        - {in: query, name: pool, required: true, schema: {type: string}}
+        - {in: query, name: ts, required: true, schema: {type: string, format: date-time}}
+        - {in: query, name: req_id, required: true, schema: {type: string, maxLength: 64, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*$"}}
+        - {in: query, name: side, required: true, schema: {type: string, enum: [req, resp]}}
+        - {in: query, name: offset, schema: {type: integer, minimum: 0, default: 0}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1024, maximum: 8388608, default: 102400}}
+      responses:
+        "200":
+          description: The state and, when ok, the part
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/BodyPart"}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
@@ -1348,6 +1377,18 @@ components:
         body: {type: string, nullable: true, description: "The whole stored text of this side; null unless state is ok"}
         body_size: {type: integer, nullable: true}
         body_truncated: {type: boolean}
+    BodyPart:
+      type: object
+      additionalProperties: false
+      required: [state, req_id, side, offset, text, next, total]
+      properties:
+        state: {type: string, enum: [ok, no_req_id, pool_off, file_missing, not_in_file, unreadable, no_body]}
+        req_id: {type: string}
+        side: {type: string, enum: [req, resp]}
+        offset: {type: integer}
+        text: {type: string, nullable: true, description: "The masked text from offset; null unless state is ok"}
+        next: {type: integer, nullable: true, description: "Where the next part starts; null at the end"}
+        total: {type: integer, description: "Bytes of the whole masked text (0 unless state is ok)"}
     RequestBodies:
       type: object
       additionalProperties: false
@@ -1367,7 +1408,7 @@ components:
     BodiesFullSide:
       type: object
       additionalProperties: false
-      required: [headers_state, headers, masked, body_state, body, body_masked, masked_count, digit_hint, body_size, body_truncated, why]
+      required: [headers_state, headers, masked, body_state, body, body_masked, body_total, body_shown, body_more, masked_count, digit_hint, body_size, body_truncated, why]
       properties:
         headers_state: {type: string, enum: [recorded, not_recorded]}
         headers:
@@ -1385,6 +1426,9 @@ components:
             properties: {name: {type: string}, value: {type: string}}
         body_state: {type: string, enum: [recorded, empty, not_recorded]}
         body: {type: string, nullable: true, description: "The text to show; null unless body_state is recorded. At most 2000 characters in work package 1"}
+        body_total: {type: integer, description: "Bytes of the whole masked text (0 when no body is recorded)"}
+        body_shown: {type: integer, description: "Bytes of body: at most 102400, cut between characters and never inside a hidden value"}
+        body_more: {type: boolean, description: "True when body is only the first part; GET /v1/requests/body gives the rest, masked"}
         body_masked: {type: boolean, description: "True when some values in body are hidden (the stored copy is whole); false: nothing matched, the text is as recorded"}
         masked_count: {type: integer, minimum: 0, description: "How many values were hidden in body"}
         digit_hint: {type: boolean, description: "True when the part that was not hidden still has a run of 8 or more digits (the page says there may be personal data not covered by the rules)"}

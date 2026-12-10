@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -416,5 +418,149 @@ func TestParsePoolsReadsRecordBodies(t *testing.T) {
 		`{"name":"b","kind":"egress","pki_dir":"/p","log_root":"/l"}]`))
 	if err != nil || ps[0].RecordsBodies() || !ps[1].RecordsBodies() {
 		t.Fatalf("%+v %v", ps, err)
+	}
+}
+
+// ---- 大正文（ADR-0033 工作包 4）：默认只给头一段，其余另取，整份没遮的只有「显示完整」给，并且只写一行审计 ----
+
+const partURL = "/v1/requests/body?pool=wan&ts=2026-12-03T11:59:00.123456Z&req_id=7c1e0a3e-5b2f-4d6a-9c1d-0e4a8b2f4c6d"
+
+func bigLine(n int) (domain.StoredBodies, string) {
+	var b strings.Builder
+	b.WriteString("[")
+	for i := 0; b.Len() < n; i++ {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"id":%d,"receiverInfo":{"contact":"Person Number %d","phoneNo":"4155%07d","address":"%d Long Street 中文"},"note":"plain text %d"}`, i, i, i, i, i)
+	}
+	b.WriteString("]")
+	whole := b.String()
+	l := storedLine()
+	size := int64(len(whole))
+	l.Req.Headers = map[string]any{"content-type": "application/json"}
+	l.Req.Body, l.Req.BodySize, l.Req.BodyTrunc = whole, &size, false
+	return l, whole
+}
+
+func TestTheDefaultAnswerCarriesOnlyTheFirstPartOfABigBodyAndNeverTheWholeOne(t *testing.T) {
+	f, b := newBodiesFixture(t)
+	var whole string
+	b.line, whole = bigLine(400 << 10)
+	w := f.do(req{path: detailPath, token: f.token("owner")})
+	if w.Code != 200 {
+		t.Fatalf("%d", w.Code)
+	}
+	if w.Body.Len() > 2*domain.DefaultBodyPart+8192 {
+		t.Fatalf("the default answer is %d bytes for a %d byte body", w.Body.Len(), len(whole))
+	}
+	side := decodeMap(t, w.Body.String())["req"].(map[string]any)
+	if side["body_more"] != true || int(side["body_shown"].(float64)) > domain.DefaultBodyPart || int(side["body_total"].(float64)) < len(whole)/2 {
+		t.Fatalf("%v", map[string]any{"more": side["body_more"], "shown": side["body_shown"], "total": side["body_total"]})
+	}
+	if got := side["body"].(string); len(got) != int(side["body_shown"].(float64)) || strings.Contains(w.Body.String(), "Person Number 1000") && !strings.Contains(got, "Person Number 1000") {
+		t.Fatalf("shown does not match the body")
+	}
+	// 没遮的值哪里也没有：不在默认应答里，不在分段里
+	for _, secret := range []string{"Person Number 7", "4155000000", "7 Long Street"} {
+		if strings.Contains(w.Body.String(), secret) {
+			t.Fatalf("the default answer has %q", secret)
+		}
+	}
+	// 小的正文不受影响：整个在里面，没有「还有」
+	f2, _ := newRevealFixture(t)
+	small := decodeMap(t, f2.do(req{path: detailPath, token: f2.token("owner")}).Body.String())["req"].(map[string]any)
+	if small["body_more"] != false || small["body_shown"] != small["body_total"] {
+		t.Fatalf("%v", small)
+	}
+}
+
+func TestPartsAddUpToTheMaskedWholeAndAreOnlyForOperators(t *testing.T) {
+	f, b := newBodiesFixture(t)
+	b.line, _ = bigLine(300 << 10)
+	var detailBody string
+	{
+		raw := decodeMap(t, f.do(req{path: detailPath, token: f.token("owner")}).Body.String())["req"].(map[string]any)
+		detailBody = raw["body"].(string)
+	}
+	var got strings.Builder
+	offset, calls := 0, 0
+	for {
+		w := f.do(req{path: partURL + "&side=req&limit=50000&offset=" + strconv.Itoa(offset), token: f.token("owner")})
+		if w.Code != 200 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		m := decodeMap(t, w.Body.String())
+		if m["state"] != "ok" || m["side"] != "req" || int(m["offset"].(float64)) != offset {
+			t.Fatalf("%v", m)
+		}
+		got.WriteString(m["text"].(string))
+		calls++
+		if m["next"] == nil {
+			break
+		}
+		offset = int(m["next"].(float64))
+	}
+	if calls < 5 || !strings.HasPrefix(got.String(), detailBody) {
+		t.Fatalf("%d calls; the parts do not start with the default part", calls)
+	}
+	for _, secret := range []string{"Person Number 7", "4155000000"} {
+		if strings.Contains(got.String(), secret) {
+			t.Fatalf("a part has %q", secret)
+		}
+	}
+	// 一次取到底
+	w := f.do(req{path: partURL + "&side=req&limit=" + strconv.Itoa(domain.MaxBodyPart) + "&offset=" + strconv.Itoa(len(detailBody)), token: f.token("owner")})
+	if m := decodeMap(t, w.Body.String()); m["next"] != nil || len(detailBody)+len(m["text"].(string)) != int(m["total"].(float64)) {
+		t.Fatalf("%v", m["next"])
+	}
+	// 查看者：403，没有读文件；没有 token 401
+	b.calls = nil
+	if w := f.do(req{path: partURL + "&side=req", token: f.token("viewer")}); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "Person") || len(b.calls) != 0 {
+		t.Fatalf("viewer: %d (%d reads)", w.Code, len(b.calls))
+	}
+	if w := f.do(req{path: partURL + "&side=req"}); w.Code != http.StatusUnauthorized {
+		t.Fatalf("%d", w.Code)
+	}
+	// 参数
+	for name, c := range map[string]struct {
+		q      string
+		status int
+	}{
+		"no side": {"", 400}, "bad side": {"&side=both", 400}, "negative offset": {"&side=req&offset=-1", 400}, "leading zero": {"&side=req&offset=01", 400},
+		"limit too small": {"&side=req&limit=10", 400}, "limit too big": {"&side=req&limit=" + strconv.Itoa(domain.MaxBodyPart+1), 400}, "offset past the end": {"&side=req&offset=99999999", 400},
+		"not a number": {"&side=req&limit=abc", 400},
+	} {
+		if w := f.do(req{path: partURL + c.q, token: f.token("owner")}); w.Code != c.status {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	if w := f.do(req{path: "/v1/requests/body?pool=nope&ts=2026-12-03T11:59:00Z&req_id=abc&side=req", token: f.token("owner")}); w.Code != 404 {
+		t.Fatalf("unknown pool: %d", w.Code)
+	}
+	// 没有正文的一侧、找不到的：状态，不是错
+	b.err = domain.ErrBodiesNotInFile
+	if m := decodeMap(t, f.do(req{path: partURL + "&side=req", token: f.token("owner")}).Body.String()); m["state"] != "not_in_file" || m["text"] != nil {
+		t.Fatalf("%v", m)
+	}
+}
+
+// 一次展开写一行审计，取更多段一行也不写；每次展开一行（页面把整份留在那个请求打开的期间，不会为同一份再展开）。
+func TestAuditLinesAreOnePerRevealAndNoneForFetchingParts(t *testing.T) {
+	f, b := newBodiesFixture(t)
+	b.line, _ = bigLine(300 << 10)
+	f.do(req{path: detailPath, token: f.token("owner")})
+	for off := 0; off < 3; off++ {
+		f.do(req{path: partURL + "&side=req&limit=50000&offset=0", token: f.token("owner")})
+	}
+	if n := len(f.auditLines(t)); n != 0 {
+		t.Fatalf("%d audit lines for reading masked parts", n)
+	}
+	w := f.reveal("owner", revealReq)
+	if w.Code != 200 || len(decodeMap(t, w.Body.String())["body"].(string)) < 300<<10 {
+		t.Fatalf("%d", w.Code)
+	}
+	if n := len(f.auditLines(t)); n != 1 {
+		t.Fatalf("%d audit lines for one reveal", n)
 	}
 }

@@ -63,3 +63,39 @@ export function reveal(table, body, sub, pools, auditDown) {
     audit: { time: at, sub, role: "operator", pool, operation: "request.body.reveal", target: `${id}:${side}`, reason: "", result: "ok", via_console: true, console_record: record, limiter_record: null },
   };
 }
+
+// GET /v1/requests/body 的替身：遮过的正文的一段（ADR-0033 工作包 4）。只有操作员。分段由真的遮罩算好放在 fixtures 的
+// request_bodies.parts 里（头一段在 case 的 body，之后的是 rest）；替身只认「从头一段的结尾（next）取到底」和「从 0 取到底」，别的 offset 400：
+// 切法是后端的事，这里不再写一遍。
+export function bodyPart(table, params, role, pools) {
+  const bad = (d) => ({ status: 400, body: { error: "bad_request", detail: d } });
+  if (role !== "operator") return { status: 403, body: { error: "forbidden" } };
+  for (const k of ["pool", "ts", "req_id", "side"]) if (!params.get(k)) return bad(`${k} is required`);
+  const pool = params.get("pool");
+  const side = params.get("side");
+  if (side !== "req" && side !== "resp") return bad("side must be req or resp");
+  if (!(pool in pools)) return { status: 404, body: { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` } };
+  const id = params.get("req_id");
+  const offset = params.get("offset") === null ? 0 : Number(params.get("offset"));
+  const limit = params.get("limit") === null ? 102400 : Number(params.get("limit"));
+  if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1024 || limit > 8388608) return bad("offset or limit out of range");
+  const answer = (state, extra = {}) => ({ status: 200, body: { state, req_id: id, side, offset, text: null, next: null, total: 0, ...extra } });
+  const c = table.cases[id];
+  if (!c || c.pool !== pool) return answer("not_in_file");
+  if (c.state !== "ok") return answer(c.state);
+  const stored = c[side];
+  if (stored.body_state !== "recorded") return answer("no_body");
+  const part = table.parts[`${id}:${side}`];
+  const first = stored.body;
+  const total = stored.body_total;
+  if (!part) {
+    if (offset > first.length) return bad("offset past the end");
+    return answer("ok", { text: first.slice(offset), total });
+  }
+  if (offset === part.next) {
+    // 一次取到底；小于剩下的 limit 时在 next 之后断（替身里按字符数，不精确，页面不依赖）
+    return answer("ok", { text: part.rest, total });
+  }
+  if (offset === 0) return answer("ok", { text: first + part.rest, total });
+  return bad("the stub only has the part after the first one");
+}

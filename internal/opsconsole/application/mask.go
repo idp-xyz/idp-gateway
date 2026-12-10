@@ -121,51 +121,61 @@ func wrap(shown string) string { return string(MaskStart) + shown + string(MaskE
 
 // ---- JSON ----
 
+// maxMaskDepth：嵌套超过这么深的值（正常的正文到不了；两三百万层的 [[[[… 是在打这个扫描器）一律遮住，也不再往路径里加东西，
+// 所以每个值的处理与嵌套深度无关，整个扫描是线性的（最坏的路径复制是 maxMaskDepth 层，不是正文的长度）。
+const maxMaskDepth = 64
+
 type frame struct {
 	obj      bool
-	masked   bool  // 这个容器里的值都遮
-	cls      class // 容器里的值没有自己的类时用这一类
-	path     []string
-	key      string // 对象里当前的键
+	masked   bool     // 这个容器里的值都遮
+	cls      class    // 容器里的值没有自己的类时用这一类
+	lower    []string // 外层的键（小写），从外到里；超过 maxMaskDepth 就不再增长
+	key      string   // 对象里当前的键
 	hasKey   bool
 	expecKey bool
 }
 
 func maskJSON(text string) Masked {
 	var out strings.Builder
+	out.Grow(len(text) + len(text)/8)
 	var stack []*frame
 	count := 0
 	n := len(text)
-	// 当前位置的值要不要遮、按哪一类；container 为真是值是个容器
+	// 当前位置的值要不要遮、按哪一类；container 为真是值是个容器。返回的 lower 是容器里的值的祖先（只有容器要）
 	ctx := func(container bool) (bool, class, []string) {
 		if len(stack) == 0 {
 			return false, classNone, nil
 		}
 		f := stack[len(stack)-1]
+		if len(stack) >= maxMaskDepth {
+			return true, classOther, f.lower // 太深：整个遮，路径不再长
+		}
 		if !f.obj {
-			return f.masked, f.cls, f.path
+			return f.masked, f.cls, f.lower
 		}
 		if !f.hasKey {
-			return false, classNone, f.path
+			return false, classNone, f.lower
 		}
-		path := append(append([]string{}, f.path...), f.key)
+		lk := strings.ToLower(f.key)
+		var lower []string
 		if container {
-			if _, named := namedUnder[strings.ToLower(f.key)]; named {
-				return f.masked, f.cls, path // 点名的容器（ShippingAddress、receiverInfo）：只遮它列出的字段，不整个遮
+			lower = append(append(make([]string, 0, len(f.lower)+1), f.lower...), lk)
+			if _, named := namedUnder[lk]; named {
+				return f.masked, f.cls, lower // 点名的容器（ShippingAddress、receiverInfo）：只遮它列出的字段，不整个遮
 			}
 		}
-		if c := classify(f.key, f.path); c != classNone {
-			return true, c, path
+		if c := classifyLower(f.key, lk, f.lower); c != classNone {
+			return true, c, lower
 		}
-		return f.masked, f.cls, path
+		return f.masked, f.cls, lower
 	}
 	i := 0
 	for i < n {
 		ch := text[i]
 		switch {
 		case ch == '{' || ch == '[':
-			masked, cls, path := ctx(true)
-			stack = append(stack, &frame{obj: ch == '{', masked: masked, cls: cls, path: path, expecKey: ch == '{'})
+			masked, cls, lower := ctx(true)
+			stack = append(stack, &frame{obj: ch == '{', masked: masked, cls: cls, lower: lower, expecKey: ch == '{'})
 			out.WriteByte(ch)
 			i++
 		case ch == '}' || ch == ']':

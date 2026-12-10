@@ -23,7 +23,7 @@ POOL_DETAIL_PATHS = {"/v1/pools/releases", "/v1/pools/release-routes", "/v1/pool
 
 
 # Paths whose fixed answers sit under their own top-level keys (added after the "get" table, ADR-0032 work package 4).
-EXTRA_GET_FIXTURES = {"/v1/callers/names": "callers_names", "/v1/limits/usage": "limits_usage", "/v1/requests/detail": "request_bodies"}
+EXTRA_GET_FIXTURES = {"/v1/callers/names": "callers_names", "/v1/limits/usage": "limits_usage", "/v1/requests/detail": "request_bodies", "/v1/requests/body": "request_body_part"}
 
 
 def resolve(schema):

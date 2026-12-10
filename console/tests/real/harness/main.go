@@ -59,6 +59,7 @@ type harness struct {
 	limiterAddr, limiterAdmin     string
 	authzAddr, authzOps           string
 	logdAddr                      string
+	otlpAddr, otlpToken           string // gateway-logd 的 OTLP 接收口（回环）与池共用的令牌（ADR-0033 工作包 4）
 	keeperAddr                    string
 
 	keepers map[string]*keeperPool
@@ -208,7 +209,16 @@ func (h *harness) run(ctx context.Context) (err error) {
 	h.logRoot = logRoot
 	// 计数的时间都缩短（存活标记每秒一次、每 2 秒落盘一轮、一分钟结束 2 秒后就定下来、每小时只留 8 个调用方），测试才等得起；
 	// 线上的缺省是 5 秒、30 秒、6 分钟、200 个。
-	h.logdArgs = []string{"serve", "--listen", h.logdAddr, "--dir", logRoot, "--pools", "ingress,wanbexpress", "--max-size", "64MiB", "--file-mode", "0600",
+	otlpPort, err := h.ports.tcp()
+	if err != nil {
+		return err
+	}
+	h.otlpAddr, h.otlpToken = fmt.Sprintf("127.0.0.1:%d", otlpPort), "real-harness-otlp-token-0123456789"
+	tokensFile := filepath.Join(h.root, "otlp-tokens")
+	if err := os.WriteFile(tokensFile, []byte("ingress "+h.otlpToken+"\nwanbexpress "+h.otlpToken+"\n"), 0o400); err != nil {
+		return err
+	}
+	h.logdArgs = []string{"serve", "--listen", h.logdAddr, "--otlp-listen", h.otlpAddr, "--otlp-tokens-file", tokensFile, "--dir", logRoot, "--pools", "ingress,wanbexpress", "--max-size", "64MiB", "--file-mode", "0600",
 		"--alive-every", "1s", "--stats-every", "2s", "--settle-lag", "2s", "--max-callers", "8"}
 	if err := h.startLogd(); err != nil {
 		return err
@@ -520,6 +530,32 @@ func (h *harness) control() http.Handler {
 			}
 		}
 		reply(w, 200, out)
+	})
+	// OTLP：把一批日志记录经 OTLP/HTTP（protobuf）送给真的 gateway-logd 的接收口，与网关的 OTLP 导出同一个形状。
+	// 记录的属性是 字符串 或 整数（JSON 里的数）；形状照 internal/gatewaylogs/domain/otlp_test.go 的写入器。
+	mux.HandleFunc("/otlp", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Pool    string
+			Records []map[string]any
+		}
+		// 记录里有 2 MiB 的正文：这一个口的上限放到 64 MiB
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(&b); err != nil {
+			bad(w, err)
+			return
+		}
+		body, err := otlpRequest(b.Records)
+		if err != nil {
+			bad(w, err)
+			return
+		}
+		resp, err := http.Post("http://"+h.otlpAddr+"/otlp/"+b.Pool+"/"+h.otlpToken, "application/x-protobuf", strings.NewReader(string(body)))
+		if err != nil {
+			reply(w, 502, map[string]string{"error": err.Error()})
+			return
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		reply(w, 200, map[string]any{"status": resp.StatusCode, "body": string(raw), "bytes": len(body)})
 	})
 	mux.HandleFunc("/logs", func(w http.ResponseWriter, r *http.Request) {
 		var lines []struct{ Tag, Text string }
