@@ -212,3 +212,60 @@ func TestSplitStateIsPerTag(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+// ---- ADR-0033 工作包 4：同一个 logd 同时收两条通道 ----
+
+func otlpAttrs(extra ...string) domain.OTLPRecord {
+	rec := domain.OTLPRecord{Time: time.Date(2026, 12, 10, 5, 6, 54, 0, time.UTC), Severity: "INFO", Attrs: map[string]domain.OTLPValue{
+		"route": {Str: "default/r"}, "http.request.method": {Str: "POST"}, "url.path": {Str: "/a"}, "http.response.status_code": {Int: 200, IsInt: true},
+		"req_id": {Str: "979d4844-438d-4817-b5ec-104017e9fd9f"}, "req_h": {Str: "a: b"}, "req_h_masked": {Str: ""}, "req_body": {Str: "{}"}, "req_body_size": {Int: 2, IsInt: true},
+		"resp_h": {Str: ""}, "resp_h_masked": {Str: ""}, "resp_body": {Str: ""}, "resp_body_size": {Int: 0, IsInt: true}}}
+	for i := 0; i+1 < len(extra); i += 2 {
+		rec.Attrs[extra[i]] = domain.OTLPValue{Str: extra[i+1]}
+	}
+	return rec
+}
+
+func TestMixedFleetEachRequestIsWrittenOnceAndNothingIsLost(t *testing.T) {
+	store := &fakeStore{}
+	ingest := newIngest(t, store)
+	marked := strings.Replace(bodiesGatewayLine, "http.status=200 ", `http.status=200 log_via="otlp" `, 1)
+	// 池 A 在新通道上：标准输出的副本（有标记）与 OTLP 记录各一份；池 B 还在 syslog 上：只有标准输出的行，没有标记。
+	ingest.Handle(syslog("egress.agentgateway", marked))
+	if n := ingest.HandleOTLP("egress", []domain.OTLPRecord{otlpAttrs()}); n != 1 {
+		t.Fatal(n)
+	}
+	ingest.Handle(syslog("egress.agentgateway", bodiesGatewayLine))
+	s := ingest.Stats()
+	if len(store.entries) != 2 || len(store.bodies) != 2 || s.Dropped[domain.DropOTLPCopy] != 1 || s.Kept != 2 || s.OTLPRecords != 1 {
+		t.Fatalf("%+v %d", s, len(store.entries))
+	}
+	// 两条通道写下的元数据行是同一种东西：同样的字段有值。
+	a, b := store.entries[0], store.entries[1]
+	if a.Source != b.Source || a.Event != b.Event || a.Status != b.Status || a.Method != b.Method || a.ReqID == "" || b.ReqID == "" || a.Route == "" || b.Route == "" {
+		t.Fatalf("%+v\n%+v", a, b)
+	}
+}
+
+func TestAMarkedLongLineAndItsPiecesAreCountedAsCopiesNotSplits(t *testing.T) {
+	store := &fakeStore{}
+	ingest := newIngest(t, store)
+	head := "2026-12-10T05:06:54.104545Z\tinfo\trequest http.status=200 log_via=\"otlp\" req_body=\""
+	for _, chunk := range []string{head + strings.Repeat("x", domain.ChunkBytes-len(head)), strings.Repeat("y", domain.ChunkBytes), strings.Repeat("z", 700) + `" req_body_size=40000`} {
+		ingest.Handle(syslog("egress.agentgateway", chunk))
+	}
+	ingest.Handle(syslog("egress.agentgateway", bodiesGatewayLine)) // the next line is not swallowed
+	s := ingest.Stats()
+	if s.Dropped[domain.DropOTLPCopy] != 3 || s.Dropped[domain.DropLineSplit] != 0 || s.Kept != 1 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestOTLPRecordsOfAnUnknownPoolAreNotWritten(t *testing.T) {
+	store := &fakeStore{}
+	ingest := newIngest(t, store)
+	ingest.HandleOTLP("other", []domain.OTLPRecord{otlpAttrs()})
+	if len(store.entries) != 0 || ingest.Stats().Dropped[domain.DropUnknownPool] != 1 {
+		t.Fatalf("%+v", ingest.Stats())
+	}
+}

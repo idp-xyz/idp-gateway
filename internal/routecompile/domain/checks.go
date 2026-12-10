@@ -22,6 +22,7 @@ func specIssues(spec CompileSpec) []Issue {
 		add("ENV_REFERENCE", "spec contains an environment variable reference")
 	}
 	issues = append(issues, poolIssues(spec.Pool)...)
+	issues = append(issues, otlpIssues(spec.Pool.BodiesOTLP, recordBodies(spec.Pool.RecordBodies))...)
 	issues = append(issues, providerIssues(spec.Provider)...)
 	issues = append(issues, accessIssues(spec.Access)...)
 	if len(spec.Routes) == 0 {

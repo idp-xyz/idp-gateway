@@ -50,16 +50,28 @@ const (
 	bodyCharsWide   = 1000 // 档 2：别的字母、数字、标点、符号（汉字、西里尔、emoji）。每字符最多 4 字节
 	bodyCharsOther  = 400  // 档 3：其余（控制字符、组合记号、没分配的）。每字符最多 10 字节
 
-	headerPlainChars  = 900
-	headerMaskedChars = 600
+	// 头文本的上限（字符）。syslog 通道一行最多约 16000 字节，所以有上限；masked 比 plain 宽，因为一个真的令牌的头加载荷就有 500 多个字符
+	// （宿主机上看到的 Gatekeeper 令牌：头 96、载荷 481 以上），2026-12-10 在 600 时被截掉了收尾的 .****。
+	headerPlainChars  = 500
+	headerMaskedChars = 1100
+	// 一个 JWT 缩短后的头与载荷最多各留多少个字符：超过的在后面写 ...，然后一定是 .****（收尾的标记在任何情况下都在）。
+	// 一个 JWT 一项最多约 22+200+3+1+740+3+5 个字符，在 headerMaskedChars 以内。
+	jwtHeaderChars  = 200
+	jwtPayloadChars = 740
+
+	// OTLP 通道没有一行 16 KB 的限制，头不再按 syslog 的预算截：上限只为了接收端的请求大小可以算出来（server 每个头字段 64 KB 以内，
+	// 网关自己的头上限也在这以内），JWT 的头与载荷各留到一个不会碰到的数。
+	otlpHeaderChars     = 65536
+	otlpJWTHeaderChars  = 4096
+	otlpJWTPayloadChars = 32768
 
 	// BodyBytesMax 是一个正文字段在日志行里最多占多少字节（三档的最坏值，都是 4000）。
 	BodyBytesMax = 4000
 	// OtherFieldsBytesBudget 是一行里别的字段（时间、路由、端点、方法、路径、状态、错误、对账编号……）留出的字节数：
 	// 16000 减去两个方向的头与正文的最坏值、req_id 和字段名。别的字段平时约 500 字节；路径、主机、错误是调用方或上游能写长的，
 	// 这些现在没有上限（ADR-0033 第 22 条的限制：超出的行 logd 记 line_split）。
-	OtherFieldsBytesBudget = 1700
-	// HeaderBytesMax 是一个方向的两个头字段最多占多少字节：只收可打印 ASCII，每字符最多 2 字节（引号与反斜杠要转义）。
+	OtherFieldsBytesBudget = 1300
+	// HeaderBytesMax 是 syslog 通道一个方向的两个头字段最多占多少字节：只收可打印 ASCII，每字符最多 2 字节（引号与反斜杠要转义）。
 	HeaderBytesMax = 2 * (headerPlainChars + headerMaskedChars)
 )
 
@@ -76,13 +88,67 @@ const (
 type BodyLogging struct {
 	// CredentialHeaders 是承运商规格里的 credential_header（小写；空、authorization 不算额外）。
 	CredentialHeaders []string
+	// OTLP 非空：这个池的访问日志另走 OTLP（ADR-0033 工作包 4）：正文整个记、头不按 syslog 的预算截，两处输出都带标记 log_via=otlp，
+	// 网关配置里多一段 accessLog.otlp。
+	OTLP *BodiesOTLP
 	// ExtraSchemes 是承运商的凭证方案词（规格的 credential_scheme 去掉结尾空格）；它加进白名单。
 	ExtraSchemes []string
 }
 
+// BodiesOTLP 是 OTLP 接收端：Host 是网关能到的地址（宿主机在池的网络上的地址，名字:端口，写成 IPv4 加端口），
+// Path 是 /otlp/<池>/<令牌>（gateway-logd 的 --otlp-tokens-file 里的那一行）。令牌在配置里：读得到池配置的人本来就能读到池里的一切，
+// 它挡的是宿主机上别的容器往接收端写假记录。
+type BodiesOTLP struct {
+	Host string `json:"host"`
+	Path string `json:"path"`
+}
+
+var (
+	reOTLPHost = regexp.MustCompile(`^(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[a-z0-9][a-z0-9.-]*\.[a-z]{2,}):[0-9]{2,5}$`)
+	reOTLPPath = regexp.MustCompile(`^/otlp/[A-Za-z0-9][A-Za-z0-9_-]{0,63}/[A-Za-z0-9_-]{16,128}$`)
+)
+
+func otlpIssues(o *BodiesOTLP, record bool) []Issue {
+	if o == nil {
+		return nil
+	}
+	var issues []Issue
+	if !record {
+		issues = append(issues, Issue{Code: "BODIES_OTLP", Reason: "bodies_otlp needs record_bodies on"})
+	}
+	if !reOTLPHost.MatchString(o.Host) {
+		issues = append(issues, Issue{Code: "BODIES_OTLP", Reason: "bodies_otlp.host is address:port"})
+	}
+	if !reOTLPPath.MatchString(o.Path) {
+		issues = append(issues, Issue{Code: "BODIES_OTLP", Reason: "bodies_otlp.path is /otlp/<pool>/<token of 16 to 128 characters>"})
+	}
+	return issues
+}
+
+func (b BodyLogging) plainChars() int {
+	if b.OTLP != nil {
+		return otlpHeaderChars
+	}
+	return headerPlainChars
+}
+
+func (b BodyLogging) maskedChars() int {
+	if b.OTLP != nil {
+		return otlpHeaderChars
+	}
+	return headerMaskedChars
+}
+
+func (b BodyLogging) jwtLimits() (int, int) {
+	if b.OTLP != nil {
+		return otlpJWTHeaderChars, otlpJWTPayloadChars
+	}
+	return jwtHeaderChars, jwtPayloadChars
+}
+
 // bodyLoggingFor 取出一个出站规格的输入。
-func bodyLoggingFor(p ProviderSpec) BodyLogging {
-	var b BodyLogging
+func bodyLoggingFor(p ProviderSpec, otlp *BodiesOTLP) BodyLogging {
+	b := BodyLogging{OTLP: otlp}
 	if h := p.CredentialHeader; h != "" && h != "authorization" {
 		b.CredentialHeaders = []string{h}
 	}
@@ -169,7 +235,14 @@ func (b BodyLogging) celCredential(v string) string {
 	schemes := celList(uniqueSorted(CredentialSchemes, b.ExtraSchemes))
 	cred := v + `.substring(` + v + `.indexOf(" ") + 1)`
 	sch := v + `.split(" ")[0]`
-	jwt := `[` + cred + `].map(c, c.matches(` + celString(jwtRe) + `) ? c.split(".")[0] + "." + c.split(".")[1] + ".****" : ` + celOpaque("c") + `)[0]`
+	hMax, pMax := b.jwtLimits()
+	cutTo := func(x string, n int) string {
+		ns := strconv.Itoa(n)
+		return `(size(` + x + `) > ` + ns + ` ? ` + x + `.substring(0, ` + ns + `) + "..." : ` + x + `)`
+	}
+	// 头与载荷原样（太长的各自截断并写 ...），然后一定是 .****：签名不在，标记在任何长度下都在。
+	jwt := `[` + cred + `].map(c, c.matches(` + celString(jwtRe) + `) ? [c.split(".")[0]].map(hd, [c.split(".")[1]].map(pl, ` +
+		cutTo("hd", hMax) + ` + "." + ` + cutTo("pl", pMax) + ` + ".****")[0])[0] : ` + celOpaque("c") + `)[0]`
 	return `(` + v + `.indexOf(" ") > 0 && ` + sch + ` in ` + schemes + ` ? ` + sch + ` + " " + ` + jwt + ` : ` + celOpaque(v) + `)`
 }
 
@@ -188,8 +261,11 @@ func headerValue(m string) string {
 // 值里有可打印 ASCII 之外的字符的那一行整行不收（行数没有上限，但每行都得过这一关，总长另有 headerPlainChars 的顶）。
 func (b BodyLogging) PlainHeadersExpr(m string) string {
 	cred := `(k != ` + celString(CredentialHeaderExempt[0]) + ` && k.matches(` + celString(b.CredentialNameRegexp()) + `))`
-	lines := m + `.filterKeys(k, !` + cred + `).map(k, k + ": " + ` + headerValue(m) + `).filter(x, x.matches(` + celString(asciiRe) + `)).join("\n")`
-	return celCut(lines, headerPlainChars)
+	lines := m + `.filterKeys(k, !` + cred + `).map(k, k + ": " + ` + headerValue(m) + `)`
+	if b.OTLP == nil {
+		lines += `.filter(x, x.matches(` + celString(asciiRe) + `))` // syslog：可打印 ASCII 一个字符最多 2 字节，上限才算得出
+	}
+	return celCut(lines+`.join("\n")`, b.plainChars())
 }
 
 // MaskedHeadersExpr 是名字像凭证的头，值已缩短。
@@ -198,8 +274,11 @@ func (b BodyLogging) MaskedHeadersExpr(m string) string {
 	schemeRule := celList(uniqueSorted(schemeRuleHeaders, b.CredentialHeaders))
 	value := `(k in ` + schemeRule + ` ? ` + b.celCredential("v") + ` : ` +
 		`k == "cookie" || k == "set-cookie" ? ` + celCookie("v") + ` : ` + celOpaque("v") + `)`
-	lines := m + `.filterKeys(k, ` + cred + `).map(k, [` + headerValue(m) + `].map(v, k + ": " + ` + value + `)[0]).filter(x, x.matches(` + celString(asciiRe) + `)).join("\n")`
-	return celCut(lines, headerMaskedChars)
+	lines := m + `.filterKeys(k, ` + cred + `).map(k, [` + headerValue(m) + `].map(v, k + ": " + ` + value + `)[0])`
+	if b.OTLP == nil {
+		lines += `.filter(x, x.matches(` + celString(asciiRe) + `))`
+	}
+	return celCut(lines+`.join("\n")`, b.maskedChars())
 }
 
 // BodyTextExpr 是正文的文本：string(body) 在 1.7.0 里有损（无效字节成 U+FFFD，控制字符写成 \u{1}），
@@ -213,17 +292,36 @@ func BodyTextExpr(body string) string {
 		`[` + cut(bodyCharsWide) + `].map(b, b.matches(` + celString(tierWideRe) + `) ? b : ` + cut(bodyCharsOther) + `)[0])[0])[0]`
 }
 
+// bodyWholeExpr：OTLP 通道的正文，整个（网关的缓冲上限以内；超过时网关自己不写这个字段）。string() 对无效字节有损，logd 见到替换符就当二进制。
+func bodyWholeExpr(body string) string { return `string(` + body + `)` }
+
+func (b BodyLogging) bodyExpr(body string) string {
+	if b.OTLP != nil {
+		return bodyWholeExpr(body)
+	}
+	return BodyTextExpr(body)
+}
+
 // bodyLogPairs 是要加进 accessLog.add 的字段，先后固定。
 func bodyLogPairs(b BodyLogging) []ypair {
+	pairs := bodyLogPairsBase(b)
+	if b.OTLP != nil {
+		// 标记：标准输出里的这一行是副本（同一个请求另有 OTLP 记录），logd 丢掉它，只留 OTLP 的那一份。
+		pairs = append(pairs, yp("log_via", ys(`"otlp"`)))
+	}
+	return pairs
+}
+
+func bodyLogPairsBase(b BodyLogging) []ypair {
 	return []ypair{
 		yp("req_id", ys("uuid()")),
 		yp("req_h", ys(b.PlainHeadersExpr("request.headers"))),
 		yp("req_h_masked", ys(b.MaskedHeadersExpr("request.headers"))),
-		yp("req_body", ys(BodyTextExpr("request.body"))),
+		yp("req_body", ys(b.bodyExpr("request.body"))),
 		yp("req_body_size", ys("size(request.body)")),
 		yp("resp_h", ys(b.PlainHeadersExpr("response.headers"))),
 		yp("resp_h_masked", ys(b.MaskedHeadersExpr("response.headers"))),
-		yp("resp_body", ys(BodyTextExpr("response.body"))),
+		yp("resp_body", ys(b.bodyExpr("response.body"))),
 		yp("resp_body_size", ys("size(response.body)")),
 	}
 }

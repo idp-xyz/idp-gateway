@@ -70,6 +70,16 @@ func gatewayLine(text string, g *Guard, opts NormaliseOptions) (Entry, *BodiesRe
 	if !ok {
 		return Entry{}, nil, ErrDropped{DropMalformed}
 	}
+	if marked(raws) {
+		// 这个请求另有一份经 OTLP 来的记录（ADR-0033 工作包 4）：这一份是标准输出的副本，留着就写两遍。
+		return Entry{}, nil, ErrDropped{DropOTLPCopy}
+	}
+	return entryFromFields(at, level, raws, g, opts)
+}
+
+// entryFromFields 是网关一个请求的字段变成元数据行与头正文记录：标准输出的行和 OTLP 的记录共用这一处，
+// 所以两条通道写下的东西种类相同（统计与控制台读到的没有区别）。
+func entryFromFields(at time.Time, level string, raws map[string]rawField, g *Guard, opts NormaliseOptions) (Entry, *BodiesRecord, error) {
 	fields := decodedFields(raws)
 	// 回读口上的请求是发布器每 100 毫秒来读一次的，不是调用方；留下来只会盖住真请求。
 	if fields["listener"] == "read-back" {
@@ -154,7 +164,7 @@ func scanFields(s string) (map[string]rawField, bool) {
 func decodedFields(raws map[string]rawField) map[string]string {
 	fields := make(map[string]string, len(raws))
 	for k, f := range raws {
-		if !f.quoted {
+		if !f.quoted || f.plain {
 			fields[k] = f.raw
 			continue
 		}

@@ -95,14 +95,27 @@ func frontend(spec CompileSpec) *ynode {
 				ym(yp("allow", ys("destination.port == "+strconv.Itoa(spec.Pool.ReadbackPort)+" && source.spiffeId == "+strconv.Quote(spec.Pool.PublisherIdentity)))),
 			)),
 		)),
-		yp("accessLog", ym(
-			yp("add", ym(egressAccessLogFields(spec)...)),
-		)),
+		yp("accessLog", accessLogNode(egressAccessLogFields(spec), spec.Pool.BodiesOTLP, nil)),
 	}
 	pairs = append(pairs, frontendLimitPairs(spec.Pool.FrontendLimits)...)
 	if spec.Pool.Tracing != nil {
 		pairs = append(pairs, yp("tracing", tracingPolicy(spec.Pool.Tracing, true)))
 	}
+	return ym(pairs...)
+}
+
+// accessLogNode 是访问日志的一段：OTLP 通道（有 otlp 时）另写 otlp 和 remove（url.query 不进 OTLP 的记录，ADR-0029；入口还要原有的 remove），
+// 然后是 add。没有 otlp、没有 remove 时只有 add，与以前逐字相同。
+func accessLogNode(add []ypair, otlp *BodiesOTLP, remove []string) *ynode {
+	var pairs []ypair
+	if otlp != nil {
+		pairs = append(pairs, yp("otlp", ym(yp("host", ys(otlp.Host)), yp("path", ys(otlp.Path)), yp("protocol", ys("http")))))
+		remove = append(remove, "url.query")
+	}
+	if len(remove) > 0 {
+		pairs = append(pairs, yp("remove", stringSeq(remove)))
+	}
+	pairs = append(pairs, yp("add", ym(add...)))
 	return ym(pairs...)
 }
 
@@ -115,7 +128,7 @@ func egressAccessLogFields(spec CompileSpec) []ypair {
 		yp("provider_request_id", ys(spec.Pool.AccessLog.ProviderRequestExpr)),
 	}
 	if recordBodies(spec.Pool.RecordBodies) {
-		fields = append(fields, bodyLogPairs(bodyLoggingFor(spec.Provider))...)
+		fields = append(fields, bodyLogPairs(bodyLoggingFor(spec.Provider, spec.Pool.BodiesOTLP))...)
 	}
 	return fields
 }

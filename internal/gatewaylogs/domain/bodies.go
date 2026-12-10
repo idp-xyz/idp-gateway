@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"bytes"
 	"encoding/json"
 	"regexp"
 	"strconv"
@@ -223,12 +224,16 @@ func notText(s string) bool {
 type rawField struct {
 	raw    string
 	quoted bool
+	plain  bool // OTLP 来的字符串：已经是文字，没有转义要解
 }
 
 // text 解出带引号的字符串。不带引号的、转义读不懂的返回 false。零值（字段不存在）也是 false。
 func (f rawField) text() (string, bool) {
 	if !f.quoted {
 		return "", false
+	}
+	if f.plain {
+		return f.raw, true
 	}
 	return unescapeRust(f.raw)
 }
@@ -285,9 +290,12 @@ func unescapeRust(s string) (string, bool) {
 
 // MarshalLine 是 bodies 文件里的一行：紧凑 JSON 加换行。
 func (r BodiesRecord) MarshalLine() ([]byte, error) {
-	line, err := json.Marshal(r)
-	if err != nil {
+	// 不转义 < > &：整份正文最多 2 MiB 一个方向，HTML 转义会让一个字节变六个，一行就可能超过控制台读一行的上限（16 MiB）。
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(r); err != nil {
 		return nil, err
 	}
-	return append(line, '\n'), nil
+	return buf.Bytes(), nil
 }

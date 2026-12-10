@@ -1,0 +1,316 @@
+package domain
+
+import (
+	"errors"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// OTLP 的接收（ADR-0033 工作包 4）。agentgateway 1.7.0 的 `accessLog.otlp`（protocol: http）向 <host><path> POST
+// `application/x-protobuf`，正文是 ExportLogsServiceRequest；一个请求一个批次（量到的第 24 条）。
+// 这里只读用得着的那一条路径，别的字段按线上类型跳过：
+//
+//	ExportLogsServiceRequest { resource_logs(1): ResourceLogs }
+//	ResourceLogs             { scope_logs(2): ScopeLogs }
+//	ScopeLogs                { log_records(2): LogRecord }
+//	LogRecord                { time_unix_nano(1) fixed64, severity_number(2), severity_text(3) string,
+//	                           attributes(6): KeyValue, observed_time_unix_nano(11) fixed64 }
+//	KeyValue                 { key(1) string, value(2): AnyValue }
+//	AnyValue                 { string_value(1), bool_value(2), int_value(3), double_value(4) }；数组、键值表、字节只留一个占位
+//
+// 不用第三方库（go.mod 没有依赖）。输入是不可信的（回环以外的地址也可能是别的容器），所以每一处长度都对着剩下的字节查，
+// 数量、深度、单个键值的大小都有上限；坏输入返回 ErrOTLPMalformed，不 panic（fuzz 测试与真载荷截断/改坏的语料测过）。
+
+// ErrOTLPMalformed：不是合法的（或超出上限的）ExportLogsServiceRequest。
+var ErrOTLPMalformed = errors.New("gatewaylogs: malformed OTLP request")
+
+// 上限。记录数是一个批次里最多多少条（网关一个请求一个批次，留余量给别的发送者）。
+const (
+	otlpMaxRecords    = 256
+	otlpMaxAttributes = 128
+	otlpMaxKeyBytes   = 256
+)
+
+// OTLPValue 是一个属性值：字符串，或整数（大小、状态码），或别的（占位，不进日志）。
+type OTLPValue struct {
+	Str   string
+	Int   int64
+	IsInt bool
+	Other bool
+}
+
+// OTLPRecord 是一条日志记录。
+type OTLPRecord struct {
+	Time     time.Time // observed_time_unix_nano，没有就取 time_unix_nano，都没有是零值
+	Severity string
+	Attrs    map[string]OTLPValue
+}
+
+// DecodeOTLP 读一个 ExportLogsServiceRequest。maxValue 是单个字符串值最长多少字节（正文的上限）。
+func DecodeOTLP(b []byte, maxValue int) ([]OTLPRecord, error) {
+	var out []OTLPRecord
+	err := forEachField(b, func(num int, wt int, v []byte, _ uint64) error {
+		if num != 1 || wt != wireBytes {
+			return nil
+		}
+		return forEachField(v, func(num int, wt int, v []byte, _ uint64) error { // ResourceLogs
+			if num != 2 || wt != wireBytes {
+				return nil
+			}
+			return forEachField(v, func(num int, wt int, v []byte, _ uint64) error { // ScopeLogs
+				if num != 2 || wt != wireBytes {
+					return nil
+				}
+				if len(out) >= otlpMaxRecords {
+					return ErrOTLPMalformed
+				}
+				rec, err := decodeRecord(v, maxValue)
+				if err != nil {
+					return err
+				}
+				out = append(out, rec)
+				return nil
+			})
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func decodeRecord(b []byte, maxValue int) (OTLPRecord, error) {
+	rec := OTLPRecord{Attrs: map[string]OTLPValue{}}
+	var timeNano, observedNano uint64
+	err := forEachField(b, func(num int, wt int, v []byte, n uint64) error {
+		switch {
+		case num == 1 && wt == wireFixed64:
+			timeNano = n
+		case num == 11 && wt == wireFixed64:
+			observedNano = n
+		case num == 3 && wt == wireBytes:
+			if !utf8.Valid(v) || len(v) > 64 {
+				return ErrOTLPMalformed
+			}
+			rec.Severity = string(v)
+		case num == 6 && wt == wireBytes:
+			if len(rec.Attrs) >= otlpMaxAttributes {
+				return ErrOTLPMalformed
+			}
+			key, val, err := decodeKeyValue(v, maxValue)
+			if err != nil {
+				return err
+			}
+			rec.Attrs[key] = val
+		}
+		return nil
+	})
+	if err != nil {
+		return rec, err
+	}
+	ns := observedNano
+	if ns == 0 {
+		ns = timeNano
+	}
+	if ns != 0 && ns <= math.MaxInt64 {
+		rec.Time = time.Unix(0, int64(ns)).UTC()
+	}
+	return rec, nil
+}
+
+func decodeKeyValue(b []byte, maxValue int) (string, OTLPValue, error) {
+	var key string
+	var val OTLPValue
+	err := forEachField(b, func(num int, wt int, v []byte, _ uint64) error {
+		switch {
+		case num == 1 && wt == wireBytes:
+			if len(v) == 0 || len(v) > otlpMaxKeyBytes || !utf8.Valid(v) {
+				return ErrOTLPMalformed
+			}
+			key = string(v)
+		case num == 2 && wt == wireBytes:
+			var err error
+			val, err = decodeAnyValue(v, maxValue)
+			return err
+		}
+		return nil
+	})
+	if err != nil || key == "" {
+		return "", val, ErrOTLPMalformed
+	}
+	return key, val, nil
+}
+
+func decodeAnyValue(b []byte, maxValue int) (OTLPValue, error) {
+	val := OTLPValue{Other: true}
+	err := forEachField(b, func(num int, wt int, v []byte, n uint64) error {
+		switch {
+		case num == 1 && wt == wireBytes:
+			if len(v) > maxValue || !utf8.Valid(v) {
+				return ErrOTLPMalformed
+			}
+			val = OTLPValue{Str: string(v)}
+		case num == 3 && wt == wireVarint:
+			val = OTLPValue{Int: int64(n), IsInt: true}
+		}
+		return nil
+	})
+	return val, err
+}
+
+// 线上类型。组（3、4）和保留的（6、7）不收。
+const (
+	wireVarint  = 0
+	wireFixed64 = 1
+	wireBytes   = 2
+	wireFixed32 = 5
+)
+
+// forEachField 逐个字段读 b：num 是字段号，wt 是线上类型；wireBytes 时 v 是内容，varint 与 fixed 时 n 是值。
+// 任何一处长度对不上、varint 超过十个字节、字段号是零，都是 ErrOTLPMalformed。
+func forEachField(b []byte, fn func(num, wt int, v []byte, n uint64) error) error {
+	for i := 0; i < len(b); {
+		key, used := readVarint(b[i:])
+		if used == 0 || key>>3 == 0 || key>>3 > math.MaxInt32 {
+			return ErrOTLPMalformed
+		}
+		i += used
+		num, wt := int(key>>3), int(key&7)
+		switch wt {
+		case wireVarint:
+			n, used := readVarint(b[i:])
+			if used == 0 {
+				return ErrOTLPMalformed
+			}
+			i += used
+			if err := fn(num, wt, nil, n); err != nil {
+				return err
+			}
+		case wireFixed64:
+			if len(b)-i < 8 {
+				return ErrOTLPMalformed
+			}
+			var n uint64
+			for k := 7; k >= 0; k-- {
+				n = n<<8 | uint64(b[i+k])
+			}
+			i += 8
+			if err := fn(num, wt, nil, n); err != nil {
+				return err
+			}
+		case wireFixed32:
+			if len(b)-i < 4 {
+				return ErrOTLPMalformed
+			}
+			i += 4
+		case wireBytes:
+			l, used := readVarint(b[i:])
+			if used == 0 || l > uint64(len(b)-i-used) {
+				return ErrOTLPMalformed
+			}
+			i += used
+			if err := fn(num, wt, b[i:i+int(l)], 0); err != nil {
+				return err
+			}
+			i += int(l)
+		default:
+			return ErrOTLPMalformed
+		}
+	}
+	return nil
+}
+
+func readVarint(b []byte) (uint64, int) {
+	var v uint64
+	for i := 0; i < len(b) && i < 10; i++ {
+		v |= uint64(b[i]&0x7f) << (7 * uint(i))
+		if b[i] < 0x80 {
+			if i == 9 && b[i] > 1 {
+				return 0, 0
+			}
+			return v, i + 1
+		}
+	}
+	return 0, 0
+}
+
+// ---- 网关的字段名：OTLP 里几个是语义约定的名字，其余与标准输出的行相同 ----
+
+var otlpRename = map[string]string{
+	"http.request.method":       "http.method",
+	"http.response.status_code": "http.status",
+	"url.path":                  "http.path",
+}
+
+// otlpMarker 是网关在两处输出里都加的标记字段（编译器写，bodylog.go）：值 otlp。
+const (
+	otlpMarkerKey   = "log_via"
+	otlpMarkerValue = "otlp"
+)
+
+// marked 说标准输出的这一行有标记：同一个请求另有一份 OTLP 记录。
+func marked(raws map[string]rawField) bool {
+	f, ok := raws[otlpMarkerKey]
+	if !ok {
+		return false
+	}
+	v, ok := f.text()
+	return ok && v == otlpMarkerValue
+}
+
+// IsOTLPCopyHead 在整行解析之前先看一眼数据报的前一段：不为一条要丢的副本去读几兆。标记的写法与 scanFields 读的一致。
+func IsOTLPCopyHead(text string) bool {
+	head := text
+	if len(head) > 8192 {
+		head = head[:8192]
+	}
+	return strings.Contains(head, " "+otlpMarkerKey+`="`+otlpMarkerValue+`"`)
+}
+
+// NormaliseOTLP 把一条 OTLP 记录变成与标准输出的行同样的东西：元数据行和（有 req_id 时）头与正文的记录。
+// pool 来自请求的路径（接收端按令牌认出），不是记录里的东西；at 是 logd 收到的时刻，记录没有时间时用。
+func NormaliseOTLP(pool string, rec OTLPRecord, at time.Time, g *Guard, opts NormaliseOptions) (Entry, *BodiesRecord, error) {
+	if err := ValidatePool(pool); err != nil {
+		return Entry{}, nil, ErrDropped{DropUnknownPool}
+	}
+	raws := make(map[string]rawField, len(rec.Attrs))
+	for k, v := range rec.Attrs {
+		if v.Other {
+			continue
+		}
+		if to, ok := otlpRename[k]; ok {
+			k = to
+		}
+		if v.IsInt {
+			raws[k] = rawField{raw: strconv.FormatInt(v.Int, 10)}
+		} else {
+			raws[k] = rawField{raw: v.Str, quoted: true, plain: true}
+		}
+	}
+	// url.query 不进日志（ADR-0029）；网关配置里写了 remove 它就不会来，来了也不看：路径取 url.path，不含查询串。
+	delete(raws, "url.query")
+	if f, ok := raws["listener"]; ok && f.raw == "read-back" {
+		return Entry{}, nil, ErrDropped{DropNotWanted}
+	}
+	if rec.Time.IsZero() {
+		rec.Time = at
+	}
+	level := "info"
+	switch rec.Severity {
+	case "ERROR", "FATAL":
+		level = "error"
+	case "WARN":
+		level = "warn"
+	case "DEBUG", "TRACE":
+		level = "debug"
+	}
+	entry, bodies, err := entryFromFields(rec.Time.UTC(), level, raws, g, opts)
+	if err != nil {
+		return Entry{}, nil, err
+	}
+	entry.Pool, entry.Source = pool, SourceGateway
+	return entry, bodies, nil
+}

@@ -92,6 +92,8 @@ const (
 	// DropLineSplit：一行日志超过 docker syslog 驱动一条消息的 16384 字节，被它切成几个数据报（ADR-0033 第 21 条）。
 	// 被切的第一段与后面的各段都算（第一段是不收尾的半行，后面的不是 request 行），这一行没有留下。
 	DropLineSplit Dropped = "line_split"
+	// DropOTLPCopy：标准输出里那份「同一个请求另有 OTLP 记录」的副本（行里有 log_via="otlp"），不写，免得一个请求两行。
+	DropOTLPCopy Dropped = "otlp_copy"
 )
 
 // ErrDropped 带着原因。Normalise 返回它时那一行不落盘。

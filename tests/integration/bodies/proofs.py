@@ -152,7 +152,9 @@ class Run:
             return f'{scheme} {getattr(self, "app_key", "APPKEY-X")};{getattr(self, "access_token", "auth_hostile_" + secrets.token_hex(8))};{getattr(self, "aes", "AES" + secrets.token_hex(20))}'
 
         self.stub = Stub(credential)
-        self.logd = rig.Logd(self.bins, w, self.procs, TAG_POOL)
+        self.otlp_token = secrets.token_urlsafe(24) if self.variant == 'otlp' else None
+        self.logd = rig.Logd(self.bins, w, self.procs, TAG_POOL, otlp_token=self.otlp_token)
+        self.tap = rig.Tap(self.logd.otlp_port) if self.otlp_token else None
         cfg = self.config()
         (w / 'gateway.yaml').write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
         gw_env = {'PATH': '/usr/bin:/bin'}
@@ -165,10 +167,11 @@ class Run:
 
     def config(self) -> dict:
         w, p = self.work, self.provider
-        edit = None
-        if self.variant == 'credhdr':
-            def edit(spec):
+        def edit(spec):
+            if self.variant == 'credhdr':
                 spec['provider']['credential_header'] = 'x-carrier-access'
+            if self.tap:
+                spec['pool']['bodies_otlp'] = {'host': f'127.0.0.1:{self.tap.port}', 'path': f'/otlp/{TAG_POOL}/{self.otlp_token}'}
         cfg = rig.compile_config(self.bins, p, w, edit) if self.source == 'compiled' else rig.hand_written_config(p)
         self.gw_port = free_port()
         a, s, r = free_port(), free_port(), free_port()
@@ -208,6 +211,9 @@ class Run:
         self.stub.deny_next = True
         self.jwts['policy'] = k.token()
         self.results['policy-denied'] = self.create({'Authorization': 'Bearer ' + self.jwts['policy']})
+        huge = k.token(valid=False, pad=rig.BIGGER_THAN_ANY_BUDGET)
+        self.jwts['huge'] = huge
+        self.results['oversized-token'] = self.create({'Authorization': 'Bearer ' + huge})
         t1, t2 = k.token(), k.token(subject='client-green')
         self.jwts['rep1'], self.jwts['rep2'] = t1, t2
         path = '/providers/wanbexpress/v1/parcels' if self.provider == 'wanbexpress' else '/providers/sfintl/v1/orders'
@@ -231,6 +237,8 @@ class Run:
             time.sleep(0.2)
         time.sleep(1.2)  # the periodic stats line
         self.logd.stop()
+        if self.tap:
+            self.tap.close()
         if self.provider == 'sfintl' and self.variant != 'hostile':
             try:
                 st, data = call(self.mock_port, 'GET', '/admin/hits', headers={'X-Poc-Admin': 'adm'})
@@ -243,8 +251,11 @@ class Run:
     # ---- evidence
     def places(self) -> dict[str, bytes]:
         day, bodies = self.logd.files()
-        return {'gateway stdout': bytes(self.forwarder.stdout), 'udp datagrams': b'\n'.join(self.forwarder.datagrams),
-                'logd day file': day, 'logd bodies file': bodies, 'logd stderr': self.logd.stderr_path.read_bytes()}
+        places = {'gateway stdout': bytes(self.forwarder.stdout), 'udp datagrams': b'\n'.join(self.forwarder.datagrams),
+                  'logd day file': day, 'logd bodies file': bodies, 'logd stderr': self.logd.stderr_path.read_bytes()}
+        if self.tap:
+            places['otlp request bytes'] = bytes(self.tap.captured)  # what leaves the gateway on the OTLP channel
+        return places
 
     def collect_secrets(self):
         out = self.secrets
@@ -272,7 +283,7 @@ class Run:
         """The failures of this run, as text. Empty means (a), (b) and (d) hold here."""
         failures: list[str] = []
         got = {k: v[0] for k, v in self.results.items()}
-        want_status = {'accepted': {200}, 'invalid-token': {401}, 'policy-denied': {403}}
+        want_status = {'accepted': {200}, 'invalid-token': {401}, 'policy-denied': {403}, 'oversized-token': {401}}
         for name, ok in want_status.items():
             if got.get(name) not in ok and self.variant != 'credhdr':
                 failures.append(f'{name}: status {got.get(name)}, wanted one of {sorted(ok)}')
@@ -291,14 +302,29 @@ class Run:
                     continue  # the known limitation (the carrier echoed the credential into a body the gateway does not scan), asserted below
                 if run > allowed:
                     failures.append(f'(a) {label}: a verbatim run of {run} characters in {place} (allowed {allowed})')
-        # (b) the header and payload of the invalid token ARE there, readable, in the bodies file
+        # (b) the header and payload of the invalid token ARE there, readable, in the bodies file; the oversized token keeps its header, a cut payload
+        # (OTLP: the whole of it) and always ends in the marker
         _, bodies = self.logd.files()
         h, pl, sig = split_jwt(self.jwts['bad'])
         text = bodies.decode()
         if self.variant != 'hostile' and (h not in text or pl not in text):
-            failures.append('(b) the invalid token\'s header and payload are not in the bodies file')
+            failures.append('(b) the invalid token\'s header and payload are not in the bodies file (a real-sized token must survive whole)')
         if self.variant != 'hostile' and sig in text:
             failures.append('(b) the invalid token\'s signature is in the bodies file')
+        hh, hp, hs = split_jwt(self.jwts['huge'])
+        masked = [m['value'] for line in text.splitlines() for m in json.loads(line)['req']['masked'] if m['name'] == 'authorization' and m['value'].startswith('Bearer ' + hh + '.')]
+        masked = [max(masked, key=len)] if masked else masked  # the oversized token's is the longest (the others share its header and the start of its payload)
+        if self.variant != 'hostile':
+            if len(masked) != 1:
+                failures.append(f'(b) the oversized token: {len(masked)} masked values in the bodies file, wanted 1')
+            else:
+                v = masked[0]
+                if not v.endswith('.****') or hs in v or hp[:100] not in v:
+                    failures.append(f'(b) the oversized token\'s masked value does not end in the marker or lost its payload start: {v[-60:]!r}')
+                if self.variant == 'otlp' and hp not in v:
+                    failures.append('(b) on the OTLP channel the whole payload is kept')
+                if self.variant != 'otlp' and (hp in v or '...' not in v):
+                    failures.append('(b) on the syslog channel an oversized payload is cut and says so')
         # logd must have written one bodies line per request line, with the same req_id
         day, _ = self.logd.files()
         ids = [json.loads(l).get('req_id') for l in day.decode().splitlines()]
@@ -306,9 +332,15 @@ class Run:
         if not ids or any(i is None for i in ids) or sorted(ids) != sorted(body_ids):
             failures.append(f'req_id: day file {ids} vs bodies file {body_ids}')
         stats = self.logd.stats()
-        lost = {k: v for k, v in stats.get('dropped', {}).items() if k != 'not_wanted' and v}  # not_wanted: the gateway's start-up lines
+        lost = {k: v for k, v in stats.get('dropped', {}).items() if k not in ('not_wanted', 'otlp_copy') and v}  # not_wanted: the gateway's start-up lines
         if lost or not stats:
             failures.append(f'logd dropped lines (or printed no stats): {stats.get("dropped")}')
+        if self.variant == 'otlp':
+            n = len([l for l in self.forwarder.lines if b'\trequest ' in l])
+            if len(ids) != len(set(ids)) or len(ids) != n:
+                failures.append(f'otlp: {len(ids)} metadata lines ({len(set(ids))} distinct) for {n} requests: a request written twice or lost')
+            if stats.get('dropped', {}).get('otlp_copy') != n or stats.get('otlp_records') != n or stats.get('otlp_rejected'):
+                failures.append(f'otlp: stats {stats.get("dropped")} records {stats.get("otlp_records")} rejected {stats.get("otlp_rejected")}, wanted {n} copies and {n} records')
         if self.variant == 'hostile':
             # the limitation, in the open: the gateway does not scan bodies, so stdout and the datagrams hold the echoed credential
             cred = self.stub.creds[0] if self.stub.creds else ''
@@ -341,7 +373,7 @@ class Run:
 
 
 def run_all(bins, work: Path, only=None, verbose=True) -> list[str]:
-    plan = [('wanbexpress', 'compiled', 'standin'), ('wanbexpress', 'file', 'standin'), ('sfintl', 'compiled', 'standin'), ('sfintl', 'file', 'standin'),
+    plan = [('wanbexpress', 'compiled', 'otlp'), ('sfintl', 'compiled', 'otlp'), ('wanbexpress', 'compiled', 'standin'), ('wanbexpress', 'file', 'standin'), ('sfintl', 'compiled', 'standin'), ('sfintl', 'file', 'standin'),
             ('wanbexpress', 'compiled', 'credhdr'), ('wanbexpress', 'compiled', 'hostile')]
     failures: list[str] = []
     for provider, source, variant in plan:

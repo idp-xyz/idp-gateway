@@ -107,6 +107,8 @@ type IngressPool struct {
 	FrontendLimits *FrontendLimit `json:"frontend_limits,omitempty"`
 	// RecordBodies：访问日志里记请求与应答的头和正文（ADR-0033 决策 9）。不写是开；false 时一个字段都不加。
 	RecordBodies *bool `json:"record_bodies,omitempty"`
+	// BodiesOTLP：头与正文走 OTLP（ADR-0033 工作包 4），不写就是只走 syslog。
+	BodiesOTLP *BodiesOTLP `json:"bodies_otlp,omitempty"`
 }
 
 // IngressLimiter 是到 gateway-limiter 的那一跳。这一跳是双向 TLS，证书用池的 tls_dir；
@@ -236,6 +238,7 @@ func ingressIssues(spec IngressSpec) []Issue {
 	if envReference.Match(raw) {
 		add("ENV_REFERENCE", "spec contains an environment variable reference")
 	}
+	issues = append(issues, otlpIssues(spec.Pool.BodiesOTLP, recordBodies(spec.Pool.RecordBodies))...)
 	if spec.TrafficClass != ClassIngress {
 		add("TRAFFIC_CLASS", "traffic_class must be INGRESS")
 	}
@@ -675,10 +678,7 @@ func ingressFrontend(spec IngressSpec) *ynode {
 		)),
 		// remove 去掉网关内置的 http.path（它带完整查询串），add 再写回不含查询串的同名字段：
 		// 调用方把令牌、签名和个人信息放在查询串里（2026-12-03 真机上看到）。出站与 AI 的日志不动。
-		yp("accessLog", ym(
-			yp("remove", stringSeq([]string{"http.path"})),
-			yp("add", ym(ingressAccessLogFields(spec)...)),
-		)),
+		yp("accessLog", accessLogNode(ingressAccessLogFields(spec), spec.Pool.BodiesOTLP, []string{"http.path"})),
 	}
 	pairs = append(pairs, frontendLimitPairs(spec.Pool.FrontendLimits)...)
 	if spec.Pool.Tracing != nil {
@@ -704,7 +704,7 @@ func ingressAccessLogFields(spec IngressSpec) []ypair {
 	}
 	// 头与正文（ADR-0033）：入口没有注入的承运商凭证，要防的主要是被拒绝的请求里调用方的令牌，规则与出站是同一份。
 	if recordBodies(spec.Pool.RecordBodies) {
-		fields = append(fields, bodyLogPairs(BodyLogging{})...)
+		fields = append(fields, bodyLogPairs(BodyLogging{OTLP: spec.Pool.BodiesOTLP})...)
 	}
 	return fields
 }

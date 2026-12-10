@@ -17,6 +17,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 LOCK = ROOT / 'deploy/agentgateway/agentgateway.lock.json'
 GO = '/usr/local/go/bin/go'
+REAL_SIZED_PAD = 300         # extra claim characters that bring a test token to the size of a real Gatekeeper one (payload about 700 characters)
+BIGGER_THAN_ANY_BUDGET = 2400  # payload about 3300 characters: over every syslog budget
 CHUNK = 16384  # what docker's syslog driver puts in one datagram (domain.ChunkBytes)
 
 
@@ -87,9 +89,13 @@ class Keys:
         self.pem = self.key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
         self.other_pem = self.other.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
 
-    def token(self, subject='client-blue', tenant='TENANT-ID-BLUE', valid=True, iss='http://127.0.0.1:27621', aud='idp-egress-gateway') -> str:
+    def token(self, subject='client-blue', tenant='TENANT-ID-BLUE', valid=True, iss='http://127.0.0.1:27621', aud='idp-egress-gateway', pad=REAL_SIZED_PAD) -> str:
+        """pad: characters of extra claims. A real Gatekeeper access token has a 96-character header and a payload over 481 (host, 2026-12-10); the
+        default makes ours about as big as that (header 96, payload about 700), `pad=BIGGER_THAN_ANY_BUDGET` gives one that no cap can hold."""
         import jwt
         claims = {'iss': iss, 'aud': aud, 'sub': subject, 'tenant_id': tenant, 'jti': 'jti-' + secrets.token_hex(4), 'exp': int(time.time()) + 3600}
+        if pad:
+            claims['permissions'] = ''.join(secrets.choice('abcdefghijklmnopqrstuvwxyz:._') for _ in range(pad))
         return jwt.encode(claims, self.pem if valid else self.other_pem, algorithm='RS256', headers={'kid': 'k1'})
 
 
@@ -202,7 +208,7 @@ class Forwarder:
 
 
 class Logd:
-    def __init__(self, bins, work: Path, procs: Procs, pool: str, extra=()):
+    def __init__(self, bins, work: Path, procs: Procs, pool: str, extra=(), otlp_token: str | None = None):
         self.dir = work / 'logs'
         self.pool, self.work = pool, work
         self.port = free_port()
@@ -210,6 +216,13 @@ class Logd:
             s.bind(('::1', 0))
             self.port = s.getsockname()[1]
         self.stderr_path = work / 'logd.stderr'
+        self.otlp_port = None
+        if otlp_token:
+            self.otlp_port = free_port()
+            tokens = work / 'otlp-tokens'
+            tokens.write_text(f'{pool} {otlp_token}\n')
+            tokens.chmod(0o600)
+            extra = (*extra, '--otlp-listen', f'127.0.0.1:{self.otlp_port}', '--otlp-tokens-file', str(tokens))
         self.proc = procs.start([str(bins['gateway-logd']), 'serve', '--listen', f'[::1]:{self.port}', '--dir', str(self.dir), '--pools', pool,
                                  '--max-size', '1GiB', '--file-mode', '0640', '--stats-every', '1s', '--alive-every', '1s', *extra], self.stderr_path)
         time.sleep(0.6)
@@ -272,3 +285,55 @@ def raw_request(port: int, data: bytes) -> bytes:
         pass
     s.close()
     return out
+
+
+class Tap:
+    """A TCP relay in front of logd's OTLP port that keeps every byte the gateway sends: what leaves the gateway on the OTLP channel."""
+
+    def __init__(self, target_port: int):
+        self.target, self.captured = target_port, bytearray()
+        self.server = socket.socket()
+        self.server.bind(('127.0.0.1', 0))
+        self.server.listen(16)
+        self.port = self.server.getsockname()[1]
+        self.lock = threading.Lock()
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                c, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._pump, args=(c,), daemon=True).start()
+
+    def _pump(self, client):
+        try:
+            up = socket.create_connection(('127.0.0.1', self.target), timeout=30)
+        except OSError:
+            client.close()
+            return
+
+        def back():
+            try:
+                while (d := up.recv(65536)):
+                    client.sendall(d)
+            except OSError:
+                pass
+            finally:
+                try: client.shutdown(socket.SHUT_WR)
+                except OSError: pass
+        threading.Thread(target=back, daemon=True).start()
+        try:
+            while (d := client.recv(65536)):
+                with self.lock:
+                    self.captured += d
+                up.sendall(d)
+        except OSError:
+            pass
+        finally:
+            try: up.shutdown(socket.SHUT_WR)
+            except OSError: pass
+
+    def close(self):
+        self.server.close()

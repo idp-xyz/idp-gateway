@@ -3,6 +3,7 @@ package application
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +22,10 @@ type Stats struct {
 	// BodiesKept 是写进 <池>/<日>.bodies.jsonl 的行数；BodiesDropped 是有 req_id 却没写进去的，按原因（over_cap、write_error）。
 	BodiesKept    uint64
 	BodiesDropped map[domain.Dropped]uint64
+	// OTLP（ADR-0033 工作包 4）：OTLPRequests 是收到的 POST 数，OTLPRecords 是其中读出来的记录数（也算进 Received，写下的算进 Kept），
+	// OTLPRejected 是整个请求没有收下的，按原因（unknown_pool、bad_request、too_large、unsupported、overloaded、timeout）。
+	OTLPRequests, OTLPRecords uint64
+	OTLPRejected              map[string]uint64
 }
 
 // Ingest 把数据报变成存下来的行。
@@ -37,6 +42,8 @@ type Ingest struct {
 	// splitting：这个 tag 上一条消息是满长度的（被切的一行的某一段），下一条若不像一行的开头就是它的后续。
 	// 只有一个读数据报的 goroutine 碰它（udp.Serve 串行），不用锁。
 	splitting map[string]bool
+	// otlpCopying：这个 tag 上一条消息是「另有 OTLP 记录」的那一行的一段，下一条若不像一行的开头就是它的后续。
+	otlpCopying map[string]bool
 }
 
 // Option 改 Ingest 的缺省。
@@ -63,8 +70,8 @@ func NewIngest(store ports.Store, pools []string, now func() time.Time, options 
 		}
 		known[p] = true
 	}
-	i := &Ingest{store: store, pools: known, now: now, stats: Stats{Dropped: map[domain.Dropped]uint64{}, BodiesDropped: map[domain.Dropped]uint64{}},
-		lastLine: map[string]time.Time{}, splitting: map[string]bool{}}
+	i := &Ingest{store: store, pools: known, now: now, stats: Stats{Dropped: map[domain.Dropped]uint64{}, BodiesDropped: map[domain.Dropped]uint64{}, OTLPRejected: map[string]uint64{}},
+		lastLine: map[string]time.Time{}, splitting: map[string]bool{}, otlpCopying: map[string]bool{}}
 	for _, o := range options {
 		o(i)
 	}
@@ -92,22 +99,16 @@ func (i *Ingest) Handle(datagram []byte) {
 func (i *Ingest) handle(datagram []byte, guard *domain.Guard, at time.Time) (bool, string, domain.Dropped) {
 	msg, err := domain.ParseSyslog(datagram)
 	if err == nil {
+		if i.otlpCopy(msg) {
+			return false, "", domain.DropOTLPCopy
+		}
 		if i.splitLine(msg) {
 			return false, "", domain.DropLineSplit
 		}
 		var entry domain.Entry
 		var bodies *domain.BodiesRecord
 		if entry, bodies, err = domain.NormaliseWithBodies(msg, i.pools, guard, i.opts); err == nil {
-			err = i.store.Append(entry, at)
-			switch {
-			case err == nil:
-				i.appendBodies(entry.Pool, bodies, at)
-				return true, entry.Pool, ""
-			case errors.Is(err, ports.ErrFull):
-				return false, "", domain.DropOverCap
-			default:
-				return false, "", domain.DropWriteError
-			}
+			return i.persist(entry, bodies, at)
 		}
 	}
 	why, ok := domain.IsDropped(err)
@@ -116,6 +117,88 @@ func (i *Ingest) handle(datagram []byte, guard *domain.Guard, at time.Time) (boo
 	}
 	return false, "", why
 }
+
+// persist 写元数据行，成功了再写头与正文。两条通道（syslog 与 OTLP）共用。
+func (i *Ingest) persist(entry domain.Entry, bodies *domain.BodiesRecord, at time.Time) (bool, string, domain.Dropped) {
+	err := i.store.Append(entry, at)
+	switch {
+	case err == nil:
+		i.appendBodies(entry.Pool, bodies, at)
+		return true, entry.Pool, ""
+	case errors.Is(err, ports.ErrFull):
+		return false, "", domain.DropOverCap
+	default:
+		return false, "", domain.DropWriteError
+	}
+}
+
+// otlpCopy 说这条消息是标准输出里「同一个请求另有 OTLP 记录」的那一行（或它被 docker 切开之后的后续各段）：丢，计 otlp_copy。
+// 只看网关的 tag；标记在行的前面（元数据之后、第一个大字段之前），先看一眼开头，不为要丢的副本读几兆。
+func (i *Ingest) otlpCopy(msg domain.Message) bool {
+	if !strings.HasSuffix(msg.App, "."+string(domain.SourceGateway)) {
+		return false
+	}
+	if i.otlpCopying[msg.App] && !msg.StartsLine() {
+		i.otlpCopying[msg.App] = msg.IsFullChunk()
+		i.splitting[msg.App] = i.otlpCopying[msg.App]
+		return true
+	}
+	i.otlpCopying[msg.App] = false
+	if !domain.IsOTLPCopyHead(msg.Text) {
+		return false
+	}
+	i.otlpCopying[msg.App] = msg.IsFullChunk()
+	i.splitting[msg.App] = i.otlpCopying[msg.App]
+	return true
+}
+
+// HandleOTLP 收一个 OTLP 请求里读出来的记录（接收端已经按路径里的令牌认出了池）。返回写下了几条。
+func (i *Ingest) HandleOTLP(pool string, records []domain.OTLPRecord) int {
+	kept := 0
+	for _, rec := range records {
+		var guard domain.Guard
+		at := i.now()
+		ok, p, why := false, "", domain.Dropped("")
+		entry, bodies, err := domain.NormaliseOTLP(pool, rec, at, &guard, i.opts)
+		if err == nil && !i.pools[pool] {
+			err = domain.ErrDropped{Why: domain.DropUnknownPool}
+		}
+		if err == nil {
+			ok, p, why = i.persist(entry, bodies, at)
+		} else if w, isDrop := domain.IsDropped(err); isDrop {
+			why = w
+		} else {
+			why = domain.DropMalformed
+		}
+		i.mu.Lock()
+		i.stats.Received++
+		i.stats.OTLPRecords++
+		i.stats.QueryCut += uint64(guard.QueryCut)
+		i.stats.Redacted += uint64(guard.Redacted)
+		if ok {
+			i.stats.Kept++
+			i.lastLine[p] = at
+			kept++
+		} else {
+			i.stats.Dropped[why]++
+		}
+		i.mu.Unlock()
+	}
+	return kept
+}
+
+// OTLPRequest 记一个 OTLP 请求的结果：reason 空是收下了，不空是整个请求没收（见 Stats.OTLPRejected）。
+func (i *Ingest) OTLPRequest(reason string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.stats.OTLPRequests++
+	if reason != "" {
+		i.stats.OTLPRejected[reason]++
+	}
+}
+
+// KnowsPool 说池名是不是 --pools 里的。
+func (i *Ingest) KnowsPool(pool string) bool { return i.pools[pool] }
 
 // splitLine 说这条消息是不是被 docker 切开的一行的一段（domain.ChunkBytes）。是的话这一行没有留下，计 line_split：
 // 以前第一段算 malformed（半行）、后面各段算 not_wanted，看不出是行太长。
@@ -163,6 +246,10 @@ func (i *Ingest) Stats() Stats {
 	out.Dropped = make(map[domain.Dropped]uint64, len(i.stats.Dropped))
 	for k, v := range i.stats.Dropped {
 		out.Dropped[k] = v
+	}
+	out.OTLPRejected = make(map[string]uint64, len(i.stats.OTLPRejected))
+	for k, v := range i.stats.OTLPRejected {
+		out.OTLPRejected[k] = v
 	}
 	out.BodiesDropped = make(map[domain.Dropped]uint64, len(i.stats.BodiesDropped))
 	for k, v := range i.stats.BodiesDropped {

@@ -38,6 +38,8 @@ type PoolSpec struct {
 	Tracing           *TracingSpec   `json:"tracing,omitempty"`
 	// RecordBodies 原样留着，好让合并后的规格仍带着这个池的开关（ADR-0033 决策 9）。
 	RecordBodies *bool `json:"record_bodies,omitempty"`
+	// BodiesOTLP：头与正文走 OTLP（ADR-0033 工作包 4）。
+	BodiesOTLP *BodiesOTLP `json:"bodies_otlp,omitempty"`
 }
 
 // FrontendLimit 是池入口的并发上限。
@@ -397,4 +399,10 @@ func routeFrom(item AcceptedIntent) RouteSpec {
 		ProviderAccountStrategy: item.ProviderAccountStrategy, Transport: item.Transport,
 		PolicyBundleRef: item.PolicyBundleRef,
 	}
+}
+
+// BodiesOTLP 与 routecompile 的同名类型一样，原样留着。
+type BodiesOTLP struct {
+	Host string `json:"host"`
+	Path string `json:"path"`
 }

@@ -29,14 +29,17 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"go.idp.xyz/idp-gateway/internal/gatewaylogs/adapters/filestore"
+	"go.idp.xyz/idp-gateway/internal/gatewaylogs/adapters/otlp"
 	"go.idp.xyz/idp-gateway/internal/gatewaylogs/adapters/udp"
 	"go.idp.xyz/idp-gateway/internal/gatewaylogs/application"
 	"go.idp.xyz/idp-gateway/internal/gatewaylogs/domain"
@@ -82,6 +85,11 @@ type serveOptions struct {
 	settleLag     time.Duration
 	maxCallers    int
 	bodyLimit     int64
+
+	otlpListen, otlpTokens string
+	otlpConcurrent         int
+	otlpMaxRequest         int64
+	otlpReadTimeout        time.Duration
 }
 
 func runServe(parent context.Context, args []string, stderr io.Writer) int {
@@ -103,6 +111,11 @@ func runServe(parent context.Context, args []string, stderr io.Writer) int {
 	flags.DurationVar(&o.settleLag, "settle-lag", application.DefaultSettleLag, "一分钟结束多久之后才落盘。拼请求的窗口是 5 分钟，所以缺省 6 分钟；改小只为测试，更近的分钟之后还会变")
 	flags.IntVar(&o.maxCallers, "max-callers", application.DefaultMaxCallers, "每个池每小时的调用方表里留多少个，其余并进「其它」")
 	flags.Int64Var(&o.bodyLimit, "body-buffer-limit", domain.DefaultBodyBufferLimit, "网关的 maxBufferSize（字节，缺省 2 MiB）：网关的行里没有正文字段、而 content-length 超过它，bodies 文件里写 too_large（ADR-0033）")
+	flags.StringVar(&o.otlpListen, "otlp-listen", "", "OTLP/HTTP 的接收口，ip:端口（ADR-0033 工作包 4），不写就不开。网关在池的网络命名空间里，够不着宿主机的回环，所以写池的网络的网关地址（docker0 的 172.17.0.1:4318 一类）：回环或私有地址，不收通配和公网。要同时写 --otlp-tokens-file")
+	flags.StringVar(&o.otlpTokens, "otlp-tokens-file", "", "令牌文件：每行 `池 令牌`（令牌 16 到 128 个字符，A-Z a-z 0-9 _ -），只有 logd 的账号读得到；网关的 OTLP 路径是 /otlp/<池>/<令牌>")
+	flags.IntVar(&o.otlpConcurrent, "otlp-max-concurrent", 4, "同时在读的 OTLP 请求数；再多的立刻答 503 加 Retry-After: 1")
+	flags.Int64Var(&o.otlpMaxRequest, "otlp-max-request", 0, "一个 OTLP 请求的字节上限；0 取 6 倍 --body-buffer-limit 加 1 MiB（两个方向的正文各最多 6 倍：无效字节在网关里变成三个字节的替换符）")
+	flags.DurationVar(&o.otlpReadTimeout, "otlp-read-timeout", 30*time.Second, "读一个 OTLP 请求（含正文）的时限")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -159,6 +172,40 @@ func runServe(parent context.Context, args []string, stderr io.Writer) int {
 	if err != nil {
 		return usage("--pools: %v", err)
 	}
+	var otlpServer *otlp.Server
+	var otlpLn net.Listener
+	if (o.otlpListen == "") != (o.otlpTokens == "") {
+		return usage("--otlp-listen and --otlp-tokens-file go together")
+	}
+	if o.otlpListen != "" {
+		if err := otlp.CheckListen(o.otlpListen); err != nil {
+			return usage("%v", err)
+		}
+		tokens, err := otlp.LoadTokens(o.otlpTokens)
+		if err != nil {
+			return usage("--otlp-tokens-file: %v", err)
+		}
+		for p := range tokens {
+			if !strings.Contains(","+o.pools+",", ","+p+",") {
+				return usage("--otlp-tokens-file names pool %q, which is not in --pools", p)
+			}
+		}
+		if o.otlpMaxRequest == 0 {
+			o.otlpMaxRequest = 6*o.bodyLimit + 1<<20
+		}
+		otlpServer, err = otlp.New(otlp.Config{Tokens: tokens, MaxRequest: o.otlpMaxRequest, MaxValue: int(6 * o.bodyLimit), MaxConcurrent: o.otlpConcurrent,
+			MaxConns: 64, ReadTimeout: o.otlpReadTimeout}, ingest)
+		if err != nil {
+			return usage("%v", err)
+		}
+		otlpLn, err = net.Listen("tcp", o.otlpListen)
+		if err != nil {
+			fmt.Fprintln(stderr, "gateway-logd:", err)
+			return 1
+		}
+		defer otlpLn.Close()
+		fmt.Fprintf(stderr, "gateway-logd: OTLP/HTTP on %s for pools %s, at most %d bytes a request, %d at a time\n", otlpLn.Addr(), strings.Join(sortedKeys(tokens), ","), o.otlpMaxRequest, o.otlpConcurrent)
+	}
 	conn, err := udp.Listen(o.listen, o.recvBuffer)
 	if err != nil {
 		fmt.Fprintln(stderr, "gateway-logd:", err)
@@ -182,6 +229,13 @@ func runServe(parent context.Context, args []string, stderr io.Writer) int {
 		traffic.Run(ctx, o.aliveEvery, o.statsEvery)
 	}()
 	go background(ctx, ingest, stderr)
+	if otlpServer != nil {
+		go func() {
+			if err := otlpServer.Serve(ctx, otlpLn); err != nil {
+				fmt.Fprintln(stderr, "gateway-logd: otlp:", err)
+			}
+		}()
+	}
 	err = udp.Serve(ctx, conn, ingest.Handle)
 	stop() // Serve 因别的原因返回时也要让计数停下
 	<-trafficDone
@@ -228,6 +282,8 @@ func reportStats(ingest *application.Ingest, stderr io.Writer, kind string) {
 		"query_cut": s.QueryCut, "redacted": s.Redacted,
 		// ADR-0033：写进 bodies 文件的行数，和有 req_id 却没写进去的（按原因）。line_split（行太长被 docker 切开）在 dropped 里。
 		"bodies_kept": s.BodiesKept, "bodies_dropped": s.BodiesDropped,
+		// ADR-0033 工作包 4：OTLP 收到的请求数、读出的记录数、整个请求没收下的（按原因）。otlp_copy（在 dropped 里）是标准输出里另有 OTLP 记录的副本。
+		"otlp_requests": s.OTLPRequests, "otlp_records": s.OTLPRecords, "otlp_rejected": s.OTLPRejected,
 	})
 	fmt.Fprintln(stderr, string(line))
 }
@@ -255,4 +311,13 @@ func parseSize(s string) (int64, error) {
 		}
 	}
 	return 0, fmt.Errorf("%q needs a unit: GiB, MiB, KiB or B", s)
+}
+
+func sortedKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

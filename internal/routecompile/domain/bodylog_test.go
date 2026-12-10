@@ -14,8 +14,12 @@ func compiledAdd(t *testing.T, art CompiledArtifacts) map[string]string {
 		t.Fatal("no accessLog\n" + text)
 	}
 	block := text[start:]
+	at := strings.Index(block, "    add:\n")
+	if at < 0 {
+		t.Fatal("no add\n" + block)
+	}
 	out := map[string]string{}
-	for _, line := range strings.Split(block, "\n")[2:] {
+	for _, line := range strings.Split(block[at:], "\n")[1:] {
 		if !strings.HasPrefix(line, "      ") {
 			break
 		}
@@ -131,12 +135,12 @@ func TestCredentialHeaderOfTheSpecJoinsTheList(t *testing.T) {
 	if !strings.Contains(compiledAdd(t, art)["req_h_masked"], `"Zed-Key"`) {
 		t.Errorf("the carrier's scheme word is not in the whitelist")
 	}
-	b := bodyLoggingFor(spec.Provider)
+	b := bodyLoggingFor(spec.Provider, nil)
 	if !b.IsCredentialHeader("x-carrier-access") || (BodyLogging{}).IsCredentialHeader("x-carrier-access") {
 		t.Errorf("only a spec naming it makes x-carrier-access a credential header")
 	}
 	// 默认的 authorization 不算额外的。
-	if h := bodyLoggingFor(wanbSpec().Provider).CredentialHeaders; len(h) != 0 {
+	if h := bodyLoggingFor(wanbSpec().Provider, nil).CredentialHeaders; len(h) != 0 {
 		t.Errorf("%v", h)
 	}
 }
@@ -179,5 +183,100 @@ func TestWorstCaseBudgetFitsTheChannel(t *testing.T) {
 	perSide := BodyBytesMax + HeaderBytesMax
 	if total := 2*perSide + 64 /*req_id、大小*/ + 200; /*字段名与引号*/ total+OtherFieldsBytesBudget > channel {
 		t.Fatalf("two sides need %d bytes plus %d for the rest: over %d", total, OtherFieldsBytesBudget, channel)
+	}
+}
+
+// ---- ADR-0033 工作包 4：OTLP 通道 ----
+
+func otlpSpec() *BodiesOTLP {
+	return &BodiesOTLP{Host: "172.17.0.1:4318", Path: "/otlp/egress-test/0123456789abcdefTOKEN"}
+}
+
+func TestOTLPModeWritesTheChannelTheMarkerAndWholeBodies(t *testing.T) {
+	spec := wanbSpec()
+	spec.Pool.BodiesOTLP = otlpSpec()
+	art, err := Compile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(art.GatewayYAML)
+	for _, want := range []string{"otlp:\n      host: '172.17.0.1:4318'\n      path: '/otlp/egress-test/0123456789abcdefTOKEN'\n      protocol: 'http'\n", "remove:\n    - 'url.query'\n", "log_via: '\"otlp\"'"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q\n%s", want, text)
+		}
+	}
+	add := compiledAdd(t, art)
+	if strings.Contains(add["req_body"], "substring") || !strings.Contains(add["req_body"], "string(request.body)") {
+		t.Errorf("the body is not whole: %s", add["req_body"])
+	}
+	if strings.Contains(add["req_h"], `x20`) || strings.Contains(add["req_h_masked"], `x20`) {
+		t.Errorf("the ASCII-only line filter belongs to the syslog channel")
+	}
+	if !strings.Contains(add["req_h_masked"], "65536") || strings.Contains(add["req_h_masked"], "1100") {
+		t.Errorf("the OTLP header limit")
+	}
+	// 没有 OTLP 时一个字也不写：标记、通道、remove 都没有。
+	plain, _ := Compile(wanbSpec())
+	for _, banned := range []string{"otlp", "log_via", "url.query"} {
+		if strings.Contains(string(plain.GatewayYAML), banned) {
+			t.Errorf("%s in the syslog configuration", banned)
+		}
+	}
+	// 凭证的缩短在两个通道上是同一份：同样的名单、同样的方案词。
+	for _, field := range []string{"req_h_masked", "resp_h_masked"} {
+		a, b := compiledAdd(t, plain)[field], add[field]
+		for _, needle := range []string{`"Hc-OweDeveloper"`, `'.****'`, "[hidden, len ", "idempotency-key"} {
+			if strings.Contains(a, needle) != strings.Contains(b, needle) {
+				t.Errorf("%s: %q differs between the channels", field, needle)
+			}
+		}
+	}
+}
+
+func TestEveryShortenedJWTEndsWithTheMarkerWhatEverItsSize(t *testing.T) {
+	// 宿主机上的 Gatekeeper 令牌：头 96、载荷 481 以上，在 600 的上限里被截掉了 .****（2026-12-10）。现在每一项自己有头与载荷的上限，
+	// 超过的写 ...，收尾的 .**** 在任何长度下都在，不靠整段的截断。
+	for _, mode := range []*BodiesOTLP{nil, otlpSpec()} {
+		b := BodyLogging{OTLP: mode}
+		expr := b.MaskedHeadersExpr("request.headers")
+		if strings.Count(expr, `".****"`) != 1 || !strings.Contains(expr, `+ "..." :`) {
+			t.Errorf("the JWT rule: %s", expr)
+		}
+		hMax, pMax := b.jwtLimits()
+		entry := len("authorization: Bearer ") + hMax + 3 + 1 + pMax + 3 + len(".****")
+		if entry > b.maskedChars() {
+			t.Errorf("one shortened JWT entry (%d) must fit its field (%d)", entry, b.maskedChars())
+		}
+	}
+}
+
+func TestOTLPSpecChecks(t *testing.T) {
+	bad := []*BodiesOTLP{{Host: "", Path: otlpSpec().Path}, {Host: "172.17.0.1", Path: otlpSpec().Path}, {Host: "172.17.0.1:4318", Path: "/v1/logs"},
+		{Host: "172.17.0.1:4318", Path: "/otlp/egress-test/short"}, {Host: "172.17.0.1:4318", Path: "/otlp/a b/0123456789abcdefTOKEN"}}
+	for _, o := range bad {
+		spec := wanbSpec()
+		spec.Pool.BodiesOTLP = o
+		if _, err := Compile(spec); err == nil {
+			t.Errorf("%+v should be refused", o)
+		}
+	}
+	off := false
+	spec := wanbSpec()
+	spec.Pool.RecordBodies, spec.Pool.BodiesOTLP = &off, otlpSpec()
+	if _, err := Compile(spec); err == nil {
+		t.Error("bodies_otlp with record_bodies false")
+	}
+}
+
+func TestIngressOTLPKeepsThePathRemovalAndAddsTheQueryRemoval(t *testing.T) {
+	spec := loadIngressExample(t)
+	spec.Pool.BodiesOTLP = &BodiesOTLP{Host: "172.17.0.1:4318", Path: "/otlp/ingress/0123456789abcdefTOKEN"}
+	art, err := CompileIngress(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(art.GatewayYAML)
+	if !strings.Contains(text, "remove:\n    - 'http.path'\n    - 'url.query'\n") || !strings.Contains(text, "otlp:\n      host: '172.17.0.1:4318'") || !strings.Contains(text, "log_via") {
+		t.Errorf("%s", text)
 	}
 }

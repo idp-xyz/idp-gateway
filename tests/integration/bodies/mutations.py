@@ -2,7 +2,7 @@
 """Mutation controls for the credential masking (ADR-0033 decision 12): with each of these changes applied in turn to a COPY of the tree, the
 proofs (run.py proofs) must fail. A mutation that does not make them fail means the proofs cannot see that kind of leak.
 
-  python tests/integration/bodies/mutations.py            # all five; prints caught / NOT CAUGHT for each; exit 1 if any is not caught
+  python tests/integration/bodies/mutations.py            # all six; prints caught / NOT CAUGHT for each; exit 1 if any is not caught
   python tests/integration/bodies/mutations.py NAME ...   # some of them
 
 The copy is made from `git ls-files` plus untracked files (so uncommitted work is tested), in a temporary directory; the tree under test is not touched.
@@ -23,7 +23,7 @@ MUTATIONS = {
         'the credential-name test says the Authorization header is not credential-like: it is logged whole in the plain header text'),
     'jwt-keeps-signature': (
         'internal/routecompile/domain/bodylog.go',
-        '? c.split(".")[0] + "." + c.split(".")[1] + ".****" : ', '? c : ', 1,
+        ') ? [c.split(".")[0]].map(hd, ', ') ? c : [c.split(".")[0]].map(hd, ', 1,
         'a JWT Bearer value is shown whole, signature included'),
     'opaque-reveals-8': (
         'internal/routecompile/domain/bodylog.go',
@@ -33,6 +33,10 @@ MUTATIONS = {
         'internal/routecompile/domain/bodylog.go',
         'b.CredentialHeaders = []string{h}', '_ = h', 1,
         'a carrier spec\'s credential_header is not added to the list of credential-like headers'),
+    'jwt-cut-without-marker': (
+        'internal/routecompile/domain/bodylog.go',
+        '+ ".****")[0])[0] : ', '+ "")[0])[0] : ', 1,
+        'a shortened JWT (cut or not) loses its closing .**** marker: the payload would be cut through blindly, and logd must then redact it'),
     'logd-carrier-guard-removed': (
         'internal/gatewaylogs/domain/guard.go',
         'if carrierShape.MatchString(s) {', 'if false && carrierShape.MatchString(s) {', 1,

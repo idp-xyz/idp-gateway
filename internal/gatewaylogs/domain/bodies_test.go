@@ -195,6 +195,11 @@ func TestGuardOverHeadersAndBodies(t *testing.T) {
 		{"缩短过的 Bearer 原样", `Bearer ****st [len 20]`, `Bearer ****st [len 20]`, 0},
 		{"PEM", "x -----BEGIN PRIVATE KEY-----\nabc", "x [redacted:pem]", 1},
 		{"没有凭证", `{"a":"中文"}`, `{"a":"中文"}`, 0},
+		// 太长的 JWT 在网关里被截（头与载荷各自写 ...），收尾的 .**** 一定在：认作已经缩短过。没有收尾标记的、被整体截断的仍然要换掉。
+		{"网关截过载荷的 JWT 原样放过", `Bearer ` + jwtHead + `-PAYLOADPREFIX....****`, `Bearer ` + jwtHead + `-PAYLOADPREFIX....****`, 0},
+		{"头也截过的原样放过", `Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0....eyJzdWIiOiJjbGllbnQ....****`, `Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0....eyJzdWIiOiJjbGllbnQ....****`, 0},
+		{"被截断而没有 .**** 收尾的要换掉", `authorization: Bearer ` + jwtHead + `-PAYLOADPREF`, `authorization: [redacted:bearer]`, 1},
+		{"截到签名里面的也要换掉", `Bearer ` + jwtHead + `.SIGNATURESEGMENT_abcdefghij`, `Bearer ` + jwtHead + `.****`, 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

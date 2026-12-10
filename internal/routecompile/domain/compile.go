@@ -137,6 +137,8 @@ type PoolSpec struct {
 	Tracing           *TracingSpec   `json:"tracing,omitempty"`
 	// RecordBodies：访问日志里记请求与应答的头和正文（ADR-0033 决策 9）。不写是开；false 时一个字段都不加。
 	RecordBodies *bool `json:"record_bodies,omitempty"`
+	// BodiesOTLP：头与正文走 OTLP（ADR-0033 工作包 4）。
+	BodiesOTLP *BodiesOTLP `json:"bodies_otlp,omitempty"`
 }
 
 // FrontendLimit 是池入口的并发上限，给后续的流量治理用。不写就不出现在配置里。
