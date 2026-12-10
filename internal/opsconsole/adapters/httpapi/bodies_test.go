@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.idp.xyz/idp-gateway/internal/opsconsole/adapters/httpapi"
 	"go.idp.xyz/idp-gateway/internal/opsconsole/application"
 	"go.idp.xyz/idp-gateway/internal/opsconsole/domain"
 	"go.idp.xyz/idp-gateway/internal/opsconsole/ports"
@@ -366,5 +367,54 @@ func TestRevealUseCaseRefusesAViewerByItself(t *testing.T) {
 	}
 	if len(b.calls) != 0 || len(f.auditLines(t)) != 0 {
 		t.Fatalf("a refused reveal read the file or wrote a line")
+	}
+}
+
+// ---- 池清单里的 record_bodies（ADR-0033 工作包 3） ----
+
+func (f *fixture) withPoolOff(t *testing.T) {
+	t.Helper()
+	cfg := f.service.Config
+	off := false
+	pools := append([]domain.Pool(nil), cfg.Pools...)
+	for i := range pools {
+		if pools[i].Name == "wan" {
+			pools[i].RecordBodies = &off
+		}
+	}
+	cfg.Pools = pools
+	f.handler = httpapi.New(httpapi.Options{Service: application.New(cfg), PublicOrigin: origin})
+}
+
+func TestAPoolThatDoesNotRecordSaysSoWithoutLookingForFiles(t *testing.T) {
+	f, b := newBodiesFixture(t)
+	f.withPoolOff(t)
+	for _, who := range []string{"owner", "viewer"} {
+		w := f.do(req{path: "/v1/requests/detail?pool=wan&ts=2026-12-03T11:59:00Z", token: f.token(who)})
+		m := decodeMap(t, w.Body.String())
+		if w.Code != 200 || m["state"] != "pool_off" || m["req"] != nil {
+			t.Fatalf("%s: %d %v", who, w.Code, m)
+		}
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("the files were looked at: %+v", b.calls)
+	}
+	// 关掉之前记下的请求有 req_id：照常取
+	w := f.do(req{path: detailPath, token: f.token("owner")})
+	if m := decodeMap(t, w.Body.String()); m["state"] != "ok" {
+		t.Fatalf("%v", m)
+	}
+	// 别的池不受影响：没有 req_id 是「上线之前」
+	w = f.do(req{path: "/v1/requests/detail?pool=ingress&ts=2026-12-03T11:59:00Z", token: f.token("owner")})
+	if m := decodeMap(t, w.Body.String()); m["state"] != "no_req_id" {
+		t.Fatalf("%v", m)
+	}
+}
+
+func TestParsePoolsReadsRecordBodies(t *testing.T) {
+	ps, err := domain.ParsePools([]byte(`[{"name":"a","kind":"ingress","pki_dir":"/p","log_root":"/l","record_bodies":false,"limiter":{"admin_url":"https://127.0.0.1:9446","server_name":"x"}},` +
+		`{"name":"b","kind":"egress","pki_dir":"/p","log_root":"/l"}]`))
+	if err != nil || ps[0].RecordsBodies() || !ps[1].RecordsBodies() {
+		t.Fatalf("%+v %v", ps, err)
 	}
 }

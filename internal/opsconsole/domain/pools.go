@@ -28,6 +28,10 @@ type Pool struct {
 	PKIDir string `json:"pki_dir"`
 	// LogRoot 是 gateway-logd 的 --dir：按 <LogRoot>/<池名>/<日>.jsonl 找文件，与 filestore.Scan 的约定一致。
 	LogRoot string `json:"log_root"`
+	// RecordBodies 是池清单里对「这个池记不记请求头与正文」的说法（ADR-0033 工作包 3；site.env 的 RECORD_BODIES，ops.sh 写进来，
+	// 网关一边由 install.sh 用同一个键写进规格）。不写是记。false 时控制台对没有 req_id 的请求说「这个池没有开这项记录」，不去找文件；
+	// 有 req_id 的请求（关掉之前记下的）照常去取。这只是控制台对开关的了解，网关那一边的开关在路由编译器里。
+	RecordBodies *bool `json:"record_bodies,omitempty"`
 	// Limiter 只有入口池有。
 	Limiter *LimiterTarget `json:"limiter,omitempty"`
 	// Authz 只有出站池有，没有时用命令行里的 --authz 与 --authz-name。
@@ -104,3 +108,6 @@ func ParsePools(raw []byte) ([]Pool, error) {
 	}
 	return pools, nil
 }
+
+// RecordsBodies：这个池的清单写着记（不写也是记）。
+func (p Pool) RecordsBodies() bool { return p.RecordBodies == nil || *p.RecordBodies }

@@ -3,11 +3,11 @@
 
     mkops.py pools --out <pools.json> --logs-dir <目录>
                    --pool <名字|种类|池的 ROOT|看守指标地址|入口池：限流服务管理口的端口；出站池：gateway-authz 操作员口的端口，没有就空
-                           [|看守操作员口的端口，没有就空|Fabric 状态口的端口，没有就空|Fabric 状态口的服务端证书名（FABRIC_SERVER_NAME）]> [--pool ...]
+                           [|看守操作员口的端口，没有就空|Fabric 状态口的端口，没有就空|Fabric 状态口的服务端证书名（FABRIC_SERVER_NAME）|RECORD_BODIES：0 是这个池不记头与正文，1 或空是记]> [--pool ...]
     mkops.py units --out-dir <目录> --root <OPS_ROOT> --console-user U --console-group G --logd-user U --logd-group G
                    --public-origin <来源> --issuer <URL> --audience <受众> --jwks-url <URL>
                    --console-listen <ip:端口> --logd-listen <ip:端口> --pools <逗号隔开的池名>
-                   --retention-days N --max-size S [--jwks-file <路径>] [--callers-file <路径>]
+                   --retention-days N --max-size S [--bodies-retention-days N] [--jwks-file <路径>] [--callers-file <路径>]
 
 后三段可以不写（旧的五段写法照常）；写了看守操作员口的端口就多一项 keeper_ops（回环地址、名字 keeper-ops.idp.test、池的 CA），
 写了 Fabric 状态口的端口（要有服务端证书名）就多一项 fabric_status（回环地址、那个名字、池的 CA；只给出站池）。控制台出示的客户端证书与读限流服务、
@@ -38,8 +38,8 @@ def pools(a):
     names = set()
     for spec in a.pool:
         parts = spec.split('|')
-        assert 5 <= len(parts) <= 8, f'--pool 要 5 到 8 段，得到 {len(parts)} 段：{spec!r}'
-        name, kind, root, keeper, admin, keeper_ops, fabric_ops, fabric_name = parts + [''] * (8 - len(parts))
+        assert 5 <= len(parts) <= 9, f'--pool 要 5 到 9 段，得到 {len(parts)} 段：{spec!r}'
+        name, kind, root, keeper, admin, keeper_ops, fabric_ops, fabric_name, record_bodies = parts + [''] * (9 - len(parts))
         assert os.path.isabs(root), f'{name}：ROOT 要是绝对路径'
         assert POOL_NAME.match(name), f'池名 {name!r} 不合格'
         assert name not in names, f'池名 {name!r} 重复'
@@ -72,6 +72,10 @@ def pools(a):
             assert fabric_name, f'{name}：fabric_status 要有服务端证书的名字（FABRIC_SERVER_NAME）'
             entry['fabric_status'] = {'address': f'127.0.0.1:{fabric_ops}', 'server_name': fabric_name,
                                       'ca': f'{root.rstrip("/")}/pki/ca.crt'}
+        # 这个池记不记请求头与正文（site.env 的 RECORD_BODIES）：只有 0 写进池清单（record_bodies:false）；不写与以前一字不差。ADR-0033 工作包 3。
+        assert record_bodies in ('', '0', '1'), f'{name}：RECORD_BODIES 只能写 0 或 1，得到 {record_bodies!r}'
+        if record_bodies == '0':
+            entry['record_bodies'] = False
         out.append(entry)
     assert out, '至少一个池'
     with open(a.out, 'w', encoding='utf-8', newline='') as f:
@@ -110,6 +114,11 @@ def units(a):
     hostport(a.logd_listen, '--logd-listen')
     for p in a.pools.split(','):
         assert POOL_NAME.match(p), f'池名 {p!r}'
+    # 头与正文文件自己的保留天数（ADR-0033 工作包 3）：不给就不加这一项，单元与没有它时一字不差；不能比 --retention-days 长（gateway-logd 也拒绝）。
+    bodies_ret = ''
+    if a.bodies_retention_days != '':
+        assert a.bodies_retention_days.isdigit() and int(a.bodies_retention_days) <= int(a.retention_days), '--bodies-retention-days 要是天数，不能比 --retention-days 长'
+        bodies_ret = f' --bodies-retention-days {a.bodies_retention_days}'
     os.makedirs(a.out_dir, exist_ok=True)
     files = {}
 
@@ -136,7 +145,7 @@ User={a.logd_user}
 Group={a.logd_group}
 UMask=0027
 ExecStart={root}/bin/gateway-logd --listen {a.logd_listen} --dir {root}/logs --pools {a.pools} \\
-    --retention-days {a.retention_days} --max-size {a.max_size} --dir-mode 0750 --file-mode 0640{otlp_args}
+    --retention-days {a.retention_days} --max-size {a.max_size}{bodies_ret} --dir-mode 0750 --file-mode 0640{otlp_args}
 Restart=on-failure
 RestartSec=2
 ReadWritePaths={root}/logs
@@ -247,6 +256,7 @@ def main():
     for k in ('console-user', 'console-group', 'logd-user', 'logd-group', 'public-origin', 'issuer', 'audience', 'jwks-url',
               'console-listen', 'logd-listen', 'pools', 'retention-days', 'max-size'):
         u.add_argument('--' + k, required=True)
+    u.add_argument('--bodies-retention-days', default='')
     u.add_argument('--jwks-file', default='')
     u.add_argument('--callers-file', default='')
     u.add_argument('--otlp-listen', default='')

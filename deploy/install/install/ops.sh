@@ -40,6 +40,9 @@ OTLP_LISTEN="${OTLP_LISTEN:-}"
 CALLERS_FILE="${CALLERS_FILE:-}"
 [ -z "$CALLERS_FILE" ] || [ "$(dirname "$CALLERS_FILE")" = "${OPS_ROOT%/}/etc" ] || { echo "ops.env：CALLERS_FILE 写 \$OPS_ROOT/etc/ 里的一个文件（例如 $OPS_ROOT/etc/callers.json）：那个目录只有 root 写、控制台组读" >&2; exit 2; }
 [[ "$LOG_RETENTION_DAYS" =~ ^[0-9]{1,3}$ ]] || { echo "ops.env：LOG_RETENTION_DAYS 写天数" >&2; exit 2; }
+# 可空：头与正文文件自己的保留天数（ADR-0033），不能比 LOG_RETENTION_DAYS 长；不写就与请求日志一样。
+LOG_BODIES_RETENTION_DAYS="${LOG_BODIES_RETENTION_DAYS:-}"
+[ -z "$LOG_BODIES_RETENTION_DAYS" ] || { [[ "$LOG_BODIES_RETENTION_DAYS" =~ ^[0-9]{1,3}$ ]] && [ "$LOG_BODIES_RETENTION_DAYS" -le "$LOG_RETENTION_DAYS" ]; } || { echo "ops.env：LOG_BODIES_RETENTION_DAYS 写天数，不能比 LOG_RETENTION_DAYS（$LOG_RETENTION_DAYS）长" >&2; exit 2; }
 [[ "$LOG_MAX_SIZE" =~ ^[0-9]+(GiB|MiB|KiB|B)$ ]] || { echo "ops.env：LOG_MAX_SIZE 写成 5GiB、800MiB 这样" >&2; exit 2; }
 [[ "$LOGIN_IMAGE" == *@sha256:* ]] || { echo "ops.env：LOGIN_IMAGE 要按摘要锁定（名字:标签@sha256:…）" >&2; exit 2; }
 for u in "$CONSOLE_USER" "$LOGD_USER"; do
@@ -56,12 +59,12 @@ JWKS_FILE="${JWKS_FILE:-$R/jwks/jwks.json}"
 # 每个池读出需要的几项。在子 shell 里读：site.env 是 shell 文件，不能让一个池的值漏到下一个。
 OTLPPOOLS=(); POOLSPECS=(); POOLROOTS=(); LOGPOOLS=(); NEGRESS_OPS=0; NEGRESS_PLAIN=0; OPSPORTS=()
 read_pools() {
-  local f name kind root keeper admin logd opsca opsport kport fport fname otlp
+  local f name kind root keeper admin logd opsca opsport kport fport fname rbodies otlp
   for f in $POOL_SITE_ENVS; do
     [ -s "$f" ] || { echo "POOL_SITE_ENVS：$f 不存在或是空的" >&2; exit 2; }
-    IFS='|' read -r name kind root keeper admin logd opsca opsport kport fport fname otlp < <( . "$f"
+    IFS='|' read -r name kind root keeper admin logd opsca opsport kport fport fname rbodies otlp < <( . "$f"
       n="${LOG_POOL:-${POOL_NAME#idp-gateway-pool-}}"
-      echo "$n|${KIND:-egress}|$ROOT|${KEEPER_METRICS_LISTEN:-}|${LIMITER_ADMIN_PORT:-}|${LOGD_ADDR:-}|${OPS_CA_FILE:-}|${OPS_AUTHZ_PORT:-}|${KEEPER_OPS_PORT:-}|${FABRIC_OPS_PORT:-}|${FABRIC_SERVER_NAME:-}|${OTLP_ADDR:-}" )
+      echo "$n|${KIND:-egress}|$ROOT|${KEEPER_METRICS_LISTEN:-}|${LIMITER_ADMIN_PORT:-}|${LOGD_ADDR:-}|${OPS_CA_FILE:-}|${OPS_AUTHZ_PORT:-}|${KEEPER_OPS_PORT:-}|${FABRIC_OPS_PORT:-}|${FABRIC_SERVER_NAME:-}|${RECORD_BODIES:-1}|${OTLP_ADDR:-}" )
     [ -n "$root" ] && [ -n "$name" ] || { echo "POOL_SITE_ENVS：$f 读不出 ROOT 和 POOL_NAME" >&2; exit 2; }
     if [ -n "$logd" ] && [ "$logd" != "$LOGD_LISTEN" ]; then
       echo "ops.env：$f 的 LOGD_ADDR 是 $logd，与这里的 LOGD_LISTEN（$LOGD_LISTEN）不同：池的日志会发到没有人听的地址" >&2; exit 2
@@ -98,7 +101,9 @@ read_pools() {
       case " ${OPSPORTS[*]-} " in *" ${!v} "*) echo "POOL_SITE_ENVS：端口 ${!v}（$f）与别的池或本池的操作员口、限流服务管理口、gateway-authz 操作员口重复" >&2; exit 2;; esac
       OPSPORTS+=("${!v}")
     done
-    POOLSPECS+=(--pool "$name|$kind|$root|$keeper|$port|$kport|$fport|$fname")
+    # RECORD_BODIES：这个池记不记头与正文（ADR-0033）。install.sh 对同一个键做同样的检查，并把它写进池的规格，所以池的网关和控制台说的是一回事。
+    [ "$rbodies" = 0 ] || [ "$rbodies" = 1 ] || { echo "POOL_SITE_ENVS：$f 的 RECORD_BODIES 只能写 0 或 1" >&2; exit 2; }
+    POOLSPECS+=(--pool "$name|$kind|$root|$keeper|$port|$kport|$fport|$fname|${rbodies#1}")
     POOLROOTS+=("$name=$root"); LOGPOOLS+=("$name")
   done
   local uniq; uniq="$(printf '%s\n' "${LOGPOOLS[@]}" | sort -u | wc -l)"
@@ -236,7 +241,7 @@ ENV
     --console-user "$CONSOLE_USER" --console-group "$CONSOLE_GROUP" --logd-user "$LOGD_USER" --logd-group "$LOGD_GROUP" \
     --public-origin "$PUBLIC_ORIGIN" --issuer "$ISSUER" --audience "$AUDIENCE" --jwks-url "$JWKS_URL" --jwks-file "$JWKS_FILE" --jwks-user "$JWKS_USER" \
     --console-listen "$CONSOLE_LISTEN" --logd-listen "$LOGD_LISTEN" --pools "$(IFS=,; echo "${LOGPOOLS[*]}")" \
-    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"} ${OTLP_ARGS[@]+"${OTLP_ARGS[@]}"}
+    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${LOG_BODIES_RETENTION_DAYS:+--bodies-retention-days "$LOG_BODIES_RETENTION_DAYS"} ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"} ${OTLP_ARGS[@]+"${OTLP_ARGS[@]}"}
   chmod 0644 "$R"/units/*.service
   [ "$NEGRESS_PLAIN" = 0 ] || echo "ops: $NEGRESS_PLAIN 个出站池的 site.env 没有 OPS_AUTHZ_PORT：它们在控制台里能看，出站页的撤销与封禁答 revoker_not_configured" >&2
   cat <<MSG

@@ -97,6 +97,13 @@ case "$KIND" in
     FILES="compose.yml${JWKS_URL:+ jwks.yml} ingress-front.yml${BRIDGE_SPEC:+ backend-bridge.yml} gateway-limiter.yml";;
   *) echo "site.env：KIND 是 egress（缺省）或 ingress" >&2; exit 2;;
 esac
+# 请求头与正文的记录（ADR-0033）：RECORD_BODIES 只能写 0 或 1（缺省 1）。同一个键 ops.sh 读进池清单（控制台据此说「这个池不记」），
+# 这里把它写进入口池的编译规格（record_bodies），所以两边不会说不一样的话。出站池的网关配置是装机包里写好的承运商配置，
+# 它一直在记：写 0 会让控制台说「不记」而网关还在记，所以拒绝（出站池关掉它要另给一份不带这些字段的承运商配置，还没有）。
+case "${RECORD_BODIES:-1}" in 0|1) ;; *) echo "site.env：RECORD_BODIES 只能写 0 或 1" >&2; exit 2;; esac
+if [ "${RECORD_BODIES:-1}" = 0 ] && [ "$KIND" = egress ]; then
+  echo "site.env：RECORD_BODIES=0 现在只给入口池：出站池的网关配置是装机包里的承运商配置，它一直记请求头与正文，写 0 会让控制台与网关说的不一样" >&2; exit 2
+fi
 # 日志开关：没写 LOGD_ADDR 就什么都不加（FILES、.env 都与没有这个开关时一样）。logging 的叠加文件排在 EXTRA_COMPOSE 之前、
 # 其余叠加文件之后：它们只往已有的服务上加 logging，不碰 command，先后无所谓，放在这里是让没有开关的池的文件列表保持原样。
 LOGGING=
@@ -322,10 +329,22 @@ layout)
   fi
   if [ "$KIND" = ingress ]; then
     # 入口池：规格和桥的说明留在池里，front 和桥的配置从这两份生成（同样的输入得到同样的字节）。
+    # record_bodies 只由 site.env 的 RECORD_BODIES 定：规格里自己写了不同的值就拒绝，不悄悄选一个。
+    python3 -I - "$INGRESS_SPEC" "$ROOT/control/ingress-spec.json" "${RECORD_BODIES:-1}" <<'PY' || exit 2
+import json, sys
+src, dst, want = sys.argv[1:4]
+raw = open(src, 'rb').read()
+spec = json.loads(raw)
+if 'record_bodies' in spec.get('pool', {}):
+    print("site.env：入口规格 %s 里写了 record_bodies，请删掉它，只用 site.env 的 RECORD_BODIES（一个键，控制台与网关才不会不一致）" % src, file=sys.stderr); sys.exit(1)
+if want == '0':
+    spec['pool']['record_bodies'] = False
+    raw = (json.dumps(spec, ensure_ascii=False, indent=2) + '\n').encode()
+open(dst, 'wb').write(raw)
+PY
+    chmod 0644 "$ROOT/control/ingress-spec.json"
     if [ -n "$OTLP" ]; then
-      python3 -I "$HERE/install/mkotlp.py" ingress-spec "$INGRESS_SPEC" "$ROOT/control/ingress-spec.json" --addr "$OTLP_ADDR" --pool "$LOG_POOL" --token-file "$ROOT/secrets/otlp-token"
-    else
-      install -m 0644 "$INGRESS_SPEC" "$ROOT/control/ingress-spec.json"
+      python3 -I "$HERE/install/mkotlp.py" ingress-spec "$ROOT/control/ingress-spec.json" "$ROOT/control/ingress-spec.json" --addr "$OTLP_ADDR" --pool "$LOG_POOL" --token-file "$ROOT/secrets/otlp-token"
     fi
     python3 -I "$HERE/install/mkfront.py" "$ROOT/control/ingress-spec.json" "$C"
     if [ -n "${BRIDGE_SPEC:-}" ]; then

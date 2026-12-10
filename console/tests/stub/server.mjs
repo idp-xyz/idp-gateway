@@ -33,6 +33,7 @@
 //   historyDown 正常，但看守读不到发布历史（池页的发布列表、路由、差别：502 downstream_error，下游 503 history_unavailable）
 //   fabricIdle  正常，但 Fabric 的状态口还没有收到过任何发布意图
 //   fabricDown  正常，但 Fabric 的状态口读不到（502 downstream_unreachable）
+//   poolBodiesOff 正常，但池清单说这些池不记头与正文（record_bodies:false）：没有 req_id 的请求的详情答 pool_off
 //   revealAuditDown 正常，但「显示完整」写不成审计行（500 audit_not_written，没有正文）
 //   historyMismatch 正常，但看守报告万邦池在跑的快照与发布历史里最后生效的那一条的不一致
 //
@@ -193,7 +194,7 @@ async function api(req, res, url, scenario) {
   if (route === "/v1/requests/detail") {
     bucket.push(record);
     if (req.method !== "GET") return reply(405, { error: "method_not_allowed" }, { Allow: "GET" });
-    const out = bodiesDetail(fixtures.request_bodies, url.searchParams, scenario.name === "viewer" ? "viewer" : "operator", POOLS);
+    const out = bodiesDetail(fixtures.request_bodies, url.searchParams, scenario.name === "viewer" ? "viewer" : "operator", POOLS, scenario.name === "poolBodiesOff");
     return reply(out.status, out.body);
   }
   const known = route in fixtures.get || route in fixtures.post || route === "/v1/requests/body/reveal";

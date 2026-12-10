@@ -38,6 +38,9 @@ func (s *Service) RequestBodies(ctx context.Context, who Principal, poolName, ts
 	out := domain.RequestBodies{State: domain.BodiesOK, View: view, ReqID: reqID}
 	if reqID == "" {
 		out.State = domain.BodiesNoReqID
+		if !p.RecordsBodies() {
+			out.State = domain.BodiesPoolOff // 池清单说这个池不记：没有 req_id 是因为这个，不是「上线之前」
+		}
 		return out, nil
 	}
 	if !validReqID(reqID) {

@@ -30,6 +30,8 @@ const (
 	// kindStats 是 key.kind 里计数文件的记号；空是天文件；AuxDir 里的文件用文件名当记号。
 	kindStats  = "stats"
 	kindBodies = "bodies"
+	// kindBodiesIdx 是 <日>.bodies.idx（bodiesidx.go）：正文文件的 req_id 索引，跟着正文文件走（同样的保留期，同时删，算进同一个上限）。
+	kindBodiesIdx = "bodiesidx"
 )
 
 // Options 是一个存储的参数。没有默认值：每一项都由调用的人给，不在这里替他定。
@@ -37,6 +39,9 @@ type Options struct {
 	Dir string
 	// RetentionDays：天文件的天数比今天早多于这么多天就删（0 表示只留今天）。
 	RetentionDays int
+	// BodiesRetentionDays：头与正文文件（和它们的索引）的保留天数；nil 是与 RetentionDays 一样；不能比 RetentionDays 长
+	// （正文没有元数据行就没有用）。过了它的正文文件删掉，天文件留着（控制台那时写「已过期」）。
+	BodiesRetentionDays *int
 	// MaxBytes：目录里所有 .jsonl 加起来的上限，必须大于 0。
 	MaxBytes int64
 	// DirMode、FileMode：新建的池目录和天文件的权限。控制台若是另一个账号，要读得到，就要把它们放宽到组可读，
@@ -62,6 +67,10 @@ type Store struct {
 	sizes map[key]int64
 	total int64
 	open  map[key]*handle
+	// idx 是打开着的正文文件的索引状态（store_bodies.go）；bodiesRemoved 是按年龄、按大小删掉的正文文件数。
+	idx           map[key]*idxState
+	bodiesRemoved BodiesRemoved
+	dayEvicted    int // 这一轮因为大小上限删掉的天文件与计数文件（Sweep 报告用）
 }
 
 var _ ports.Store = (*Store)(nil)
@@ -75,13 +84,15 @@ func New(opts Options) (*Store, error) {
 		return nil, errors.New("filestore: the retention cannot be negative")
 	case opts.MaxBytes <= 0:
 		return nil, errors.New("filestore: the size cap must be greater than zero")
+	case opts.BodiesRetentionDays != nil && (*opts.BodiesRetentionDays < 0 || *opts.BodiesRetentionDays > opts.RetentionDays):
+		return nil, fmt.Errorf("filestore: the bodies retention (%d days) must be between 0 and the log retention (%d days): bodies without their request line are of no use", *opts.BodiesRetentionDays, opts.RetentionDays)
 	case opts.DirMode&0o700 != 0o700 || opts.FileMode&0o600 != 0o600:
 		return nil, errors.New("filestore: the owner must be able to read and write the directory and the files")
 	}
 	if err := os.MkdirAll(opts.Dir, opts.DirMode); err != nil {
 		return nil, err
 	}
-	s := &Store{opts: opts, open: map[key]*handle{}}
+	s := &Store{opts: opts, open: map[key]*handle{}, idx: map[key]*idxState{}}
 	if err := s.rescan(); err != nil {
 		return nil, err
 	}
@@ -138,6 +149,12 @@ func (s *Store) rescan() error {
 
 // fileOf 认池目录里的一个文件名：天文件还是计数文件，哪一天。
 func fileOf(name string) (day, kind string, ok bool) {
+	if base, found := strings.CutSuffix(name, idxExt); found {
+		if _, err := time.Parse(dayLayout, base); err == nil {
+			return base, kindBodiesIdx, true
+		}
+		return "", "", false
+	}
 	if base, found := strings.CutSuffix(name, bodiesExt); found {
 		if _, err := time.Parse(dayLayout, base); err == nil {
 			return base, kindBodies, true
@@ -173,6 +190,8 @@ func (s *Store) path(k key) string {
 		return filepath.Join(s.opts.Dir, k.pool, k.day+statsExt)
 	case k.kind == kindBodies:
 		return filepath.Join(s.opts.Dir, k.pool, k.day+bodiesExt)
+	case k.kind == kindBodiesIdx:
+		return filepath.Join(s.opts.Dir, k.pool, k.day+idxExt)
 	}
 	return filepath.Join(s.opts.Dir, k.pool, k.day+fileExt)
 }
@@ -201,25 +220,22 @@ func (s *Store) Append(entry domain.Entry, at time.Time) error {
 	return s.append(key{entry.Pool, at.UTC().Format(dayLayout), ""}, line)
 }
 
-// AppendBodies 见 ports.Store。
+// AppendBodies 见 ports.Store。正文行写成之后，在索引里追加一条记录（store_bodies.go）。
 func (s *Store) AppendBodies(pool string, rec domain.BodiesRecord, at time.Time) error {
 	line, err := rec.MarshalLine()
 	if err != nil {
 		return err
 	}
-	return s.append(key{pool, at.UTC().Format(dayLayout), kindBodies}, line)
+	return s.appendBodies(key{pool, at.UTC().Format(dayLayout), kindBodies}, rec.ReqID, line)
 }
 
-// append 把一行写进 k 的文件。大小上限是整个目录的：腾地方、记账都在这一处，天文件与头正文文件没有两套。
+// append 把一行（元数据行、计数行）写进 k 的文件。大小上限是整个目录的：腾地方、记账都在这一处，天文件与头正文文件没有两套。
+// 腾地方的次序见 makeRoomFor：头与正文先走，元数据行赢。
 func (s *Store) append(k key, line []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.total+int64(len(line)) > s.opts.MaxBytes {
-		// 腾地方：从最旧的一天删起，不删今天（正在写的）。删完还装不下就是满了。
-		s.evict(k.day, int64(len(line)))
-		if s.total+int64(len(line)) > s.opts.MaxBytes {
-			return ports.ErrFull
-		}
+	if !s.makeRoomFor(k.day, int64(len(line)), false) {
+		return ports.ErrFull
 	}
 	h, err := s.handleFor(k)
 	if err != nil {
@@ -246,22 +262,6 @@ func jsonLine(e domain.Entry) ([]byte, error) {
 	return append(line, '\n'), nil
 }
 
-// evict 删最旧的天文件，直到再放 need 个字节装得下，或者只剩 keepDay 这一天了。
-func (s *Store) evict(keepDay string, need int64) int {
-	removed := 0
-	for s.total+need > s.opts.MaxBytes {
-		oldest, ok := s.oldest(keepDay)
-		if !ok {
-			break
-		}
-		if err := s.remove(oldest, "size cap"); err != nil {
-			break
-		}
-		removed++
-	}
-	return removed
-}
-
 // less：日期早的先；日期相同池名小的先；再相同天文件先于计数文件。
 func less(a, b key) bool {
 	if a.day != b.day {
@@ -279,7 +279,7 @@ func (s *Store) oldest(keepDay string) (key, bool) {
 	var found key
 	ok := false
 	for k := range s.sizes {
-		if k.day == "" || k.day >= keepDay { // AuxDir 里的文件没有日期，不按日期删
+		if k.day == "" || k.day >= keepDay || isBodiesFamily(k.kind) { // AuxDir 里的文件没有日期，不按日期删；头与正文走另一条路（makeRoomFor）
 			continue
 		}
 		if !ok || less(k, found) {
@@ -290,6 +290,9 @@ func (s *Store) oldest(keepDay string) (key, bool) {
 }
 
 func (s *Store) remove(k key, why string) error {
+	if k.kind == kindBodies {
+		return s.removeBodies(k, why)
+	}
 	s.closeHandle(k)
 	if err := os.Remove(s.path(k)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -354,6 +357,17 @@ func (s *Store) handleFor(k key) (*handle, error) {
 // Sweep 见 ports.Store。先按磁盘重算大小（别的东西动过目录也算数），再删过期的，最后按上限删。
 func (s *Store) Sweep(now time.Time) (ports.Swept, error) {
 	s.mu.Lock()
+	s.dayEvicted = 0
+	s.mu.Unlock()
+	swept, err := s.sweepLocked(now)
+	if err == nil {
+		s.reindexAll() // 没有锁：一块一块读，不拦写
+	}
+	return swept, err
+}
+
+func (s *Store) sweepLocked(now time.Time) (ports.Swept, error) {
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	var swept ports.Swept
 	if err := s.rescan(); err != nil {
@@ -367,21 +381,32 @@ func (s *Store) Sweep(now time.Time) (ports.Swept, error) {
 			continue
 		}
 		day, _ := time.Parse(dayLayout, k.day)
-		if int(today.Sub(day).Hours()/24) > s.opts.RetentionDays {
+		if int(today.Sub(day).Hours()/24) > s.retentionOf(k.kind) {
 			expired = append(expired, k)
 		}
 	}
 	sort.Slice(expired, func(a, b int) bool { return less(expired[a], expired[b]) })
 	for _, k := range expired {
+		if _, gone := s.sizes[k]; !gone {
+			continue // 正文文件走的时候它的索引一起走了
+		}
 		if err := s.remove(k, "retention"); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		swept.Expired++
+		if k.kind == kindBodies || k.kind == kindBodiesIdx {
+			swept.BodiesExpired++
+		} else {
+			swept.Expired++
+		}
 	}
-	swept.Evicted = s.evict(today.Format(dayLayout), 0)
+	before := s.bodiesRemoved.BySize
+	s.makeRoomFor(today.Format(dayLayout), 0, false)
+	swept.BodiesEvicted = int(s.bodiesRemoved.BySize - before)
+	swept.Evicted = s.dayEvicted
+	s.dayEvicted = 0
 	return swept, firstErr
 }
 

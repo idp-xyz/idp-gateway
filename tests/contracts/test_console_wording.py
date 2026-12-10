@@ -175,7 +175,7 @@ class Wording(unittest.TestCase):
         why = found("internal/opsconsole/domain/bodies.go", r'^\s*Why\w+\s*=\s*"([a-z_]+)"')
         self.assert_covered("bodies_why", why, "reasons something was not recorded")
         states = found("internal/opsconsole/domain/bodies.go", r'^\s*Bodies\w+\s+BodiesState\s*=\s*"([a-z_]+)"')
-        self.assertEqual(sorted(c for c, _ in states), ["file_missing", "no_req_id", "not_in_file", "ok", "unreadable"])
+        self.assertEqual(sorted(c for c, _ in states), ["file_missing", "no_req_id", "not_in_file", "ok", "pool_off", "unreadable"])
         self.assertEqual(set(table("bodies_state")), {c for c, _ in states} - {"ok"})
         # the console's list is the same list the format contract between gateway-logd and the console fixes
         logs = found("internal/gatewaylogs/domain/bodies.go", r'^\s*Why\w+\s*=\s*"([a-z_]+)"')
@@ -184,7 +184,7 @@ class Wording(unittest.TestCase):
         reveal = found("internal/opsconsole/domain/bodies.go", r'^const Reveal\w+\s+BodiesState\s*=\s*"([a-z_]+)"')
         self.assert_covered("reveal_state", reveal, "states of a reveal")
         self.assertEqual(set(table("reveal_state")), {c for c, _ in reveal})
-        self.assertEqual({c for c, _ in reveal} | {"ok", "no_req_id", "file_missing", "not_in_file", "unreadable"}, set(OPENAPI["components"]["schemas"]["RevealedBody"]["properties"]["state"]["enum"]))
+        self.assertEqual({c for c, _ in reveal} | {"ok", "no_req_id", "pool_off", "file_missing", "not_in_file", "unreadable"}, set(OPENAPI["components"]["schemas"]["RevealedBody"]["properties"]["state"]["enum"]))
         enum = OPENAPI["components"]["schemas"]["BodiesFullSide"]["properties"]["why"]["enum"]
         self.assertEqual({c for c, _ in why}, {c for c in enum if c})
 

@@ -40,10 +40,12 @@ test.describe("operator", () => {
     expect(calls[0].query.pool).toBe("wanbexpress");
     expect(calls[0].query.req_id).toBe("6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001");
     expect(calls[0].query.ts).toMatch(/^2\d{3}-/);
-    // 取消选中再选一次：再取一次（不缓存别人的数据）；换到没有 req_id 的行：不问
+    // 换到没有 req_id 的行：也问一次（后端答 no_req_id，不去找文件）
     await page.locator('[data-row-index="3"] .req-pick').click();
     await expect(bodies(page)).toContainText("没有请求头和正文的记录");
-    expect((await log(s)).filter((r) => r.path === "/v1/requests/detail")).toHaveLength(1);
+    const second = (await log(s)).filter((r) => r.path === "/v1/requests/detail");
+    expect(second).toHaveLength(2);
+    expect(second[1].query.req_id).toBeUndefined();
   });
 
   test("JSON in, JSON out: headers, the shortened header, pretty bodies with numbers as written, sizes", async ({ page, context }) => {
@@ -147,9 +149,9 @@ test.describe("operator", () => {
   });
 
   const STATES: [string, string, number, string][] = [
-    ["no req_id (before the feature, or a pool that does not record)", "ingress", 8, "没有请求头和正文的记录：它是这项记录上线之前记的，或者这个池没有开这项记录"],
+    ["no req_id (before the feature, or a pool that does not record)", "ingress", 8, "没有请求头和正文的记录：它是这项记录上线之前记的"],
     ["no req_id on an egress row", "wanbexpress", 3, "没有请求头和正文的记录"],
-    ["the day's file is gone (expired or never written)", "ingress", 11, "已经过了保留期被删掉，或者从来没有写过"],
+    ["the day's file is gone (expired or never written)", "ingress", 11, "已过期：这个请求有请求头和正文的记录编号，但那一天的正文文件不在了"],
     ["the line is not in the file (lost)", "ingress", 9, "记录它的服务当时没在跑，或者这一条在路上丢了"],
     ["the file cannot be read", "ingress", 6, "文件读不了"],
   ];
@@ -165,6 +167,27 @@ test.describe("operator", () => {
       await expectClean(s);
     });
   }
+
+  test("a pool that does not record says so for a request without a req_id, and the file is not looked for", async ({ page, context }) => {
+    const s = await start(page, context, "poolBodiesOff");
+    await open(page, "ingress", 8);
+    await expect(bodies(page)).toContainText("这个池没有开请求头和正文的记录");
+    await expect(bodies(page)).not.toContainText("上线之前");
+    await expect(bodies(page).locator("details")).toHaveCount(0);
+    await expectClean(s);
+    // 关掉之前记下的（有 req_id）照常取
+    await open(page, "ingress", 4);
+    await expect(bodies(page).locator('[data-block="req"] .bd-form')).toBeVisible();
+  });
+
+  test("expired: the day file is there, the bodies file is not; the words say both ways it can happen", async ({ page, context }) => {
+    await start(page, context, "normal");
+    await open(page, "ingress", 11);
+    await expect(bodies(page)).toContainText("已过期");
+    await expect(bodies(page)).toContainText("过了保留期");
+    await expect(bodies(page)).toContainText("大小上限");
+    await expect(bodies(page)).toContainText("请求的元数据还在");
+  });
 
   test("the copy buttons copy what is shown: the pretty JSON, the headers, the form rows", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -267,6 +290,7 @@ const CASES: Case[] = [
   { id: "bodies-expired", scenario: "normal", pool: "ingress", index: 11 },
   { id: "bodies-unreadable", scenario: "normal", pool: "ingress", index: 6 },
   { id: "bodies-none", scenario: "normal", pool: "ingress", index: 8 },
+  { id: "bodies-pool-off", scenario: "poolBodiesOff", pool: "ingress", index: 8 },
   { id: "bodies-viewer", scenario: "viewer", pool: "ingress", index: 0 },
 ];
 for (const c of CASES) {

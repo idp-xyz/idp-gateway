@@ -347,13 +347,9 @@ func (s *Store) replaceFile(path string, data []byte) error {
 	return nil
 }
 
-// makeRoom：再放 need 个字节装不下时，从最旧的一天删起（不删 k 那一天和更晚的）；还是装不下就是满了。
+// makeRoom：再放 need 个字节装不下时，先删头与正文，再从最旧的一天删天文件（不删 k 那一天和更晚的）；还是装不下就是满了（makeRoomFor）。
 func (s *Store) makeRoom(k key, need int64) error {
-	if s.total+need <= s.opts.MaxBytes {
-		return nil
-	}
-	s.evict(k.day, need)
-	if s.total+need > s.opts.MaxBytes {
+	if !s.makeRoomFor(k.day, need, false) {
 		return ports.ErrFull
 	}
 	return nil

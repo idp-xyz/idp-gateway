@@ -19,7 +19,7 @@ export function withReqIds(rows, pool, table) {
 const facts = (side) => ({ headers_state: side.headers_state, body_state: side.body_state, body_size: side.body_size, body_truncated: side.body_truncated, why: side.why });
 
 // params: URLSearchParams；role: operator 或 viewer；pools: 池名到种类。返回 {status, body}。
-export function detail(table, params, role, pools) {
+export function detail(table, params, role, pools, poolOff = false) {
   const bad = (d) => ({ status: 400, body: { error: "bad_request", detail: d } });
   const pool = params.get("pool") ?? "";
   if (!pool) return bad("pool is required");
@@ -28,7 +28,7 @@ export function detail(table, params, role, pools) {
   const id = params.get("req_id") ?? "";
   const view = role === "operator" ? "full" : "facts";
   const answer = (state, req = null, resp = null) => ({ status: 200, body: { state, view, req_id: id, req, resp } });
-  if (id === "") return answer("no_req_id");
+  if (id === "") return answer(poolOff ? "pool_off" : "no_req_id");
   if (!REQ_ID.test(id)) return bad("req_id");
   const c = table.cases[id];
   if (!c || c.pool !== pool) return answer("not_in_file"); // 这个池里没有这一行

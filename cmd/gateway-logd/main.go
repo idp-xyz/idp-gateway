@@ -76,15 +76,17 @@ type serveOptions struct {
 	dir           string
 	pools         string
 	retentionDays int
-	maxSize       string
-	dirMode       string
-	fileMode      string
-	recvBuffer    int
-	aliveEvery    time.Duration
-	statsEvery    time.Duration
-	settleLag     time.Duration
-	maxCallers    int
-	bodyLimit     int64
+	// bodiesRetentionDays：-1 是与 retentionDays 一样（缺省）；ADR-0033 工作包 3
+	bodiesRetentionDays int
+	maxSize             string
+	dirMode             string
+	fileMode            string
+	recvBuffer          int
+	aliveEvery          time.Duration
+	statsEvery          time.Duration
+	settleLag           time.Duration
+	maxCallers          int
+	bodyLimit           int64
 
 	otlpListen, otlpTokens        string
 	otlpConcurrent                int
@@ -101,6 +103,7 @@ func runServe(parent context.Context, args []string, stderr io.Writer) int {
 	flags.StringVar(&o.listen, "listen", "", "听 UDP 的回环地址，ip:port，必须是 127.0.0.1 或 ::1 这样写明的回环地址（必填）")
 	flags.StringVar(&o.dir, "dir", "", "日志目录：<目录>/<池>/<日期>.jsonl（必填）")
 	flags.StringVar(&o.pools, "pools", "", "认的池名，逗号分隔（必填）。tag 的池名不在里面的行整行丢掉")
+	flags.IntVar(&o.bodiesRetentionDays, "bodies-retention-days", -1, "头与正文文件（和它们的索引）比今天早多于这么多天就删，天文件留着。缺省 -1 是与 --retention-days 一样；可以更短，不能更长（正文没有元数据行没有用）。ADR-0033 决策 6")
 	flags.IntVar(&o.retentionDays, "retention-days", 14, "天文件比今天早多于这么多天就删。ADR-0031 问题 3 的答复是请求日志 14 天")
 	flags.StringVar(&o.maxSize, "max-size", "", "目录里所有天文件、计数文件（*.stats.jsonl）与 _logd 里的文件加起来的上限，如 5GiB、800MiB（必填）。到了从最旧的一天删起（天文件与它的计数文件一起走）；只剩今天还满就丢新来的行")
 	flags.StringVar(&o.dirMode, "dir-mode", "0750", "新建的池目录的权限（八进制）。ADR-0031 决策 4：0750，属组是控制台的账号")
@@ -156,8 +159,15 @@ func runServe(parent context.Context, args []string, stderr io.Writer) int {
 		pools = append(pools, strings.TrimSpace(p))
 	}
 
+	var bodiesRetention *int
+	if o.bodiesRetentionDays != -1 {
+		if o.bodiesRetentionDays < 0 || o.bodiesRetentionDays > o.retentionDays {
+			return usage("--bodies-retention-days %d must be between 0 and --retention-days (%d), or -1 for the same: bodies without their request line are of no use", o.bodiesRetentionDays, o.retentionDays)
+		}
+		bodiesRetention = &o.bodiesRetentionDays
+	}
 	store, err := filestore.New(filestore.Options{
-		Dir: o.dir, RetentionDays: o.retentionDays, MaxBytes: maxBytes, DirMode: dirMode, FileMode: fileMode,
+		Dir: o.dir, RetentionDays: o.retentionDays, BodiesRetentionDays: bodiesRetention, MaxBytes: maxBytes, DirMode: dirMode, FileMode: fileMode,
 		Removed: func(pool, day, why string) {
 			fmt.Fprintf(stderr, "gateway-logd: removed %s/%s.jsonl (%s)\n", pool, day, why)
 		},
@@ -229,7 +239,7 @@ func runServe(parent context.Context, args []string, stderr io.Writer) int {
 		defer close(trafficDone)
 		traffic.Run(ctx, o.aliveEvery, o.statsEvery)
 	}()
-	go background(ctx, ingest, stderr)
+	go background(ctx, ingest, store, stderr)
 	if otlpServer != nil {
 		go func() {
 			if err := otlpServer.Serve(ctx, otlpLn); err != nil {
@@ -244,12 +254,12 @@ func runServe(parent context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "gateway-logd:", err)
 		return 1
 	}
-	reportStats(ingest, stderr, "stopped")
+	reportStats(ingest, store, stderr, "stopped")
 	return 0
 }
 
 // background 隔一阵清一次旧的、报一次计数。开头先清一次：重启之前停了几天的话，过期的文件这时就该走了。
-func background(ctx context.Context, ingest *application.Ingest, stderr io.Writer) {
+func background(ctx context.Context, ingest *application.Ingest, store *filestore.Store, stderr io.Writer) {
 	sweep := func() {
 		if _, err := ingest.Sweep(); err != nil {
 			fmt.Fprintln(stderr, "gateway-logd: sweep:", err)
@@ -268,21 +278,24 @@ func background(ctx context.Context, ingest *application.Ingest, stderr io.Write
 			sweep()
 		case <-statsTick.C:
 			if now := ingest.Stats(); now.Received != last.Received {
-				reportStats(ingest, stderr, "stats")
+				reportStats(ingest, store, stderr, "stats")
 				last = now
 			}
 		}
 	}
 }
 
-func reportStats(ingest *application.Ingest, stderr io.Writer, kind string) {
+func reportStats(ingest *application.Ingest, store *filestore.Store, stderr io.Writer, kind string) {
 	s := ingest.Stats()
+	removed := store.BodiesRemoved()
 	line, _ := json.Marshal(map[string]any{
 		"gateway_logd": kind, "received": s.Received, "kept": s.Kept, "dropped": s.Dropped,
 		// query_cut 不是 0：网关的访问日志又带上了查询串（ADR-0029 的 remove 丢了）。
 		"query_cut": s.QueryCut, "redacted": s.Redacted,
 		// ADR-0033：写进 bodies 文件的行数，和有 req_id 却没写进去的（按原因）。line_split（行太长被 docker 切开）在 dropped 里。
 		"bodies_kept": s.BodiesKept, "bodies_dropped": s.BodiesDropped,
+		// 工作包 3：删掉的正文文件，按年龄（过了 --bodies-retention-days）与按大小（目录到了 --max-size，正文先走）
+		"bodies_removed_by_age": removed.ByAge, "bodies_removed_by_size": removed.BySize,
 		// ADR-0033 工作包 4：OTLP 收到的请求数、读出的记录数、整个请求没收下的（按原因）。otlp_copy（在 dropped 里）是标准输出里另有 OTLP 记录的副本。
 		"otlp_requests": s.OTLPRequests, "otlp_records": s.OTLPRecords, "otlp_rejected": s.OTLPRejected,
 	})

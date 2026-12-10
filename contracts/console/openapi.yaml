@@ -222,8 +222,11 @@ paths:
       description: >
         Looks the request up in the pool's <day>.bodies.jsonl by the gateway line's ts (which says which day) and req_id.
         Answered with 200 and a state, so the page can say what happened: ok; no_req_id (the request has no req_id: it was
-        recorded before this feature, or the pool does not record bodies - req_id may then be left out); file_missing (no
-        bodies file for that day: expired, or never written); not_in_file (the file is there and the request is not in it:
+        recorded before this feature; req_id may then be left out); pool_off (no req_id, and the pool list says record_bodies is
+        false for this pool - no file is looked for; a request that has a req_id is looked up as usual, it was recorded before the
+        switch was turned off); file_missing (no
+        bodies file for that day, and the request has a req_id so one was written: expired by the retention, or deleted first when the
+        directory reached its size cap - the files cannot tell which; shown as 已过期); not_in_file (the file is there and the request is not in it:
         gateway-logd was down, or a datagram was lost); unreadable (the file cannot be read, or the line is damaged or
         longer than 16 MiB). No path or operating system message is in any answer.
 
@@ -1339,7 +1342,7 @@ components:
       additionalProperties: false
       required: [state, req_id, side, body, body_size, body_truncated]
       properties:
-        state: {type: string, enum: [ok, no_req_id, file_missing, not_in_file, unreadable, no_body]}
+        state: {type: string, enum: [ok, no_req_id, pool_off, file_missing, not_in_file, unreadable, no_body]}
         req_id: {type: string}
         side: {type: string, enum: [req, resp]}
         body: {type: string, nullable: true, description: "The whole stored text of this side; null unless state is ok"}
@@ -1350,7 +1353,7 @@ components:
       additionalProperties: false
       required: [state, view, req_id, req, resp]
       properties:
-        state: {type: string, enum: [ok, no_req_id, file_missing, not_in_file, unreadable]}
+        state: {type: string, enum: [ok, no_req_id, pool_off, file_missing, not_in_file, unreadable]}
         view: {type: string, enum: [full, facts], description: "full for operators, facts for viewers"}
         req_id: {type: string}
         req:
