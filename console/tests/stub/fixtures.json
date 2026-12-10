@@ -4375,7 +4375,7 @@
      "body_truncated": false,
      "why": null,
      "masked_count": 11,
-     "digit_hint": true
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "recorded",
@@ -4461,7 +4461,7 @@
      "body_truncated": false,
      "why": null,
      "masked_count": 11,
-     "digit_hint": true
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "recorded",

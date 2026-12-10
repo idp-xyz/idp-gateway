@@ -179,6 +179,59 @@ function FullBlock(p: {
           <button type="button" className="btn btn-sm" onClick={p.onWide} aria-haspopup="dialog">放大看</button>
         </div>
       ) : null}
+      <h4 className="bd-sub">{title}正文</h4>
+      {side.body_state === "recorded" && shape ? (
+        <>
+          <p className="bd-meta">
+            <span>{KIND_WORD[shape.kind]}</span>
+            {side.body_size !== null ? <span>{bytes(side.body_size)}</span> : null}
+            {side.body_truncated ? <Badge tone="warn" icon="✂">已截断，原始 {side.body_size ?? "?"} 字节</Badge> : null}
+            {revealed !== null ? <Badge tone="unknown" icon="i">已显示完整，已记入修改记录</Badge> : null}
+          </p>
+          {side.body_truncated && shape.kind === "json" && shape.partial ? <p className="hint">只记了前面一部分，JSON 在这里断了，缩进只排到断的地方。</p> : null}
+          {side.body_truncated && shape.kind === "text" && /^\s*[{[]/.test(side.body ?? "") ? <p className="hint">只记了前面一部分，不是完整的 JSON，所以按文字显示。</p> : null}
+          {hidden ? (
+            <div className="bd-maskline" data-masked-count={side.masked_count}>
+              <p>
+                有 {side.masked_count} 个值被局部遮住了，遮住的值是这个样子：<mark className="bd-mask" data-legend="true">138****0123</mark>。存下来的整份是完整的。
+              </p>
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void reveal()}>
+                {busy ? "正在显示…" : "显示完整"}
+              </button>
+            </div>
+          ) : null}
+          {hidden ? <p className="hint bd-reveal-note">显示完整会在修改记录里记一行：谁、哪个请求、什么时候。刷新或离开这个请求就回到遮住的样子。</p> : null}
+          {hidden && side.body_truncated ? <p className="hint">被截断的正文里，读不到头的值整个遮住。</p> : null}
+          {revealed === null && side.digit_hint ? <p className="hint bd-digit">这里可能有没遮住的个人信息：没遮的部分里有 8 位以上的数字串，不在任何字段规则里。</p> : null}
+          {shape.kind === "form" ? (
+            <div className="bd-view" role="region" aria-label={`${title}正文（表单）${inM}`} tabIndex={0}>
+              <dl className="bd-form">
+                {shape.rows.map((r, i) => (
+                  <div key={i} className="bd-h">
+                    <dt className="mono"><Marked text={r.key} /></dt>
+                    <dd className="mono"><Marked text={r.value} /></dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          ) : (
+            <pre className="bd-view" role="region" aria-label={`${title}正文${inM}`} tabIndex={0} data-kind={shape.kind}><Marked text={shape.text} /></pre>
+          )}
+          <div className="bd-actions">
+            <CopyText text={copyText} what={`${title}正文`} />
+          </div>
+          {revealed !== null ? <p className="hint bd-reveal-note">这一次展开已经记入修改记录。离开这个请求或刷新页面就回到遮住的样子。</p> : null}
+          {err ? <ErrorNotice error={err} /> : null}
+        </>
+      ) : side.body_state === "empty" ? (
+        <p className="muted bd-note">
+          没有正文。{early ? "网关在读正文之前就拒绝了这个请求，所以请求正文没有记；被拒绝的请求只有应答正文。" : ""}
+        </p>
+      ) : (
+        <p className="muted bd-note">
+          没有记。<Why why={side.why} size={side.body_size} />
+        </p>
+      )}
       <h4 className="bd-sub">{title}头</h4>
       {side.headers_state === "not_recorded" ? (
         <p className="muted bd-note"><Why why={side.why} /></p>
@@ -212,60 +265,6 @@ function FullBlock(p: {
           <p className="hint bd-headers-note">头很多或很长时，这里只有前面一部分，列表可能不完整。</p>
           <CopyText text={headersText(side.headers, side.masked)} what={`${title}头`} />
         </>
-      )}
-      <h4 className="bd-sub">{title}正文</h4>
-      {side.body_state === "recorded" && shape ? (
-        <>
-          <p className="bd-meta">
-            <span>{KIND_WORD[shape.kind]}</span>
-            {side.body_size !== null ? <span>{bytes(side.body_size)}</span> : null}
-            {side.body_truncated ? <Badge tone="warn" icon="✂">已截断，原始 {side.body_size ?? "?"} 字节</Badge> : null}
-            {revealed !== null ? <Badge tone="alarm" icon="●">已显示完整</Badge> : null}
-          </p>
-          {side.body_truncated && shape.kind === "json" && shape.partial ? <p className="hint">只记了前面一部分，JSON 在这里断了，缩进只排到断的地方。</p> : null}
-          {side.body_truncated && shape.kind === "text" && /^\s*[{[]/.test(side.body ?? "") ? <p className="hint">只记了前面一部分，不是完整的 JSON，所以按文字显示。</p> : null}
-          {hidden ? (
-            <p className="bd-maskline" data-masked-count={side.masked_count}>
-              <span className="bd-mask-key" aria-hidden="true">示</span>
-              有 {side.masked_count} 个值被局部遮住了（带底色的），存下来的整份是完整的。
-            </p>
-          ) : null}
-          {hidden && side.body_truncated ? <p className="hint">被截断的正文里，读不到头的值整个遮住。</p> : null}
-          {revealed === null && side.digit_hint ? <p className="hint bd-digit">这里可能有没遮住的个人信息：没遮的部分里有 8 位以上的数字串，不在任何字段规则里。</p> : null}
-          {shape.kind === "form" ? (
-            <div className="bd-view" role="region" aria-label={`${title}正文（表单）${inM}`} tabIndex={0}>
-              <dl className="bd-form">
-                {shape.rows.map((r, i) => (
-                  <div key={i} className="bd-h">
-                    <dt className="mono"><Marked text={r.key} /></dt>
-                    <dd className="mono"><Marked text={r.value} /></dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-          ) : (
-            <pre className="bd-view" role="region" aria-label={`${title}正文${inM}`} tabIndex={0} data-kind={shape.kind}><Marked text={shape.text} /></pre>
-          )}
-          <div className="bd-actions">
-            <CopyText text={copyText} what={`${title}正文`} />
-            {hidden ? (
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void reveal()}>
-                {busy ? "正在显示…" : "显示完整"}
-              </button>
-            ) : null}
-          </div>
-          {hidden ? <p className="hint bd-reveal-note">显示完整会在修改记录里记一行：谁、哪个请求、什么时候。刷新或离开这个请求就回到遮住的样子。</p> : null}
-          {revealed !== null ? <p className="hint bd-reveal-note">这一次展开已经记入修改记录。离开这个请求或刷新页面就回到遮住的样子。</p> : null}
-          {err ? <ErrorNotice error={err} /> : null}
-        </>
-      ) : side.body_state === "empty" ? (
-        <p className="muted bd-note">
-          没有正文。{early ? "网关在读正文之前就拒绝了这个请求，所以请求正文没有记；被拒绝的请求只有应答正文。" : ""}
-        </p>
-      ) : (
-        <p className="muted bd-note">
-          没有记。<Why why={side.why} size={side.body_size} />
-        </p>
       )}
     </div>
   );

@@ -45,6 +45,16 @@ test.describe("masked by default", () => {
     await expect(req.locator(".bd-maskline")).toContainText("存下来的整份是完整的");
     await expect(req.getByRole("button", { name: "显示完整" })).toBeVisible();
     await expect(req).toContainText("显示完整会在修改记录里记一行");
+    // 按钮在「有 N 个值被局部遮住了」那一行上，在正文之上；图例是一个真的遮住的样子，不是别的字
+    const line = req.locator(".bd-maskline");
+    await expect(line.getByRole("button", { name: "显示完整" })).toBeVisible();
+    await expect(line.locator("mark[data-legend]")).toHaveText("138****0123");
+    await expect(line).toContainText("遮住的值是这个样子");
+    const lineBox = await line.boundingBox();
+    const bodyBox = await body.boundingBox();
+    expect((lineBox?.y ?? 1e9) + (lineBox?.height ?? 0)).toBeLessThanOrEqual(bodyBox?.y ?? 0);
+    // 这个正文里有规则命中的值：不给「可能有没遮住的个人信息」的提示（数字串是订单号、日期）
+    await expect(req.locator(".bd-digit")).toHaveCount(0);
     // 页面里（含它的 HTML）没有整份的值
     const html = await bodies(page).innerHTML();
     for (const x of WHOLE) expect(html, x).not.toContain(x);
@@ -52,6 +62,9 @@ test.describe("masked by default", () => {
     const raw = await page.evaluate(async () => (await fetch("/ops/v1/requests/detail?pool=wanbexpress&ts=2026-12-09T07:59:30Z&req_id=6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001")).text());
     for (const x of WHOLE) expect(raw, `the default answer has ${x}`).not.toContain(x);
     expect(JSON.parse(raw).req.body_masked).toBe(true);
+    // 请求头与正文这一节滚到面板顶上，不用再往下滚就看得见按钮
+    await bodies(page).evaluate((e) => e.scrollIntoView({ block: "start" }));
+    await expect(req.locator(".bd-maskline").getByRole("button", { name: "显示完整" })).toBeInViewport();
     await shotBodies(page, "requests-bodies-masked", "light", 1440, "normal");
     await expectClean(s);
   });
@@ -116,6 +129,8 @@ test.describe("reveal", () => {
     await expect(req.getByRole("button", { name: "显示完整" })).toHaveCount(0);
     await expect(req.locator(".bd-maskline")).toHaveCount(0);
     await expect(req).toContainText("这一次展开已经记入修改记录");
+    await expect(req.getByText("已显示完整，已记入修改记录")).toBeVisible();
+    expect(await req.locator(".badge.tone-alarm").count()).toBe(0); // 不是错误的样子
     await req.getByRole("button", { name: "复制请求正文" }).click();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("07700900123");
     // 请求：没有理由，只有这四项
@@ -200,6 +215,8 @@ test.describe("wide view", () => {
     await expect(dialog.locator("mark.bd-mask")).toHaveCount(inline);
     expect((await dialog.locator("pre.bd-view").innerText()).split("\n").length).toBeGreaterThan(30);
     await expect(dialog.locator('[data-header="authorization"][data-masked="true"]')).toContainText("已缩短");
+    const revealInDialog = dialog.locator(".bd-maskline").getByRole("button", { name: "显示完整" });
+    await expect(revealInDialog).toBeInViewport(); // 打开就看得见，不用滚
     const box = await dialog.boundingBox();
     expect(box?.width ?? 0).toBeGreaterThan(900); // 宽到能读，不是 24rem
     await shotViewport(page, "requests-bodies-wide", "light", 1440, "normal");

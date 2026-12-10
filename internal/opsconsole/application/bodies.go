@@ -85,7 +85,7 @@ func present(view domain.BodiesView, in domain.StoredSide) any {
 	if in.BodyState == "recorded" {
 		m := MaskBody(in.Body, contentTypeOf(in.Headers), in.BodyTrunc)
 		side.Body = &m.Text
-		side.BodyMasked, side.MaskedCount, side.DigitHint = m.Count > 0, m.Count, m.Digit
+		side.BodyMasked, side.MaskedCount, side.DigitHint = m.Count > 0, m.Count, m.Hint()
 	}
 	return side
 }

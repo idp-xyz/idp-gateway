@@ -361,8 +361,8 @@ div.bd-view { white-space: normal; }
 
 /* 遮住的值：底色加虚线下划线（不只靠颜色），与正文里真有的 **** 区别开 */
 .bd-mask { background: var(--c-warn-bg); color: var(--c-warn); border-radius: 3px; padding: 0 2px; text-decoration: underline dotted; text-underline-offset: 3px; }
-.bd-maskline { margin: 0; font-size: var(--fs-sm); display: flex; align-items: baseline; gap: var(--s-2); flex-wrap: wrap; }
-.bd-mask-key { background: var(--c-warn-bg); color: var(--c-warn); border-radius: 3px; padding: 0 4px; text-decoration: underline dotted; text-underline-offset: 3px; font-size: var(--fs-xs); }
+.bd-maskline { margin: 0; font-size: var(--fs-sm); display: flex; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-3); flex-wrap: wrap; }
+.bd-maskline > p { flex: 1 1 14rem; min-width: 0; }
 .bd-tools, .bd-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
 .bd-tools { justify-content: flex-end; }
 .bd-reveal-note, .bd-digit, .bd-headers-note { margin: 0; }

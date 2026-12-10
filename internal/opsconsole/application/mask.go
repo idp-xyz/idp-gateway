@@ -25,8 +25,12 @@ const (
 type Masked struct {
 	Text  string
 	Count int  // 遮了几个值
-	Digit bool // 没遮的部分里有 8 位以上的数字串（决策 7 的提示）
+	Digit bool // 没遮的部分里有 8 位以上的数字串
 }
+
+// Hint：决策 7 的提示「这里可能有没遮住的个人信息」只给没有任何规则命中的正文（或不是 JSON、表单的正文）里有 8 位以上数字串的情形。
+// 已经遮了值的正文里有一串数字（订单号、日期）是常事，提示了没有用。
+func (m Masked) Hint() bool { return m.Digit && m.Count == 0 }
 
 var digitRun = regexp.MustCompile(`[0-9]{8,}`)
 

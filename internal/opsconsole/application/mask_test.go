@@ -252,3 +252,19 @@ func TestCutValueIsFullyHidden(t *testing.T) {
 		t.Errorf("%q", out)
 	}
 }
+
+// 提示只给没有规则命中的正文：遮了值的正文里有一串数字不提示。
+func TestHintIsOnlyForBodiesNoRuleMatched(t *testing.T) {
+	if m := MaskBody(`{"ReferenceId":"IDPGW-20261209-3fa9","tel":"13800138000"}`, "", false); !m.Digit || m.Hint() {
+		t.Errorf("a masked body with a date in it: %+v", m)
+	}
+	if m := MaskBody(`{"orderNo":"2026120912345678"}`, "", false); !m.Hint() {
+		t.Errorf("nothing matched, a long digit run: %+v", m)
+	}
+	if m := MaskBody("收件人：张三，电话 13800138000", "text/plain", false); !m.Hint() || m.Count != 0 {
+		t.Errorf("plain text: %+v", m)
+	}
+	if m := MaskBody(`{"a":"b"}`, "", false); m.Hint() {
+		t.Errorf("no digits: %+v", m)
+	}
+}

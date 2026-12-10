@@ -179,6 +179,7 @@ class Wording(unittest.TestCase):
         self.assertEqual(set(table("bodies_state")), {c for c, _ in states} - {"ok"})
         # the console's list is the same list the format contract between gateway-logd and the console fixes
         logs = found("internal/gatewaylogs/domain/bodies.go", r'^\s*Why\w+\s*=\s*"([a-z_]+)"')
+        logs += found("internal/gatewaylogs/domain/bodiesread.go", r'^(?:const)?\s*Why\w+\s*=\s*"([a-z_]+)"')
         self.assertEqual({c for c, _ in why}, {c for c, _ in logs})
         reveal = found("internal/opsconsole/domain/bodies.go", r'^const Reveal\w+\s+BodiesState\s*=\s*"([a-z_]+)"')
         self.assert_covered("reveal_state", reveal, "states of a reveal")

@@ -48,7 +48,7 @@ func TestStubFixturesAreWhatTheMaskerGives(t *testing.T) {
 			var truncated bool
 			_ = json.Unmarshal(side["body_truncated"], &truncated)
 			m := MaskBody(whole, contentTypeOf(headers), truncated)
-			dump[rid+":"+name] = view{m.Text, m.Count > 0, m.Count, m.Digit}
+			dump[rid+":"+name] = view{m.Text, m.Count > 0, m.Count, m.Hint()}
 		}
 	}
 	if path := os.Getenv("STUB_DUMP"); path != "" {

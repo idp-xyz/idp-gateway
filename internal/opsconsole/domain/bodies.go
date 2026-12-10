@@ -80,7 +80,7 @@ type FullSide struct {
 	Body         *string        `json:"body"`
 	BodyMasked   bool           `json:"body_masked"`
 	MaskedCount  int            `json:"masked_count"` // body 里有几个值被遮了（body_masked 为真时 ≥ 1）
-	DigitHint    bool           `json:"digit_hint"`   // 没遮的部分里有 8 位以上的数字串：页面提示「这里可能有没遮住的个人信息」
+	DigitHint    bool           `json:"digit_hint"`   // 没有任何规则命中、而正文里有 8 位以上的数字串：页面提示「这里可能有没遮住的个人信息」
 	BodySize     *int64         `json:"body_size"`
 	BodyTrunc    bool           `json:"body_truncated"`
 	Why          *string        `json:"why"`
