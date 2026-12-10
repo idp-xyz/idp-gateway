@@ -820,6 +820,20 @@ class OTLPInstall(unittest.TestCase):
             self.assertEqual(yaml.safe_load(text(f'deploy/install/compose/{name}')) ['services'].popitem()[1]['logging']['driver'], 'syslog')
         self.assertIn('logging-otlp.yml', text('deploy/install/make-bundle.sh'))
 
+    def test_start_publishes_the_otlp_config_before_the_gateway_gets_the_local_driver(self):
+        # No moment may have the local log driver and a live configuration without otlp: that is a pool with no request records at all
+        # (the host's ingress pool, 2026-12-10). So when the running gateway has no otlp block, start keeps the container (--no-recreate), publishes
+        # (set -e stops there if the publish fails) and only the final `compose up -d` recreates it.
+        sh = text('deploy/install/install/install.sh')
+        guard = sh.index("grep -Eq '^ +otlp:' \"$ROOT/pool/config/config.yaml\"")
+        keep = sh.index('compose up -d --no-recreate agentgateway')
+        first_up = sh.index('compose up -d $GW_UP')
+        publish = sh.index('publish_snapshot "${NOTE:-install}"')
+        final_up = sh.index('\n  compose up -d\n', publish)
+        self.assertTrue(guard < keep < first_up < publish < final_up)
+        self.assertIn('set -euo pipefail', sh)
+        self.assertIn("grep -Eq '^ +otlp:' $ROOT/pool/config/config.yaml", text('deploy/install/README.md'))
+
     def test_the_logd_unit_gets_the_listener_only_when_asked(self):
         plain = OpsSide.units(self)[1]['idp-gateway-ops-logd.service']
         self.assertNotIn('otlp', plain)

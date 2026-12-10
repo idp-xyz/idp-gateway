@@ -577,6 +577,12 @@ start)
   install -m 0644 "$ROOT/pool/tls/jwks.json" "$ROOT/control/tls/jwks.json" 2>/dev/null || as_run cp "$ROOT/pool/tls/jwks.json" "$ROOT/control/tls/jwks.json"
   own "$RUN_USER:" "$ROOT/control/tls/jwks.json"
   publish_snapshot "${NOTE:-install}"
+  # 先发布后换驱动（上面的 GW_UP 为空）：旧容器的出口规则要等 egress-watch 看到配置里的 otlp 地址才放行（每 2 秒一轮），网关导出的批次每秒一发；
+  # 等到规则放行、再多等 3 秒让队列里的记录发出去，才重建容器，不然旧容器收到终止信号时队列里最后那一秒的记录就没了。
+  if [ -z "$GW_UP" ]; then
+    for i in $(seq 1 30); do compose logs --no-log-prefix egress-watch 2>/dev/null | grep -q "pinned $OTLP_ADDR" && break; sleep 1; done
+    sleep 3
+  fi
   # front 在发布之后才换：新前缀先有网关的路由再放进来（没有路由的前缀网关答 404，先换也只是这一差别）。front 在网关的
   # 网络命名空间里，重建不换地址，不涉及出口规则。出站池的 front.nginx.conf 同理：layout 的 install 每次都换 inode。
   conf_sync front "$C/$([ "$KIND" = ingress ] && echo ingress-front.nginx.conf || echo front.nginx.conf)=/etc/front/nginx.conf"

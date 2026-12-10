@@ -734,7 +734,7 @@ def main_otlp(args) -> int:
         for (name, p), pr in zip(pools.items(), probers):
             ok = [t for t, st in pr.results if st == 200]
             lo, hi = _dt.datetime.fromtimestamp(pr.results[0][0], _dt.timezone.utc), _dt.datetime.fromtimestamp(pr.results[-1][0] + 1, _dt.timezone.utc)
-            pth = '/app/v1/items' if name == 'ingress' else '/providers/sfintl/v1/agent-number-queries'
+            pth = '/v1/items' if name == 'ingress' else '/providers/sfintl/v1/agent-number-queries'
             d, _b = logd.files(name)
             n = sum(1 for e in d if e.get('source') == 'agentgateway' and e.get('path') == pth and e.get('status') == 200 and lo <= _dt.datetime.fromisoformat(e['ts'].replace('Z', '+00:00')) <= hi)
             say(report, f'{name}: records for the probes answered 200 (a gap in the records during the switch would show as fewer lines than answers)', {'answered 200': len(ok), 'request lines in the day file': n})
