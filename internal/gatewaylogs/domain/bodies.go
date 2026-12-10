@@ -29,6 +29,7 @@ const (
 	WhyCompressed   = "compressed"    // Content-Encoding 写着压缩，文字不留
 	WhyBinary       = "binary"        // 不是有效的 UTF-8 文本
 	WhyFieldMissing = "field_missing" // 网关没写这个字段，也不知道更好的原因
+	WhyNotRead      = "not_read"      // 网关在读请求正文之前就答了（401、403、404、429……）；只用于请求一侧
 	WhyGuard        = "guard"         // 守卫拒绝存它（这一版不会写出来：守卫只换不拒，见 guard.go）
 )
 
@@ -162,10 +163,11 @@ func side(fields map[string]rawField, prefix string, g *Guard, opts NormaliseOpt
 		}
 	case !bodyOK || !textOK || size < 0:
 		s.BodyState, s.Why = StateNotRecorded, WhyFieldMissing
-	case size == 0 && contentLength > 0:
-		// 网关在读正文之前就拒绝了请求（401、403、404、429……）：它写的正文是空的，但头说发来了正文（ADR-0033 第 4 条）。
-		// 契约里没有专门的原因码，用 field_missing；大小取头里的。
-		s.BodyState, s.Why = StateNotRecorded, WhyFieldMissing
+	case size == 0 && contentLength > 0 && prefix == "req":
+		// 网关在读请求正文之前就拒绝了请求（401、403、404、429……）：它写的正文是空的，但头说发来了正文（ADR-0033 第 4 条）。
+		// 只有请求一侧会这样。应答一侧同样的样子（正文空、content-length 大于 0）是 HEAD 或 304 的应答：头描述的是
+		// 本来会有的正文，根本没有发，所以那一侧按 empty 算，不叫 not_read。
+		s.BodyState, s.Why = StateNotRecorded, WhyNotRead
 		s.BodySize = &contentLength
 	case size == 0:
 		s.BodyState = StateEmpty

@@ -110,7 +110,7 @@ func TestBodyStates(t *testing.T) {
 		trunc bool
 	}{
 		{"空正文", `req_body="" req_body_size=0`, NormaliseOptions{}, StateEmpty, "", 0, "", false},
-		{"网关读正文之前就拒绝了：正文是空的，头说有 10 字节", `req_h="content-length: 10" req_body="" req_body_size=0`, NormaliseOptions{}, StateNotRecorded, WhyFieldMissing, 10, "", false},
+		{"网关读正文之前就拒绝了：正文是空的，头说有 10 字节", `req_h="content-length: 10" req_body="" req_body_size=0`, NormaliseOptions{}, StateNotRecorded, WhyNotRead, 10, "", false},
 		{"整个正文", `req_h="content-length: 10" req_body="0123456789" req_body_size=10`, NormaliseOptions{}, StateRecorded, "", 10, "0123456789", false},
 		{"截断", `req_h="content-length: 10" req_body="01234" req_body_size=10`, NormaliseOptions{}, StateRecorded, "", 10, "01234", true},
 		{"二进制：U+FFFD", `req_body="a\u{fffd}b" req_body_size=3`, NormaliseOptions{}, StateNotRecorded, WhyBinary, 3, "", false},
@@ -250,5 +250,14 @@ func TestScanFieldsRejectsWhatItAlwaysDid(t *testing.T) {
 		if _, ok := scanFields(in); ok {
 			t.Errorf("%q", in)
 		}
+	}
+}
+
+// 应答一侧：正文空而 content-length 大于 0 是 HEAD 或 304 的样子，没有正文发出来，不是「没读」。
+func TestResponseWithContentLengthButNoBodyIsEmptyNotNotRead(t *testing.T) {
+	_, rec, _ := normaliseBodies(t, bodiesLine(`req_id="`+reqID+`" req_h="" req_h_masked="" req_body="" req_body_size=0 `+
+		`resp_h="content-length: 1234" resp_h_masked="" resp_body="" resp_body_size=0`), NormaliseOptions{})
+	if s := rec.Resp; s.BodyState != StateEmpty || s.Why != "" || *s.BodySize != 0 {
+		t.Fatalf("%+v", s)
 	}
 }
