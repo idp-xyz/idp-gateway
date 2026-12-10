@@ -35,12 +35,11 @@ def main() -> int:
         fr.boot(fr.WORK / 'policy.json', fr.WORK / 'policy.json', fr.WORK / 'bindings.json')
         spec_doc = json.loads((fr.WORK / 'pool-base.json').read_text())
         parcels = fr.route_named(spec_doc, 'parcels.create', 'POST')
-        get = fr.route_named(spec_doc, 'parcels.get', 'GET')
         whoami = fr.route_named(spec_doc, 'whoami.get', 'GET')
-        for route, gen, key in ((parcels, 0, 'rh-parcels-create'), (get, 1, 'rh-parcels-get')):
-            status, accepted, _ = fr.post_json(fr.envelope(route, gen, key, f'fabric-release:{key}'))
+        for route, gen, key, rel in ((parcels, 0, 'fabric-parcels-create-0001', 'fabric-release:parcels/0001'), (whoami, 1, 'fabric-whoami-0001', 'fabric-release:whoami/0001')):
+            status, accepted, _ = fr.post_json(fr.envelope(route, gen, key, rel))
             got, view = fr.wait_state(route['intent_id'])
-            assert status == 202 and view.get('state') == 'ACTIVE', (status, view)
+            assert status == 202 and view.get('state') == 'ACTIVE', (status, accepted, view, fr.tail(fr.WORK / 'fabric.log'))
         fr.gateway_call('POST', '/providers/wanbexpress/v1/parcels', b'{"ReferenceId":"before-restart"}')
         gw_pid = fr.gateway_pid()
         before = {'config sha': fr.config_sha(), 'has fields': b'req_id' in fr.config_bytes(), 'generation': fr.load_state().get('generation'),
@@ -57,18 +56,19 @@ def main() -> int:
         out['2. restarted on the new binary, 8 s later'] = {
             'config sha unchanged': fr.config_sha() == before['config sha'], 'has fields': b'req_id' in fr.config_bytes(), 'generation': fr.load_state().get('generation'),
             'records': len(fr.load_state().get('records', [])), 'same gateway process': fr.gateway_pid() == gw_pid,
-            'history lines': sum(len(p.read_text().splitlines()) for p in (fr.WORK / 'history').rglob('releases.log')), 'restart took s': round(time.time() - t, 1),
+            'history lines': sum(len(p.read_text().splitlines()) for p in (fr.WORK / 'history').rglob('releases.log')),
             'status of the first intent': fr.fabric_request('GET', f"/v1/route-intents/{parcels['intent_id']}/status")[1].get('state')}
         call = fr.gateway_call('POST', '/providers/wanbexpress/v1/parcels', b'{"ReferenceId":"after-restart"}')
         log_lines = [l for l in (fr.WORK / 'gateway.log').read_text(errors='replace').splitlines() if '\trequest ' in l]
         out['2. request after restart: status, line has req_id'] = [call['status'], 'req_id=' in log_lines[-1]]
         # Fabric's next intent
-        status, accepted, _ = fr.post_json(fr.envelope(whoami, fr.load_state().get('generation'), 'rh-whoami', 'fabric-release:rh-whoami'))
-        got, view = fr.wait_state(whoami['intent_id'])
+        # Fabric's next publish: an update of the first intent (a new approval_ref), as FB-03 does
+        status, accepted, _ = fr.post_json(fr.envelope(parcels, fr.load_state().get('generation'), 'fabric-parcels-update-0002', 'fabric-release:parcels/0002', approval='APPROVAL-SANDBOX-002'))
+        got, view = fr.wait_state(parcels['intent_id'])
         out['3. next intent'] = {'post': status, 'state': view.get('state'), 'config changed': fr.config_sha() != before['config sha'], 'has fields': b'req_id' in fr.config_bytes(),
                                  'generation': fr.load_state().get('generation'), 'same gateway process': fr.gateway_pid() == gw_pid}
         cfg = fr.config_bytes().decode()
-        out['3. fields present in every route policy (one accessLog, all routes)'] = {'req_id': cfg.count("req_id:"), 'routes': cfg.count('- name: ')}
+        out['3. the fields are in the pool's one accessLog (frontendPolicies: every route)'] = {'req_id': cfg.count("req_id:"), 'routes': cfg.count('- name: ')}
         call = fr.gateway_call('POST', '/providers/wanbexpress/v1/parcels', json.dumps({'ReferenceId': 'after-next-intent', 'Notes': 'rehearsal'}).encode())
         time.sleep(0.5)
         log_lines = [l for l in (fr.WORK / 'gateway.log').read_text(errors='replace').splitlines() if '\trequest ' in l]

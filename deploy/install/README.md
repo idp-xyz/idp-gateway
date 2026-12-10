@@ -16,6 +16,7 @@
 | `compose/oauth2-proxy.yml`、`oauth2-proxy.yaml`、`nginx-ops-location.example.conf`、`nginx-ops-zone.example.conf` | 控制台前面的登录代理（oauth2-proxy 容器，按摘要锁定）和宿主机 nginx 在 gw 站点上的 `/ops/` 入口。不进池的 `compose/`：在包里放 `ops/` 下 |
 | `compose/gateway-authz-ops.yml`、`gateway-limiter-ops.yml` | 让运维控制台管这个池的叠加文件，由 `site.env` 的 `OPS_CA_FILE`（出站池另有 `OPS_AUTHZ_PORT`）开关加进文件列表（下面「运维控制台」的「让池给控制台管」） |
 | `compose/logging.yml`、`logging-limiter.yml`、`logging-authz.yml` | 池的日志去 `gateway-logd` 的叠加文件，由 `site.env` 的 `LOGD_ADDR` 开关加进文件列表（下面「运维控制台」的「池里加日志」） |
+| `install/udpcheck.py` | 升级到 ADR-0033 的版本之前在宿主机上跑的预检：回环能不能带 16 KB 的 UDP 数据报（一行带头和正文的日志就有这么大）。只在一个空闲端口上自发自收，什么也不改。见下面「从 `8d9bd01` 的包升级到这一版」 |
 | `site.env.example` | `install.sh` 的输入，每项一行说明；例子是万邦速达的池，顺丰国际的池要改哪几项、入口池要加哪几项写在它的注释里 |
 | `nginx-site.example.http`、`nginx-site.example.https` | 宿主机 nginx 的站点：先只有 80 口（certbot 的 webroot 验证和跳转），证书有了之后再接上 443 的那一段；443 这一段一个公网名字，按路径前缀 `/providers/wanbexpress/`、`/providers/sfintl/` 分给两个池的 front |
 | `install/install.sh` | `layout`、`config`、`start`、`status` 四步，另有 `units <输出目录>`（由 `site.env` 生成这个池的两个 systemd 单元，叠加文件与 `--tend` 都对得上 `FILES`），接 gateway-fabric 的出站池另有 `fabric`、`fabric-rollback`（见「接上 gateway-fabric 的池」）；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME`、`KIND` 和（出站池的）`CARRIER` 定是哪一个 |
@@ -470,6 +471,101 @@ chown root:idp-ops-console /opt/idp-gateway/ops/etc/callers.json && chmod 0640 /
 - 用 `ops` 生成的参数和 `pools.json` 起的 `gateway-console`，用本机一把 RSA 密钥签的令牌调 `/ops/v1/pools/releases`，读到了这个池的发布列表；`/ops/v1/callers/names` 文件不在时是 `unreadable`，写上名单、权限放对（`touch` 一下）之后是 `ok`。
 - 整个升级过程中（`layout`、换单元、重启看守、第二次发布、回滚）每 0.25 秒从 `front` 打一次请求，约 400 次，没有一次 5xx。
 - **没有做**：真机；root 和 systemd 下的账号、属主、单元；Fabric 池（`gateway-fabric` 的状态口只验了单元里的参数被真的程序的解析器接受，没有起一个 Fabric 池）；真的 Gatekeeper 与 `export-callers`；真的页面（只用 `CONSOLE_DIST` 的空页面，页面上的池页没有看）；限流服务的重建。
+
+### 从 `8d9bd01` 的包升级到这一版（ADR-0033：记头与正文）
+
+这一版让网关的访问日志多记请求与应答的头和正文（每个正文最多 2000 个字符，带凭证的头在网关里缩短，整串不出网关），`gateway-logd` 把它们拆到 `<池>/<日>.bodies.jsonl`，元数据行多一个 `req_id`。设计、字段和限制在 [ADR-0033](../../docs/adr/ADR-0033.md)。下面是对着这样一台机器写的：`8d9bd01` 的包装了三个池，入口池 `ingress`（`KIND=ingress`，规格经 `install.sh config`、`start` 发布）、出站池 `sfintl`（手写快照，`deploy/providers/sfintl`）、出站池 `wanbexpress`（由 gateway-fabric 从 `fabric/pool-base.json` 发布，`install.sh start` 对它拒绝；Fabric 最近一次发布是 2026-12-08）；每个池的看守有操作员口；日志经 docker 的 syslog 驱动走 UDP 到 `127.0.0.1:5140` 的 `gateway-logd`（单元 `idp-gateway-ops-logd`），控制台是 `idp-gateway-ops-console`。
+
+**这一版的包和 `8d9bd01` 的差别（`git diff 8d9bd01 <这一版> -- deploy` 与对两个包的二进制逐个 `cmp` 看过）。**
+
+- `deploy/` 下只有两份承运商的 `agentgateway.yaml`（访问日志多九个字段）和新文件 `install/udpcheck.py`。**compose 文件、`mkunits.py`、`mkops.py`、`install.sh`、`ops.sh` 一字没变**：`units` 生成的单元与旧包生成的逐字节相同（演练里 `diff -r` 为空），`ops` 生成的四个单元也不会变。所以升级里没有一步要换 `/etc/systemd/system/` 里的单元，也没有一个池的容器会因为 compose 模型变了而重建。
+- 二进制变了的是 `gateway-control`（编译器在里面：入口池的 `config` 和 Fabric 池的编译都用它）、`gateway-fabric`、`gateway-logd`、`gateway-console`（只是重新编，不是这一版的功能；控制台一半的页面要等包里带着它，看 `SOURCE`）。**`gateway-authz`、`gateway-limiter`、`provider-signer` 与 `8d9bd01` 的逐字节相同**，容器里跑的三个都不用换，更不用重建。
+- 网关的 agentgateway 版本不变（1.7.0，同一个镜像摘要）；新字段是 1.7.0 上量过的表达式（ADR-0033 的「量到的」）。`GATEWAY_IMAGE` 与 `8d9bd01` 不同的话先别升。
+
+**次序和每一步的中断。**
+
+| 步 | 做什么 | 中断 |
+|---|---|---|
+| 0 | 备份；预检回环 | 没有 |
+| 1 | `gateway-logd` 换二进制、重启 | 重启的那 1 秒左右没有请求记录（UDP，不补）；请求不受影响 |
+| 2 | 手写发布的池（`sfintl`、`ingress`）：`layout`、`config`、`start` | 没有：热发布，不重启网关，不重建容器；演练里每 0.25 秒一个探测，约 25 秒 99 个，全是 200 |
+| 3 | Fabric 的池（`wanbexpress`）：`layout`、`config`，重启 `gateway-fabric` | 请求路径没有；**配置到 Fabric 下一次发布意图才变** |
+| 4 | 控制台换二进制和页面、重启 | `/ops/` 几秒的 502，池不受影响 |
+
+logd 一定先于网关：旧的 `gateway-logd` 收到带新字段的行不会出错（字段是带引号的字符串，旧的读法照样读完），但认不得它们：元数据行照写，`req_id` 和正文丢掉；要是行超过 16 KB，旧的把它记成 `malformed`。顺序反了，那一段的头和正文就没了。
+
+**0. 备份、预检。**
+
+- 新包解开在旧包旁边（旧包留着），`sha256sum -c SHA256SUMS`，`cat SOURCE` 要是包含这一版的提交。备份：三个 `site.env`、`ops.env`、`/etc/systemd/system/idp-gateway-*.service`、每个池的 `$ROOT/control/snapshots/pool.yaml` 与 `$ROOT/deploy/compose/.env`、`$OPS_ROOT/bin/gateway-logd` 与 `gateway-console`（退回用）。记下每个池现在的发布历史：`$ROOT/bin/gateway-control releases --history-dir $ROOT/pool/history --pool <POOL_NAME> --config-dir $ROOT/pool/config`（出站池的 `<POOL_NAME>` 是 `idp-gateway-pool-…`）。
+- **预检：这台机器的回环能不能带 16 KB 的 UDP 数据报。** 一行带头和正文的日志最长约 16 KB（`docker` 的 syslog 驱动把一行整个当一个数据报发，上限 16384 字节加约 100 字节的头）；回环要是丢大数据报，**整行丢掉，元数据一起**，没有任何痕迹。开发机的 `127.0.0.1` 就是这样（超过 1472 字节全丢，WSL2 的镜像网络；ADR-0033 第 20 条），一台正常的 Linux 机器的 `lo`（MTU 65536）不会。**在动任何东西之前**，在宿主机上：
+
+  ```
+  python3 -I <新包>/install/udpcheck.py
+  ```
+
+  它在一个空闲的 UDP 端口（内核挑，不是 5140）上监听，自己给自己发 1472、4000、8000、16000、16500、17000 字节的数据报，只读不写别处，什么也不改。要的是最后一行 `udpcheck: every size arrived whole`，退出码 0。**不是这一行就不往下走**：看 `ip -br link show lo`（MTU 应是 65536）和 `ip route get 127.0.0.1`（应走 `dev lo`）；修好之前升级会让每个带大正文的请求在日志里消失。（开发机上这条命令对 `127.0.0.1` 的结果：`FAILED for [4000, 8000, 16000, 16500, 17000]`，退出码 1；对 `--host ::1` 全过。）
+
+**1. `gateway-logd`（先）。** `install.sh <ops.env> ops`：做什么：把新包的 `gateway-logd`、`gateway-console`、页面换进 `$OPS_ROOT/bin`、`ui/`，重写 `pools.json`、单元（与现在的逐字节相同）、池的 `gateway-control` 副本（jwks 单元用的）；**什么都不重启**，`bin` 里是新 inode，在跑的 logd、控制台仍是旧二进制。然后 `systemctl restart idp-gateway-ops-logd`。**单元不用改**：`ExecStart` 里那八项（`--listen 127.0.0.1:5140 --dir … --pools ingress,wanbexpress,sfintl --retention-days 14 --max-size 5GiB --dir-mode 0750 --file-mode 0640`）照旧；新旗标 `--body-buffer-limit` 缺省是 2 MiB，就是网关的 `maxBufferSize` 缺省，编译器和两份手写配置都没有改它（契约测试查这两点），所以不写。验证：`systemctl is-active idp-gateway-ops-logd`；它的标准错误（`journalctl -u idp-gateway-ops-logd`）里有 `listening on 127.0.0.1:5140`；起来后各池的计数行里多了 `bodies_kept`、`bodies_dropped`（网关还没发新字段时是 0）。
+
+**2. 手写发布的池：`sfintl`，再 `ingress`。** 每个池一遍，用新包的 `install/install.sh`，root，**看守不用停**：
+
+```
+install.sh <site.env> layout
+install.sh <site.env> config
+NOTE='adr-0033 headers and bodies' install.sh <site.env> start
+```
+
+- `layout`：把新包的 `bin/*` 换进 `$ROOT/bin/`（新 inode），整份重写 `.env`、front 与桥的配置（内容与以前相同）。**不碰容器。** 入口池若控制台改过限额，`layout` 拒绝（退出码 3，什么也没动）：先 `limits-export`，见「限流服务」。
+- `config`：重新做快照 `control/snapshots/pool.yaml`。出站池是包里 `providers/*.agentgateway.yaml` 换上签发者和主机名；入口池是 `$ROOT/bin/gateway-control compile` 对 `control/ingress-spec.json` 编（**这时 `bin/` 已经是新的，编出来的有新字段**）。只写快照文件，不发布；`config.yaml`（启动用的那份）已经有了，不动。与旧快照的差别只有 `accessLog.add` 多九个字段（手写文件里连注释共 14 行，全是新增；演练量过）。
+- `start`：`compose up -d`（compose 模型没变，**一个服务都不重建**；演练里 `agentgateway`、`front`、`gateway-limiter`、`backend-bridge`、`gateway-authz`、`pdp-mtls`、`provider-signer` 的容器编号和启动时间都没变）；`egress forget` 与几个一次性的工具容器（`egress`、`confirm`、`place`、`signer-egress`）再跑一遍；然后 **`gateway-control publish`：热发布**——先在暂存容器（`<POOL_NAME>-scratch`）里用同一个镜像加载一遍新配置，过了才经回读口换进在跑的网关，网关不重启；发布历史多一条（`NOTE` 写进去）。看守照常运行，随新的已确认记录走（演练：升级之后重启看守，第一次对账 `IN_SYNC`，`restarted: false`，没有恢复）。
+- 请求路径上的影响：**没有中断**（演练：两个前面各 99 个探测，每 0.25 秒一个，跨过 logd 换、两个池的整套步骤、看守重启，全是 200）。每个请求多的开销：2 KB 正文 p50 0.64→0.69 毫秒，2 MiB 正文 21.6→23.0 毫秒（ADR-0033「做出来了」）。内存：每个在途请求的两个方向各多抄一份正文（ADR-0033 第 9 条：典型的几 KB 可以忽略；放大并发的大正文要看）。
+- 验证：
+  1. `$ROOT/bin/gateway-control releases --history-dir $ROOT/pool/history --pool <POOL_NAME> --config-dir $ROOT/pool/config`：多了一条 `ACTIVE`，上一条是 `SUPERSEDED`。
+  2. `grep -c req_id $ROOT/pool/config/config.yaml` 是 1（在跑的配置里有新字段；退回之后是 0）。
+  3. 发一个请求（调用方的令牌，一个被拒绝的也行），几秒后：`ls -l $OPS_ROOT/logs/<池>/`，出现 `<今天>.bodies.jsonl`；`tail -n1 $OPS_ROOT/logs/<池>/<今天>.jsonl` 的行里有 `"req_id"`。
+  4. 取一个 `req_id`，`grep <req_id> $OPS_ROOT/logs/<池>/<今天>.bodies.jsonl`：`req.masked` 里的 `authorization` 是缩短过的（`Bearer eyJ….eyJ….****`，签名没有；承运商凭证是 `Sf-OpenApi ****AAAA [len 98]` 这样），正文是 `recorded`。**对一个无效令牌的请求和一个放行的请求各看一遍**：整个令牌、`appKey`、AES 密钥在文件里搜不到（演练里对整份 bodies 文件、天文件量过最长的逐字连续片段：好令牌的头和载荷 245 个字符是设计上留着的，签名段 0 次；承运商凭证 ≤ 方案词加 4 个字符）。
+
+**3. Fabric 的池 `wanbexpress`。**
+
+*先看清楚这一条：* 新字段由 `gateway-fabric` 编译进配置，而 **`gateway-fabric` 重启不会重发**。它起来时只接着做没做完的发布和对账 `UNKNOWN`、`PARTIAL`（`fabricpub/application/service.go` 的 `resume`）；已经 `ACTIVE` 的什么都不做；配置是在**每次 Fabric 发来新意图**时由当前的有效集加这条意图重新编、重新发布的。所以升级完，这个池**继续只记旧的字段，直到 Fabric 的下一次发布**（任何一条意图，包括更新一条已有的）。没有受支持的办法在不经 Fabric 的情况下让它现在就重发（`fabric` 步骤只准备、不发布；`start` 对它拒绝）。演练（用仓库的 Fabric 套件，`tests/integration/bodies/fabric_upgrade_rehearsal.py`）：旧二进制发布两条意图（代次 2），换新 `gateway-fabric` 重启，8 秒后配置字节没变、代次 2、发布历史行数没变、网关进程没换、第一条意图仍 `ACTIVE`，请求照常 200 而日志行没有 `req_id`；再发一条更新意图（Fabric 的下一次发布），`ACTIVE`，代次 3，配置里有新字段（整个池的，不是只有这一条路由），之后的请求行有 `req_id`、`req_h`、`req_body`、`resp_body`。
+**到那之前，控制台对这个池的请求详情写的是**「这个请求没有请求头和正文的记录：它是这项记录上线之前记的，或者这个池没有开这项记录」（`no_req_id`），请求列表、统计都照常。
+
+步骤（root；池照常服务，看守不用停）：
+
+1. `install.sh <site.env> layout`：换 `$ROOT/bin/*`；整份重写 `.env`。演练（site.env 里写着 `FABRIC_*`、状态文件在）：`.env`、`pool/config/config.yaml`、`pki/ca.crt`、`authz/policy.json` 逐字节没变。
+2. `install.sh <site.env> config`：重做 `control/snapshots/pool.yaml`（手写快照，只多新字段）。**不发布，也不动 Fabric 发的在跑的配置**；这一步是为了让 `fabric`（核对「编出来的与现在的相同」）和 `fabric-rollback` 对着新快照。`fabric` 步骤要比的就是它：旧快照对新编译器的输出会不相同而停下，所以顺序是先 `config`。
+3. **不要跑 `start`**：它拒绝（退出码 3，状态文件在）。
+4. `pool-base.json` 不用重做：它的输入（包里的 `providers/wanbexpress.compile-spec.json`、`authz/policy.json`、签发者）没变；重跑 `install.sh <site.env> fabric` 也没有害处（池里什么都不动），但要 `FABRIC_CLIENT_CSR` 还在、要 PyYAML、要从镜像里取 agentgateway，而且这一版用不着它。要重跑，先做第 2 步。
+5. 看 Fabric 有没有没结束的发布：`python3 <新包>/install/mkfabric.py open $ROOT/fabric/state/state.json` 是 `0`；不是就等。然后 `systemctl restart <POOL_NAME>-fabric.service`（单元不用换）。gateway-fabric 停的几秒里 Fabric 的请求连不上，它会重试。验证：`journalctl -u <POOL_NAME>-fabric.service` 没有错误；`curl` 它的状态口（见上面「从 `4a8367a` 的包升级」第 3 步）。
+6. 等 Fabric 的下一次发布，然后同第 2 步的验证：`grep -c req_id $ROOT/pool/config/config.yaml` 变成 1。**这之前不用做别的，也没有别的可做。**
+
+**要现在就有、不等 Fabric** 是所有者的决定，不是这一份步骤：只有 `install.sh <site.env> start --force-hand-snapshot`（README 上面「单一写入者的守卫」）：它发布手写快照，会盖掉 Fabric 发的配置；手写快照有四条路由，Fabric 当前的有效集要是小于它，被 Fabric 拿掉的路由就回来了；登记表和状态文件不动，三处不一致，要等 Fabric 的下一次发布才对回来。不建议。
+
+**4. 控制台。** 步骤 1 的 `ops` 已经把二进制和页面换好；`systemctl restart idp-gateway-ops-console`，`/ops/` 有几秒的 502，池不受影响。验证：`install.sh <ops.env> ops-status`；登录，开一个新请求的详情：有头和正文的块。单元不用改（`ops` 生成的单元与现在的相同；要是包里的控制台带了新的命令行参数，`ops` 生成的会不同，`diff` 一下）。
+
+**磁盘。**
+
+- 文件：`$OPS_ROOT/logs/<池>/<日>.bodies.jsonl`，和天文件同目录、同权限（`--file-mode 0640`、目录 setgid、属组是控制台的组；logd 的单元里 `ReadWritePaths` 是 `$OPS_ROOT/logs`，不用改）。每个有 `req_id` 的请求一行。
+- **算进 `--max-size`（5GiB）**，与天文件、计数文件共用一个上限；与同一天的天文件**一起**到期（14 天）、一起被上限从最旧的一天删（先天文件，再 bodies，再计数文件）。**单独的正文保留天数、「超限先删正文」还没有**（ADR-0033 工作包 3）：流量大时被删的是整天的元数据，不只是正文。
+- 增长：演练里小请求（几十字节的正文）每个请求的 bodies 行约 0.7–0.9 KB（40 个请求 34 KB，77 个 57 KB），天文件行约 0.35 KB。真请求按 ADR-0033 第 27 条估：2 KB 请求加 4 KB 应答，正文每个最多 2000 个字符，**约 6–7 KB 一个请求**；单行上限约 30 KB（两个方向各 4000 字节的正文加各 3000 字节的头；JSON 再把 `<`、`>`、`&` 写成 6 字节）。每秒 1 个请求约 0.6 GB 一天，**5GiB 的上限大约 9 天就到**（三个池共用），到了从最旧的一天删；要 14 天就把 `--max-size` 放大（改单元里的值，重启 logd）。装之前对着宿主机真实的流量和磁盘再算一次。
+- 一个被网关在读正文之前就拒绝的请求（401、403、404、429），请求正文没有（`not_read`）；超过 2 MiB 的正文没有（`too_large`）；压缩的正文没有文字（`compressed`）；每个正文最多 2000 个字符（汉字这类 1000 个，控制字符、组合记号这类 400 个）。见 ADR-0033「做出来了」。
+
+**每一步的退回。**
+
+- **logd：** 换回备份的 `gateway-logd`（`install -m 0755 <备份> $OPS_ROOT/bin/gateway-logd`），`systemctl restart idp-gateway-ops-logd`。**旧的 `gateway-logd` 读一个已经有 `*.bodies.jsonl` 的目录是安全的**，对 `8d9bd01` 的代码看过（`git show 8d9bd01:internal/gatewaylogs/adapters/filestore/store.go`）：`fileOf` 只认 `<日>.jsonl` 和 `<日>.stats.jsonl`，`<日>.bodies.jsonl` 去掉 `.jsonl` 后是 `<日>.bodies`，`time.Parse` 失败，被当成不是这个目录的文件：不读、不算进总量、不删、查询与计数都看不见。演练：新 logd 写了 bodies 文件的目录，换旧 logd 起来，网关仍发新字段：旧的照常收，天文件照写（行里没有 `req_id`，旧结构不认它），bodies 文件一个字节没变，`query` 退出码 0，没有 `malformed`。**但这些文件从此没有人管**：不到期、不算进 `--max-size`（磁盘可能超过 5GiB）、不删，里面有请求和应答的原文（可能含个人信息）。退回 logd 时要么同时退回网关（下一条），要么手工 `rm $OPS_ROOT/logs/*/*.bodies.jsonl`。
+- **手写发布的池（`sfintl`、`ingress`）：** 两条路，都是热发布，都不重建容器。（a）用旧包的脚本再来一遍：`install.sh <site.env> layout`、`config`、`NOTE='back to 8d9bd01' start`（旧的 `gateway-control` 编出旧快照；入口池演练：发布历史 1、2、3，第 3 条是旧内容，之后的请求行没有 `req_id`）。（b）回滚到历史里的那一条：`$ROOT/bin/gateway-control rollback --history-dir $ROOT/pool/history --pool <POOL_NAME> --to <编号> --config-dir $ROOT/pool/config --read-back 127.0.0.1:<READBACK_PORT> --read-back-name egress-gateway.idp.test --tls-cert $ROOT/pki/publisher.crt --tls-key $ROOT/pki/publisher.key --tls-ca $ROOT/pki/ca.crt --note 'back to 8d9bd01' --image <GATEWAY_IMAGE> --staging-name <POOL_NAME>-scratch --staging-publish 127.0.0.1:<STAGING_PORT> --staging-container-port 8443 --staging-tls-dir $ROOT/control/tls --staging-work-dir $ROOT/control/work`（演练：`sfintl` 约 1.9 秒，历史第 3 条 `rollback`，之后的请求行没有 `req_id`）；控制台开了回滚（`KEEPER_OPS_ROLLBACK=1`）的池也可以在页面上点。**只关这个池的记录、不退版本：** 入口池在 `INGRESS_SPEC` 的 `pool` 里写 `"record_bodies": false`，再 `layout`、`config`、`start`（演练：快照里没有 `req_id`，之后的行没有 `req_id`；去掉它或写 `true` 再来一遍就回来）；手写发布的出站池没有这个开关（配置是手写文件，字段在里面），退版本走上面两条。
+- **Fabric 的池：** 配置只在 Fabric 发布时变，所以退回也一样：旧的 `gateway-fabric` 换回去（旧包 `layout`，重启单元）之后配置不变，直到 Fabric 的下一次发布才不再有新字段。要立刻退：`install.sh <site.env> fabric-rollback`（见「接上 gateway-fabric 的池」，退回的是手写快照，**包括它的新字段**，要旧的就先用旧包 `config`）；不建议为这件事做。池的 `layout`、`config` 本身不用退（`.env`、`config.yaml` 不变，快照留着无害）。
+- **控制台：** 换回备份的 `gateway-console` 和旧页面，重启。
+
+**演练量到的**（开发机，非 root，没有 systemd；`8d9bd01` 的包装一个入口池（限流服务、桥、桥后面的替身应用）和一个手写发布的顺丰池（真的签名器、gateway-authz、pdp-mtls，PDP 与承运商是替身），各自的看守（用生成的单元的 `ExecStart` 直接起），真的 docker 与它的 syslog 驱动，`gateway-logd` 听在 `::1`；再按上面升级。脚本 `tests/integration/bodies/upgrade_rehearsal.py`，Fabric 的一半 `fabric_upgrade_rehearsal.py`）：
+
+- 池里的 `GATEWAY_LOGD_ADDR` 在 `layout` 之后被改成 `[::1]:端口`，因为这台机器的 `127.0.0.1` 对超过 1472 字节的数据报丢包（上面的预检在它上面失败）；这是演练与上面步骤的唯一差别。
+- 升级过程（logd 换 0.8 秒；`sfintl` 的 `layout` 0.1 秒、`config` 0.0 秒、`start` 5.8 秒；`ingress` 的 `layout` 0.2 秒、`config` 0.0 秒、`start` 9.0 秒；看守重启）：每 0.25 秒一个探测，两个前面各 99 个，**全是 200**；没有容器被重建；看守重启后 `IN_SYNC`，没有恢复。发布历史各多一条 `ACTIVE`。
+- 升级之后：放行的、无效令牌的、没有路由的请求都进了 bodies 文件；对 bodies 文件和天文件搜无效令牌的签名段：0 次；好令牌最长逐字连续片段 245（头和载荷，设计上留着）。
+- 退回 logd：新 logd 写过的目录上旧 logd 照常收，bodies 文件不变（见上）。退回池：入口池用旧包的脚本，`sfintl` 用 `rollback`，之后的请求行都没有 `req_id`；入口池的 `record_bodies` 关、开各一遍，行为如上。
+- Fabric：见第 3 部分的数字。
+
+**没有验的。** 真机；root 和 systemd 下的账号、属主、单元（`install -m 0644 … /etc/systemd/system/` 不需要，但 `systemctl restart` 的实际时间没量）；`wanbexpress` 真的由 Fabric 发布的那个池（用的是 Fabric 套件的本机进程，不是 `install.sh` 装出来的池；`install.sh` 的 `layout`、`config` 在写着 `FABRIC_*` 的 `site.env` 上跑过，没有 docker）；`install.sh <ops.env> ops` 没有跑（脚本与 `8d9bd01` 一字不差，靠对照）；真的 Gatekeeper、真的承运商、宿主机的 nginx；这一版的页面（`CONSOLE_DIST` 是空页面）；docker 真实的日志驱动在宿主机上的数据报上限（预检就是为了它）；磁盘与流量的真实数字。
 
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 
