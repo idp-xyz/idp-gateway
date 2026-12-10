@@ -33,6 +33,9 @@ need OPS_ROOT CONSOLE_USER LOGD_USER PUBLIC_ORIGIN ISSUER JWKS_URL AUDIENCE OIDC
 for v in CONSOLE_LISTEN LOGIN_LISTEN LOGD_LISTEN; do
   [[ "${!v}" =~ ^127\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]{2,5}$ ]] || { echo "ops.env：$v 写成 127.x.x.x:端口（回环；写成 IP，不写主机名）" >&2; exit 2; }
 done
+# 可空：OTLP 接收口（ADR-0033 工作包 4）。写了 gateway-logd 的单元多 --otlp-listen 与 --otlp-tokens-file（$OPS_ROOT/otlp/tokens，0400、属 logd 的账号，ops 从各池的 \$ROOT/secrets/otlp-token 做出来）。
+# 地址是池的网络够得着的本机私有地址（docker0 的 172.17.0.1:4318 一类，不是回环：网关的容器够不着宿主机的回环）；池的 site.env 的 OTLP_ADDR 要与它相同。
+OTLP_LISTEN="${OTLP_LISTEN:-}"
 # 可空：调用方名单（ADR-0032 决策 7）。写了才给控制台加 --callers-file；不写，页面是「没有配置」。写了而文件还不在，页面是「读不到」，所以先导出再写这一项。
 CALLERS_FILE="${CALLERS_FILE:-}"
 [ -z "$CALLERS_FILE" ] || [ "$(dirname "$CALLERS_FILE")" = "${OPS_ROOT%/}/etc" ] || { echo "ops.env：CALLERS_FILE 写 \$OPS_ROOT/etc/ 里的一个文件（例如 $OPS_ROOT/etc/callers.json）：那个目录只有 root 写、控制台组读" >&2; exit 2; }
@@ -51,17 +54,21 @@ JWKS_USER="${JWKS_USER:-idp-ops-jwks}"
 JWKS_FILE="${JWKS_FILE:-$R/jwks/jwks.json}"
 
 # 每个池读出需要的几项。在子 shell 里读：site.env 是 shell 文件，不能让一个池的值漏到下一个。
-POOLSPECS=(); POOLROOTS=(); LOGPOOLS=(); NEGRESS_OPS=0; NEGRESS_PLAIN=0; OPSPORTS=()
+OTLPPOOLS=(); POOLSPECS=(); POOLROOTS=(); LOGPOOLS=(); NEGRESS_OPS=0; NEGRESS_PLAIN=0; OPSPORTS=()
 read_pools() {
-  local f name kind root keeper admin logd opsca opsport kport fport fname
+  local f name kind root keeper admin logd opsca opsport kport fport fname otlp
   for f in $POOL_SITE_ENVS; do
     [ -s "$f" ] || { echo "POOL_SITE_ENVS：$f 不存在或是空的" >&2; exit 2; }
-    IFS='|' read -r name kind root keeper admin logd opsca opsport kport fport fname < <( . "$f"
+    IFS='|' read -r name kind root keeper admin logd opsca opsport kport fport fname otlp < <( . "$f"
       n="${LOG_POOL:-${POOL_NAME#idp-gateway-pool-}}"
-      echo "$n|${KIND:-egress}|$ROOT|${KEEPER_METRICS_LISTEN:-}|${LIMITER_ADMIN_PORT:-}|${LOGD_ADDR:-}|${OPS_CA_FILE:-}|${OPS_AUTHZ_PORT:-}|${KEEPER_OPS_PORT:-}|${FABRIC_OPS_PORT:-}|${FABRIC_SERVER_NAME:-}" )
+      echo "$n|${KIND:-egress}|$ROOT|${KEEPER_METRICS_LISTEN:-}|${LIMITER_ADMIN_PORT:-}|${LOGD_ADDR:-}|${OPS_CA_FILE:-}|${OPS_AUTHZ_PORT:-}|${KEEPER_OPS_PORT:-}|${FABRIC_OPS_PORT:-}|${FABRIC_SERVER_NAME:-}|${OTLP_ADDR:-}" )
     [ -n "$root" ] && [ -n "$name" ] || { echo "POOL_SITE_ENVS：$f 读不出 ROOT 和 POOL_NAME" >&2; exit 2; }
     if [ -n "$logd" ] && [ "$logd" != "$LOGD_LISTEN" ]; then
       echo "ops.env：$f 的 LOGD_ADDR 是 $logd，与这里的 LOGD_LISTEN（$LOGD_LISTEN）不同：池的日志会发到没有人听的地址" >&2; exit 2
+    fi
+    if [ -n "$otlp" ]; then
+      [ "$otlp" = "$OTLP_LISTEN" ] || { echo "ops.env：$f 的 OTLP_ADDR 是 $otlp，与这里的 OTLP_LISTEN（${OTLP_LISTEN:-没写}）不同：池的网关会往没有人听的地址送头与正文" >&2; exit 2; }
+      OTLPPOOLS+=("$name=$root/secrets/otlp-token")
     fi
     # 池的 site.env 里的 OPS_CA_FILE 要就是这台机器的操作员 CA：写了别的文件，池信的就不是签控制台证书的那一张。
     if [ -n "$opsca" ] && [ -s "$R/ca/ca.crt" ] && ! cmp -s "$opsca" "$R/ca/ca.crt"; then
@@ -210,12 +217,26 @@ ENV
     mv -f "$R/login/secrets.env.new" "$R/login/secrets.env" )
   chmod 0644 "$R/login/.env"; chmod 0600 "$R/login/secrets.env"
 
+  # OTLP 的令牌文件：每个 OTLP 池一行 `池 令牌`，令牌取自池的 $ROOT/secrets/otlp-token（池的 layout 做的）。只有 logd 的账号读得到。
+  OTLP_ARGS=()
+  if [ -n "$OTLP_LISTEN" ]; then
+    [ "${#OTLPPOOLS[@]}" -gt 0 ] || { echo "ops.env：写了 OTLP_LISTEN，可是没有池的 site.env 写 OTLP_ADDR" >&2; exit 2; }
+    install -d -m 0700 "$R/otlp"; own "$LOGD_USER:" "$R/otlp"
+    tmp="$R/otlp/tokens.new"; : > "$tmp"
+    for spec in "${OTLPPOOLS[@]}"; do
+      [ -s "${spec#*=}" ] || { echo "ops: ${spec#*=} 不在：先对这个池跑 install.sh <site.env> layout（它做令牌）" >&2; exit 2; }
+      printf '%s %s\n' "${spec%%=*}" "$(tr -d '\n' < "${spec#*=}")" >> "$tmp"
+    done
+    chmod 0400 "$tmp"; own "$LOGD_USER:" "$tmp"; mv -f "$tmp" "$R/otlp/tokens"
+    OTLP_ARGS=(--otlp-listen "$OTLP_LISTEN" --otlp-tokens-file "$R/otlp/tokens")
+  fi
+
   # 单元：只生成。装的人对着它们看一遍再装。
   python3 -I "$HERE/install/mkops.py" units --out-dir "$R/units" --root "$R" \
     --console-user "$CONSOLE_USER" --console-group "$CONSOLE_GROUP" --logd-user "$LOGD_USER" --logd-group "$LOGD_GROUP" \
     --public-origin "$PUBLIC_ORIGIN" --issuer "$ISSUER" --audience "$AUDIENCE" --jwks-url "$JWKS_URL" --jwks-file "$JWKS_FILE" --jwks-user "$JWKS_USER" \
     --console-listen "$CONSOLE_LISTEN" --logd-listen "$LOGD_LISTEN" --pools "$(IFS=,; echo "${LOGPOOLS[*]}")" \
-    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"}
+    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"} ${OTLP_ARGS[@]+"${OTLP_ARGS[@]}"}
   chmod 0644 "$R"/units/*.service
   [ "$NEGRESS_PLAIN" = 0 ] || echo "ops: $NEGRESS_PLAIN 个出站池的 site.env 没有 OPS_AUTHZ_PORT：它们在控制台里能看，出站页的撤销与封禁答 revoker_not_configured" >&2
   cat <<MSG

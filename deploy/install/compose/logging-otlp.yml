@@ -1,0 +1,15 @@
+# 网关的日志驱动，给头与正文走 OTLP 的池（ADR-0033 工作包 4）用，代替 logging.yml。一个叠加文件：与 compose.yml 一起用，不改它。
+#
+# 网关在 OTLP 通道上仍把每个请求的访问日志行打到标准输出，里面有同样的正文：几兆的一行，docker 的 syslog 驱动把它切成每片 16 KB 的数据报送给 logd，
+# logd 认出标记 log_via="otlp" 又丢掉。工作包 4 的量法在 ADR-0033「做出来了（工作包 4）」：这一份是白费的。1.7.0 没有只关标准输出的办法
+# （config.logging 与 accessLog 不能同时配置；accessLog.filter 管两边）。所以换驱动：local，最多 2 个 1 MiB 的文件，网关自己的启动与出错的行还看得见
+# （docker logs 可用），超过就滚掉。网关的访问日志行也在里面，但只留最近的 2 MiB。
+#
+# 只给 agentgateway。限流服务与 gateway-authz 的叠加文件（logging-limiter.yml、logging-authz.yml）不动，它们的行仍走 syslog 到 logd。
+services:
+  agentgateway:
+    logging:
+      driver: local
+      options:
+        max-size: "1m"
+        max-file: "2"

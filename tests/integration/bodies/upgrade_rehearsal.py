@@ -246,12 +246,12 @@ ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), H).serve_forever()
 
 # ---------------------------------------------------------------- logd, traffic, evidence
 class LogdProc:
-    def __init__(self, work: Path, binary: Path, port: int, pools: str, name: str):
+    def __init__(self, work: Path, binary: Path, port: int, pools: str, name: str, extra=()):
         self.dir = work / 'host/ops/logs'
         self.dir.mkdir(parents=True, exist_ok=True)
         self.stderr = work / f'logd-{name}.stderr'
         self.proc = subprocess.Popen([str(binary), 'serve', '--listen', f'[::1]:{port}', '--dir', str(self.dir), '--pools', pools, '--retention-days', '14',
-                                      '--max-size', '5GiB', '--dir-mode', '0750', '--file-mode', '0640', '--stats-every', '1s', '--alive-every', '1s'],
+                                      '--max-size', '5GiB', '--dir-mode', '0750', '--file-mode', '0640', '--stats-every', '1s', '--alive-every', '1s', *extra],
                                      stdout=subprocess.DEVNULL, stderr=open(self.stderr, 'wb'))
         time.sleep(0.8)
 
@@ -348,7 +348,10 @@ def main() -> int:
     ap.add_argument('--work', required=True, type=Path)
     ap.add_argument('--pools', default='ingress,sfintl')
     ap.add_argument('--keep', action='store_true', help='leave the pools running at the end')
+    ap.add_argument('--mode', choices=('syslog', 'otlp'), default='syslog', help='syslog: the ADR-0033 work package 1 upgrade; otlp: from a bundle with that to the OTLP channel (work package 4)')
     args = ap.parse_args()
+    if args.mode == 'otlp':
+        return main_otlp(args)
     old, new, work = args.old.resolve(), args.new.resolve(), args.work.resolve()
     pools_wanted = args.pools.split(',')
     shutil.rmtree(work, ignore_errors=True)
@@ -574,6 +577,208 @@ def main() -> int:
                 fresh = logd.files('ingress')[0][m:]
                 say(report, f'ingress: record_bodies={flag}', {'snapshot has req_id': 'req_id' in snap, 'new lines': len(fresh), 'with req_id': sum(1 for e in fresh if 'req_id' in e)})
             say(report, 'ingress: releases at the end', releases(p))
+    finally:
+        for pr in probers:
+            pr.stop.set()
+        (work / 'report.json').write_text(json.dumps(report, indent=1, default=str, ensure_ascii=False))
+        if not args.keep:
+            for p in pools.values():
+                p.down()
+            docker('rm', '-f', 'rh-bridged-app', check=False)
+            docker('network', 'rm', 'rh-app', check=False)
+        for q in procs:
+            q.terminate()
+        try:
+            logd.stop()
+        except Exception:  # noqa: BLE001
+            pass
+    return 0
+
+
+# ---------------------------------------------------------------- work package 4: from the syslog channel to OTLP
+ECHO_APP = '''
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def go(self):
+        n = int(self.headers.get("content-length") or 0); b = self.rfile.read(n) if n else b"stand-in-ok\\n"
+        self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    do_GET = do_POST = do_PUT = go
+ThreadingHTTPServer(("0.0.0.0", 8000), H).serve_forever()
+'''
+
+
+def whole_json(n: int) -> bytes:
+    rows = []
+    i = 0
+    while sum(len(r) + 1 for r in rows) < n - 64:
+        rows.append(json.dumps({'n': i, 'text': f'row {i} 中文 "quoted" <tag> & more'}, ensure_ascii=False))
+        i += 1
+    return ('[' + ','.join(rows) + ']').encode()
+
+
+def main_otlp(args) -> int:
+    global HOST_IP
+    old, new, work = args.old.resolve(), args.new.resolve(), args.work.resolve()
+    pools_wanted = args.pools.split(',')
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    report: dict = {}
+    HOST_IP = docker('network', 'inspect', 'bridge', '-f', '{{(index .IPAM.Config 0).Gateway}}').stdout.strip()
+    keys = rig.Keys(work)
+    with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+        s.bind(('::1', 0))
+        logd_port = s.getsockname()[1]
+    otlp_port = free_port()
+    procs, pools, probers = [], {}, []
+    logd = None
+    try:
+        logd = LogdProc(work, old / 'ops/bin/gateway-logd', logd_port, ','.join(pools_wanted), 'old')
+        stands = {}
+        if 'sfintl' in pools_wanted:
+            mock_port, pdp_port = free_port(), free_port()
+            app = {'app_key': 'APPKEY-R', 'app_secret': 'APPSECRET-R-0123456789', 'encoding_aes_key': 'A' * 43, 'api_username': 'user1'}
+            (work / 'sf-state.json').write_text(json.dumps({'admin_secret': 'adm', 'token_lifetime_seconds': 7200, 'apps': [app]}))
+            procs.append(subprocess.Popen(['python3', str(ROOT / 'tests/integration/sfintl/mock_sfintl.py'), '--port', str(mock_port), '--host', '0.0.0.0', '--state', str(work / 'sf-state.json')],
+                                          stdout=open(work / 'sf-mock.log', 'wb'), stderr=subprocess.STDOUT))
+            (work / 'pdp.py').write_text(PDP_STUB)
+            procs.append(subprocess.Popen(['python3', str(work / 'pdp.py'), str(pdp_port)], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT))
+            stands['sf'] = (mock_port, pdp_port, app)
+        if 'ingress' in pools_wanted:
+            docker('network', 'create', 'rh-app', check=False)
+            docker('rm', '-f', 'rh-bridged-app', check=False)
+            (work / 'echo.py').write_text(ECHO_APP)
+            docker('run', '-d', '--name', 'rh-bridged-app', '--network', 'rh-app', '--network-alias', 'bridged-app', '-u', f'{os.getuid()}:{os.getgid()}',
+                   '-v', f'{work}/echo.py:/echo.py:ro', TOOLS_IMAGE, 'python', '/echo.py')
+        time.sleep(1.0)
+        for name in pools_wanted:
+            p = Pool(work, name, 'ingress' if name == 'ingress' else 'egress')
+            pools[name] = p
+            if name == 'ingress':
+                setup_ingress(p, keys, logd_port)
+            else:
+                setup_sfintl(p, logd_port, stands['sf'][0], stands['sf'][1])
+            p.install(old, 'layout')
+            shutil.copy(keys.jwks, p.root / 'pool/tls/jwks.json')
+            if name == 'sfintl':
+                sf_authz_files(p, stands['sf'][2], stands['sf'][0], 'tenant-r', 'client-r', 'acct-r')
+            p.fix_logd_address(logd_port)
+            p.install(old, 'config')
+            r = p.install(old, 'start', check=False)
+            if r.returncode:
+                die(f'old start of {name} failed\n{r.stdout[-1500:]}\n{r.stderr[-1500:]}')
+            p.install(old, 'units', str(work / f'units-old-{name}'))
+            p.start_keeper(work / f'units-old-{name}')
+            time.sleep(3)
+        say(report, 'host before: bundle', (old / 'SOURCE').read_text().strip())
+        for name, p in pools.items():
+            (ingress_traffic if name == 'ingress' else sf_traffic)(p, keys)
+        before = {n: p.containers() for n, p in pools.items()}
+        say(report, 'releases before', {n: releases(p) for n, p in pools.items()})
+        for name, p in pools.items():
+            if name == 'ingress':
+                pr = Prober(p.ports['callers'], '/app/v1/items', {'Authorization': 'Bearer ' + p.tokens['good']})
+            else:
+                pr = Prober(p.ports['callers'], '/providers/sfintl/v1/agent-number-queries', {'Host': p.caller_host, 'Authorization': 'Bearer ' + p.tokens['good'], 'Content-Type': 'application/json'},
+                            'POST', json.dumps({'apiUsername': 'user1', 'customerOrderNo': 'PROBE'}).encode())
+            pr.start()
+            probers.append(pr)
+        time.sleep(2)
+        steps: dict = {}
+        # 1. site.env gets OTLP_ADDR; layout makes the pool's token (nothing running changes)
+        for name, p in pools.items():
+            with open(p.site, 'a') as f:
+                f.write(f'OTLP_ADDR={HOST_IP}:{otlp_port}\nOTLP_STDOUT={os.environ.get("OTLP_STDOUT", "local")}\n')
+            t = time.time()
+            p.install(new, 'layout')
+            p.fix_logd_address(logd_port)
+            steps[f'{name} layout'] = f'{time.time() - t:.1f} s'
+        # 2. logd: tokens file (what ops.sh writes from the pools' tokens), new binary, the OTLP listener
+        tokens = work / 'otlp-tokens'
+        tokens.write_text(''.join(f"{n if n == 'ingress' else 'sfintl'} {(p.root / 'secrets/otlp-token').read_text().strip()}\n" for n, p in pools.items()))
+        tokens.chmod(0o600)
+        t = time.time()
+        old_stats = logd.stop()
+        logd = LogdProc(work, new / 'ops/bin/gateway-logd', logd_port, ','.join(pools_wanted), 'new', extra=['--otlp-listen', f'{HOST_IP}:{otlp_port}', '--otlp-tokens-file', str(tokens)])
+        steps['logd swap (stop old, start new with the OTLP listener)'] = f'{time.time() - t:.1f} s'
+        # 3. each pool: config, start (the log driver of the gateway changes: its container is recreated)
+        for name in sorted(pools, key=lambda n: n != 'sfintl'):
+            p = pools[name]
+            ids0 = p.containers()
+            t = time.time()
+            p.install(new, 'config')
+            r = p.install(new, 'start', env={'NOTE': 'adr-0033 otlp'}, check=False)
+            steps[f'{name} config+start'] = f'{time.time() - t:.1f} s (exit {r.returncode})'
+            if r.returncode:
+                print(r.stdout[-2000:], r.stderr[-2000:])
+            say(report, f'{name}: containers changed by config+start', containers_changed(ids0, p.containers()))
+            say(report, f'{name}: releases after', releases(p))
+        say(report, 'upgrade steps', steps)
+        time.sleep(4)
+        for pr in probers:
+            pr.stop.set()
+        for pr in probers:
+            pr.join(timeout=5)
+        probe = {n: pr.summary() for n, pr in zip(pools, probers)}
+        # when the non-200 answers came
+        probe['non-2xx at (s after the first probe)'] = {n: [(round(t - pr.results[0][0], 1), s) for t, s in pr.results if s != 200][:12] for n, pr in zip(pools, probers)}
+        say(report, 'probes through the fronts (whole upgrade, 0.25 s)', probe)
+        # 4. traffic, 1 MiB bodies, evidence
+        for name, p in pools.items():
+            (ingress_traffic if name == 'ingress' else sf_traffic)(p, keys)
+        big = whole_json(1 << 20)
+        if 'ingress' in pools:
+            p = pools['ingress']
+            st = http_call(p.ports['callers'], 'POST', '/app/v1/items', {'Authorization': 'Bearer ' + p.tokens['good'], 'Content-Type': 'application/json'}, big, timeout=60)
+            say(report, 'ingress: 1 MiB JSON POST answered', [st[0], len(st[1])])
+        if 'sfintl' in pools:
+            p = pools['sfintl']
+            order = json.loads(json.dumps({'apiUsername': 'user1', 'customerOrderNo': 'BIG' + str(int(time.time()))[-8:], 'platformOrderId': 'p', 'parcelQuantity': 1, 'receiverInfo': {'address': 'x'}, 'pad': big.decode()[: 1 << 20]}, ensure_ascii=False))
+            st = http_call(p.ports['callers'], 'POST', '/providers/sfintl/v1/orders', {'Host': p.caller_host, 'Authorization': 'Bearer ' + p.tokens['good'], 'Content-Type': 'application/json'}, json.dumps(order, ensure_ascii=False).encode(), timeout=60)
+            say(report, 'sfintl: 1 MiB request answered', st[0])
+        time.sleep(4)
+        for name, p in pools.items():
+            d, b = logd.files(name)
+            fresh = [e for e in d if 'req_id' in e]
+            bigrecs = [r for r in b if r['req']['body_size'] and r['req']['body_size'] > (1 << 19)]
+            say(report, f'{name}: after the upgrade', {'day lines': len(d), 'with req_id': len(fresh), 'bodies lines': len(b), 'distinct req_id': len({e['req_id'] for e in fresh}),
+                                                       'big records (request body > 512 KiB)': [(r['req']['body_state'], r['req']['body_truncated'], len(r['req'].get('body', '')), r['req']['body_size'],
+                                                                                                   r['resp']['body_state'], len(r['resp'].get('body', '')), r['resp'].get('body_size')) for r in bigrecs][:3]})
+            blob = json.dumps(b)
+            sig = p.tokens['bad'].split('.')[2]
+            say(report, f'{name}: invalid-token signature occurrences in bodies/day file', [blob.count(sig), json.dumps(d).count(sig)])
+            ids = {}
+            for e in d:
+                if 'req_id' in e:
+                    ids[e['req_id']] = ids.get(e['req_id'], 0) + 1
+            say(report, f'{name}: a request written twice?', sum(1 for v in ids.values() if v > 1))
+        new_stats = logd.stop()
+        say(report, 'logd stats after the OTLP upgrade', new_stats)
+        logd = LogdProc(work, new / 'ops/bin/gateway-logd', logd_port, ','.join(pools_wanted), 'new2', extra=['--otlp-listen', f'{HOST_IP}:{otlp_port}', '--otlp-tokens-file', str(tokens)])
+        # 5. mixed fleet: sfintl goes back to the syslog channel, ingress stays on OTLP; one logd receives both
+        if len(pools) == 2:
+            p = pools['sfintl']
+            lines = [l for l in p.site.read_text().splitlines() if not l.startswith('OTLP_')]
+            p.site.write_text('\n'.join(lines) + '\n')
+            ids0 = p.containers()
+            p.install(new, 'layout'); p.fix_logd_address(logd_port); p.install(new, 'config')
+            p.install(new, 'start', env={'NOTE': 'back to syslog'})
+            say(report, 'sfintl back on syslog: containers changed', containers_changed(ids0, p.containers()))
+            mark = {n: len(logd.files(n)[0]) for n in pools}
+            for name, q in pools.items():
+                (ingress_traffic if name == 'ingress' else sf_traffic)(q, keys)
+            time.sleep(4)
+            for name, q in pools.items():
+                d, b = logd.files(name)
+                fresh = d[mark[name]:]
+                gw = [e for e in fresh if e.get('source') == 'agentgateway']
+                say(report, f'mixed fleet, {name} ({"otlp" if name == "ingress" else "syslog"}): gateway lines', {'lines': len(gw), 'with req_id': sum(1 for e in gw if 'req_id' in e),
+                                                                                                        'distinct': len({e.get("req_id") or id(e) for e in gw}), 'fields set': sorted({k for e in gw for k in e if e[k] not in ('', 0, None)})[:30]})
+            say(report, 'mixed fleet: logd stats', logd.stop())
+            logd = LogdProc(work, new / 'ops/bin/gateway-logd', logd_port, ','.join(pools_wanted), 'new3', extra=['--otlp-listen', f'{HOST_IP}:{otlp_port}', '--otlp-tokens-file', str(tokens)])
+        say(report, 'releases at the end', {n: releases(p) for n, p in pools.items()})
     finally:
         for pr in probers:
             pr.stop.set()

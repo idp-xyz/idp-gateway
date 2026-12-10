@@ -699,5 +699,77 @@ class BodiesUpgrade(unittest.TestCase):
         self.assertIn('find "$D/install/install" -maxdepth 1 -type f -exec cp', text('deploy/install/make-bundle.sh'), 'the bundle must carry install/udpcheck.py')
 
 
+class OTLPInstall(SiteChecks):
+    """ADR-0033 工作包 4：OTLP 通道在安装脚本里的样子。"""
+
+    def test_the_keys_and_their_refusals(self):
+        self.passes(LOGD_ADDR='127.0.0.1:5140', OTLP_ADDR='172.17.0.1:4318')
+        self.passes()  # 不写就什么都不变
+        self.refused('OTLP_ADDR 要同时写 LOGD_ADDR', OTLP_ADDR='172.17.0.1:4318')
+        self.refused('OTLP_ADDR 写成 IPv4:端口', LOGD_ADDR='127.0.0.1:5140', OTLP_ADDR='logd.example:4318')
+        self.refused('不能是回环', LOGD_ADDR='127.0.0.1:5140', OTLP_ADDR='127.0.0.1:4318')
+        self.refused('不能是回环', LOGD_ADDR='127.0.0.1:5140', OTLP_ADDR='0.0.0.0:4318')
+
+    def test_an_otlp_pool_swaps_the_gateways_log_driver_and_keeps_the_other_services_on_syslog(self):
+        text_ = text('deploy/install/install/install.sh')
+        self.assertIn('[ -n "${OTLP_ADDR:-}" ] && echo logging-otlp.yml || echo logging.yml', text_)
+        otlp = yaml.safe_load(text('deploy/install/compose/logging-otlp.yml'))
+        self.assertEqual(set(otlp['services']), {'agentgateway'})
+        self.assertEqual(otlp['services']['agentgateway']['logging']['driver'], 'local')
+        self.assertEqual(otlp['services']['agentgateway']['logging']['options'], {'max-size': '1m', 'max-file': '2'})
+        syslog = yaml.safe_load(text('deploy/install/compose/logging.yml'))
+        self.assertEqual(syslog['services']['agentgateway']['logging']['driver'], 'syslog')
+        for name in ('logging-limiter.yml', 'logging-authz.yml'):
+            self.assertEqual(yaml.safe_load(text(f'deploy/install/compose/{name}')) ['services'].popitem()[1]['logging']['driver'], 'syslog')
+        self.assertIn('logging-otlp.yml', text('deploy/install/make-bundle.sh'))
+
+    def test_the_logd_unit_gets_the_listener_only_when_asked(self):
+        plain = OpsSide.units(self)[1]['idp-gateway-ops-logd.service']
+        self.assertNotIn('otlp', plain)
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run(['python3', '-I', str(R / 'deploy/install/install/mkops.py'), 'units', '--out-dir', tmp, '--root', '/opt/idp-gateway/ops',
+                                   '--console-user', 'c', '--console-group', 'c', '--logd-user', 'l', '--logd-group', 'l', '--public-origin', 'https://gw.example',
+                                   '--issuer', 'https://gk.example', '--audience', 'a', '--jwks-url', 'https://gk.example/jwks', '--console-listen', '127.0.0.1:19100',
+                                   '--logd-listen', '127.0.0.1:5140', '--pools', 'a,b', '--retention-days', '14', '--max-size', '5GiB',
+                                   '--otlp-listen', '172.17.0.1:4318', '--otlp-tokens-file', '/opt/idp-gateway/ops/otlp/tokens'], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            unit = (Path(tmp) / 'idp-gateway-ops-logd.service').read_text()
+        words = exec_start(unit)
+        self.assertEqual(words[words.index('--otlp-listen') + 1], '172.17.0.1:4318')
+        self.assertEqual(words[words.index('--otlp-tokens-file') + 1], '/opt/idp-gateway/ops/otlp/tokens')
+        self.assertIn('After=network.target docker.service', unit)
+        self.assertEqual(unit.replace(' \\\n    --otlp-listen 172.17.0.1:4318 --otlp-tokens-file /opt/idp-gateway/ops/otlp/tokens', '').replace('After=network.target docker.service', 'After=network.target'), plain)
+        for bad in ('0.0.0.0:4318', '127.0.0.1:4318', 'logd:4318'):
+            with tempfile.TemporaryDirectory() as tmp:
+                done = subprocess.run(['python3', '-I', str(R / 'deploy/install/install/mkops.py'), 'units', '--out-dir', tmp, '--root', '/opt/x', '--console-user', 'c', '--console-group', 'c',
+                                       '--logd-user', 'l', '--logd-group', 'l', '--public-origin', 'https://g', '--issuer', 'https://k', '--audience', 'a', '--jwks-url', 'https://k/j',
+                                       '--console-listen', '127.0.0.1:1', '--logd-listen', '127.0.0.1:5140', '--pools', 'a', '--retention-days', '14', '--max-size', '5GiB',
+                                       '--otlp-listen', bad, '--otlp-tokens-file', '/opt/x/t'], capture_output=True, text=True)
+                self.assertNotEqual(done.returncode, 0, bad)
+
+    def test_mkotlp_makes_the_specs_and_the_token(self):
+        mk = str(R / 'deploy/install/install/mkotlp.py')
+        with tempfile.TemporaryDirectory() as t:
+            tok = Path(t) / 'tok'
+            subprocess.run(['python3', '-I', mk, 'token', str(tok)], check=True)
+            first = tok.read_text()
+            subprocess.run(['python3', '-I', mk, 'token', str(tok)], check=True)
+            self.assertEqual(tok.read_text(), first, 'an existing token is not replaced')
+            self.assertEqual(oct(tok.stat().st_mode & 0o777), '0o600')
+            spec = Path(t) / 'spec.json'
+            spec.write_text(json.dumps({'pool': {'name': 'x'}}))
+            subprocess.run(['python3', '-I', mk, 'ingress-spec', str(spec), str(Path(t) / 'out.json'), '--addr', '172.17.0.1:4318', '--pool', 'ingress', '--token-file', str(tok)], check=True)
+            out = json.loads((Path(t) / 'out.json').read_text())
+            self.assertEqual(out['pool']['bodies_otlp'], {'host': '172.17.0.1:4318', 'path': '/otlp/ingress/' + first.strip()})
+            self.assertEqual(json.loads(spec.read_text()), {'pool': {'name': 'x'}}, 'the operator\'s spec is not touched')
+            spec.write_text((R / 'deploy/providers/wanbexpress/compile-spec.json').read_text())
+            subprocess.run(['python3', '-I', mk, 'egress-spec', str(spec), str(Path(t) / 'e.json'), '--issuer', 'https://issuer.example/x', '--caller-host', 'c.example.org',
+                            '--addr', '172.17.0.1:4318', '--pool', 'wanbexpress', '--token-file', str(tok)], check=True)
+            e = json.loads((Path(t) / 'e.json').read_text())
+            self.assertEqual((e['pool']['jwt_issuer'], e['pool']['caller_hostname']), ('https://issuer.example/x', 'c.example.org'))
+            bad = subprocess.run(['python3', '-I', mk, 'ingress-spec', str(spec), str(Path(t) / 'o2.json'), '--addr', 'logd:4318', '--pool', 'p', '--token-file', str(tok)], capture_output=True, text=True)
+            self.assertNotEqual(bad.returncode, 0)
+
+
 if __name__ == '__main__':
     unittest.main()

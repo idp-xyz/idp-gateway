@@ -31,6 +31,10 @@
 #              compose 文件列表加 logging.yml 和（入口池）logging-limiter.yml 或（出站池）logging-authz.yml，.env 加 GATEWAY_LOGD_ADDR 与
 #              GATEWAY_LOG_POOL。不写就一项都不加，池与没有这个开关时一字不差。加上它要重建网关、限流服务（或 gateway-authz）的容器，
 #              入口池此时有一次短暂的 503（README「运维控制台」里的量）
+#   OTLP_ADDR  可空（ADR-0033 工作包 4）。写了就是这个池的头与正文走 OTLP：地址:端口，是这台机器上池的网络够得着的地址（docker0 的 172.17.0.1:4318 一类，
+#              不是 127.0.0.1：网关的容器够不着宿主机的回环），与 ops.env 的 OTLP_LISTEN 相同。要同时写 LOGD_ADDR。layout 做 $ROOT/secrets/otlp-token
+#              （令牌，进路径 /otlp/<池>/<令牌>），网关配置多一段 accessLog.otlp 和标记；网关的容器的日志驱动按 OTLP_STDOUT：local（缺省，logging-otlp.yml，
+#              2 个 1 MiB 的文件滚动）、none（logging-otlp-none.yml）或 syslog（不换驱动，logd 按标记丢副本）。换驱动要重建网关的容器。不写就一项都不加，池与没有这个开关时一字不差
 #   LOG_POOL   可空，写了 LOGD_ADDR 时才读：这个池在日志与控制台里的名字，缺省是 POOL_NAME 去掉 idp-gateway-pool- 前缀
 #   OPS_CA_FILE, OPS_AUTHZ_PORT  可空，一起决定这个池让不让运维控制台管（ADR-0031）。OPS_CA_FILE 是整机一份的「运维控制台客户端 CA」的证书
 #              （`install.sh <ops.env> ops` 在 $OPS_ROOT/ca/ca.crt 做出来的，绝对路径）：layout 拷到 $ROOT/pki/ops-ca.crt 挂进容器。
@@ -101,7 +105,25 @@ if [ -n "${LOGD_ADDR:-}" ]; then
   LOG_POOL="${LOG_POOL:-${POOL_NAME#idp-gateway-pool-}}"
   [[ "$LOG_POOL" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || { echo "site.env：LOG_POOL 写字母、数字、_ -，以字母或数字开头，至多 64 个字符" >&2; exit 2; }
   LOGGING=1
-  FILES="$FILES logging.yml $([ "$KIND" = ingress ] && echo logging-limiter.yml || echo logging-authz.yml)"
+  # OTLP 池：网关的容器不再用 syslog 驱动（标准输出里的行是 OTLP 记录的副本，每个请求几兆也往 UDP 里送是白费），换成 logging-otlp.yml；
+  # 限流服务与 gateway-authz 的行仍走原来的通道。
+  GWLOG=logging.yml
+  if [ -n "${OTLP_ADDR:-}" ]; then
+    case "${OTLP_STDOUT:-local}" in
+      local) GWLOG=logging-otlp.yml;;
+      none) GWLOG=logging-otlp-none.yml;;
+      syslog) GWLOG=logging.yml;;   # 标准输出的副本仍去 logd，被它按标记丢掉：不重建网关的容器，但每个大请求有几百个数据报（ADR-0033「做出来了（工作包 4）」）
+      *) echo "site.env：OTLP_STDOUT 写 local（缺省）、none 或 syslog" >&2; exit 2;;
+    esac
+  fi
+  FILES="$FILES $GWLOG ${OTLP_ADDR:+otlp-env.yml} $([ "$KIND" = ingress ] && echo logging-limiter.yml || echo logging-authz.yml)"
+fi
+OTLP=
+if [ -n "${OTLP_ADDR:-}" ]; then
+  [ -n "$LOGGING" ] || { echo "site.env：OTLP_ADDR 要同时写 LOGD_ADDR（OTLP 只换头与正文的通道，限流服务与 gateway-authz 的日志仍走 syslog）" >&2; exit 2; }
+  [[ "$OTLP_ADDR" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{2,5}$ ]] || { echo "site.env：OTLP_ADDR 写成 IPv4:端口（池的网络够得着的本机地址，如 172.17.0.1:4318）" >&2; exit 2; }
+  case "$OTLP_ADDR" in 127.*|0.*) echo "site.env：OTLP_ADDR 不能是回环或 0.0.0.0：池里的网关够不着宿主机的回环" >&2; exit 2;; esac
+  OTLP=1
 fi
 FILES="$FILES${EXTRA_COMPOSE:+ $EXTRA_COMPOSE}"
 # 接 gateway-fabric 的出站池：声明在 site.env，值都由部署填，不给默认；叠加文件排在最后（它要整段重写 gateway-authz 的 command，后到的赢）。
@@ -262,6 +284,8 @@ layout)
     install -d -m 0700 "$ROOT/pool/history" "$ROOT/authz" "$ROOT/authz/credentials" "$ROOT/pdp-tls" "$ROOT/control/work" "$ROOT/control/tls" "$ROOT/control/snapshots" "$ROOT/secrets"
   fi
   install -m 0755 "$HERE"/bin/* "$ROOT/bin/"
+  # OTLP 池的令牌：没有才做，已有的不动（换令牌要同时换 logd 那边的文件，见 README）。
+  [ -z "$OTLP" ] || { install -d -m 0700 "$ROOT/secrets"; python3 -I "$HERE/install/mkotlp.py" token "$ROOT/secrets/otlp-token"; }
   if [ -n "$FABRIC" ]; then
     # layout 要整份重写 .env：接 gateway-fabric 之前的那份先留一份（只留第一次，之后的 .env 已经带着 FABRIC 的几行），退回时对照用。
     install -d -m 0755 "$F"; install -d -m 0700 "$F/backup"
@@ -298,7 +322,11 @@ layout)
   fi
   if [ "$KIND" = ingress ]; then
     # 入口池：规格和桥的说明留在池里，front 和桥的配置从这两份生成（同样的输入得到同样的字节）。
-    install -m 0644 "$INGRESS_SPEC" "$ROOT/control/ingress-spec.json"
+    if [ -n "$OTLP" ]; then
+      python3 -I "$HERE/install/mkotlp.py" ingress-spec "$INGRESS_SPEC" "$ROOT/control/ingress-spec.json" --addr "$OTLP_ADDR" --pool "$LOG_POOL" --token-file "$ROOT/secrets/otlp-token"
+    else
+      install -m 0644 "$INGRESS_SPEC" "$ROOT/control/ingress-spec.json"
+    fi
     python3 -I "$HERE/install/mkfront.py" "$ROOT/control/ingress-spec.json" "$C"
     if [ -n "${BRIDGE_SPEC:-}" ]; then
       install -d -m 0700 "$ROOT/bridge-tls"
@@ -432,6 +460,13 @@ config)
     out="$(as_run "$ROOT/bin/gateway-control" compile --spec "$ROOT/control/ingress-spec.json" --output-gateway "$SNAPSHOT" \
            --output-policy "$ROOT/control/snapshots/pool.policy.json")" || { echo "config: compile 失败：$out" >&2; exit 1; }
     case "$out" in *'"outcome":"COMPILED"'*) echo "config: $out";; *) echo "config: compile 没有说 COMPILED：$out" >&2; exit 1;; esac
+  elif [ -n "$OTLP" ]; then
+    # OTLP 池的快照：编译器对承运商的规格（与手写文件逐项相同，golden 测试守着）加上这台机器的签发者、主机名和 OTLP 通道。
+    python3 -I "$HERE/install/mkotlp.py" egress-spec "$HERE/providers/$CARRIER.compile-spec.json" "$ROOT/control/egress-otlp-spec.json" \
+      --issuer "$ISSUER" --caller-host "$CALLER_HOST" --addr "$OTLP_ADDR" --pool "$LOG_POOL" --token-file "$ROOT/secrets/otlp-token"
+    out="$(as_run "$ROOT/bin/gateway-control" compile --spec "$ROOT/control/egress-otlp-spec.json" --output-gateway "$SNAPSHOT" \
+           --output-policy "$ROOT/control/snapshots/pool.policy.json")" || { echo "config: compile 失败：$out" >&2; exit 1; }
+    case "$out" in *'"outcome":"COMPILED"'*) echo "config: $out";; *) echo "config: compile 没有说 COMPILED：$out" >&2; exit 1;; esac
   else
     python3 -I "$HERE/install/mksnapshot.py" "$SNAPSHOT" "$ISSUER" "$CALLER_HOST" "$SNAPSRC"
   fi
@@ -549,7 +584,7 @@ fabric)
     echo "fabric: agentgateway 取自 $GATEWAY_IMAGE，SHA-256 $got"
   fi
   # 2. pool-base 和绑定；3. 先编再比，不同就停在这里：到这一步池里什么都没有动。
-  python3 -I "$HERE/install/mkfabric.py" base --spec "$SPEC" --policy "$ROOT/authz/policy.json" --issuer "$ISSUER" --caller-host "$CALLER_HOST" --out "$F/pool-base.json"
+  python3 -I "$HERE/install/mkfabric.py" base --spec "$SPEC" --policy "$ROOT/authz/policy.json" --issuer "$ISSUER" --caller-host "$CALLER_HOST" ${OTLP:+--bodies-otlp-host "$OTLP_ADDR" --bodies-otlp-path "/otlp/$LOG_POOL/$(tr -d '\n' < "$ROOT/secrets/otlp-token")"} --out "$F/pool-base.json"
   python3 -I "$HERE/install/mkfabric.py" bindings --spec "$SPEC" --workload-id spiffe://idp.test/egress/agentgateway ${SF:+--signer-ref "$FABRIC_SIGNER_REF"} --out "$F/bindings.json"
   chmod 0644 "$F/pool-base.json" "$F/bindings.json"
   install -d -m 0700 "$F/check"; own "$RUN_USER:" "$F/check"

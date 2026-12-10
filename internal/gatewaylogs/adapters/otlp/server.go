@@ -14,7 +14,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -35,7 +34,8 @@ type Ingester interface {
 // Config 是接收端的参数。没有默认值的由调用的人给。
 type Config struct {
 	Tokens        map[string]string // 池 → 令牌
-	MaxRequest    int64             // 一个请求的字节上限
+	MaxRequest    int64             // 一个请求的字节上限（网关按条数攒批次，一批几百条，所以这是个很大的数，不是内存的上限）
+	MaxRecord     int64             // 一条记录的字节上限：内存的上限是 MaxConcurrent 乘它（接收端一条一条读，不缓冲整个请求）
 	MaxValue      int               // 一个字符串值的字节上限（正文）
 	MaxConcurrent int               // 同时在读的请求数
 	MaxConns      int               // 同时的连接数
@@ -94,7 +94,7 @@ type Server struct {
 
 // New 构造；Serve 在给定的监听上跑到 ctx 取消。
 func New(cfg Config, ing Ingester) (*Server, error) {
-	if len(cfg.Tokens) == 0 || cfg.MaxRequest <= 0 || cfg.MaxValue <= 0 || cfg.MaxConcurrent <= 0 || cfg.MaxConns <= 0 || cfg.ReadTimeout <= 0 {
+	if len(cfg.Tokens) == 0 || cfg.MaxRequest <= 0 || cfg.MaxRecord <= 0 || cfg.MaxValue <= 0 || cfg.MaxConcurrent <= 0 || cfg.MaxConns <= 0 || cfg.ReadTimeout <= 0 {
 		return nil, errors.New("otlp: tokens, limits and the read timeout are all required")
 	}
 	s := &Server{cfg: cfg, ing: ing, sem: make(chan struct{}, cfg.MaxConcurrent)}
@@ -162,24 +162,27 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		s.reject(w, http.StatusServiceUnavailable, "overloaded")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.cfg.MaxRequest))
-	if err != nil {
-		var tooBig *http.MaxBytesError
-		switch {
-		case errors.As(err, &tooBig):
-			s.reject(w, http.StatusRequestEntityTooLarge, "too_large")
-		default:
-			s.reject(w, http.StatusRequestTimeout, "timeout")
-		}
+	total := r.ContentLength
+	body := http.MaxBytesReader(w, r.Body, s.cfg.MaxRequest)
+	// 一条一条读、一条一条写：内存里最多一条记录。读到一半坏了，前面已经写下的留着（每条是各自完整的）。
+	err := domain.DecodeOTLPStream(body, total, s.cfg.MaxRecord, s.cfg.MaxValue, func(rec domain.OTLPRecord) error {
+		s.ing.HandleOTLP(pool, []domain.OTLPRecord{rec})
+		return nil
+	})
+	var tooBig *http.MaxBytesError
+	switch {
+	case err == nil:
+	case errors.Is(err, domain.ErrOTLPRecordTooLarge) || errors.As(err, &tooBig):
+		s.reject(w, http.StatusRequestEntityTooLarge, "too_large")
 		return
-	}
-	records, err := domain.DecodeOTLP(body, s.cfg.MaxValue)
-	if err != nil {
+	case errors.Is(err, domain.ErrOTLPMalformed):
 		s.reject(w, http.StatusBadRequest, "bad_request")
+		return
+	default:
+		s.reject(w, http.StatusRequestTimeout, "timeout")
 		return
 	}
 	s.ing.OTLPRequest("")
-	s.ing.HandleOTLP(pool, records)
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.WriteHeader(http.StatusOK) // ExportLogsServiceResponse 是空的消息
 }

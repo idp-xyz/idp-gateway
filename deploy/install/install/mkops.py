@@ -113,13 +113,22 @@ def units(a):
     os.makedirs(a.out_dir, exist_ok=True)
     files = {}
 
+    otlp_args = ''
+    otlp_after = ''
+    if a.otlp_listen:
+        # 头与正文走 OTLP 的池（ADR-0033 工作包 4）：接收口听在池的网络够得着的私有地址（docker0 的网关地址一类，它要等 docker 起来才有）。
+        m = HOSTPORT.match(a.otlp_listen)
+        assert m and not m.group(1).startswith(('0.', '127.')), f'--otlp-listen 要写池的网络够得着的私有地址:端口，得到 {a.otlp_listen!r}'
+        assert a.otlp_tokens_file and os.path.isabs(a.otlp_tokens_file), '--otlp-tokens-file 要是绝对路径'
+        otlp_args = f' \\\n    --otlp-listen {a.otlp_listen} --otlp-tokens-file {a.otlp_tokens_file}'
+        otlp_after = ' docker.service'
     files['idp-gateway-ops-logd.service'] = f'''# 运维控制台的请求日志收集（gateway-logd，ADR-0031 决策 4）：收各池 docker syslog 驱动发来的 UDP 数据报，按池按天写 JSONL，到期删。
 # 它停着池照常服务，只是这一段没有请求记录。账号 {a.logd_user} 不在 docker 组，唯一可写的目录是日志目录
 # （{root}/logs，属组是控制台的账号 {a.console_group}，目录有 setgid、0750，文件 0640：控制台读得到，别人读不到）。
 
 [Unit]
 Description=IDP Gateway operations console: request log collector (gateway-logd)
-After=network.target
+After=network.target{otlp_after}
 
 [Service]
 Type=simple
@@ -127,7 +136,7 @@ User={a.logd_user}
 Group={a.logd_group}
 UMask=0027
 ExecStart={root}/bin/gateway-logd --listen {a.logd_listen} --dir {root}/logs --pools {a.pools} \\
-    --retention-days {a.retention_days} --max-size {a.max_size} --dir-mode 0750 --file-mode 0640
+    --retention-days {a.retention_days} --max-size {a.max_size} --dir-mode 0750 --file-mode 0640{otlp_args}
 Restart=on-failure
 RestartSec=2
 ReadWritePaths={root}/logs
@@ -240,6 +249,8 @@ def main():
         u.add_argument('--' + k, required=True)
     u.add_argument('--jwks-file', default='')
     u.add_argument('--callers-file', default='')
+    u.add_argument('--otlp-listen', default='')
+    u.add_argument('--otlp-tokens-file', default='')
     u.add_argument('--jwks-user', default='idp-ops-jwks')
     a = ap.parse_args()
     {'pools': pools, 'units': units}[a.cmd](a)

@@ -86,10 +86,10 @@ type serveOptions struct {
 	maxCallers    int
 	bodyLimit     int64
 
-	otlpListen, otlpTokens string
-	otlpConcurrent         int
-	otlpMaxRequest         int64
-	otlpReadTimeout        time.Duration
+	otlpListen, otlpTokens        string
+	otlpConcurrent                int
+	otlpMaxRequest, otlpMaxRecord int64
+	otlpReadTimeout               time.Duration
 }
 
 func runServe(parent context.Context, args []string, stderr io.Writer) int {
@@ -114,7 +114,8 @@ func runServe(parent context.Context, args []string, stderr io.Writer) int {
 	flags.StringVar(&o.otlpListen, "otlp-listen", "", "OTLP/HTTP 的接收口，ip:端口（ADR-0033 工作包 4），不写就不开。网关在池的网络命名空间里，够不着宿主机的回环，所以写池的网络的网关地址（docker0 的 172.17.0.1:4318 一类）：回环或私有地址，不收通配和公网。要同时写 --otlp-tokens-file")
 	flags.StringVar(&o.otlpTokens, "otlp-tokens-file", "", "令牌文件：每行 `池 令牌`（令牌 16 到 128 个字符，A-Z a-z 0-9 _ -），只有 logd 的账号读得到；网关的 OTLP 路径是 /otlp/<池>/<令牌>")
 	flags.IntVar(&o.otlpConcurrent, "otlp-max-concurrent", 4, "同时在读的 OTLP 请求数；再多的立刻答 503 加 Retry-After: 1")
-	flags.Int64Var(&o.otlpMaxRequest, "otlp-max-request", 0, "一个 OTLP 请求的字节上限；0 取 6 倍 --body-buffer-limit 加 1 MiB（两个方向的正文各最多 6 倍：无效字节在网关里变成三个字节的替换符）")
+	flags.Int64Var(&o.otlpMaxRequest, "otlp-max-request", 1<<30, "一个 OTLP 请求的字节上限（缺省 1 GiB）。网关按条数攒批次（一个 POST 几百条），2 MiB 的正文一批就是几百兆，所以它不是内存的上限，内存由下面的 --otlp-max-record 与并发数定")
+	flags.Int64Var(&o.otlpMaxRecord, "otlp-max-record", 0, "一条 OTLP 记录的字节上限；0 取 6 倍 --body-buffer-limit 加 1 MiB（两个方向的正文各最多 3 倍：无效字节在网关里变成三个字节的替换符）。内存的上限是它乘 --otlp-max-concurrent")
 	flags.DurationVar(&o.otlpReadTimeout, "otlp-read-timeout", 30*time.Second, "读一个 OTLP 请求（含正文）的时限")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -190,10 +191,10 @@ func runServe(parent context.Context, args []string, stderr io.Writer) int {
 				return usage("--otlp-tokens-file names pool %q, which is not in --pools", p)
 			}
 		}
-		if o.otlpMaxRequest == 0 {
-			o.otlpMaxRequest = 6*o.bodyLimit + 1<<20
+		if o.otlpMaxRecord == 0 {
+			o.otlpMaxRecord = 6*o.bodyLimit + 1<<20
 		}
-		otlpServer, err = otlp.New(otlp.Config{Tokens: tokens, MaxRequest: o.otlpMaxRequest, MaxValue: int(6 * o.bodyLimit), MaxConcurrent: o.otlpConcurrent,
+		otlpServer, err = otlp.New(otlp.Config{Tokens: tokens, MaxRequest: o.otlpMaxRequest, MaxRecord: o.otlpMaxRecord, MaxValue: int(3 * o.bodyLimit), MaxConcurrent: o.otlpConcurrent,
 			MaxConns: 64, ReadTimeout: o.otlpReadTimeout}, ingest)
 		if err != nil {
 			return usage("%v", err)
@@ -204,7 +205,7 @@ func runServe(parent context.Context, args []string, stderr io.Writer) int {
 			return 1
 		}
 		defer otlpLn.Close()
-		fmt.Fprintf(stderr, "gateway-logd: OTLP/HTTP on %s for pools %s, at most %d bytes a request, %d at a time\n", otlpLn.Addr(), strings.Join(sortedKeys(tokens), ","), o.otlpMaxRequest, o.otlpConcurrent)
+		fmt.Fprintf(stderr, "gateway-logd: OTLP/HTTP on %s for pools %s, at most %d bytes a record, %d requests at a time\n", otlpLn.Addr(), strings.Join(sortedKeys(tokens), ","), o.otlpMaxRecord, o.otlpConcurrent)
 	}
 	conn, err := udp.Listen(o.listen, o.recvBuffer)
 	if err != nil {

@@ -1,0 +1,15 @@
+# 网关的 OTLP 批次设置，给头与正文走 OTLP 的池（ADR-0033 工作包 4）。一个叠加文件：与 compose.yml 一起用，不改它。
+#
+# 1.7.0 的 OTLP 导出按条数攒批次（缺省一批 512 条、队列 2048 条），一个批次编码后超过 64 MiB（网关自己写死的上限）就整批丢掉，
+# 日志里只有一行 "exceeding the configured limit of 67108864 bytes … telemetry data will be discarded"（2026-12-10 量到：35 个 2 MiB 的请求
+# 只有 9 个到了接收端）。标准的 OpenTelemetry 环境变量 OTEL_BLRP_* 网关认：
+#   一批最多 4 条：一条记录最坏约 12.2 MB（两个方向的正文各 2 MiB，无效字节在 string() 里变成三个字节），4 条约 49 MB，在 64 MiB 以内；
+#   隔 200 毫秒发一批：小正文时一批发得出去，不让队列里攒几百条；
+#   队列最多 128 条：记录在队列里是整份的字符串，队列不设上限就等于网关的内存不设上限（128 条 2 MiB 的往返约 0.5 GB，最坏的二进制约 1.5 GB）。
+#   满了丢新的，网关日志里有 BatchLogProcessor 的行。
+services:
+  agentgateway:
+    environment:
+      OTEL_BLRP_MAX_EXPORT_BATCH_SIZE: "4"
+      OTEL_BLRP_SCHEDULE_DELAY: "200"
+      OTEL_BLRP_MAX_QUEUE_SIZE: "128"

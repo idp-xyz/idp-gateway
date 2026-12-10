@@ -1,0 +1,6 @@
+# 网关的日志驱动，给头与正文走 OTLP 的池用，OTLP_STDOUT=none 时代替 logging.yml。其余与 logging-otlp.yml 相同（见它的说明），只是驱动是 none：
+# docker 不留网关的任何输出，包括它自己启动与出错的行，`docker logs` 是空的。一般用 local；要连这一点磁盘与写入也省掉才用 none。
+services:
+  agentgateway:
+    logging:
+      driver: none

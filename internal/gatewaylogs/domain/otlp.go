@@ -1,7 +1,10 @@
 package domain
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -49,37 +52,185 @@ type OTLPRecord struct {
 	Attrs    map[string]OTLPValue
 }
 
-// DecodeOTLP 读一个 ExportLogsServiceRequest。maxValue 是单个字符串值最长多少字节（正文的上限）。
+// ErrOTLPRecordTooLarge：一条记录比 maxRecord 大（正文超过网关的缓冲上限不会发生；这是别的发送者）。
+var ErrOTLPRecordTooLarge = errors.New("gatewaylogs: OTLP record too large")
+
+// DecodeOTLP 读一个放在内存里的 ExportLogsServiceRequest（测试用；接收端走 DecodeOTLPStream）。
 func DecodeOTLP(b []byte, maxValue int) ([]OTLPRecord, error) {
 	var out []OTLPRecord
-	err := forEachField(b, func(num int, wt int, v []byte, _ uint64) error {
-		if num != 1 || wt != wireBytes {
-			return nil
+	err := DecodeOTLPStream(bytes.NewReader(b), int64(len(b)), int64(len(b)), maxValue, func(r OTLPRecord) error {
+		if len(out) >= otlpMaxRecords {
+			return ErrOTLPMalformed
 		}
-		return forEachField(v, func(num int, wt int, v []byte, _ uint64) error { // ResourceLogs
+		out = append(out, r)
+		return nil
+	})
+	return out, err
+}
+
+// DecodeOTLPStream 从 r 里一条一条读记录，每读完一条调 fn：内存里最多一条记录（不是整个批次）。网关按条数攒批次（量到的：一个
+// POST 里几百条，2 MiB 的正文一批就是几百兆），所以不能先把整个请求读进内存再解。total 是请求的长度（-1 是不知道，读到干净的结尾为止）；
+// maxRecord 是一条记录最多多少字节，maxValue 是一个字符串值最多多少字节。fn 返回的错误原样返回。
+// 外层（resource_logs、scope_logs）一层层往里走，不缓冲；别的字段读掉丢掉。
+func DecodeOTLPStream(r io.Reader, total int64, maxRecord int64, maxValue int, fn func(OTLPRecord) error) error {
+	cr := &countReader{br: bufio.NewReaderSize(r, 64<<10)}
+	record := func(length int64) error {
+		if length > maxRecord {
+			return ErrOTLPRecordTooLarge
+		}
+		buf := make([]byte, length)
+		if err := cr.readFull(buf); err != nil {
+			return err
+		}
+		rec, err := decodeRecord(buf, maxValue)
+		if err != nil {
+			return err
+		}
+		return fn(rec)
+	}
+	return cr.walk(total, func(num, wt int, length int64, _ uint64) error { // ExportLogsServiceRequest
+		if num != 1 || wt != wireBytes {
+			return cr.skip(length, wt)
+		}
+		return cr.walk(length, func(num, wt int, length int64, _ uint64) error { // ResourceLogs
 			if num != 2 || wt != wireBytes {
-				return nil
+				return cr.skip(length, wt)
 			}
-			return forEachField(v, func(num int, wt int, v []byte, _ uint64) error { // ScopeLogs
+			return cr.walk(length, func(num, wt int, length int64, _ uint64) error { // ScopeLogs
 				if num != 2 || wt != wireBytes {
-					return nil
+					return cr.skip(length, wt)
 				}
-				if len(out) >= otlpMaxRecords {
-					return ErrOTLPMalformed
-				}
-				rec, err := decodeRecord(v, maxValue)
-				if err != nil {
-					return err
-				}
-				out = append(out, rec)
-				return nil
+				return record(length)
 			})
 		})
 	})
-	if err != nil {
-		return nil, err
+}
+
+// countReader 数读了多少字节：回调必须恰好读掉它那个字段，否则是实现错了，不是输入错了。
+type countReader struct {
+	br *bufio.Reader
+	n  int64
+}
+
+func (c *countReader) ReadByte() (byte, error) {
+	b, err := c.br.ReadByte()
+	if err == nil {
+		c.n++
 	}
-	return out, nil
+	return b, err
+}
+
+// ioErr：流在消息中间结束是格式错（400）；别的读错（超时、连接断了、超过请求上限）原样往上，由接收端按种类答。
+func ioErr(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return ErrOTLPMalformed
+	}
+	return err
+}
+
+func (c *countReader) readFull(p []byte) error {
+	m, err := io.ReadFull(c.br, p)
+	c.n += int64(m)
+	return ioErr(err)
+}
+
+func (c *countReader) skip(length int64, wt int) error {
+	if wt != wireBytes {
+		return nil
+	}
+	m, err := io.CopyN(io.Discard, c.br, length)
+	c.n += m
+	return ioErr(err)
+}
+
+func (c *countReader) varint() (uint64, error) {
+	var v uint64
+	for i := 0; i < 10; i++ {
+		b, err := c.ReadByte()
+		if err != nil {
+			return 0, ioErr(err)
+		}
+		v |= uint64(b&0x7f) << (7 * uint(i))
+		if b < 0x80 {
+			if i == 9 && b > 1 {
+				return 0, ErrOTLPMalformed
+			}
+			return v, nil
+		}
+	}
+	return 0, ErrOTLPMalformed
+}
+
+// walk 读一条消息的字段，remaining 是它还剩多少字节（-1：到干净的结尾）。wireBytes 的字段，回调要恰好读掉 length 个字节
+// （skip，或往里再 walk，或读成一条记录）。
+func (c *countReader) walk(remaining int64, on func(num, wt int, length int64, n uint64) error) error {
+	for remaining != 0 {
+		start := c.n
+		if remaining < 0 {
+			if _, err := c.br.Peek(1); err != nil {
+				if err == io.EOF {
+					return nil
+				}
+				return err
+			}
+		}
+		key, err := c.varint()
+		if err != nil || key>>3 == 0 || key>>3 > math.MaxInt32 {
+			return ErrOTLPMalformed
+		}
+		num, wt := int(key>>3), int(key&7)
+		var length int64
+		var n uint64
+		switch wt {
+		case wireVarint:
+			if n, err = c.varint(); err != nil {
+				return err
+			}
+		case wireFixed64:
+			var b [8]byte
+			if err := c.readFull(b[:]); err != nil {
+				return err
+			}
+			for k := 7; k >= 0; k-- {
+				n = n<<8 | uint64(b[k])
+			}
+		case wireFixed32:
+			var b [4]byte
+			if err := c.readFull(b[:]); err != nil {
+				return err
+			}
+		case wireBytes:
+			l, err := c.varint()
+			if err != nil {
+				return err
+			}
+			if remaining >= 0 && l > uint64(remaining-(c.n-start)) || l > math.MaxInt32*4 {
+				return ErrOTLPMalformed
+			}
+			length = int64(l)
+			before := c.n
+			if err := on(num, wt, length, 0); err != nil {
+				return err
+			}
+			if c.n-before != length {
+				return ErrOTLPMalformed
+			}
+		default:
+			return ErrOTLPMalformed
+		}
+		if wt != wireBytes {
+			if err := on(num, wt, 0, n); err != nil {
+				return err
+			}
+		}
+		if remaining > 0 {
+			remaining -= c.n - start
+			if remaining < 0 {
+				return ErrOTLPMalformed
+			}
+		}
+	}
+	return nil
 }
 
 func decodeRecord(b []byte, maxValue int) (OTLPRecord, error) {

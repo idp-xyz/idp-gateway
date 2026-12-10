@@ -23,7 +23,7 @@ MUTATIONS = {
         'the credential-name test says the Authorization header is not credential-like: it is logged whole in the plain header text'),
     'jwt-keeps-signature': (
         'internal/routecompile/domain/bodylog.go',
-        ') ? [c.split(".")[0]].map(hd, ', ') ? c : [c.split(".")[0]].map(hd, ', 1,
+        '+ ".****")[0])[0] : ', '+ "." + c.split(".")[2])[0])[0] : ', 1,
         'a JWT Bearer value is shown whole, signature included'),
     'opaque-reveals-8': (
         'internal/routecompile/domain/bodylog.go',

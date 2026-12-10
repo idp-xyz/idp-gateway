@@ -58,7 +58,7 @@ D="$SRC/deploy"
 for f in compose.yml gateway-authz.yml jwks.yml provider-signer.yml front.nginx.conf pin-egress.sh; do cp -p "$D/compose/$f" "$B/compose/"; done
 # 两个单元的原件也带上：mkunits.py 要读它们，带上了在机器上就能直接生成，不必另拷。
 for f in idp-gateway-pool.service idp-gateway-pool-keep.service; do cp -p "$D/compose/$f" "$B/compose/"; done
-for f in pdp-mtls.yml pdp-mtls.nginx.conf.in gateway-limiter.yml gateway-authz-fabric.yml gateway-authz-fabric-sfintl.yml gateway-authz-ops.yml gateway-limiter-ops.yml logging.yml logging-limiter.yml logging-authz.yml; do cp -p "$D/install/compose/$f" "$B/compose/"; done
+for f in pdp-mtls.yml pdp-mtls.nginx.conf.in gateway-limiter.yml gateway-authz-fabric.yml gateway-authz-fabric-sfintl.yml gateway-authz-ops.yml gateway-limiter-ops.yml logging.yml logging-otlp.yml logging-otlp-none.yml otlp-env.yml logging-limiter.yml logging-authz.yml; do cp -p "$D/install/compose/$f" "$B/compose/"; done
 # 运维控制台：登录代理的 compose 与配置、宿主机 nginx 的片段、ops.env 的样子。它们不进 compose/（那里的文件 install.sh 拷进每个池）。
 for f in oauth2-proxy.yml oauth2-proxy.yaml; do cp -p "$D/install/compose/$f" "$B/ops/compose/"; done
 for f in nginx-ops-zone.example.conf nginx-ops-location.example.conf; do cp -p "$D/install/$f" "$B/ops/nginx/"; done

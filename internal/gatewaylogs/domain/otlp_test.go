@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -214,4 +216,39 @@ func TestWholeBodyLineStaysUnderTheConsoleLineCap(t *testing.T) {
 		t.Fatalf("%d bytes", len(line))
 	}
 	t.Logf("worst-ish line for two 2 MiB bodies of quotes, angle brackets, backslashes and newlines: %d bytes", len(line))
+}
+
+func TestStreamingReadsABatchOfBigRecordsOneAtATime(t *testing.T) {
+	// 网关按条数攒批次：一个 POST 里几百条，每条带几百 KB 的正文。解码一条一条交出去，不要求整个请求在内存里（接收端的内存上限由此而来）。
+	big := strings.Repeat("x", 300<<10)
+	var recs [][]byte
+	for i := 0; i < 600; i++ {
+		recs = append(recs, otlpRecord(otlpAt, "INFO", pbAttrStr("req_body", big), pbAttrInt("req_body_size", int64(len(big)))))
+	}
+	req := otlpRequest(recs...) // 约 180 MB
+	n := 0
+	err := DecodeOTLPStream(bytes.NewReader(req), int64(len(req)), 1<<20, 1<<20, func(r OTLPRecord) error {
+		if len(r.Attrs["req_body"].Str) != len(big) {
+			t.Fatal("record changed")
+		}
+		n++
+		return nil
+	})
+	if err != nil || n != 600 {
+		t.Fatalf("%v %d", err, n)
+	}
+	// 一条超过上限：ErrOTLPRecordTooLarge，不读下去。
+	err = DecodeOTLPStream(bytes.NewReader(req), int64(len(req)), 1<<10, 1<<20, func(OTLPRecord) error { t.Fatal("no record fits"); return nil })
+	if !errors.Is(err, ErrOTLPRecordTooLarge) {
+		t.Fatalf("%v", err)
+	}
+	// 总长度未知（分块）时读到干净的结尾；回调的错误原样返回。
+	n = 0
+	if err := DecodeOTLPStream(bytes.NewReader(req[:len(req)/10]), -1, 1<<20, 1<<20, func(OTLPRecord) error { n++; return nil }); err == nil && n == 0 {
+		t.Fatal("a tenth of the request has records or is malformed")
+	}
+	stop := errors.New("stop")
+	if err := DecodeOTLPStream(bytes.NewReader(req), int64(len(req)), 1<<20, 1<<20, func(OTLPRecord) error { return stop }); !errors.Is(err, stop) {
+		t.Fatalf("%v", err)
+	}
 }

@@ -56,6 +56,9 @@ func start(t *testing.T, cfg Config) (string, *fakeIngest) {
 	if cfg.MaxRequest == 0 {
 		cfg.MaxRequest = 1 << 16
 	}
+	if cfg.MaxRecord == 0 {
+		cfg.MaxRecord = 1 << 15
+	}
 	if cfg.MaxConcurrent == 0 {
 		cfg.MaxConcurrent = 2
 	}
@@ -122,7 +125,7 @@ func TestTheReceiverAnswersEachWayAndNamesItsCounters(t *testing.T) {
 	}
 	ing.mu.Lock()
 	defer ing.mu.Unlock()
-	if ing.records != 1 || len(ing.pools) != 2 || ing.pools[0] != "egress" {
+	if ing.records != 1 || len(ing.pools) != 1 || ing.pools[0] != "egress" {
 		t.Fatalf("%+v", ing)
 	}
 	got := strings.Join(ing.requests, ",")

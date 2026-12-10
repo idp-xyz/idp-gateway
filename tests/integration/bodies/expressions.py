@@ -41,12 +41,17 @@ def ref_opaque(c: str) -> str:
 JWT = re.compile(r'^eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]*$')
 
 
-def ref_credential(v: str) -> str:
+LIMITS = {'syslog': (200, 740), 'otlp': (4096, 32768)}  # the JWT header and payload characters kept (bodylog.go)
+
+
+def ref_credential(v: str, channel='syslog') -> str:
+    hmax, pmax = LIMITS[channel]
+    cut = lambda x, n: x[:n] + '...' if len(x) > n else x
     if v.find(' ') > 0 and v.split(' ')[0] in SCHEMES:
         scheme, cred = v.split(' ')[0], v[v.index(' ') + 1:]
         if JWT.match(cred):
             h, p, _ = cred.split('.')
-            return f'{scheme} {h}.{p}.****'
+            return f'{scheme} {cut(h, hmax)}.{cut(p, pmax)}.****'
         return f'{scheme} {ref_opaque(cred)}'
     return ref_opaque(v)
 
@@ -85,22 +90,32 @@ class Upstream:
 class Pool:
     """The compiled wanbexpress access-log fields on a bare gateway in front of the echo upstream, behind the syslog path and a real logd."""
 
-    def __init__(self, bins, work: Path, name='expr', add_override=None, logd_extra=()):
+    def __init__(self, bins, work: Path, name='expr', add_override=None, logd_extra=(), channel='syslog'):
         self.work = work / name
         self.work.mkdir(parents=True)
         self.procs = rig.Procs()
         self.up = Upstream()
-        compiled = rig.compile_config(bins, 'wanbexpress', self.work)
-        add = compiled['frontendPolicies']['accessLog']['add']
+        self.channel = channel
+        token = secrets.token_urlsafe(24) if channel == 'otlp' else None
+
+        def edit(spec):
+            if token:
+                spec['pool']['bodies_otlp'] = {'host': '127.0.0.1:19', 'path': f'/otlp/egress-test/{token}'}
+        compiled = rig.compile_config(bins, 'wanbexpress', self.work, edit)
+        alog = compiled['frontendPolicies']['accessLog']
+        add = alog['add']
         self.fields = {k: v for k, v in add.items() if k not in ('authz_decision_id', 'tenant_ref', 'provider_reference_id', 'provider_request_id')}
         self.fields.update(add_override or {})
+        alog['add'] = self.fields
+        self.logd = rig.Logd(bins, self.work, self.procs, 'egress-test', logd_extra, otlp_token=token)
+        if token:
+            alog['otlp']['host'] = f'127.0.0.1:{self.logd.otlp_port}'
         self.gw_port = free_port()
         cfg = {'config': {'adminAddr': f'127.0.0.1:{free_port()}', 'statsAddr': f'127.0.0.1:{free_port()}', 'readinessAddr': f'127.0.0.1:{free_port()}'},
-               'frontendPolicies': {'accessLog': {'add': self.fields}},
+               'frontendPolicies': {'accessLog': alog},
                'gateways': {'g': {'port': self.gw_port, 'bindAddress': '127.0.0.1', 'protocol': 'HTTP'}},
                'routes': [{'name': 'up', 'gateways': ['g'], 'backends': [{'host': f'127.0.0.1:{self.up.port}'}]}]}
         (self.work / 'gateway.yaml').write_text(yaml.safe_dump(cfg))
-        self.logd = rig.Logd(bins, self.work, self.procs, 'egress-test', logd_extra)
         self.gateway = subprocess.Popen([str(rig.pinned_gateway()), '-f', str(self.work / 'gateway.yaml')], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={'PATH': '/usr/bin:/bin'})
         self.procs.procs.append(self.gateway)
         self.fwd = rig.Forwarder(self.gateway.stdout, 'egress-test.agentgateway', self.logd.port, self.work / 'gateway.stdout')
@@ -141,22 +156,26 @@ def by_case(days, bodies) -> dict[str, dict]:
 # ---------------------------------------------------------------- suites
 def run_all(bins, work: Path, quick=False) -> list[str]:
     failures: list[str] = []
-    for suite in (masking_and_bodies, worst_case, split_line):
+    failures += masking_and_bodies(bins, work, 'syslog')
+    failures += masking_and_bodies(bins, work, 'otlp')
+    for suite in (worst_case, split_line):
         failures += suite(bins, work)
     if not quick:
         failures += cost_table(bins, work)
     return failures
 
 
-def masking_and_bodies(bins, work: Path) -> list[str]:
+def masking_and_bodies(bins, work: Path, channel='syslog') -> list[str]:
     f: list[str] = []
-    pool = Pool(bins, work, 'masking')
+    pool = Pool(bins, work, 'masking-' + channel, channel=channel)
     rng = random.Random(33)
     key = rig.Keys(pool.work)
     jwt_a = key.token()
     h, p, s = split_jwt(jwt_a)
     fixed = {
         'jwt': 'Bearer ' + jwt_a,
+        'jwt-real-sized': 'Bearer ' + key.token(pad=rig.REAL_SIZED_PAD),
+        'jwt-bigger-than-any-budget': 'Bearer ' + key.token(pad=rig.BIGGER_THAN_ANY_BUDGET),
         'wanb': 'Hc-OweDeveloper ACCT-BLUE;TOK-SECRET-0123456789;nonce71af84c33256',
         'short': 'Bearer abc123',
         'mid': 'Bearer abcdefghijklmnopqrst',
@@ -177,7 +196,7 @@ def masking_and_bodies(bins, work: Path) -> list[str]:
     expect = {}
     for case, value in fixed.items():
         pool.req('GET', '/echo', None, {'x-case': case, 'Authorization': value})
-        expect[case] = ref_credential(value)
+        expect[case] = ref_credential(value, channel)
     # other credential-like headers
     cookie = 'sid=abcdefghijklmnopqrstuvwxyz0123456789; theme=dark'
     pool.req('GET', '/echo', None, {'x-case': 'cookie', 'Cookie': cookie, 'X-Api-Key': 'k_live_51Habcdefghijklmnopqrstuvwxyz', 'X-Forwarded-Access-Token': 'FWDTOKENabcdefghijklmnopqrstuvwxyz0123',
@@ -200,6 +219,10 @@ def masking_and_bodies(bins, work: Path) -> list[str]:
     }
     for case, (body, extra) in cases.items():
         pool.req('POST', '/echo', body, {'x-case': case, **extra})
+    whole = json.dumps({'items': [{'n': i, 'text': 'row %d — 中文 "quoted" <tag> & more' % i} for i in range(14000)]}).encode()  # about 1 MiB
+    pool.req('POST', '/echo', whole, {'x-case': 'json-1mib', 'content-type': 'application/json'})
+    exact = b'y' * (2 * 1024 * 1024)
+    pool.req('POST', '/echo', exact, {'x-case': 'exactly-2mib'})
     big = b'x' * (2 * 1024 * 1024 + 1)
     pool.req('POST', '/echo', big, {'x-case': 'too-large'})
     pool.req('POST', '/echo', ascii_json, {'x-case': 'refused-before-body', 'X-Respond-Content-Length': '0'})
@@ -215,8 +238,12 @@ def masking_and_bodies(bins, work: Path) -> list[str]:
         got = {m['name']: m['value'] for m in rec['req']['masked']}.get('authorization')
         if got != expect[case]:
             f.append(f'masking {case}: {value!r} -> {got!r}, reference says {expect[case]!r}')
-        if len(value) > 8 and rig.longest_run(value, json.dumps(rec).encode()) > len('Hc-OweDeveloper ') + 4 and case not in ('jwt', 'jwt-no-sig', 'jwe-like'):
+        if len(value) > 8 and rig.longest_run(value, json.dumps(rec).encode()) > len('Hc-OweDeveloper ') + 4 and case not in ('jwt', 'jwt-no-sig', 'jwe-like', 'jwt-real-sized', 'jwt-bigger-than-any-budget'):
             f.append(f'masking {case}: too long a verbatim run of the credential in the stored record')
+    for name in ('jwt-real-sized', 'jwt-bigger-than-any-budget'):
+        val = {m['name']: m['value'] for m in recs[name]['req']['masked']}.get('authorization', '')
+        if not val.endswith('.****'):
+            f.append(f'{name}: the masked value does not end in the marker: {val[-40:]!r}')
     rec = recs['jwt']
     if s in json.dumps(rec) or h not in json.dumps(rec) or p not in json.dumps(rec):
         f.append('jwt: signature present, or header/payload missing')
@@ -232,7 +259,7 @@ def masking_and_bodies(bins, work: Path) -> list[str]:
         f.append('a header value that is not printable ASCII should drop its line')
     rep = recs['repeated']['req']
     got = {m['name']: m['value'] for m in rep['masked']}.get('authorization')
-    if got != ref_opaque(a1 + ', ' + a2) and got != ref_credential(a1 + ', ' + a2):
+    if got != ref_opaque(a1 + ', ' + a2) and got != ref_credential(a1 + ', ' + a2, channel):
         f.append(f'repeated Authorization: {got!r}')
     if rep['headers_state'] != 'recorded' or any(a in json.dumps(recs['repeated']) for a in ('a' * 12, 'b' * 12)):
         f.append(f'repeated Authorization leaked or lost the headers: {rep}')
@@ -244,7 +271,8 @@ def masking_and_bodies(bins, work: Path) -> list[str]:
     expectations = {
         'ascii': ('recorded', None, ascii_json.decode(), False), 'empty': ('empty', None, None, False),
         'cjk': ('recorded', None, '{"name":"孕妇上衣 品名测试"}', False), 'emoji': ('recorded', None, '{"a":"😀 ok"}', False),
-        'long-ascii': ('recorded', None, 'a' * 2000, True), 'long-cjk': ('recorded', None, '中' * 1000, True),
+        'long-ascii': ('recorded', None, 'a' * (5000 if channel == 'otlp' else 2000), channel != 'otlp'),
+        'long-cjk': ('recorded', None, '中' * (5000 if channel == 'otlp' else 1000), channel != 'otlp'),
         'binary': ('not_recorded', 'binary', None, False), 'invalid-utf8': ('not_recorded', 'binary', None, False),
         'gzip': ('not_recorded', 'compressed', None, False),
         'newlines': ('recorded', None, 'line1\r\nline2\ttab "q" \\ back', False),
@@ -263,6 +291,13 @@ def masking_and_bodies(bins, work: Path) -> list[str]:
                 f.append(f'body {case}/{which}: text/truncation wrong ({len(sd.get("body", ""))} chars, truncated {sd["body_truncated"]})')
     if side('too-large')['body_size'] != len(big):
         f.append(f'too-large: size {side("too-large").get("body_size")}')
+    if channel == 'otlp':
+        for which in ('req', 'resp'):
+            w, e = side('json-1mib', which), side('exactly-2mib', which)
+            if w['body_state'] != 'recorded' or w['body'] != whole.decode() or w['body_truncated'] or w['body_size'] != len(whole):
+                f.append(f'otlp: the 1 MiB JSON body is not whole in {which}: {w["body_state"]} {len(w.get("body", ""))} of {len(whole)}')
+            if e['body_state'] != 'recorded' or e['body'] != exact.decode() or e['body_size'] != 2 * 1024 * 1024:
+                f.append(f'otlp: the 2 MiB body is not whole in {which}: {e["body_state"]} {len(e.get("body", ""))}')
     if side('long-ascii')['body_size'] != 5000 or side('long-cjk')['body_size'] != 15000:
         f.append('body_size is not the original size in bytes')
     ref = side('refused-before-body')
@@ -276,7 +311,7 @@ def masking_and_bodies(bins, work: Path) -> list[str]:
         f.append(f'logd counted {stats.get("redacted")} guard hits, wanted at least 2')
     if stats.get('bodies_kept') != len(bodies) or any(stats.get('bodies_dropped', {}).values()):
         f.append(f'logd stats {stats}')
-    print(f'masking/bodies: {len(fixed)} masked-header cases against the reference, {len(expectations)} body cases; ref {ref["body_state"]}')
+    print(f'masking/bodies [{channel}]: {len(fixed)} masked-header cases against the reference, {len(expectations)} body cases; ref {ref["body_state"]}')
     return f
 
 
