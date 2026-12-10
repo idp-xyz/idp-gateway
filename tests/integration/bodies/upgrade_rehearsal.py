@@ -707,12 +707,15 @@ def main_otlp(args) -> int:
         for name in sorted(pools, key=lambda n: n != 'sfintl'):
             p = pools[name]
             ids0 = p.containers()
+            p.stop_keeper()          # README: stop the keeper before a step that recreates containers; the units are made again (the overlay list changed)
             t = time.time()
             p.install(new, 'config')
             r = p.install(new, 'start', env={'NOTE': 'adr-0033 otlp'}, check=False)
             steps[f'{name} config+start'] = f'{time.time() - t:.1f} s (exit {r.returncode})'
             if r.returncode:
                 print(r.stdout[-2000:], r.stderr[-2000:])
+            p.install(new, 'units', str(work / f'units-otlp-{name}'))
+            p.start_keeper(work / f'units-otlp-{name}')
             say(report, f'{name}: containers changed by config+start', containers_changed(ids0, p.containers()))
             say(report, f'{name}: releases after', releases(p))
         say(report, 'upgrade steps', steps)
@@ -763,8 +766,11 @@ def main_otlp(args) -> int:
             lines = [l for l in p.site.read_text().splitlines() if not l.startswith('OTLP_')]
             p.site.write_text('\n'.join(lines) + '\n')
             ids0 = p.containers()
+            p.stop_keeper()
             p.install(new, 'layout'); p.fix_logd_address(logd_port); p.install(new, 'config')
             p.install(new, 'start', env={'NOTE': 'back to syslog'})
+            p.install(new, 'units', str(work / 'units-back-sfintl'))
+            p.start_keeper(work / 'units-back-sfintl')
             say(report, 'sfintl back on syslog: containers changed', containers_changed(ids0, p.containers()))
             mark = {n: len(logd.files(n)[0]) for n in pools}
             for name, q in pools.items():
