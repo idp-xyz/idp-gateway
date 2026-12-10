@@ -270,6 +270,11 @@ test("changes: the filters work by keyboard", async ({ page, context }) => {
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("radio", { name: "封禁", exact: true })).toBeChecked();
   await expect(page).toHaveURL(/kind=block/);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("radio", { name: "池回滚", exact: true })).toBeChecked();
+  await expect(page).toHaveURL(/kind=rollback/);
   await tabTo(page, page.getByLabel("最多几条"));
   const before = (await log(s)).filter((r) => r.path === "/v1/changes").length;
   await page.keyboard.press("ArrowDown");

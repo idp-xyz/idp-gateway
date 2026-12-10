@@ -119,3 +119,56 @@ test("empty: says there is nothing, no footer promise about deleted records eith
   await waitContent(page, "changes");
   await expect(page.getByText("没有记录。")).toBeVisible();
 });
+
+test("the 池回滚 filter shows only pool rollbacks, and the row reads properly", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await visit(s, "/changes");
+  await waitContent(page, "changes");
+  await expect(page.locator("li.event").first()).toBeVisible();
+  const all = await page.locator("li.event").count();
+  await page.getByRole("radio", { name: "池回滚", exact: true }).check();
+  await expect(page).toHaveURL(/kind=rollback/);
+  const rows = page.locator("li.event");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-operation", "pool.rollback");
+  await expect(rows.first()).toHaveAttribute("data-result", "ok");
+  await expect(rows.first()).toContainText("把池回滚到了发布 #7（发布历史里新的一条是 #9）");
+  await expect(rows.first()).toContainText("新路由上线后取消接口报错，先回到上一份");
+  await expect(rows.first()).toContainText("wanbexpress");
+  expect(all).toBeGreaterThan(1);
+  await shot(page, "changes", "light", 1440, "rollback-filter");
+  await page.getByRole("radio", { name: "全部", exact: true }).check();
+  await expect(rows).toHaveCount(all);
+  // 别的池的回滚筛不出来：池选了 ingress，没有回滚
+  await page.getByRole("radio", { name: "池回滚", exact: true }).check();
+  await page.getByLabel("池", { exact: true }).selectOption("ingress");
+  await expect(page.getByText("没有记录。")).toBeVisible();
+  await expectClean(s);
+});
+
+test("the segmented control with five options fits at 390 px", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await visit(s, "/changes?kind=rollback");
+  await waitContent(page, "changes");
+  await expect(page.getByRole("radio", { name: "池回滚", exact: true })).toBeChecked();
+  const noOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  expect(noOverflow).toBe(true);
+  const seg = await page.locator(".segmented").boundingBox();
+  expect(seg && seg.x >= 0 && seg.x + seg.width <= 390).toBe(true);
+  for (const l of await page.locator(".segmented .seg").all()) {
+    const b = await l.boundingBox();
+    expect(b && b.height >= 24 && b.width >= 24).toBe(true);
+  }
+  await shot(page, "changes", "light", 390, "rollback-filter");
+  // 深色、1440 宽：也不溢出
+  for (const [w, h] of [[390, 844], [1440, 900]]) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: w, height: h });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    const b = await page.locator(".segmented").boundingBox();
+    expect(b && b.x >= 0 && b.x + b.width <= w).toBe(true);
+  }
+  await expectClean(s);
+});

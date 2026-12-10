@@ -168,6 +168,10 @@ test("the changes filters are in the address: kind, pool, who, count", async ({ 
   await expect(page).toHaveURL(/pool=ingress/);
   await page.getByLabel("最多几条").selectOption("20");
   await expect(page).toHaveURL(/limit=20/);
+  await page.getByRole("radio", { name: "池回滚", exact: true }).check();
+  await expect(page).toHaveURL(/kind=rollback/);
+  await page.getByRole("radio", { name: "封禁", exact: true }).check();
+  await expect(page).toHaveURL(/kind=block/);
   await page.reload();
   await expect(page.getByRole("radio", { name: "封禁", exact: true })).toBeChecked();
   await expect(page.getByLabel("池", { exact: true })).toHaveValue("ingress");

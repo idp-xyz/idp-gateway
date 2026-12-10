@@ -381,11 +381,19 @@ function resultNote(ev: ChangeEvent): EventText["note"] {
   }
 }
 
-// 修改记录的种类筛选：封禁、额度、出站停用。other 只出现在「全部」里。
-export type ChangeKind = "block" | "limit" | "egress";
+// 修改记录的种类筛选：封禁、额度、出站停用、池回滚。other 只出现在「全部」里。
+// 筛选的选项与地址里认的种类都从 CHANGE_KINDS 来（页面不再另写一份）。
+export const CHANGE_KINDS = [
+  { id: "block", label: "封禁" },
+  { id: "limit", label: "额度" },
+  { id: "egress", label: "出站停用" },
+  { id: "rollback", label: "池回滚" },
+] as const;
+export type ChangeKind = (typeof CHANGE_KINDS)[number]["id"];
 export function changeKind(op: string): ChangeKind | "other" {
   if (op.startsWith("block.")) return "block";
   if (op.startsWith("limits.")) return "limit";
   if (op.startsWith("account.") || op.startsWith("operation.")) return "egress";
+  if (op === "pool.rollback") return "rollback";
   return "other";
 }

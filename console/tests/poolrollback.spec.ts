@@ -478,7 +478,7 @@ test("the change record of a rollback reads properly on the changes page", async
   });
   await visit(s, "/changes");
   await waitContent(page, "changes");
-  const ok = page.locator('.event[data-operation="pool.rollback"][data-result=ok]');
+  const ok = page.locator('.event[data-operation="pool.rollback"][data-result=ok]', { hasText: "op-alice" });
   await expect(ok).toContainText("op-alice");
   await expect(ok).toContainText("把池回滚到了发布 #19（发布历史里新的一条是 #22）");
   await expect(ok).toContainText("理由：orders broke");

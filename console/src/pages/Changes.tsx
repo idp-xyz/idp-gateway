@@ -3,16 +3,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getChanges, type ChangeEvent, type Failure } from "../api";
 import { updateParams } from "../router";
-import { changeKind, describeEvent, lookup, type ChangeKind } from "../wording";
+import { CHANGE_KINDS, changeKind, describeEvent, lookup, type ChangeKind } from "../wording";
 import { Badge, Field, LoadError, Loading, Notice, PoolSelect, Segmented, Trunc, fmtClock, type Ctx, type Tone } from "../ui";
 import { dayKey, dayLabel } from "../time";
 
 const RESULT_TONE: Record<string, Tone> = { ok: "ok", refused: "warn", failed: "alarm", forbidden: "unknown", unknown: "unknown" };
 type KindFilter = "all" | ChangeKind;
+const KIND_OPTIONS: { id: KindFilter; label: string }[] = [{ id: "all", label: "全部" }, ...CHANGE_KINDS];
 
 export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
   const [pool, setPool] = useState(params.get("pool") ?? "");
-  const [kind, setKind] = useState<KindFilter>((["block", "limit", "egress"].includes(params.get("kind") ?? "") ? params.get("kind") : "all") as KindFilter);
+  const [kind, setKind] = useState<KindFilter>(KIND_OPTIONS.find((o) => o.id === params.get("kind"))?.id ?? "all");
   const [who, setWho] = useState(params.get("who") ?? "");
   const [limit, setLimit] = useState(params.get("limit") ?? "50");
   const [events, setEvents] = useState<ChangeEvent[] | null>(null);
@@ -66,7 +67,7 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
             name="change-kind"
             value={kind}
             onChange={setKind}
-            options={[{ id: "all", label: "全部" }, { id: "block", label: "封禁" }, { id: "limit", label: "额度" }, { id: "egress", label: "出站停用" }]}
+            options={KIND_OPTIONS}
           />
           <PoolSelect pools={ctx.pools ?? []} value={pool} onChange={setPool} allLabel="全部池" />
           <Field label="谁">

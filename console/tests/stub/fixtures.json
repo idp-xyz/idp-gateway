@@ -726,6 +726,19 @@
   "/v1/changes": {
    "records": [
     {
+     "time": "2026-12-09T07:45:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "pool.rollback",
+     "pool": "wanbexpress",
+     "target": "7",
+     "reason": "新路由上线后取消接口报错，先回到上一份",
+     "result": "ok",
+     "downstream_status": 200,
+     "ref": "9",
+     "source": "console"
+    },
+    {
      "time": "2026-12-09T07:30:00Z",
      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
      "role": "operator",
@@ -1027,6 +1040,30 @@
     }
    ],
    "events": [
+    {
+     "time": "2026-12-09T07:45:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "wanbexpress",
+     "operation": "pool.rollback",
+     "target": "7",
+     "reason": "新路由上线后取消接口报错，先回到上一份",
+     "result": "ok",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-09T07:45:00Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "pool.rollback",
+      "pool": "wanbexpress",
+      "target": "7",
+      "reason": "新路由上线后取消接口报错，先回到上一份",
+      "result": "ok",
+      "downstream_status": 200,
+      "ref": "9"
+     },
+     "limiter_record": null
+    },
     {
      "time": "2026-12-09T07:30:00Z",
      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",

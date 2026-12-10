@@ -125,15 +125,21 @@ test("changes: pool, kind and who follow the address", async ({ page, context })
   await visit(s, "/changes");
   await waitContent(page, "changes");
   await go(page, "#/changes?pool=ingress&kind=block");
-  await expect(page.getByLabel("池")).toHaveValue("ingress");
+  await expect(page.getByLabel("池", { exact: true })).toHaveValue("ingress");
   await expect(page.getByRole("radio", { name: "封禁" })).toBeChecked();
   await staysWith(page, "#/changes?pool=ingress&kind=block");
   await go(page, "#/changes?pool=wanbexpress&kind=egress");
-  await expect(page.getByLabel("池")).toHaveValue("wanbexpress");
+  await expect(page.getByLabel("池", { exact: true })).toHaveValue("wanbexpress");
   await expect(page.getByRole("radio", { name: "出站停用" })).toBeChecked();
   await page.goBack();
-  await expect(page.getByLabel("池")).toHaveValue("ingress");
+  await expect(page.getByLabel("池", { exact: true })).toHaveValue("ingress");
   await expect(page.getByRole("radio", { name: "封禁" })).toBeChecked();
+  await go(page, "#/changes?kind=rollback");
+  await expect(page.getByRole("radio", { name: "池回滚" })).toBeChecked();
+  await staysWith(page, "#/changes?kind=rollback");
+  // 不认得的种类回到「全部」
+  await go(page, "#/changes?kind=nonsense");
+  await expect(page.getByRole("radio", { name: "全部", exact: true })).toBeChecked();
 });
 
 test("rule form: adding and editing follow the address", async ({ page, context }) => {
