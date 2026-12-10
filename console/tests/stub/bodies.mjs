@@ -36,3 +36,30 @@ export function detail(table, params, role, pools) {
   const side = (s) => (view === "full" ? s : facts(s));
   return answer("ok", side(c.req), side(c.resp));
 }
+
+// POST /v1/requests/body/reveal 的替身：整份正文在 fixtures 的 request_bodies.whole 里。成功时给出审计事件（server.mjs 记下，修改记录里看得到）。
+export function reveal(table, body, sub, pools, auditDown) {
+  const bad = (d) => ({ status: 400, body: { error: "bad_request", detail: d } });
+  const keys = Object.keys(body ?? {});
+  if (keys.some((k) => !["pool", "ts", "req_id", "side"].includes(k))) return bad("unknown field");
+  const { pool, ts, req_id: id, side } = body ?? {};
+  if (!pool || !ts || !id) return bad("pool, ts and req_id are required");
+  if (side !== "req" && side !== "resp") return bad("side must be req or resp");
+  if (!REQ_ID.test(id)) return bad("req_id");
+  if (!(pool in pools)) return { status: 404, body: { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` } };
+  const answer = (state, extra = {}) => ({ status: 200, body: { state, req_id: id, side, body: null, body_size: null, body_truncated: false, ...extra } });
+  const c = table.cases[id];
+  if (!c || c.pool !== pool) return answer("not_in_file");
+  if (c.state !== "ok") return answer(c.state);
+  const stored = c[side];
+  const whole = table.whole[`${id}:${side}`];
+  if (stored.body_state !== "recorded" || whole === undefined) return answer("no_body");
+  if (auditDown) return { status: 500, body: { error: "audit_not_written" } };
+  const at = new Date().toISOString();
+  const record = { time: at, sub, role: "operator", operation: "request.body.reveal", pool, target: `${id}:${side}`, reason: "", result: "ok" };
+  return {
+    status: 200,
+    body: { state: "ok", req_id: id, side, body: whole, body_size: stored.body_size, body_truncated: stored.body_truncated },
+    audit: { time: at, sub, role: "operator", pool, operation: "request.body.reveal", target: `${id}:${side}`, reason: "", result: "ok", via_console: true, console_record: record, limiter_record: null },
+  };
+}

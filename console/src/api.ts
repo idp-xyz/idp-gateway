@@ -127,7 +127,7 @@ export type RequestResult = {
 };
 // 一个请求的请求头与正文（GET /v1/requests/detail，ADR-0033；契约在 openapi.yaml 的 RequestBodies）。
 export type BodiesState = "ok" | "no_req_id" | "file_missing" | "not_in_file" | "unreadable";
-export type BodyWhy = "too_large" | "compressed" | "binary" | "field_missing" | "guard" | "unknown";
+export type BodyWhy = "too_large" | "compressed" | "binary" | "field_missing" | "guard" | "not_read" | "unknown";
 export type BodiesFacts = {
   headers_state: "recorded" | "not_recorded";
   body_state: "recorded" | "empty" | "not_recorded";
@@ -139,8 +139,19 @@ export type BodiesFull = BodiesFacts & {
   headers: Record<string, string | string[]>;
   masked: { name: string; value: string }[];
   body: string | null;
-  // 真：body 是局部遮住的文字（工作包 2）；假：记下来的原文
+  // 真：body 里有值被局部遮住了（夹在 \uE000 与 \uE001 之间），存下来的整份是完整的；假：没有命中任何规则，原文
   body_masked: boolean;
+  masked_count: number;
+  // 没遮的部分里还有 8 位以上的数字串
+  digit_hint: boolean;
+};
+export type RevealedBody = {
+  state: BodiesState | "no_body";
+  req_id: string;
+  side: "req" | "resp";
+  body: string | null;
+  body_size: number | null;
+  body_truncated: boolean;
 };
 export type RequestBodies = {
   state: BodiesState;
@@ -290,6 +301,7 @@ export type ChangeOperation =
   | "operation.ban"
   | "operation.unban"
   | "pool.rollback"
+  | "request.body.reveal"
   | "other";
 export type ChangeResult = "ok" | "refused" | "failed" | "forbidden" | "unknown";
 export type ChangeEvent = {
@@ -438,6 +450,8 @@ export const getRequests = (query: Query) => call<RequestResult>("GET", "request
 // 翻页：第一页不带 cursor，之后每页带上一页的 next_cursor（since、until 与别的条件不变，可以不再给 since 与 until）。
 export const getRequestPage = (query: RequestQuery) => call<RequestResult>("GET", "requests", { query });
 export const getRequestBodies = (query: { pool: string; ts: string; req_id: string }) => call<RequestBodies>("GET", "requests/detail", { query });
+// 「显示完整」：要操作员；后端先写一行审计才给正文。
+export const revealBody = (body: { pool: string; ts: string; req_id: string; side: "req" | "resp" }) => call<RevealedBody>("POST", "requests/body/reveal", { body });
 export const getStats = (query: StatsQuery) => call<StatsReport>("GET", "stats", { query });
 export const getBlocks = (pool: string) => call<BlockList>("GET", "blocks", { query: { pool } });
 export const addBlock = (body: { pool: string; kind: string; value: string; backend?: string; expires_at?: string; reason: string }) =>

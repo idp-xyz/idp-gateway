@@ -35,6 +35,7 @@ const (
 	WhyBinary       = "binary"
 	WhyFieldMissing = "field_missing"
 	WhyGuard        = "guard"
+	WhyNotRead      = "not_read"
 	WhyUnknown      = "unknown"
 )
 
@@ -69,8 +70,8 @@ type StoredBodies struct {
 	Req, Resp StoredSide
 }
 
-// FullSide 是操作员看到的一个方向。Body 是页面显示的那段文字：今天是原文；个人信息的遮罩（工作包 2）在 present 里换掉它，
-// 并把 BodyMasked 置真，页面不用改形状。
+// FullSide 是操作员看到的一个方向。Body 是页面显示的那段文字：个人信息的值已经遮过（application/mask.go，遮住的值夹在
+// MaskStart 与 MaskEnd 之间），整份正文要另走「显示完整」（RevealBody）。
 type FullSide struct {
 	HeadersState string         `json:"headers_state"`
 	Headers      map[string]any `json:"headers"`
@@ -78,6 +79,8 @@ type FullSide struct {
 	BodyState    string         `json:"body_state"`
 	Body         *string        `json:"body"`
 	BodyMasked   bool           `json:"body_masked"`
+	MaskedCount  int            `json:"masked_count"` // body 里有几个值被遮了（body_masked 为真时 ≥ 1）
+	DigitHint    bool           `json:"digit_hint"`   // 没遮的部分里有 8 位以上的数字串：页面提示「这里可能有没遮住的个人信息」
 	BodySize     *int64         `json:"body_size"`
 	BodyTrunc    bool           `json:"body_truncated"`
 	Why          *string        `json:"why"`
@@ -108,4 +111,17 @@ type BodiesKey struct {
 	Pool  Pool
 	Ts    time.Time
 	ReqID string
+}
+
+// 「显示完整」的几种结果：除 BodiesOK 以及找不到的那几种（同 RequestBodies），还有这一侧没有正文可展开。
+const RevealNoBody BodiesState = "no_body"
+
+// RevealedBody 是 POST /v1/requests/body/reveal 的应答：一个方向的整份正文。
+type RevealedBody struct {
+	State     BodiesState `json:"state"`
+	ReqID     string      `json:"req_id"`
+	Side      string      `json:"side"`
+	Body      *string     `json:"body"`
+	BodySize  *int64      `json:"body_size"`
+	BodyTrunc bool        `json:"body_truncated"`
 }

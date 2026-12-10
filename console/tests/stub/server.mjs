@@ -33,6 +33,7 @@
 //   historyDown 正常，但看守读不到发布历史（池页的发布列表、路由、差别：502 downstream_error，下游 503 history_unavailable）
 //   fabricIdle  正常，但 Fabric 的状态口还没有收到过任何发布意图
 //   fabricDown  正常，但 Fabric 的状态口读不到（502 downstream_unreachable）
+//   revealAuditDown 正常，但「显示完整」写不成审计行（500 audit_not_written，没有正文）
 //   historyMismatch 正常，但看守报告万邦池在跑的快照与发布历史里最后生效的那一条的不一致
 //
 // 写操作的几个固定的触发（理由写成这几个词；形状照 internal/opsconsole 的 Surface 与 Mutate 写出来的，见 console/src/writes.ts）：
@@ -55,7 +56,7 @@ import { derive, search as searchRequests } from "./requests.mjs";
 import { stats as statsReport } from "./stats.mjs";
 import { poolDetail } from "./pooldetail.mjs";
 import { rollback, view } from "./rollback.mjs";
-import { detail as bodiesDetail, withReqIds } from "./bodies.mjs";
+import { detail as bodiesDetail, reveal as bodiesReveal, withReqIds } from "./bodies.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = new Map();
@@ -92,6 +93,7 @@ const bySeverity = (a, b) =>
 const POOL_DETAIL_ROUTES = new Set(["/v1/pools/releases", "/v1/pools/release-routes", "/v1/pools/release-diff", "/v1/pools/fabric"]);
 const POOLS = { wanbexpress: "egress", sfintl: "egress", ingress: "ingress" };
 const log = new Map(); // 编号 -> 请求记录
+const reveals = new Map(); // 编号 -> 这个测试做过的「显示完整」（修改记录里要看得到）
 const rolledBack = new Map(); // 编号 -> 这个测试做过的池回滚（rollback.mjs）
 
 function scenarioOf(req) {
@@ -194,13 +196,30 @@ async function api(req, res, url, scenario) {
     const out = bodiesDetail(fixtures.request_bodies, url.searchParams, scenario.name === "viewer" ? "viewer" : "operator", POOLS);
     return reply(out.status, out.body);
   }
-  const known = route in fixtures.get || route in fixtures.post;
+  const known = route in fixtures.get || route in fixtures.post || route === "/v1/requests/body/reveal";
   if (!known) {
     bucket.push(record);
     return reply(404, { error: "not_found" });
   }
   const role = scenario.name === "viewer" ? "viewer" : "operator";
 
+  if (req.method === "POST" && route === "/v1/requests/body/reveal") {
+    const text = await bodyOf(req);
+    try {
+      record.body = JSON.parse(text);
+    } catch {
+      record.body = text;
+    }
+    bucket.push(record);
+    // 与真的一样：角色、Origin、Content-Type 在读正文之前；不要理由
+    if (role !== "operator") return reply(403, { error: "forbidden" });
+    if (req.headers.origin !== ORIGIN) return reply(403, { error: "origin_not_allowed" });
+    if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return reply(415, { error: "content_type_must_be_json" });
+    if (typeof record.body !== "object" || record.body === null) return reply(400, { error: "bad_request" });
+    const out = bodiesReveal(fixtures.request_bodies, record.body, fixtures.get["/v1/me"].sub, POOLS, scenario.name === "revealAuditDown");
+    if (out.audit) reveals.set(scenario.id, [out.audit, ...(reveals.get(scenario.id) ?? [])]);
+    return reply(out.status, out.body);
+  }
   if (req.method === "POST") {
     // 与 internal/opsconsole/adapters/httpapi/handler.go 的顺序一致：角色、Origin、Content-Type，之后才读正文。
     if (!(route in fixtures.post)) {
@@ -382,7 +401,7 @@ async function api(req, res, url, scenario) {
       if (q("pool")) rows = rows.filter((r) => r.pool === q("pool"));
       if (q("source")) rows = rows.filter((r) => r.source === q("source"));
       rows = rows.slice(0, Number(q("limit") || 50));
-      let events = data.events;
+      let events = [...(reveals.get(scenario.id) ?? []), ...data.events];
       if (empty) events = [];
       if (quiet) events = events.slice(0, 1);
       if (q("pool")) events = events.filter((e) => e.pool === q("pool"));

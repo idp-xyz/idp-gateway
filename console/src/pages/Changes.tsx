@@ -123,7 +123,7 @@ function EventRow({ ev }: { ev: ChangeEvent }) {
           </div>
         ) : null}
         {t.removed ? <div className="event-diff">删除前：{t.removed}</div> : null}
-        <div className="muted">理由：{ev.reason || "（没有写）"}</div>
+        {ev.operation === "request.body.reveal" ? null : <div className="muted">理由：{ev.reason || "（没有写）"}</div>}
         {t.note ? (
           <div className="muted">
             {t.note.text}

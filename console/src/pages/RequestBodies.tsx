@@ -1,11 +1,12 @@
-// 请求详情里的「请求头与正文」（ADR-0033 决策 8）：请求、应答两个可折叠的块，每块有头、正文、大小、没记的原因、一个复制按钮。
+// 请求详情里的「请求头与正文」（ADR-0033 决策 6 到 8）：请求、应答两个可折叠的块，每块有头、正文、大小、没记的原因、复制按钮。
 // 只在打开详情时才取（列表不带）。操作员得到头与正文，查看者只得到事实（后端定，这里只是把得到的显示出来）。
-// 正文是后端给的那段文字：工作包 2 的遮罩由后端换掉它，这里不用改。
+// 正文是后端给的那段文字：个人信息的值已经在后端遮过（夹在 MASK_START 与 MASK_END 之间，这里标出来）；
+// 「显示完整」是另一个请求，后端先写审计才给；展开的整份只放在这一块的状态里，离开这个请求或刷新就没有了。
 import { useEffect, useRef, useState } from "react";
-import { getRequestBodies, type BodiesFacts, type BodiesFull, type Failure, type RequestBodies as Bodies, type RequestRow } from "../api";
-import { KIND_WORD, contentTypeOf, headersText, shapeOf, valuesOf } from "../bodieswords";
+import { getRequestBodies, revealBody, type BodiesFacts, type BodiesFull, type Failure, type RequestBodies as Bodies, type RequestRow } from "../api";
+import { KIND_WORD, contentTypeOf, headersText, segments, shapeOf, stripMarks, valuesOf, type BodyShape } from "../bodieswords";
 import { lookup } from "../wording";
-import { Badge, LoadError, Notice } from "../ui";
+import { Badge, ErrorNotice, LoadError, Modal, Notice } from "../ui";
 
 const isFull = (s: BodiesFacts | BodiesFull): s is BodiesFull => "headers" in s;
 const bytes = (n: number) => `${n} 字节`;
@@ -48,22 +49,28 @@ export function RequestBodies({ row, pool }: { row: RequestRow; pool: string }) 
       {state === "ok" && data?.req && data.resp ? (
         <>
           {data.view === "facts" ? <p className="muted bodies-role">请求头和正文的内容只给操作员看；这里只写有没有记、有多大。</p> : null}
-          <Block title="请求" side={data.req} early={refusedEarly(row)} />
-          <Block title="应答" side={data.resp} early={false} />
+          <Block title="请求" side={data.req} early={refusedEarly(row)} where={{ pool, ts, req_id: id, side: "req" }} />
+          <Block title="应答" side={data.resp} early={false} where={{ pool, ts, req_id: id, side: "resp" }} />
         </>
       ) : null}
     </section>
   );
 }
 
-function Why({ why }: { why: string | null }) {
+type Where = { pool: string; ts: string; req_id: string; side: "req" | "resp" };
+
+function Why({ why, size }: { why: string | null; size?: number | null }) {
   const l = lookup("bodies_why", why ?? "unknown");
-  return l.known ? <>{l.text}</> : <>没有记；原因码 {l.raw}（对照表里没有）。</>;
+  const sizeText = size === null || size === undefined ? "" : why === "not_read" ? ` 调用方发来 ${bytes(size)}。` : ` 原始 ${bytes(size)}。`;
+  return l.known ? <>{l.text}{sizeText}</> : <>没有记；原因码 {l.raw}（对照表里没有）。{sizeText}</>;
 }
 
-function Block({ title, side, early }: { title: string; side: BodiesFacts | BodiesFull; early: boolean }) {
+function Block({ title, side, early, where }: { title: string; side: BodiesFacts | BodiesFull; early: boolean; where: Where }) {
   const full = isFull(side) ? side : null;
-  const shape = full && full.body_state === "recorded" && full.body !== null ? shapeOf(full.body, contentTypeOf(full.headers)) : null;
+  const [revealed, setRevealed] = useState<string | null>(null); // 展开的整份正文：只在这里，随这个请求一起没有
+  const [wide, setWide] = useState(false);
+  const text = revealed ?? full?.body ?? null;
+  const shape = full && full.body_state === "recorded" && text !== null ? shapeOf(text, contentTypeOf(full.headers), side.body_truncated) : null;
   const summary = full
     ? full.body_state === "recorded"
       ? `${shape ? KIND_WORD[shape.kind] : ""}${side.body_size !== null ? `，${bytes(side.body_size)}` : ""}${side.body_truncated ? "，已截断" : ""}`
@@ -77,7 +84,21 @@ function Block({ title, side, early }: { title: string; side: BodiesFacts | Bodi
         <span className="bd-title">{title}</span>
         <span className="muted bd-summary">{summary}</span>
       </summary>
-      {full ? <FullBlock title={title} side={full} early={early} shape={shape} /> : <FactsBlock title={title} side={side} />}
+      {full ? (
+        <>
+          <FullBlock title={title} side={full} early={early} shape={shape} where={where} revealed={revealed} onReveal={setRevealed} onWide={() => setWide(true)} />
+          <Modal open={wide} onClose={() => setWide(false)} title={`${title}：请求头与正文`}>
+            <div className="bd-wide">
+              <FullBlock title={title} side={full} early={early} shape={shape} where={where} revealed={revealed} onReveal={setRevealed} inModal />
+            </div>
+            <div className="form-actions">
+              <button type="button" className="btn" data-autofocus onClick={() => setWide(false)}>关闭</button>
+            </div>
+          </Modal>
+        </>
+      ) : (
+        <FactsBlock title={title} side={side} />
+      )}
     </details>
   );
 }
@@ -101,18 +122,63 @@ function FactsBlock({ title, side }: { title: string; side: BodiesFacts }) {
         ) : side.body_state === "empty" ? (
           "没有"
         ) : (
-          <>没有记。<Why why={side.why} />{side.body_size !== null ? ` 原始 ${bytes(side.body_size)}。` : ""}</>
+          <>没有记。<Why why={side.why} size={side.body_size} /></>
         )}
       </li>
     </ul>
   );
 }
 
-function FullBlock({ title, side, early, shape }: { title: string; side: BodiesFull; early: boolean; shape: ReturnType<typeof shapeOf> | null }) {
+// 遮住的值标出来（不只是文字里的星号：读的人要分得出遮住的值和正文里真有的 ****）
+function Marked({ text }: { text: string }) {
+  return (
+    <>
+      {segments(text).map((s, i) =>
+        s.masked ? (
+          <mark key={i} className="bd-mask" data-mask="true">{s.text}</mark>
+        ) : (
+          <span key={i}>{s.text}</span>
+        ),
+      )}
+    </>
+  );
+}
+
+function FullBlock(p: {
+  title: string;
+  side: BodiesFull;
+  early: boolean;
+  shape: BodyShape | null;
+  where: Where;
+  revealed: string | null;
+  onReveal: (whole: string) => void;
+  onWide?: () => void;
+  inModal?: boolean;
+}) {
+  const { title, side, early, shape, where, revealed } = p;
   const names = Object.keys(side.headers);
   const hasHeaders = names.length > 0 || side.masked.length > 0;
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<Failure | string | null>(null);
+  async function reveal() {
+    setBusy(true);
+    setErr(null);
+    const r = await revealBody(where);
+    setBusy(false);
+    if (!r.ok) return setErr(r.body.error === "audit_not_written" ? lookup("console_error", "audit_not_written").text : r);
+    if (r.data.state !== "ok" || r.data.body === null) return setErr(lookup(r.data.state === "no_body" ? "reveal_state" : "bodies_state", r.data.state).text);
+    p.onReveal(r.data.body);
+  }
+  const hidden = side.body_masked && revealed === null;
+  const copyText = shape ? stripMarks(shape.text) : "";
+  const inM = p.inModal ? "（放大）" : "";
   return (
     <div className="bd-body-wrap">
+      {p.onWide ? (
+        <div className="bd-tools">
+          <button type="button" className="btn btn-sm" onClick={p.onWide} aria-haspopup="dialog">放大看</button>
+        </div>
+      ) : null}
       <h4 className="bd-sub">{title}头</h4>
       {side.headers_state === "not_recorded" ? (
         <p className="muted bd-note"><Why why={side.why} /></p>
@@ -120,7 +186,7 @@ function FullBlock({ title, side, early, shape }: { title: string; side: BodiesF
         <p className="muted bd-note">没有请求头。</p>
       ) : (
         <>
-          <dl className="bd-headers" aria-label={`${title}头`}>
+          <dl className="bd-headers" aria-label={`${title}头${inM}`}>
             {names.map((n) => (
               <div key={n} className="bd-h" data-header={n}>
                 <dt className="mono">{n}</dt>
@@ -143,6 +209,7 @@ function FullBlock({ title, side, early, shape }: { title: string; side: BodiesF
             ))}
           </dl>
           {side.masked.length > 0 ? <p className="hint bd-why">已缩短：网关在记下之前就把这个值缩短了，完整的值哪里也没有存。</p> : null}
+          <p className="hint bd-headers-note">头很多或很长时，这里只有前面一部分，列表可能不完整。</p>
           <CopyText text={headersText(side.headers, side.masked)} what={`${title}头`} />
         </>
       )}
@@ -153,23 +220,43 @@ function FullBlock({ title, side, early, shape }: { title: string; side: BodiesF
             <span>{KIND_WORD[shape.kind]}</span>
             {side.body_size !== null ? <span>{bytes(side.body_size)}</span> : null}
             {side.body_truncated ? <Badge tone="warn" icon="✂">已截断，原始 {side.body_size ?? "?"} 字节</Badge> : null}
+            {revealed !== null ? <Badge tone="alarm" icon="●">已显示完整</Badge> : null}
           </p>
+          {side.body_truncated && shape.kind === "json" && shape.partial ? <p className="hint">只记了前面一部分，JSON 在这里断了，缩进只排到断的地方。</p> : null}
           {side.body_truncated && shape.kind === "text" && /^\s*[{[]/.test(side.body ?? "") ? <p className="hint">只记了前面一部分，不是完整的 JSON，所以按文字显示。</p> : null}
+          {hidden ? (
+            <p className="bd-maskline" data-masked-count={side.masked_count}>
+              <span className="bd-mask-key" aria-hidden="true">示</span>
+              有 {side.masked_count} 个值被局部遮住了（带底色的），存下来的整份是完整的。
+            </p>
+          ) : null}
+          {hidden && side.body_truncated ? <p className="hint">被截断的正文里，读不到头的值整个遮住。</p> : null}
+          {revealed === null && side.digit_hint ? <p className="hint bd-digit">这里可能有没遮住的个人信息：没遮的部分里有 8 位以上的数字串，不在任何字段规则里。</p> : null}
           {shape.kind === "form" ? (
-            <div className="bd-view" role="region" aria-label={`${title}正文（表单）`} tabIndex={0}>
+            <div className="bd-view" role="region" aria-label={`${title}正文（表单）${inM}`} tabIndex={0}>
               <dl className="bd-form">
                 {shape.rows.map((r, i) => (
                   <div key={i} className="bd-h">
-                    <dt className="mono">{r.key}</dt>
-                    <dd className="mono">{r.value}</dd>
+                    <dt className="mono"><Marked text={r.key} /></dt>
+                    <dd className="mono"><Marked text={r.value} /></dd>
                   </div>
                 ))}
               </dl>
             </div>
           ) : (
-            <pre className="bd-view" role="region" aria-label={`${title}正文`} tabIndex={0} data-kind={shape.kind}>{shape.text}</pre>
+            <pre className="bd-view" role="region" aria-label={`${title}正文${inM}`} tabIndex={0} data-kind={shape.kind}><Marked text={shape.text} /></pre>
           )}
-          <CopyText text={shape.text} what={`${title}正文`} />
+          <div className="bd-actions">
+            <CopyText text={copyText} what={`${title}正文`} />
+            {hidden ? (
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void reveal()}>
+                {busy ? "正在显示…" : "显示完整"}
+              </button>
+            ) : null}
+          </div>
+          {hidden ? <p className="hint bd-reveal-note">显示完整会在修改记录里记一行：谁、哪个请求、什么时候。刷新或离开这个请求就回到遮住的样子。</p> : null}
+          {revealed !== null ? <p className="hint bd-reveal-note">这一次展开已经记入修改记录。离开这个请求或刷新页面就回到遮住的样子。</p> : null}
+          {err ? <ErrorNotice error={err} /> : null}
         </>
       ) : side.body_state === "empty" ? (
         <p className="muted bd-note">
@@ -177,15 +264,14 @@ function FullBlock({ title, side, early, shape }: { title: string; side: BodiesF
         </p>
       ) : (
         <p className="muted bd-note">
-          没有记。<Why why={side.why} />
-          {side.body_size !== null ? ` 原始 ${bytes(side.body_size)}。` : ""}
+          没有记。<Why why={side.why} size={side.body_size} />
         </p>
       )}
     </div>
   );
 }
 
-// 复制按钮：复制的是页面上显示的那段文字（JSON 是缩进之后的，表单是「键: 值」一行一个，头是「名: 值」一行一个）。
+// 复制按钮：复制的是页面上显示的那段文字（JSON 是缩进之后的，表单是「键: 值」一行一个，头是「名: 值」一行一个；遮住的复制遮住的）。
 function CopyText({ text, what }: { text: string; what: string }) {
   const [state, setState] = useState<"idle" | "done" | "failed">("idle");
   useEffect(() => {
@@ -210,3 +296,4 @@ function CopyText({ text, what }: { text: string; what: string }) {
     </div>
   );
 }
+

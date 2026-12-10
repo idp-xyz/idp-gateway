@@ -230,8 +230,11 @@ paths:
 
         The role decides what is in it, in the back end. view full (operators): per direction the headers (plain ones as a
         map, a repeated header as a list of values), the credential-like ones as the gateway shortened them (masked; the whole
-        value is stored nowhere), and the body text (body_masked is false now; personal-data masking, work package 2, will set it
-        true and send the masked text in body). view facts (viewers): per direction only whether the headers were recorded, the
+        value is stored nowhere), and the body text with the personal-data values already hidden (ADR-0033 decision 7; body_masked true, masked_count
+        says how many values; the whole body is not in this answer - it is only given by POST /v1/requests/body/reveal). Each hidden value is
+        written between U+E000 and U+E001 (private-use characters; any in the stored text were replaced by U+FFFD) so that the page can mark it
+        and tell it from a literal ****. A body cut by the gateway at 2000 characters is masked by a scanner that tolerates the cut: a matched
+        value that is cut off is hidden whole. view facts (viewers): per direction only whether the headers were recorded, the
         body state, size, truncation and why - no header names, no values, no body text, and the fields for them do not exist.
         The work is bounded: one day file is read once, sequentially, at most 15 seconds.
       parameters:
@@ -248,6 +251,33 @@ paths:
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {description: Unknown pool, or the pool has no log directory}
+  /v1/requests/body/reveal:
+    post:
+      summary: Show one side's whole body (ADR-0033 decision 6; operator only; no reason; one audit line)
+      description: >
+        Gives the stored body of one direction of one request without the masking. Operators only (a viewer gets 403, nothing is read),
+        Origin and content type as the other writes, no reason. The audit line (console-audit.jsonl; operation request.body.reveal; target
+        req_id:side; pool, sub, role, time; result ok; no reason, no body) is written BEFORE the answer and the body is given only when it
+        was written: if it cannot be written the answer is 500 audit_not_written and has no body (a refusal here costs nothing, unlike a change).
+        A request that is not found, a file that is missing or unreadable, or a side with no recorded body gives a state and no audit line.
+        No rate limit: each successful reveal is one line.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/BodyReveal"}
+      responses:
+        "200":
+          description: The state and, when ok, the whole body
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RevealedBody"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool, or the pool has no log directory}
+        "415": {description: Content type is not application/json}
+        "500": {description: "audit_not_written: the audit line could not be written, so the body was not given"}
   /v1/stats:
     get:
       summary: Traffic numbers for one pool or all pools over a time range - totals, five classes, 5xx, P50 and P95, a series, one row per backend, the busiest callers, and how far the data goes
@@ -932,7 +962,7 @@ components:
         pool: {type: string}
         operation:
           type: string
-          enum: [block.add, block.remove, limits.upsert_rule, limits.remove_rule, account.revoke, account.restore, operation.ban, operation.unban, other, pool.rollback]
+          enum: [block.add, block.remove, limits.upsert_rule, limits.remove_rule, account.revoke, account.restore, operation.ban, operation.unban, other, pool.rollback, request.body.reveal]
           description: other is a limiter operation this version does not know; the raw row is in limiter_record
         target: {type: string}
         reason: {type: string}
@@ -1295,6 +1325,26 @@ components:
           type: string
           nullable: true
           description: The 32 hex characters of the trace id in a decision line's traceparent (only gateway-authz writes one, and only when the ExtAuthZ request carried it); null otherwise.
+    BodyReveal:
+      type: object
+      additionalProperties: false
+      required: [pool, ts, req_id, side]
+      properties:
+        pool: {type: string}
+        ts: {type: string, format: date-time, description: "The gateway line's ts"}
+        req_id: {type: string, maxLength: 64, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*$"}
+        side: {type: string, enum: [req, resp]}
+    RevealedBody:
+      type: object
+      additionalProperties: false
+      required: [state, req_id, side, body, body_size, body_truncated]
+      properties:
+        state: {type: string, enum: [ok, no_req_id, file_missing, not_in_file, unreadable, no_body]}
+        req_id: {type: string}
+        side: {type: string, enum: [req, resp]}
+        body: {type: string, nullable: true, description: "The whole stored text of this side; null unless state is ok"}
+        body_size: {type: integer, nullable: true}
+        body_truncated: {type: boolean}
     RequestBodies:
       type: object
       additionalProperties: false
@@ -1314,7 +1364,7 @@ components:
     BodiesFullSide:
       type: object
       additionalProperties: false
-      required: [headers_state, headers, masked, body_state, body, body_masked, body_size, body_truncated, why]
+      required: [headers_state, headers, masked, body_state, body, body_masked, masked_count, digit_hint, body_size, body_truncated, why]
       properties:
         headers_state: {type: string, enum: [recorded, not_recorded]}
         headers:
@@ -1332,13 +1382,15 @@ components:
             properties: {name: {type: string}, value: {type: string}}
         body_state: {type: string, enum: [recorded, empty, not_recorded]}
         body: {type: string, nullable: true, description: "The text to show; null unless body_state is recorded. At most 2000 characters in work package 1"}
-        body_masked: {type: boolean, description: "True when body is the partly hidden text (work package 2); false: the text as recorded"}
+        body_masked: {type: boolean, description: "True when some values in body are hidden (the stored copy is whole); false: nothing matched, the text is as recorded"}
+        masked_count: {type: integer, minimum: 0, description: "How many values were hidden in body"}
+        digit_hint: {type: boolean, description: "True when the part that was not hidden still has a run of 8 or more digits (the page says there may be personal data not covered by the rules)"}
         body_size: {type: integer, nullable: true, description: "Original size in bytes; null when the gateway gave none"}
         body_truncated: {type: boolean, description: "True when body_size says there was more than body holds"}
         why:
           type: string
           nullable: true
-          enum: [too_large, compressed, binary, field_missing, guard, unknown, null]
+          enum: [too_large, compressed, binary, field_missing, guard, not_read, unknown, null]
           description: Why something was not recorded (only with not_recorded); a code the console does not know is passed on as unknown
     BodiesFactsSide:
       type: object
@@ -1352,7 +1404,7 @@ components:
         why:
           type: string
           nullable: true
-          enum: [too_large, compressed, binary, field_missing, guard, unknown, null]
+          enum: [too_large, compressed, binary, field_missing, guard, not_read, unknown, null]
     RequestResult:
       type: object
       additionalProperties: false

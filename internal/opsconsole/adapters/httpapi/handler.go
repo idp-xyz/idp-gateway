@@ -72,23 +72,24 @@ func New(o Options) http.Handler {
 	}
 	h := &handler{Options: o}
 	h.routes = map[string]route{
-		"/v1/me":                 {get: h.me},
-		"/v1/overview":           {get: h.overview},
-		"/v1/requests":           {get: h.requests},
-		"/v1/requests/detail":    {get: h.requestDetail},
-		"/v1/stats":              {get: h.stats},
-		"/v1/blocks":             {get: h.blocks, write: h.addBlock},
-		"/v1/blocks/remove":      {write: h.removeBlock},
-		"/v1/limits":             {get: h.limits},
-		"/v1/limits/upsert_rule": {write: h.upsertRule},
-		"/v1/limits/remove_rule": {write: h.removeRule},
-		"/v1/changes":            {get: h.changes},
-		"/v1/roles":              {get: h.roles},
-		"/v1/audit":              {get: h.audit},
-		"/v1/revocations":        {get: h.revocations, write: h.revoke},
-		"/v1/operation-bans":     {get: h.bans, write: h.ban},
-		"/v1/callers/names":      {get: h.callerNames},
-		"/v1/limits/usage":       {get: h.limitsUsage},
+		"/v1/me":                   {get: h.me},
+		"/v1/overview":             {get: h.overview},
+		"/v1/requests":             {get: h.requests},
+		"/v1/requests/detail":      {get: h.requestDetail},
+		"/v1/requests/body/reveal": {write: h.revealBody},
+		"/v1/stats":                {get: h.stats},
+		"/v1/blocks":               {get: h.blocks, write: h.addBlock},
+		"/v1/blocks/remove":        {write: h.removeBlock},
+		"/v1/limits":               {get: h.limits},
+		"/v1/limits/upsert_rule":   {write: h.upsertRule},
+		"/v1/limits/remove_rule":   {write: h.removeRule},
+		"/v1/changes":              {get: h.changes},
+		"/v1/roles":                {get: h.roles},
+		"/v1/audit":                {get: h.audit},
+		"/v1/revocations":          {get: h.revocations, write: h.revoke},
+		"/v1/operation-bans":       {get: h.bans, write: h.ban},
+		"/v1/callers/names":        {get: h.callerNames},
+		"/v1/limits/usage":         {get: h.limitsUsage},
 	}
 	h.addPoolDetailRoutes()
 	h.addPoolRollbackRoute()
@@ -186,6 +187,8 @@ func (h *handler) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnauthorized, "unauthenticated")
 	case errors.Is(err, application.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden")
+	case errors.Is(err, application.ErrAuditNotWritten):
+		writeError(w, http.StatusInternalServerError, "audit_not_written")
 	case errors.Is(err, application.ErrBadRequest):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request", "detail": detail(err)})
 	case errors.Is(err, application.ErrUnknownPool), errors.Is(err, application.ErrNotConfigured):

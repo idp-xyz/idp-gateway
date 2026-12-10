@@ -726,6 +726,50 @@
   "/v1/changes": {
    "records": [
     {
+     "time": "2026-12-09T07:58:10Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "request.body.reveal",
+     "pool": "wanbexpress",
+     "target": "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001:req",
+     "reason": "",
+     "result": "ok",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-09T07:57:41Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "request.body.reveal",
+     "pool": "wanbexpress",
+     "target": "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001:resp",
+     "reason": "",
+     "result": "ok",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-09T07:52:03Z",
+     "sub": "a81d44b0-92c3-4b7e-8f10-6d2e7c5a9b13",
+     "role": "operator",
+     "operation": "request.body.reveal",
+     "pool": "sfintl",
+     "target": "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0003:req",
+     "reason": "",
+     "result": "ok",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-09T07:51:30Z",
+     "sub": "a81d44b0-92c3-4b7e-8f10-6d2e7c5a9b13",
+     "role": "operator",
+     "operation": "request.body.reveal",
+     "pool": "ingress",
+     "target": "a0b1c2d3-1111-4aaa-8bbb-000000000001:resp",
+     "reason": "",
+     "result": "ok",
+     "source": "console"
+    },
+    {
      "time": "2026-12-09T07:45:00Z",
      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
      "role": "operator",
@@ -736,6 +780,28 @@
      "result": "ok",
      "downstream_status": 200,
      "ref": "9",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-09T07:39:12Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "request.body.reveal",
+     "pool": "ingress",
+     "target": "a0b1c2d3-1111-4aaa-8bbb-000000000005:req",
+     "reason": "",
+     "result": "ok",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-09T07:38:55Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "request.body.reveal",
+     "pool": "ingress",
+     "target": "a0b1c2d3-1111-4aaa-8bbb-000000000005:req",
+     "reason": "",
+     "result": "ok",
      "source": "console"
     },
     {
@@ -1041,6 +1107,94 @@
    ],
    "events": [
     {
+     "time": "2026-12-09T07:58:10Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "wanbexpress",
+     "operation": "request.body.reveal",
+     "target": "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001:req",
+     "reason": "",
+     "result": "ok",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-09T07:58:10Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "request.body.reveal",
+      "pool": "wanbexpress",
+      "target": "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001:req",
+      "reason": "",
+      "result": "ok"
+     },
+     "limiter_record": null
+    },
+    {
+     "time": "2026-12-09T07:57:41Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "wanbexpress",
+     "operation": "request.body.reveal",
+     "target": "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001:resp",
+     "reason": "",
+     "result": "ok",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-09T07:57:41Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "request.body.reveal",
+      "pool": "wanbexpress",
+      "target": "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001:resp",
+      "reason": "",
+      "result": "ok"
+     },
+     "limiter_record": null
+    },
+    {
+     "time": "2026-12-09T07:52:03Z",
+     "sub": "a81d44b0-92c3-4b7e-8f10-6d2e7c5a9b13",
+     "role": "operator",
+     "pool": "sfintl",
+     "operation": "request.body.reveal",
+     "target": "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0003:req",
+     "reason": "",
+     "result": "ok",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-09T07:52:03Z",
+      "sub": "a81d44b0-92c3-4b7e-8f10-6d2e7c5a9b13",
+      "role": "operator",
+      "operation": "request.body.reveal",
+      "pool": "sfintl",
+      "target": "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0003:req",
+      "reason": "",
+      "result": "ok"
+     },
+     "limiter_record": null
+    },
+    {
+     "time": "2026-12-09T07:51:30Z",
+     "sub": "a81d44b0-92c3-4b7e-8f10-6d2e7c5a9b13",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "request.body.reveal",
+     "target": "a0b1c2d3-1111-4aaa-8bbb-000000000001:resp",
+     "reason": "",
+     "result": "ok",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-09T07:51:30Z",
+      "sub": "a81d44b0-92c3-4b7e-8f10-6d2e7c5a9b13",
+      "role": "operator",
+      "operation": "request.body.reveal",
+      "pool": "ingress",
+      "target": "a0b1c2d3-1111-4aaa-8bbb-000000000001:resp",
+      "reason": "",
+      "result": "ok"
+     },
+     "limiter_record": null
+    },
+    {
      "time": "2026-12-09T07:45:00Z",
      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
      "role": "operator",
@@ -1061,6 +1215,50 @@
       "result": "ok",
       "downstream_status": 200,
       "ref": "9"
+     },
+     "limiter_record": null
+    },
+    {
+     "time": "2026-12-09T07:39:12Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "request.body.reveal",
+     "target": "a0b1c2d3-1111-4aaa-8bbb-000000000005:req",
+     "reason": "",
+     "result": "ok",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-09T07:39:12Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "request.body.reveal",
+      "pool": "ingress",
+      "target": "a0b1c2d3-1111-4aaa-8bbb-000000000005:req",
+      "reason": "",
+      "result": "ok"
+     },
+     "limiter_record": null
+    },
+    {
+     "time": "2026-12-09T07:38:55Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "request.body.reveal",
+     "target": "a0b1c2d3-1111-4aaa-8bbb-000000000005:req",
+     "reason": "",
+     "result": "ok",
+     "via_console": true,
+     "console_record": {
+      "time": "2026-12-09T07:38:55Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "request.body.reveal",
+      "pool": "ingress",
+      "target": "a0b1c2d3-1111-4aaa-8bbb-000000000005:req",
+      "reason": "",
+      "result": "ok"
      },
      "limiter_record": null
     },
@@ -2822,6 +3020,14 @@
    "snapshot_id": "5a3d1e7c9b20f4e8a6c1d3b5e7f90a2c4d6e8f0a1b3c5d7e9f1a2b4c6d8e0f13",
    "observed_digest": "c4953897dd65ebf3ed5a2736517c3eb7c5711f3d01f74724ea9fccf845381d58",
    "history_complete": true
+  },
+  "/v1/requests/body/reveal": {
+   "state": "ok",
+   "req_id": "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001",
+   "side": "req",
+   "body": "{...}",
+   "body_size": 1146,
+   "body_truncated": false
   }
  },
  "attention_all": [
@@ -4118,7 +4324,7 @@
  },
  "_comment_limits_usage": "GET /v1/limits/usage for the ingress pool, passed through from the limiter's /v1/ops/limits/usage (internal/ingresslimit/adapters/httpapi/usage.go). One bucket is nearly at its limit (b41f0d2c... has 3.2 of 100 left) and one has just been emptied (load-test-client, 0 of 100). seconds_to_full is (capacity - remaining) / refill rate. The keys are split by dimension. The egress pools answer 404 no_limiter.",
  "request_bodies": {
-  "_comment": "GET /v1/requests/detail (ADR-0033 work package 1). rows says which row of the list (by position in the fixed rows of that pool) carries which req_id (the stub puts it on the gateway line); cases are the answers the operator gets (view full). The viewer's answer is made from the same case by dropping what the back end drops (headers, masked, body, body_masked). Rows with no entry have no req_id (recorded before the feature): ingress 8, wanbexpress and sfintl 3. Shapes: contracts/console/openapi.yaml RequestBodies. Values are fake; the shortened credential headers are in the form the gateway stores them (ADR-0033 fact 18). The first ingress row has a response cut at 2000 characters of 8.2 KB; the 3rd (429) and 4th (403) are refused before the body was read: empty request body.",
+  "_comment": "GET /v1/requests/detail (ADR-0033 work package 1). rows says which row of the list (by position in the fixed rows of that pool) carries which req_id (the stub puts it on the gateway line); cases are the answers the operator gets (view full). The viewer's answer is made from the same case by dropping what the back end drops (headers, masked, body, body_masked). Rows with no entry have no req_id (recorded before the feature): ingress 8, wanbexpress and sfintl 3. Shapes: contracts/console/openapi.yaml RequestBodies. Values are fake; the shortened credential headers are in the form the gateway stores them (ADR-0033 fact 18). The first ingress row has a response cut at 2000 characters of 4,7 KB; the 3rd (429) and 4th (403) are refused before the body was read: empty request body.",
   "rows": {
    "ingress": {
     "0": "a0b1c2d3-1111-4aaa-8bbb-000000000001",
@@ -4154,7 +4360,7 @@
       "accept": "application/json",
       "user-agent": "idp-client/1.4",
       "x-request-id": "c1f4",
-      "content-length": "1146"
+      "content-length": "1220"
      },
      "masked": [
       {
@@ -4163,11 +4369,13 @@
       }
      ],
      "body_state": "recorded",
-     "body": "{\"ReferenceId\":\"IDPGW-20261209-3fa9c1d27b64\",\"SellingPlatformOrder\":null,\"ShippingAddress\":{\"Company\":\"Example Trading Ltd\",\"Street1\":\"1 Example Road\",\"Street2\":\"\",\"Street3\":null,\"City\":\"Exampleton\",\"Province\":\"\",\"Country\":\"\",\"CountryCode\":\"GB\",\"Postcode\":\"EX1 1AA\",\"Contacter\":\"Test Recipient\",\"Tel\":\"0000000000\",\"Email\":\"\",\"TaxId\":\"\"},\"WeightInKg\":1.2,\"ItemDetails\":[{\"GoodsId\":\"GoodsId\",\"GoodsTitle\":\"GoodsTitle\",\"DeclaredNameEn\":\"Test\",\"DeclaredNameCn\":\"品名测试\",\"DeclaredValue\":{\"Code\":\"USD\",\"Value\":5.0},\"ExportDeclaredValue\":{\"Code\":\"USD\",\"Value\":10.0},\"WeightInKg\":0.6,\"Quantity\":2,\"HSCode\":\"\",\"CaseCode\":\"\",\"SalesUrl\":\"http://shop.example/product/B000000000\",\"IsSensitive\":false,\"Brand\":\"\",\"Model\":\"\"}],\"TotalValue\":{\"Code\":\"USD\",\"Value\":10.0},\"TotalVolume\":{\"Length\":1.0,\"Width\":1.0,\"Height\":1.0,\"Unit\":\"CM\"},\"WithBatteryType\":\"NOBattery\",\"Notes\":\"Test\",\"BatchNo\":\"\",\"WarehouseCode\":\"SZ\",\"ShippingMethod\":\"3HPA\",\"ItemType\":\"SPX\",\"TradeType\":\"B2C\",\"TrackingNumber\":\"\",\"IsMPS\":false,\"Cases\":[],\"AllowRemoteArea\":true,\"AutoConfirm\":false,\"ShipperInfo\":null,\"ProductionOrSalesCompany\":{\"Name\":\"Example Co\",\"USCC\":\"000000000000000000\"}}",
-     "body_masked": false,
-     "body_size": 1146,
+     "body": "{\"ReferenceId\":\"IDPGW-20261209-3fa9c1d27b64\",\"SellingPlatformOrder\":null,\"ShippingAddress\":{\"Company\":\"Q****d\",\"Street1\":\"1****t\",\"Street2\":\"\",\"Street3\":null,\"City\":\"M****h\",\"Province\":\"\",\"Country\":\"\",\"CountryCode\":\"GB\",\"Postcode\":\"S****P\",\"Contacter\":\"I****\",\"Tel\":\"077****0123\",\"Email\":\"i***@mail-example.test\",\"TaxId\":\"\"},\"WeightInKg\":1.2,\"ItemDetails\":[{\"GoodsId\":\"GoodsId\",\"GoodsTitle\":\"GoodsTitle\",\"DeclaredNameEn\":\"Test\",\"DeclaredNameCn\":\"品名测试\",\"DeclaredValue\":{\"Code\":\"USD\",\"Value\":5.0},\"ExportDeclaredValue\":{\"Code\":\"USD\",\"Value\":10.0},\"WeightInKg\":0.6,\"Quantity\":2,\"HSCode\":\"\",\"CaseCode\":\"\",\"SalesUrl\":\"h****0\",\"IsSensitive\":false,\"Brand\":\"\",\"Model\":\"\"}],\"TotalValue\":{\"Code\":\"USD\",\"Value\":10.0},\"TotalVolume\":{\"Length\":1.0,\"Width\":1.0,\"Height\":1.0,\"Unit\":\"CM\"},\"WithBatteryType\":\"NOBattery\",\"Notes\":\"l****w\",\"BatchNo\":\"\",\"WarehouseCode\":\"SZ\",\"ShippingMethod\":\"3HPA\",\"ItemType\":\"SPX\",\"TradeType\":\"B2C\",\"TrackingNumber\":\"\",\"IsMPS\":false,\"Cases\":[],\"AllowRemoteArea\":true,\"AutoConfirm\":false,\"ShipperInfo\":null,\"ProductionOrSalesCompany\":{\"Name\":\"E****o\",\"USCC\":\"0****0\"}}",
+     "body_masked": true,
+     "body_size": 1220,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 11,
+     "digit_hint": true
     },
     "resp": {
      "headers_state": "recorded",
@@ -4182,7 +4390,9 @@
      "body_masked": false,
      "body_size": 168,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": true
     }
    },
    "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0002": {
@@ -4192,7 +4402,8 @@
      "headers_state": "recorded",
      "headers": {
       "accept": "application/json",
-      "user-agent": "idp-client/1.4"
+      "user-agent": "idp-client/1.4",
+      "content-length": "1146"
      },
      "masked": [
       {
@@ -4200,12 +4411,14 @@
        "value": "Bearer ****st [len 20]"
       }
      ],
-     "body_state": "empty",
+     "body_state": "not_recorded",
      "body": null,
      "body_masked": false,
-     "body_size": 0,
+     "body_size": 1146,
      "body_truncated": false,
-     "why": null
+     "why": "not_read",
+     "masked_count": 0,
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "recorded",
@@ -4219,7 +4432,9 @@
      "body_masked": false,
      "body_size": 20,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": false
     }
    },
    "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0003": {
@@ -4240,11 +4455,13 @@
       }
      ],
      "body_state": "recorded",
-     "body": "{\"ReferenceId\":\"IDPGW-20261209-3fa9c1d27b64\",\"SellingPlatformOrder\":null,\"ShippingAddress\":{\"Company\":\"Example Trading Ltd\",\"Street1\":\"1 Example Road\",\"Street2\":\"\",\"Street3\":null,\"City\":\"Exampleton\",\"Province\":\"\",\"Country\":\"\",\"CountryCode\":\"GB\",\"Postcode\":\"EX1 1AA\",\"Contacter\":\"Test Recipient\",\"Tel\":\"0000000000\",\"Email\":\"\",\"TaxId\":\"\"},\"WeightInKg\":1.2,\"ItemDetails\":[{\"GoodsId\":\"GoodsId\",\"GoodsTitle\":\"GoodsTitle\",\"DeclaredNameEn\":\"Test\",\"DeclaredNameCn\":\"品名测试\",\"DeclaredValue\":{\"Code\":\"USD\",\"Value\":5.0},\"ExportDeclaredValue\":{\"Code\":\"USD\",\"Value\":10.0},\"WeightInKg\":0.6,\"Quantity\":2,\"HSCode\":\"\",\"CaseCode\":\"\",\"SalesUrl\":\"http://shop.example/product/B000000000\",\"IsSensitive\":false,\"Brand\":\"\",\"Model\":\"\"}],\"TotalValue\":{\"Code\":\"USD\",\"Value\":10.0},\"TotalVolume\":{\"Length\":1.0,\"Width\":1.0,\"Height\":1.0,\"Unit\":\"CM\"},\"WithBatteryType\":\"NOBattery\",\"Notes\":\"Test\",\"BatchNo\":\"\",\"WarehouseCode\":\"SZ\",\"ShippingMethod\":\"3HPA\",\"ItemType\":\"SPX\",\"TradeType\":\"B2C\",\"TrackingNumber\":\"\",\"IsMPS\":false,\"Cases\":[],\"AllowRemoteArea\":true,\"AutoConfirm\":false,\"ShipperInfo\":null,\"ProductionOrSalesCompany\":{\"Name\":\"Example Co\",\"USCC\":\"000000000000000000\"}}",
-     "body_masked": false,
-     "body_size": 1146,
+     "body": "{\"ReferenceId\":\"IDPGW-20261209-3fa9c1d27b64\",\"SellingPlatformOrder\":null,\"ShippingAddress\":{\"Company\":\"Q****d\",\"Street1\":\"1****t\",\"Street2\":\"\",\"Street3\":null,\"City\":\"M****h\",\"Province\":\"\",\"Country\":\"\",\"CountryCode\":\"GB\",\"Postcode\":\"S****P\",\"Contacter\":\"I****\",\"Tel\":\"077****0123\",\"Email\":\"i***@mail-example.test\",\"TaxId\":\"\"},\"WeightInKg\":1.2,\"ItemDetails\":[{\"GoodsId\":\"GoodsId\",\"GoodsTitle\":\"GoodsTitle\",\"DeclaredNameEn\":\"Test\",\"DeclaredNameCn\":\"品名测试\",\"DeclaredValue\":{\"Code\":\"USD\",\"Value\":5.0},\"ExportDeclaredValue\":{\"Code\":\"USD\",\"Value\":10.0},\"WeightInKg\":0.6,\"Quantity\":2,\"HSCode\":\"\",\"CaseCode\":\"\",\"SalesUrl\":\"h****0\",\"IsSensitive\":false,\"Brand\":\"\",\"Model\":\"\"}],\"TotalValue\":{\"Code\":\"USD\",\"Value\":10.0},\"TotalVolume\":{\"Length\":1.0,\"Width\":1.0,\"Height\":1.0,\"Unit\":\"CM\"},\"WithBatteryType\":\"NOBattery\",\"Notes\":\"l****w\",\"BatchNo\":\"\",\"WarehouseCode\":\"SZ\",\"ShippingMethod\":\"3HPA\",\"ItemType\":\"SPX\",\"TradeType\":\"B2C\",\"TrackingNumber\":\"\",\"IsMPS\":false,\"Cases\":[],\"AllowRemoteArea\":true,\"AutoConfirm\":false,\"ShipperInfo\":null,\"ProductionOrSalesCompany\":{\"Name\":\"E****o\",\"USCC\":\"0****0\"}}",
+     "body_masked": true,
+     "body_size": 1220,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 11,
+     "digit_hint": true
     },
     "resp": {
      "headers_state": "recorded",
@@ -4258,7 +4475,9 @@
      "body_masked": false,
      "body_size": 24,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": false
     }
    },
    "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0001": {
@@ -4280,11 +4499,13 @@
       }
      ],
      "body_state": "recorded",
-     "body": "{\"apiUsername\":\"idpgw-test\",\"customerOrderNo\":\"IDPGW-0042\",\"platformOrderId\":\"IDPGW-0042\",\"platformCode\":\"IDPGW\",\"erpCode\":\"0000\",\"erpName\":\"0000\",\"interProductCode\":\"INT0255\",\"parcelQuantity\":1,\"parcelTotalWeight\":0.31,\"declaredValue\":1.1,\"declaredCurrency\":\"USD\",\"isBat\":0,\"createOrderType\":\"1\",\"customsInfo\":{},\"parcelInfoList\":[{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31}],\"receiverInfo\":{\"address\":\"1 EXAMPLE ST\",\"company\":\"Example Recipient\",\"contact\":\"Example Recipient\",\"country\":\"US\",\"email\":\"test@example.com\",\"phoneNo\":\"0000000000\",\"postCode\":\"00000\",\"regionFirst\":\"WI\",\"regionSecond\":\"EXAMPLE\",\"regionThird\":\"\",\"telNo\":\"0000000000\"},\"senderInfo\":{\"address\":\"1 Sender Road\",\"company\":\"1\",\"contact\":\"sender\",\"country\":\"CN\",\"phoneNo\":\"00000000000\",\"postCode\":\"518000\",\"regionFirst\":\"GuangDong\",\"regionSecond\":\"ShenZhen\",\"regionThird\":\"baoan\",\"telNo\":\"00000000000\"}}",
-     "body_masked": false,
+     "body": "{\"apiUsername\":\"i****t\",\"customerOrderNo\":\"IDPGW-0042\",\"platformOrderId\":\"IDPGW-0042\",\"platformCode\":\"IDPGW\",\"erpCode\":\"0000\",\"erpName\":\"0000\",\"interProductCode\":\"INT0255\",\"parcelQuantity\":1,\"parcelTotalWeight\":0.31,\"declaredValue\":1.1,\"declaredCurrency\":\"USD\",\"isBat\":0,\"createOrderType\":\"1\",\"customsInfo\":{},\"parcelInfoList\":[{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31}],\"receiverInfo\":{\"address\":\"****\",\"company\":\"E****t\",\"contact\":\"E****\",\"country\":\"US\",\"email\":\"t***@example.com\",\"phoneNo\":\"000****0000\",\"postCode\":\"****\",\"regionFirst\":\"****\",\"regionSecond\":\"E****E\",\"regionThird\":\"\",\"telNo\":\"000****0000\"},\"senderInfo\":{\"address\":\"****\",\"company\":\"****\",\"contact\":\"s****\",\"country\":\"CN\",\"phoneNo\":\"000****0000\",\"postCode\":\"5****0\",\"regionFirst\":\"G****g\",\"regionSecond\":\"S****n\",\"regionThird\":\"****\",\"telNo\":\"000****0000\"}}",
+     "body_masked": true,
      "body_size": 996,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 19,
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "recorded",
@@ -4299,7 +4520,9 @@
      "body_masked": false,
      "body_size": 124,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": true
     }
    },
    "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0002": {
@@ -4308,7 +4531,8 @@
     "req": {
      "headers_state": "recorded",
      "headers": {
-      "accept": "application/json"
+      "accept": "application/json",
+      "content-length": "1144"
      },
      "masked": [
       {
@@ -4316,12 +4540,14 @@
        "value": "Bearer ****st [len 20]"
       }
      ],
-     "body_state": "empty",
+     "body_state": "not_recorded",
      "body": null,
      "body_masked": false,
-     "body_size": 0,
+     "body_size": 1144,
      "body_truncated": false,
-     "why": null
+     "why": "not_read",
+     "masked_count": 0,
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "recorded",
@@ -4334,7 +4560,9 @@
      "body_masked": false,
      "body_size": 20,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": false
     }
    },
    "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0003": {
@@ -4355,11 +4583,13 @@
       }
      ],
      "body_state": "recorded",
-     "body": "{\"apiUsername\":\"idpgw-test\",\"customerOrderNo\":\"IDPGW-0042\",\"platformOrderId\":\"IDPGW-0042\",\"platformCode\":\"IDPGW\",\"erpCode\":\"0000\",\"erpName\":\"0000\",\"interProductCode\":\"INT0255\",\"parcelQuantity\":1,\"parcelTotalWeight\":0.31,\"declaredValue\":1.1,\"declaredCurrency\":\"USD\",\"isBat\":0,\"createOrderType\":\"1\",\"customsInfo\":{},\"parcelInfoList\":[{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31}],\"receiverInfo\":{\"address\":\"1 EXAMPLE ST\",\"company\":\"Example Recipient\",\"contact\":\"Example Recipient\",\"country\":\"US\",\"email\":\"test@example.com\",\"phoneNo\":\"0000000000\",\"postCode\":\"00000\",\"regionFirst\":\"WI\",\"regionSecond\":\"EXAMPLE\",\"regionThird\":\"\",\"telNo\":\"0000000000\"},\"senderInfo\":{\"address\":\"1 Sender Road\",\"company\":\"1\",\"contact\":\"sender\",\"country\":\"CN\",\"phoneNo\":\"00000000000\",\"postCode\":\"518000\",\"regionFirst\":\"GuangDong\",\"regionSecond\":\"ShenZhen\",\"regionThird\":\"baoan\",\"telNo\":\"00000000000\"}}",
-     "body_masked": false,
-     "body_size": 996,
-     "body_truncated": false,
-     "why": null
+     "body": "{\"apiUsername\":\"i****t\",\"customerOrderNo\":\"IDPGW-0042\",\"platformOrderId\":\"IDPGW-0042\",\"platformCode\":\"IDPGW\",\"erpCode\":\"0000\",\"erpName\":\"0000\",\"interProductCode\":\"INT0255\",\"parcelQuantity\":1,\"parcelTotalWeight\":0.31,\"declaredValue\":1.1,\"declaredCurrency\":\"USD\",\"isBat\":0,\"createOrderType\":\"1\",\"customsInfo\":{},\"parcelInfoList\":[{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 0\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 1\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 2\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 3\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 4\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 5\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 6\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 7\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 8\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31}],\"receiverInfo\":{\"address\":\"****\",\"company\":\"E****t\",\"contact\":\"E****\",\"country\":\"US\",\"email\":\"t***@example.com\",\"phoneNo\":\"****",
+     "body_masked": true,
+     "body_size": 2342,
+     "body_truncated": true,
+     "why": null,
+     "masked_count": 6,
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "recorded",
@@ -4372,7 +4602,9 @@
      "body_masked": false,
      "body_size": 24,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": false
     }
    },
    "a0b1c2d3-1111-4aaa-8bbb-000000000001": {
@@ -4383,10 +4615,7 @@
      "headers": {
       "accept": "application/json",
       "user-agent": "myshop-sync/2.3",
-      "x-forwarded-for": [
-       "203.0.113.7",
-       "10.0.4.2"
-      ],
+      "x-forwarded-for": "203.0.113.7, 10.0.4.2",
       "x-idp-verified-tenant": "myshop-0193"
      },
      "masked": [
@@ -4400,7 +4629,9 @@
      "body_masked": false,
      "body_size": 0,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "recorded",
@@ -4414,7 +4645,9 @@
      "body_masked": false,
      "body_size": 8225,
      "body_truncated": true,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": true
     }
    },
    "a0b1c2d3-1111-4aaa-8bbb-000000000002": {
@@ -4437,7 +4670,9 @@
      "body_masked": false,
      "body_size": 0,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "not_recorded",
@@ -4451,7 +4686,9 @@
      "body_masked": false,
      "body_size": 58,
      "body_truncated": false,
-     "why": "field_missing"
+     "why": "field_missing",
+     "masked_count": 0,
+     "digit_hint": false
     }
    },
    "a0b1c2d3-1111-4aaa-8bbb-000000000003": {
@@ -4461,7 +4698,8 @@
      "headers_state": "recorded",
      "headers": {
       "accept": "application/json",
-      "user-agent": "myshop-sync/2.3"
+      "user-agent": "myshop-sync/2.3",
+      "content-length": "312"
      },
      "masked": [
       {
@@ -4469,12 +4707,14 @@
        "value": "Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImdrLTIwMjYtMTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2drLmV4YW1wbGUiLCJzdWIiOiJiMGI0YzVkMi02ZjFlLTRjMGEtOWQzYi0wMTIzNDU2Nzg5YWIiLCJhdWQiOlsiaWRwLWluZ3Jlc3MiXSwiZXhwIjoxNzk2ODAwMDAwLCJ0ZW5hbnRfaWQiOiJteXNob3AtMDE5MyJ9.****"
       }
      ],
-     "body_state": "empty",
+     "body_state": "not_recorded",
      "body": null,
      "body_masked": false,
-     "body_size": 0,
+     "body_size": 312,
      "body_truncated": false,
-     "why": null
+     "why": "not_read",
+     "masked_count": 0,
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "recorded",
@@ -4488,7 +4728,9 @@
      "body_masked": false,
      "body_size": 19,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": false
     }
    },
    "a0b1c2d3-1111-4aaa-8bbb-000000000004": {
@@ -4506,12 +4748,14 @@
        "value": "Bearer [hidden, len 6]"
       }
      ],
-     "body_state": "empty",
+     "body_state": "not_recorded",
      "body": null,
      "body_masked": false,
-     "body_size": 0,
+     "body_size": 249,
      "body_truncated": false,
-     "why": null
+     "why": "not_read",
+     "masked_count": 0,
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "recorded",
@@ -4524,7 +4768,9 @@
      "body_masked": false,
      "body_size": 20,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": false
     }
    },
    "a0b1c2d3-1111-4aaa-8bbb-000000000005": {
@@ -4547,7 +4793,9 @@
      "body_masked": false,
      "body_size": 105,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "recorded",
@@ -4561,7 +4809,9 @@
      "body_masked": false,
      "body_size": 91,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": false
     }
    },
    "a0b1c2d3-1111-4aaa-8bbb-000000000006": {
@@ -4583,7 +4833,9 @@
      "body_masked": false,
      "body_size": 0,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "recorded",
@@ -4596,7 +4848,9 @@
      "body_masked": false,
      "body_size": null,
      "body_truncated": false,
-     "why": "too_large"
+     "why": "too_large",
+     "masked_count": 0,
+     "digit_hint": false
     }
    },
    "a0b1c2d3-1111-4aaa-8bbb-000000000007": {
@@ -4610,7 +4864,11 @@
      "headers_state": "recorded",
      "headers": {
       "accept-encoding": "gzip",
-      "accept": "application/json"
+      "accept": "application/json",
+      "x-forwarded-for": [
+       "203.0.113.7",
+       "10.0.4.2"
+      ]
      },
      "masked": [
       {
@@ -4623,7 +4881,9 @@
      "body_masked": false,
      "body_size": 0,
      "body_truncated": false,
-     "why": null
+     "why": null,
+     "masked_count": 0,
+     "digit_hint": false
     },
     "resp": {
      "headers_state": "recorded",
@@ -4637,7 +4897,9 @@
      "body_masked": false,
      "body_size": 1380,
      "body_truncated": false,
-     "why": "compressed"
+     "why": "compressed",
+     "masked_count": 0,
+     "digit_hint": false
     }
    },
    "a0b1c2d3-1111-4aaa-8bbb-000000000009": {
@@ -4648,6 +4910,24 @@
     "pool": "ingress",
     "state": "file_missing"
    }
+  },
+  "whole": {
+   "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001:req": "{\"ReferenceId\":\"IDPGW-20261209-3fa9c1d27b64\",\"SellingPlatformOrder\":null,\"ShippingAddress\":{\"Company\":\"Quibble Haulage Limited\",\"Street1\":\"17 Wattle Crescent\",\"Street2\":\"\",\"Street3\":null,\"City\":\"Marlborough\",\"Province\":\"\",\"Country\":\"\",\"CountryCode\":\"GB\",\"Postcode\":\"SN8 4QP\",\"Contacter\":\"Imogen Featherstone\",\"Tel\":\"07700900123\",\"Email\":\"imogen.f@mail-example.test\",\"TaxId\":\"\"},\"WeightInKg\":1.2,\"ItemDetails\":[{\"GoodsId\":\"GoodsId\",\"GoodsTitle\":\"GoodsTitle\",\"DeclaredNameEn\":\"Test\",\"DeclaredNameCn\":\"品名测试\",\"DeclaredValue\":{\"Code\":\"USD\",\"Value\":5.0},\"ExportDeclaredValue\":{\"Code\":\"USD\",\"Value\":10.0},\"WeightInKg\":0.6,\"Quantity\":2,\"HSCode\":\"\",\"CaseCode\":\"\",\"SalesUrl\":\"http://shop.example/product/B000000000\",\"IsSensitive\":false,\"Brand\":\"\",\"Model\":\"\"}],\"TotalValue\":{\"Code\":\"USD\",\"Value\":10.0},\"TotalVolume\":{\"Length\":1.0,\"Width\":1.0,\"Height\":1.0,\"Unit\":\"CM\"},\"WithBatteryType\":\"NOBattery\",\"Notes\":\"leave with neighbour at 19 Wattle Row\",\"BatchNo\":\"\",\"WarehouseCode\":\"SZ\",\"ShippingMethod\":\"3HPA\",\"ItemType\":\"SPX\",\"TradeType\":\"B2C\",\"TrackingNumber\":\"\",\"IsMPS\":false,\"Cases\":[],\"AllowRemoteArea\":true,\"AutoConfirm\":false,\"ShipperInfo\":null,\"ProductionOrSalesCompany\":{\"Name\":\"Example Co\",\"USCC\":\"000000000000000000\"}}",
+   "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001:resp": "{\"Succeeded\":true,\"Data\":{\"ReferenceId\":\"IDPGW-20261209-3fa9c1d27b64\",\"ProcessCode\":\"WB0000000042\",\"Status\":\"Created\",\"TrackingNumber\":null},\"Errors\":[],\"Message\":null}",
+   "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0002:resp": "authorization failed",
+   "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0003:req": "{\"ReferenceId\":\"IDPGW-20261209-3fa9c1d27b64\",\"SellingPlatformOrder\":null,\"ShippingAddress\":{\"Company\":\"Quibble Haulage Limited\",\"Street1\":\"17 Wattle Crescent\",\"Street2\":\"\",\"Street3\":null,\"City\":\"Marlborough\",\"Province\":\"\",\"Country\":\"\",\"CountryCode\":\"GB\",\"Postcode\":\"SN8 4QP\",\"Contacter\":\"Imogen Featherstone\",\"Tel\":\"07700900123\",\"Email\":\"imogen.f@mail-example.test\",\"TaxId\":\"\"},\"WeightInKg\":1.2,\"ItemDetails\":[{\"GoodsId\":\"GoodsId\",\"GoodsTitle\":\"GoodsTitle\",\"DeclaredNameEn\":\"Test\",\"DeclaredNameCn\":\"品名测试\",\"DeclaredValue\":{\"Code\":\"USD\",\"Value\":5.0},\"ExportDeclaredValue\":{\"Code\":\"USD\",\"Value\":10.0},\"WeightInKg\":0.6,\"Quantity\":2,\"HSCode\":\"\",\"CaseCode\":\"\",\"SalesUrl\":\"http://shop.example/product/B000000000\",\"IsSensitive\":false,\"Brand\":\"\",\"Model\":\"\"}],\"TotalValue\":{\"Code\":\"USD\",\"Value\":10.0},\"TotalVolume\":{\"Length\":1.0,\"Width\":1.0,\"Height\":1.0,\"Unit\":\"CM\"},\"WithBatteryType\":\"NOBattery\",\"Notes\":\"leave with neighbour at 19 Wattle Row\",\"BatchNo\":\"\",\"WarehouseCode\":\"SZ\",\"ShippingMethod\":\"3HPA\",\"ItemType\":\"SPX\",\"TradeType\":\"B2C\",\"TrackingNumber\":\"\",\"IsMPS\":false,\"Cases\":[],\"AllowRemoteArea\":true,\"AutoConfirm\":false,\"ShipperInfo\":null,\"ProductionOrSalesCompany\":{\"Name\":\"Example Co\",\"USCC\":\"000000000000000000\"}}",
+   "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0003:resp": "upstream request timeout",
+   "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0001:req": "{\"apiUsername\":\"idpgw-test\",\"customerOrderNo\":\"IDPGW-0042\",\"platformOrderId\":\"IDPGW-0042\",\"platformCode\":\"IDPGW\",\"erpCode\":\"0000\",\"erpName\":\"0000\",\"interProductCode\":\"INT0255\",\"parcelQuantity\":1,\"parcelTotalWeight\":0.31,\"declaredValue\":1.1,\"declaredCurrency\":\"USD\",\"isBat\":0,\"createOrderType\":\"1\",\"customsInfo\":{},\"parcelInfoList\":[{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31}],\"receiverInfo\":{\"address\":\"1 EXAMPLE ST\",\"company\":\"Example Recipient\",\"contact\":\"Example Recipient\",\"country\":\"US\",\"email\":\"test@example.com\",\"phoneNo\":\"0000000000\",\"postCode\":\"00000\",\"regionFirst\":\"WI\",\"regionSecond\":\"EXAMPLE\",\"regionThird\":\"\",\"telNo\":\"0000000000\"},\"senderInfo\":{\"address\":\"1 Sender Road\",\"company\":\"1\",\"contact\":\"sender\",\"country\":\"CN\",\"phoneNo\":\"00000000000\",\"postCode\":\"518000\",\"regionFirst\":\"GuangDong\",\"regionSecond\":\"ShenZhen\",\"regionThird\":\"baoan\",\"telNo\":\"00000000000\"}}",
+   "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0001:resp": "{\"success\":true,\"errorCode\":\"S0000\",\"errorMsg\":null,\"msgData\":{\"customerOrderNo\":\"IDPGW-0042\",\"sfWaybillNo\":\"SF0000000042\"}}",
+   "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0002:resp": "authorization failed",
+   "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0003:req": "{\"apiUsername\":\"idpgw-test\",\"customerOrderNo\":\"IDPGW-0042\",\"platformOrderId\":\"IDPGW-0042\",\"platformCode\":\"IDPGW\",\"erpCode\":\"0000\",\"erpName\":\"0000\",\"interProductCode\":\"INT0255\",\"parcelQuantity\":1,\"parcelTotalWeight\":0.31,\"declaredValue\":1.1,\"declaredCurrency\":\"USD\",\"isBat\":0,\"createOrderType\":\"1\",\"customsInfo\":{},\"parcelInfoList\":[{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 0\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 1\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 2\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 3\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 4\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 5\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 6\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 7\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31},{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt 8\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31}],\"receiverInfo\":{\"address\":\"1 EXAMPLE ST\",\"company\":\"Example Recipient\",\"contact\":\"Example Recipient\",\"country\":\"US\",\"email\":\"test@example.com\",\"phoneNo\":\"000000",
+   "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0003:resp": "upstream request timeout",
+   "a0b1c2d3-1111-4aaa-8bbb-000000000001:resp": "{\"merchant\":\"0193\",\"orderRef\":\"ORD-2026-12-09-000123456789\",\"shipments\":[{\"id\":\"SHP-00001\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000007\"}],\"events\":[{\"at\":\"2026-12-09T01:11:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00002\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000014\"}],\"events\":[{\"at\":\"2026-12-09T02:12:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00003\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000021\"}],\"events\":[{\"at\":\"2026-12-09T03:13:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00004\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000028\"}],\"events\":[{\"at\":\"2026-12-09T04:14:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00005\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000035\"}],\"events\":[{\"at\":\"2026-12-09T05:15:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00006\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000042\"}],\"events\":[{\"at\":\"2026-12-09T06:10:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00007\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000049\"}],\"events\":[{\"at\":\"2026-12-09T07:11:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00008\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000056\"}],\"events\":[{\"at\":\"2026-12-09T08:12:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00009\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000063\"}],\"events\":[{\"at\":\"2026-12-09T00:13:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00010\",\"carrier\":\"wanbexpress\",\"sta",
+   "a0b1c2d3-1111-4aaa-8bbb-000000000002:resp": "{\"sku\":\"SKU-8841\",\"onHand\":412,\"reserved\":17}",
+   "a0b1c2d3-1111-4aaa-8bbb-000000000003:resp": "rate limit exceeded",
+   "a0b1c2d3-1111-4aaa-8bbb-000000000004:resp": "authorization failed",
+   "a0b1c2d3-1111-4aaa-8bbb-000000000005:req": "warehouse=WH-3&sku=SKU-8841&qty=12&reason=cycle+count+%E4%BA%8C%E6%9C%9F&note=fragile%3A+handle+with+care",
+   "a0b1c2d3-1111-4aaa-8bbb-000000000005:resp": "upstream connect error or disconnect/reset before headers. reset reason: connection failure"
   }
  }
 }

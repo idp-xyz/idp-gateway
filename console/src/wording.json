@@ -56,7 +56,8 @@
     "operation.ban": "停用操作",
     "operation.unban": "恢复操作",
     "other": "其他改动",
-    "pool.rollback": "回滚池"
+    "pool.rollback": "回滚池",
+    "request.body.reveal": "看正文"
   },
   "console_result": {
     "ok": "已生效",
@@ -87,6 +88,7 @@
     "not_found": "找不到：池不存在，或这个池没有配置对应的口",
     "method_not_allowed": "请求方法不对",
     "internal": "控制台内部出错",
+    "audit_not_written": "没有写成审计记录，所以没有显示完整正文（什么也没有给出）",
     "downstream_unreachable": "控制台没有从下游得到应答",
     "downstream_error": "下游答了一个控制台不认识的错误",
     "change_in_effect_console_audit_not_written": "改动已生效，但控制台自己的记录没有写成",
@@ -146,11 +148,15 @@
     "not_in_file": "文件在，但里面没有这个请求：记录它的服务当时没在跑，或者这一条在路上丢了。",
     "unreadable": "请求头和正文文件读不了（权限不对，或者文件写坏了）。原因在控制台的日志里。"
   },
+  "reveal_state": {
+    "no_body": "这一侧没有记下正文，没有可显示的。"
+  },
   "bodies_why": {
     "too_large": "正文太大，超过了网关的缓冲上限，网关没有保留它。",
     "compressed": "正文是压缩的（Content-Encoding），网关不解压，所以没有记下文字。",
     "binary": "正文不是文字（不是有效的 UTF-8），没有记。",
-    "field_missing": "网关这一行里没有这一项，也不知道更具体的原因（头很大，或同名的头出现了多次，都会这样）。",
+    "field_missing": "网关这一行里没有这一项，也不知道更具体的原因（比如分块发来、没有长度的正文，超过缓冲上限时就是这样）。",
+    "not_read": "网关在读请求正文之前就拒绝或答复了这个请求，所以请求正文没有保留。",
     "guard": "记录服务的凭证检查拒绝存它：里面像是有凭证。",
     "unknown": "没有记，原因是控制台不认识的一个码。"
   },

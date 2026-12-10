@@ -1,8 +1,28 @@
 // 请求头与正文怎么显示（ADR-0033 决策 8）：纯函数，不依赖 React 与浏览器接口，tests/bodieswords.spec.ts 直接引用它。
 // 页面显示的那段文字、复制的那段文字都从这里来；后端给什么字，这里就显示什么字（个人信息的遮罩在后端，工作包 2）。
 
+// 后端把遮住的值夹在这两个私用区字符之间（internal/opsconsole/application/mask.go）；页面据此标出来，复制时去掉。
+export const MASK_START = "\uE000";
+export const MASK_END = "\uE001";
+export type Segment = { text: string; masked: boolean };
+export function segments(text: string): Segment[] {
+  const out: Segment[] = [];
+  let masked = false;
+  let cur = "";
+  for (const ch of text) {
+    if (ch === MASK_START || ch === MASK_END) {
+      if (cur) out.push({ text: cur, masked });
+      cur = "";
+      masked = ch === MASK_START;
+    } else cur += ch;
+  }
+  if (cur) out.push({ text: cur, masked });
+  return out;
+}
+export const stripMarks = (t: string): string => t.replace(/[\uE000\uE001]/g, "");
+
 export type BodyShape =
-  | { kind: "json"; text: string }
+  | { kind: "json"; text: string; partial?: boolean }
   | { kind: "form"; rows: { key: string; value: string }[]; text: string }
   | { kind: "text"; text: string };
 
@@ -12,7 +32,7 @@ export function indentJson(text: string): string {
   const out: string[] = [];
   let depth = 0;
   let i = 0;
-  const pad = () => "  ".repeat(depth);
+  const pad = () => "  ".repeat(Math.max(0, depth));
   const n = text.length;
   while (i < n) {
     const c = text[i];
@@ -36,7 +56,7 @@ export function indentJson(text: string): string {
         i++;
       }
     } else if (c === "}" || c === "]") {
-      depth--;
+      depth = Math.max(0, depth - 1);
       out.push("\n" + pad() + c);
       i++;
     } else if (c === ",") {
@@ -65,14 +85,17 @@ const decode = (s: string): string => {
 };
 
 // 表单正文：k=v&k=v，没有空白，每一段都有 =（截断可能把最后一段截在 = 之前，那一段当作键没有值）。
-function asForm(text: string, contentType: string): { key: string; value: string }[] | null {
+function asForm(text: string, contentType: string, truncated = false): { key: string; value: string }[] | null {
   const t = text.trim();
   if (t === "" || /[\s]/.test(t.replace(/\+/g, ""))) return null;
   const declared = /urlencoded/i.test(contentType);
-  const parts = t.split("&");
+  let parts = t.split("&");
+  // 被截的表单可以结束在一个 & 之后（下一对一个字也没有）
+  if (truncated && parts.length > 1 && parts[parts.length - 1] === "") parts = parts.slice(0, -1);
   if (!parts.every((p) => p !== "" && !p.startsWith("="))) return null;
   const withEq = parts.filter((p) => p.includes("=")).length;
-  if (!declared && withEq !== parts.length) return null;
+  const lastCut = truncated && withEq === parts.length - 1 && !parts[parts.length - 1].includes("=");
+  if (!declared && withEq !== parts.length && !lastCut) return null;
   if (declared && withEq === 0) return null;
   return parts.map((p) => {
     const at = p.indexOf("=");
@@ -85,18 +108,19 @@ export function contentTypeOf(headers: Record<string, string | string[]> | undef
   return Array.isArray(v) ? (v[0] ?? "") : (v ?? "");
 }
 
-// 一段正文显示成什么：JSON 缩进后显示，表单拆成键值行，其余按文字。被截断的 JSON 不是合法的 JSON，按文字显示。
-export function shapeOf(text: string, contentType = ""): BodyShape {
+// 一段正文显示成什么：JSON 缩进后显示，表单拆成键值行，其余按文字。
+// 被截断的 JSON 不是合法的 JSON：truncated 为真时照样缩进（缩进器不要求文字是完整的），标 partial；不为真时按文字。
+export function shapeOf(text: string, contentType = "", truncated = false): BodyShape {
   const t = text.trim();
   if (t.startsWith("{") || t.startsWith("[")) {
     try {
       JSON.parse(t);
       return { kind: "json", text: indentJson(t) };
     } catch {
-      /* 不是（完整的）JSON：往下 */
+      if (truncated) return { kind: "json", text: indentJson(t), partial: true };
     }
   }
-  const rows = asForm(text, contentType);
+  const rows = asForm(text, contentType, truncated);
   if (rows) return { kind: "form", rows, text: rows.map((r) => `${r.key}: ${r.value}`).join("\n") };
   return { kind: "text", text };
 }

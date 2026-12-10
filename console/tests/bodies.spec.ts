@@ -7,6 +7,8 @@ import { expectClean, log, lowContrastText, noHorizontalOverflow, shot, smallTar
 const detail = (page: Page) => page.getByRole("complementary", { name: "请求详情" });
 const bodies = (page: Page) => detail(page).locator("section.bodies");
 async function open(page: Page, pool: string, index: number) {
+  // 没指定宽度的测试按 1440 走（Playwright 默认 1280，详情在 90rem 以上才在列表右边）
+  if (page.viewportSize()?.width === 1280) await page.setViewportSize({ width: 1440, height: 900 });
   await visit({ page } as never, `/requests?pool=${pool}`);
   await waitContent(page, "requests");
   await page.locator(`[data-row-index="${index}"] .req-pick`).click();
@@ -71,22 +73,21 @@ test.describe("operator", () => {
     await expectClean(s);
   });
 
-  test("a response cut at 2000 characters says so, with the original size, and is shown as text", async ({ page, context }) => {
+  test("a cut response says so, with the original size, and is still indented", async ({ page, context }) => {
     await start(page, context, "normal");
     await open(page, "ingress", 0);
     await settledBodies(page);
     const resp = bodies(page).locator('[data-block="resp"]');
     await expect(resp.getByText("已截断，原始 8225 字节")).toBeVisible();
-    await expect(resp.locator("pre.bd-view")).toHaveAttribute("data-kind", "text");
-    await expect(resp).toContainText("不是完整的 JSON，所以按文字显示");
-    expect((await resp.locator("pre.bd-view").innerText()).length).toBe(2000);
+    // 被截的 JSON 照样缩进（缩进器不要求完整），并说明断在哪里
+    await expect(resp.locator("pre.bd-view")).toHaveAttribute("data-kind", "json");
+    await expect(resp).toContainText("JSON 在这里断了");
+    expect((await resp.locator("pre.bd-view").innerText()).split("\n").length).toBeGreaterThan(20);
     // 请求是一个 GET：没有正文；重复的头列出每一个值
     const req = bodies(page).locator('[data-block="req"]');
     await expect(req).toContainText("没有正文");
-    const xff = req.locator('[data-header="x-forwarded-for"]');
-    await expect(xff).toContainText("203.0.113.7");
-    await expect(xff).toContainText("10.0.4.2");
-    await expect(xff).toContainText("出现 2 次");
+    // 重复的头网关拼成一个值（用 ", "）；真有数组的话（格式允许）列出每个值，见 ingress 第 7 行
+    await expect(req.locator('[data-header="x-forwarded-for"]')).toContainText("203.0.113.7, 10.0.4.2");
     await shotBodies(page, "requests-bodies-truncated", "light", 1440, "normal");
   });
 
@@ -95,7 +96,8 @@ test.describe("operator", () => {
     await open(page, "ingress", 2);
     await settledBodies(page);
     const req = bodies(page).locator('[data-block="req"]');
-    await expect(req).toContainText("网关在读正文之前就拒绝了这个请求");
+    await expect(req).toContainText("网关在读请求正文之前就拒绝或答复了这个请求，所以请求正文没有保留");
+    await expect(req).toContainText("调用方发来 312 字节");
     await expect(bodies(page).locator('[data-block="resp"]')).toContainText("rate limit exceeded");
     await shotBodies(page, "requests-bodies-rejected", "light", 1440, "normal");
   });
@@ -137,6 +139,11 @@ test.describe("operator", () => {
     await open(page, "ingress", 7);
     await settledBodies(page);
     await expect(bodies(page).locator('[data-block="resp"]')).toContainText("原始 1380 字节");
+    // 数组形式的头（格式允许，实际不出现）：每个值一行，写明出现几次
+    const xff = bodies(page).locator('[data-block="req"] [data-header="x-forwarded-for"]');
+    await expect(xff).toContainText("203.0.113.7");
+    await expect(xff).toContainText("10.0.4.2");
+    await expect(xff).toContainText("出现 2 次");
   });
 
   const STATES: [string, string, number, string][] = [
@@ -202,7 +209,7 @@ test.describe("operator", () => {
     await page.keyboard.press("Space");
     await expect(resp).toHaveJSProperty("open", true);
     await page.keyboard.press("Tab");
-    await expect(resp.getByRole("button", { name: "复制应答头" }).or(resp.locator("a, button, [tabindex='0']").first())).toBeFocused();
+    await expect(resp.getByRole("button", { name: "放大看" })).toBeFocused();
   });
 });
 

@@ -63,8 +63,8 @@ func (s *Service) RequestBodies(ctx context.Context, who Principal, poolName, ts
 	return out, nil
 }
 
-// present 把读到的一个方向变成给这个角色看的样子。个人信息的遮罩（ADR-0033 决策 4、工作包 2）加在这里：
-// 操作员的 Body 换成局部遮住的文字、BodyMasked 置真，「显示完整」另走一条写口；查看者的路径不变，它本来就没有正文。
+// present 把读到的一个方向变成给这个角色看的样子。查看者：只有事实，没有头和正文的字段。
+// 操作员：头、缩短的头、遮过的正文（MaskBody）；整份正文不在这个应答里，要走 RevealBody。
 func present(view domain.BodiesView, in domain.StoredSide) any {
 	var why *string
 	if in.Why != "" {
@@ -83,11 +83,87 @@ func present(view domain.BodiesView, in domain.StoredSide) any {
 		side.Masked = []domain.MaskedHeader{}
 	}
 	if in.BodyState == "recorded" {
-		text := in.Body
-		side.Body = &text
+		m := MaskBody(in.Body, contentTypeOf(in.Headers), in.BodyTrunc)
+		side.Body = &m.Text
+		side.BodyMasked, side.MaskedCount, side.DigitHint = m.Count > 0, m.Count, m.Digit
 	}
 	return side
 }
+
+func contentTypeOf(h map[string]any) string {
+	switch v := h["content-type"].(type) {
+	case string:
+		return v
+	case []string:
+		if len(v) > 0 {
+			return v[0]
+		}
+	}
+	return ""
+}
+
+// RevealBody 是「显示完整」：操作员对这一个请求的一个方向要整份正文。先查角色，再按 pool、ts、req_id 找这一行；
+// 找不到或者这一侧没有正文，不写审计、不给正文；找到了先写一行审计，写成了才把整份正文放进应答，写不成就不给（ErrAuditNotWritten）。
+// 不要理由（决策 8）；也没有次数限制：点一次写一行，页面在请求在路上时把按钮灰掉。
+func (s *Service) RevealBody(ctx context.Context, who Principal, poolName, ts, reqID, side string) (domain.RevealedBody, error) {
+	if !who.Role.CanWrite() {
+		return domain.RevealedBody{}, ErrForbidden
+	}
+	if side != "req" && side != "resp" {
+		return domain.RevealedBody{}, fmt.Errorf("%w: side must be req or resp", ErrBadRequest)
+	}
+	if !validReqID(reqID) {
+		return domain.RevealedBody{}, fmt.Errorf("%w: req_id", ErrBadRequest)
+	}
+	p, err := s.pool(poolName, "")
+	if err != nil {
+		return domain.RevealedBody{}, err
+	}
+	if p.LogRoot == "" || s.Bodies == nil {
+		return domain.RevealedBody{}, fmt.Errorf("%w: pool %q has no log_root", ErrNotConfigured, p.Name)
+	}
+	at, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return domain.RevealedBody{}, fmt.Errorf("%w: ts is not RFC 3339", ErrBadRequest)
+	}
+	out := domain.RevealedBody{State: domain.BodiesOK, ReqID: reqID, Side: side}
+	ctx, cancel := context.WithTimeout(ctx, bodiesTimeout)
+	defer cancel()
+	stored, err := s.Bodies.Find(ctx, domain.BodiesKey{Pool: p, Ts: at, ReqID: reqID})
+	switch {
+	case err == nil:
+	case errors.Is(err, domain.ErrBodiesFileMissing):
+		out.State = domain.BodiesFileMissing
+		return out, nil
+	case errors.Is(err, domain.ErrBodiesNotInFile):
+		out.State = domain.BodiesNotInFile
+		return out, nil
+	default:
+		s.Log.Warn("bodies file unreadable", "pool", p.Name, "error", err.Error())
+		out.State = domain.BodiesUnreadable
+		return out, nil
+	}
+	chosen := stored.Req
+	if side == "resp" {
+		chosen = stored.Resp
+	}
+	if chosen.BodyState != "recorded" {
+		out.State = domain.RevealNoBody
+		return out, nil
+	}
+	record := domain.AuditRecord{Time: s.Clock.Now().UTC().Format(time.RFC3339Nano), Sub: who.Sub, Role: string(who.Role),
+		Operation: OperationRevealBody, Pool: p.Name, Target: reqID + ":" + side, Result: "ok"}
+	if err := s.Journal.Append(record); err != nil {
+		s.Log.Error("console audit line not written; the body is not given", "operation", OperationRevealBody, "pool", p.Name, "error", err.Error())
+		return domain.RevealedBody{}, ErrAuditNotWritten
+	}
+	text := chosen.Body
+	out.Body, out.BodySize, out.BodyTrunc = &text, chosen.BodySize, chosen.BodyTrunc
+	return out, nil
+}
+
+// OperationRevealBody 是审计行里的操作名；target 是「req_id:req」或「req_id:resp」。
+const OperationRevealBody = "request.body.reveal"
 
 func validReqID(id string) bool {
 	if id == "" || len(id) > 64 {

@@ -22,6 +22,7 @@ var (
 	ErrBadRequest      = errors.New("bad request")
 	ErrUnknownPool     = errors.New("unknown pool")
 	ErrNotConfigured   = errors.New("not configured")
+	ErrAuditNotWritten = errors.New("audit line not written")
 )
 
 // StaleBlockAge 是「封了超过多久」要在总览里单列：决策 4 说封禁默认不到期，漏解封要在页面上看得见。

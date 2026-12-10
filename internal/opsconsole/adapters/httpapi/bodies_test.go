@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
+	"go.idp.xyz/idp-gateway/internal/opsconsole/application"
 	"go.idp.xyz/idp-gateway/internal/opsconsole/domain"
+	"go.idp.xyz/idp-gateway/internal/opsconsole/ports"
 )
 
 // 一个请求的请求头与正文（ADR-0033 决策 8）：操作员看全，查看者只看事实。「查看者看不到」在后端里定，所以这里查应答的字节。
@@ -193,5 +197,174 @@ func TestBodiesBadRequests(t *testing.T) {
 	}
 	if w := f.do(req{method: http.MethodPost, path: detailPath, token: f.token("owner"), origin: str(origin), body: `{}`}); w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST: %d", w.Code)
+	}
+}
+
+// ---- 个人信息的遮罩与「显示完整」（ADR-0033 工作包 2） ----
+
+const (
+	jsonBody  = `{"ShippingAddress":{"Contacter":"Imogen Featherstone","Tel":"07700900123","CountryCode":"GB"},"WeightInKg":1.0}`
+	revealURL = "/v1/requests/body/reveal"
+	revealReq = `{"pool":"wan","ts":"2026-12-03T11:59:00.123456Z","req_id":"7c1e0a3e-5b2f-4d6a-9c1d-0e4a8b2f4c6d","side":"req"}`
+)
+
+func personalLine() domain.StoredBodies {
+	l := storedLine()
+	l.Req.Headers = map[string]any{"content-type": "application/json"}
+	l.Req.Body = jsonBody
+	return l
+}
+
+func newRevealFixture(t *testing.T) (*fixture, *fakeBodies) {
+	f, b := newBodiesFixture(t)
+	b.line = personalLine()
+	return f, b
+}
+
+func (f *fixture) reveal(who, body string) *httptest.ResponseRecorder {
+	return f.do(req{method: http.MethodPost, path: revealURL, token: f.token(who), origin: str(origin), body: body})
+}
+
+func TestDefaultAnswerIsMaskedAndDoesNotCarryTheWholeBody(t *testing.T) {
+	f, _ := newRevealFixture(t)
+	w := f.do(req{path: detailPath, token: f.token("owner")})
+	raw := w.Body.String()
+	for _, whole := range []string{"Imogen", "Featherstone", "07700900123", "700900"} {
+		if strings.Contains(raw, whole) {
+			t.Fatalf("the default answer has %q: %s", whole, raw)
+		}
+	}
+	side := decodeMap(t, raw)["req"].(map[string]any)
+	if side["body_masked"] != true || side["masked_count"] != float64(2) {
+		t.Fatalf("%v", side)
+	}
+	if !strings.Contains(side["body"].(string), `"CountryCode":"GB"`) {
+		t.Fatalf("an ordinary field was changed: %v", side["body"])
+	}
+}
+
+func TestRevealIsForOperatorsOnly(t *testing.T) {
+	f, b := newRevealFixture(t)
+	if w := f.reveal("viewer", revealReq); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "Imogen") {
+		t.Fatalf("viewer: %d %s", w.Code, w.Body)
+	}
+	if w := f.do(req{method: http.MethodPost, path: revealURL, token: f.token("owner"), body: revealReq}); w.Code != http.StatusForbidden {
+		t.Fatalf("no Origin: %d", w.Code)
+	}
+	if w := f.do(req{method: http.MethodPost, path: revealURL, token: f.token("owner"), origin: str(origin), body: revealReq, contentType: "text/plain"}); w.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("content type: %d", w.Code)
+	}
+	if w := f.do(req{method: http.MethodPost, path: revealURL, body: revealReq, origin: str(origin)}); w.Code != http.StatusUnauthorized {
+		t.Fatalf("no token: %d", w.Code)
+	}
+	if len(b.calls) != 0 || len(f.auditLines(t)) != 0 {
+		t.Fatalf("a refused reveal read the file (%d) or wrote an audit line (%d)", len(b.calls), len(f.auditLines(t)))
+	}
+}
+
+func TestRevealGivesTheWholeBodyAndWritesOneAuditLine(t *testing.T) {
+	f, _ := newRevealFixture(t)
+	w := f.reveal("owner", revealReq)
+	if w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	m := decodeMap(t, w.Body.String())
+	if m["state"] != "ok" || m["body"] != jsonBody || m["side"] != "req" {
+		t.Fatalf("%v", m)
+	}
+	lines := f.auditLines(t)
+	if len(lines) != 1 {
+		t.Fatalf("%d audit lines", len(lines))
+	}
+	a := lines[0]
+	if a["operation"] != "request.body.reveal" || a["sub"] != "owner" || a["role"] != "operator" || a["pool"] != "wan" ||
+		a["target"] != "7c1e0a3e-5b2f-4d6a-9c1d-0e4a8b2f4c6d:req" || a["result"] != "ok" || a["time"] == "" {
+		t.Fatalf("audit line: %v", a)
+	}
+	if strings.Contains(string(mustRead(t, f.auditTxt)), "Imogen") {
+		t.Fatal("the body is in the audit line")
+	}
+	// 每点一次一行，没有次数限制
+	f.reveal("owner", revealReq)
+	if n := len(f.auditLines(t)); n != 2 {
+		t.Fatalf("%d lines after two reveals", n)
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+type refusingJournal struct{ ports.Journal }
+
+func (refusingJournal) Append(domain.AuditRecord) error { return errors.New("disk full") }
+
+func TestRevealWithoutAnAuditLineGivesNoBody(t *testing.T) {
+	f, _ := newRevealFixture(t)
+	f.service.Config.Journal = refusingJournal{f.service.Config.Journal}
+	w := f.reveal("owner", revealReq)
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "Imogen") || strings.Contains(w.Body.String(), "Tel") || decodeMap(t, w.Body.String())["error"] != "audit_not_written" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+func TestRevealOfAMissWritesNothing(t *testing.T) {
+	for name, c := range map[string]struct {
+		err    error
+		mutate func(l *domain.StoredBodies)
+		body   string
+		state  string
+		status int
+	}{
+		"file missing": {err: domain.ErrBodiesFileMissing, body: revealReq, state: "file_missing", status: 200},
+		"not in file":  {err: domain.ErrBodiesNotInFile, body: revealReq, state: "not_in_file", status: 200},
+		"unreadable":   {err: errors.Join(domain.ErrBodiesUnreadable, errors.New("x")), body: revealReq, state: "unreadable", status: 200},
+		"no body":      {mutate: func(l *domain.StoredBodies) { l.Req.BodyState, l.Req.Body = "empty", "" }, body: revealReq, state: "no_body", status: 200},
+		"not recorded": {mutate: func(l *domain.StoredBodies) { l.Req.BodyState, l.Req.Why = "not_recorded", "too_large" }, body: revealReq, state: "no_body", status: 200},
+		"bad side":     {body: strings.Replace(revealReq, `"req"`, `"both"`, 1), status: 400},
+		"no req_id":    {body: strings.Replace(revealReq, `"req_id":"7c1e0a3e-5b2f-4d6a-9c1d-0e4a8b2f4c6d",`, "", 1), status: 400},
+		"bad ts":       {body: strings.Replace(revealReq, "2026-12-03T11:59:00.123456Z", "yesterday", 1), status: 400},
+		"unknown pool": {body: strings.Replace(revealReq, `"wan"`, `"nope"`, 1), status: 404},
+		"extra fields": {body: strings.Replace(revealReq, `"side"`, `"reason":"x","side"`, 1), status: 400},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, b := newRevealFixture(t)
+			b.err = c.err
+			if c.mutate != nil {
+				c.mutate(&b.line)
+			}
+			w := f.reveal("owner", c.body)
+			if w.Code != c.status {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			if c.state != "" {
+				m := decodeMap(t, w.Body.String())
+				if m["state"] != c.state || m["body"] != nil {
+					t.Fatalf("%v", m)
+				}
+			}
+			if n := len(f.auditLines(t)); n != 0 {
+				t.Fatalf("%d audit lines for a reveal that gave nothing", n)
+			}
+		})
+	}
+}
+
+// 用例自己也拒绝查看者（不只靠 HTTP 层的角色检查）：没有读文件，没有审计行。
+func TestRevealUseCaseRefusesAViewerByItself(t *testing.T) {
+	f, b := newRevealFixture(t)
+	for _, role := range []domain.Role{domain.RoleViewer, domain.RoleNone} {
+		_, err := f.service.RevealBody(context.Background(), application.Principal{Sub: "viewer", Role: role}, "wan", "2026-12-03T11:59:00Z", "7c1e0a3e-5b2f-4d6a-9c1d-0e4a8b2f4c6d", "req")
+		if !errors.Is(err, application.ErrForbidden) {
+			t.Fatalf("role %q: %v", role, err)
+		}
+	}
+	if len(b.calls) != 0 || len(f.auditLines(t)) != 0 {
+		t.Fatalf("a refused reveal read the file or wrote a line")
 	}
 }

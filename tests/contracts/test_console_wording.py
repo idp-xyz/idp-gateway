@@ -82,6 +82,8 @@ class Wording(unittest.TestCase):
         operations = found(writes, r'"((?:block|limits|account|operation)\.[a-z_]+)"')
         self.assert_covered("console_operation", operations, "console audit operations")
         self.assertEqual(len({c for c, _ in operations}), 8, "the console has eight write operations")
+        # the reading of a whole body is audited as an operation too (ADR-0033)
+        self.assertIn(("request.body.reveal", "x"), [(c, "x") for c, _ in found("internal/opsconsole/application/bodies.go", r'OperationRevealBody\s*=\s*"([a-z.]+)"')])
         results = found("internal/opsconsole/application/service.go", r'record\.Result\s*=\s*"([a-z]+)"')
         results += found("internal/opsconsole/application/changes.go", r'^\s*Result\w+\s*=\s*"([a-z]+)"')
         self.assert_covered("console_result", results, "console audit results")
@@ -178,6 +180,10 @@ class Wording(unittest.TestCase):
         # the console's list is the same list the format contract between gateway-logd and the console fixes
         logs = found("internal/gatewaylogs/domain/bodies.go", r'^\s*Why\w+\s*=\s*"([a-z_]+)"')
         self.assertEqual({c for c, _ in why}, {c for c, _ in logs})
+        reveal = found("internal/opsconsole/domain/bodies.go", r'^const Reveal\w+\s+BodiesState\s*=\s*"([a-z_]+)"')
+        self.assert_covered("reveal_state", reveal, "states of a reveal")
+        self.assertEqual(set(table("reveal_state")), {c for c, _ in reveal})
+        self.assertEqual({c for c, _ in reveal} | {"ok", "no_req_id", "file_missing", "not_in_file", "unreadable"}, set(OPENAPI["components"]["schemas"]["RevealedBody"]["properties"]["state"]["enum"]))
         enum = OPENAPI["components"]["schemas"]["BodiesFullSide"]["properties"]["why"]["enum"]
         self.assertEqual({c for c, _ in why}, {c for c in enum if c})
 

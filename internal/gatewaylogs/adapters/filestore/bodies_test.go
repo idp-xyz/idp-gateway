@@ -134,3 +134,14 @@ func TestQueryAndPagesIgnoreTheBodiesFile(t *testing.T) {
 		t.Fatal("not a day")
 	}
 }
+
+// not_read：网关在读请求正文之前就答复了，body_size 是 content-length 说的。
+func TestFindBodiesNotRead(t *testing.T) {
+	dir := writeBodies(t, "2026-12-10", bodiesLine(idA, func(m map[string]any) {
+		m["req"] = map[string]any{"headers_state": "recorded", "body_state": "not_recorded", "why": "not_read", "body_size": 249}
+	}))
+	got, err := filestore.FindBodies(context.Background(), dir, "wan", ts, idA)
+	if err != nil || got.Req.Why != domain.WhyNotRead || got.Req.BodySize == nil || *got.Req.BodySize != 249 {
+		t.Fatalf("%+v %v", got.Req, err)
+	}
+}

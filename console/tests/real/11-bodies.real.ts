@@ -3,7 +3,7 @@
 // 操作员在页面上点开请求，看到头（含缩短的）和两个正文；查看者只拿到事实，应答里没有一个字的头和正文；
 // 找不到的几种情形各答各的。
 import { expect, test } from "@playwright/test";
-import { apiGet, begin, control, expectClean, visit, waitContent } from "./support";
+import { apiGet, apiPost, begin, control, expectClean, jsonLines, visit, waitContent } from "./support";
 
 const today = new Date().toISOString().slice(0, 10);
 const ID_OK = "5e1d0c2b-7a4f-4b19-8d36-0a1b2c3d4e01";
@@ -42,6 +42,11 @@ test("an operator opens the request and sees the headers and both bodies", async
   await expect(cut.getByText("已缩短")).toBeVisible();
   await expect(req.locator("pre.bd-view")).toContainText('"ReferenceId": "IDPGW-REAL-0001"');
   await expect(req.locator("pre.bd-view")).toContainText('"WeightInKg": 1.0');
+  // 个人信息默认遮住（真的后端的遮罩），整份不在页面里
+  await expect(req.locator("pre.bd-view")).not.toContainText("Real Fake Name");
+  await expect(req.locator("pre.bd-view")).toContainText("R****");
+  await expect(req.locator("mark.bd-mask").first()).toBeVisible();
+  expect(await bodies.innerHTML()).not.toContain("Real Fake Name");
   await expect(bodies.locator('[data-block="resp"] pre.bd-view')).toContainText('"ProcessCode": "WB0000000099"');
   await expectClean(s);
 });
@@ -78,4 +83,36 @@ test("the other states, answered by the real process", async ({ request }) => {
   const bad = await get(ID_NOFILE_DAY);
   expect(bad.body.state).toBe("unreadable");
   expect(JSON.stringify(bad.body)).not.toContain(today + ".bodies");
+});
+
+test("reveal: an operator sees the whole body and the real journal gets one line; a viewer is refused", async ({ page, context, request }) => {
+  const before = (await jsonLines(request, "console-audit")).filter((l) => l.operation === "request.body.reveal").length;
+  const s = await begin(page, context, "operator");
+  await visit(s, "/requests?pool=ingress&q=%2Freal%2Fbodies%2Fok");
+  await waitContent(page, "requests");
+  await page.locator("[data-row-index] .req-pick").first().click();
+  const req = page.getByRole("complementary", { name: "请求详情" }).locator('[data-block="req"]');
+  await req.getByRole("button", { name: "显示完整" }).click();
+  await expect(req.locator("pre.bd-view")).toContainText("Real Fake Name");
+  await expect(req.getByText("已显示完整")).toBeVisible();
+  const lines = (await jsonLines(request, "console-audit")).filter((l) => l.operation === "request.body.reveal");
+  expect(lines.length).toBe(before + 1);
+  const last = lines[lines.length - 1];
+  expect(last).toMatchObject({ role: "operator", pool: "ingress", target: `${ID_OK}:req`, result: "ok" });
+  expect(JSON.stringify(last)).not.toContain("Real Fake Name");
+  // 修改记录页里看得到，是自己的一种
+  await visit(s, "/changes?kind=reveal");
+  await waitContent(page, "changes");
+  await expect(page.locator("li.event").first()).toContainText("的请求正文（显示完整）");
+  // 查看者：403，没有审计行，没有正文
+  const v = await begin(page, context, "viewer");
+  const r = await page.request.post(`/ops/v1/requests/body/reveal`, { data: { pool: "ingress", ts, req_id: ID_OK, side: "req" }, headers: { Origin: new URL(page.url()).origin } });
+  expect(r.status()).toBe(403);
+  expect(await r.text()).not.toContain("Real Fake Name");
+  void v;
+  expect((await jsonLines(request, "console-audit")).filter((l) => l.operation === "request.body.reveal").length).toBe(before + 1);
+  // 没有的请求、没有正文的一侧：不写审计
+  expect((await apiPost(request, "/requests/body/reveal", { pool: "ingress", ts, req_id: ID_LOST, side: "req" })).body.state).toBe("not_in_file");
+  expect((await apiPost(request, "/requests/body/reveal", { pool: "ingress", ts, req_id: ID_OK, side: "resp" })).body.state).toBe("ok");
+  expect((await jsonLines(request, "console-audit")).filter((l) => l.operation === "request.body.reveal").length).toBe(before + 2);
 });

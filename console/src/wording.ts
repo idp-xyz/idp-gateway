@@ -5,7 +5,7 @@ import table from "./wording.json" with { type: "json" };
 import type { AttentionItem, AttentionKind, ChangeEvent, Dimension, LimitRule, PoolOverview } from "./api";
 import { fmtTime, span } from "./time";
 
-export type Section = "limiter_result" | "limiter_reason" | "authz_result" | "authz_reason" | "console_operation" | "console_result" | "keeper_condition" | "reconcile_outcome" | "console_error" | "request_mark" | "verdict_limiter" | "verdict_authz" | "release_state" | "release_command" | "fabric_state" | "route_field" | "path_match" | "stats_reason" | "caller_names_status" | "caller_kind" | "bodies_state" | "bodies_why";
+export type Section = "limiter_result" | "limiter_reason" | "authz_result" | "authz_reason" | "console_operation" | "console_result" | "keeper_condition" | "reconcile_outcome" | "console_error" | "request_mark" | "verdict_limiter" | "verdict_authz" | "release_state" | "release_command" | "fabric_state" | "route_field" | "path_match" | "stats_reason" | "caller_names_status" | "caller_kind" | "bodies_state" | "bodies_why" | "reveal_state";
 export type Looked = { raw: string; text: string; known: boolean };
 
 const sections = table as unknown as Record<Section, Record<string, string>>;
@@ -352,6 +352,13 @@ export function describeEvent(ev: ChangeEvent): EventText {
       what = `${want("把池回滚到了", "想把池回滚到")}发布 #${target}${made ? `（发布历史里新的一条是 #${made}）` : ""}`;
       break;
     }
+    case "request.body.reveal": {
+      // target 是「req_id:req」或「req_id:resp」；读不是改动，没有「想」与「做成」之分：写成了才有这一行
+      const m = /^(.*):(req|resp)$/.exec(target);
+      const side = m?.[2] === "resp" ? "应答" : m?.[2] === "req" ? "请求" : "";
+      what = `展开了${ev.pool ? `池 ${ev.pool} 里` : ""}请求 ${m ? m[1] : target} 的${side}正文（显示完整）`;
+      break;
+    }
     default: {
       const op = str(ev.limiter_record?.operation);
       what = `改了一项设置${op ? `（限流服务的操作 ${op}）` : ""}`;
@@ -381,13 +388,14 @@ function resultNote(ev: ChangeEvent): EventText["note"] {
   }
 }
 
-// 修改记录的种类筛选：封禁、额度、出站停用、池回滚。other 只出现在「全部」里。
+// 修改记录的种类筛选：封禁、额度、出站停用、池回滚、看正文（展开整份正文，读不是改动，但要留痕）。other 只出现在「全部」里。
 // 筛选的选项与地址里认的种类都从 CHANGE_KINDS 来（页面不再另写一份）。
 export const CHANGE_KINDS = [
   { id: "block", label: "封禁" },
   { id: "limit", label: "额度" },
   { id: "egress", label: "出站停用" },
   { id: "rollback", label: "池回滚" },
+  { id: "reveal", label: "看正文" },
 ] as const;
 export type ChangeKind = (typeof CHANGE_KINDS)[number]["id"];
 export function changeKind(op: string): ChangeKind | "other" {
@@ -395,5 +403,6 @@ export function changeKind(op: string): ChangeKind | "other" {
   if (op.startsWith("limits.")) return "limit";
   if (op.startsWith("account.") || op.startsWith("operation.")) return "egress";
   if (op === "pool.rollback") return "rollback";
+  if (op === "request.body.reveal") return "reveal";
   return "other";
 }

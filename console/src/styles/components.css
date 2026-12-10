@@ -358,3 +358,16 @@ tr.usage-row td { background: var(--c-bg); padding-top: var(--s-1); padding-bott
 div.bd-view { white-space: normal; }
 .bd-copy { display: flex; }
 @media (max-width: 40rem) { .bd-h { grid-template-columns: minmax(0, 1fr); } }
+
+/* 遮住的值：底色加虚线下划线（不只靠颜色），与正文里真有的 **** 区别开 */
+.bd-mask { background: var(--c-warn-bg); color: var(--c-warn); border-radius: 3px; padding: 0 2px; text-decoration: underline dotted; text-underline-offset: 3px; }
+.bd-maskline { margin: 0; font-size: var(--fs-sm); display: flex; align-items: baseline; gap: var(--s-2); flex-wrap: wrap; }
+.bd-mask-key { background: var(--c-warn-bg); color: var(--c-warn); border-radius: 3px; padding: 0 4px; text-decoration: underline dotted; text-underline-offset: 3px; font-size: var(--fs-xs); }
+.bd-tools, .bd-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.bd-tools { justify-content: flex-end; }
+.bd-reveal-note, .bd-digit, .bd-headers-note { margin: 0; }
+.bd-wide { min-width: 0; max-height: calc(100vh - 12rem); overflow: auto; }
+.bd-wide .bd-view { max-height: 24rem; font-size: var(--fs-sm); }
+.bd-wide .bd-h { grid-template-columns: minmax(0, 12rem) minmax(0, 1fr); }
+dialog.modal:has(.bd-wide) { width: min(64rem, calc(100vw - 2rem)); }
+@media (max-width: 40rem) { .bd-wide .bd-h { grid-template-columns: minmax(0, 1fr); } }
