@@ -655,5 +655,49 @@ class Proxies(unittest.TestCase):
         self.assertEqual(yaml.safe_load(text('deploy/install/compose/oauth2-proxy.yaml').replace('${', '').replace('}', ''))['upstreamConfig']['upstreams'][0]['timeout'], f'{proxy}s')
 
 
+class BodiesUpgrade(unittest.TestCase):
+    """The upgrade to the ADR-0033 build (deploy/install/README.md, "从 8d9bd01 的包升级到这一版"): what it needs from the scripts, pinned to the code."""
+
+    def test_the_logd_unit_needs_no_new_flag(self):
+        # The upgrade swaps the binary and restarts the unit; the unit the scripts generate must be the one the host already has. The new
+        # flag --body-buffer-limit has the gateway's own default, and nothing the compiler writes changes that limit.
+        done = OpsSide.units(self)
+        self.assertEqual(done[0].returncode, 0, done[0].stderr)
+        words = exec_start(done[1]['idp-gateway-ops-logd.service'])
+        flags = [w for w in words if w.startswith('--')]
+        self.assertEqual(flags, ['--listen', '--dir', '--pools', '--retention-days', '--max-size', '--dir-mode', '--file-mode'])
+        main = text('cmd/gateway-logd/main.go')
+        self.assertRegex(main, r'"body-buffer-limit", domain\.DefaultBodyBufferLimit')
+        self.assertIn('DefaultBodyBufferLimit = 2 << 20', text('internal/gatewaylogs/domain/bodies.go'))
+        for path in Path(R / 'internal/routecompile/domain').glob('*.go'):
+            if not path.name.endswith('_test.go'):
+                self.assertNotIn('maxBufferSize', path.read_text(), f'{path.name} sets the gateway buffer: logd\'s default would be wrong')
+        for name in ('wanbexpress', 'sfintl'):
+            self.assertNotIn('maxBufferSize', text(f'deploy/providers/{name}/agentgateway.yaml'))
+
+    def test_the_bodies_file_lands_where_the_unit_lets_logd_write_and_the_console_read(self):
+        # <pool>/<day>.bodies.jsonl is made by logd in the same directory, with the same --file-mode, as the day file: the unit's one writable
+        # path, setgid, group of the console. The old logd's store counts only the files it knows (checked against 8d9bd01 by hand, see README);
+        # the new one counts this one into --max-size.
+        done = OpsSide.units(self)
+        unit = done[1]['idp-gateway-ops-logd.service']
+        self.assertIn('ReadWritePaths=/opt/idp-gateway/ops/logs', unit)
+        self.assertIn('--dir-mode 0750 --file-mode 0640', unit)
+        self.assertIn('UMask=0027', unit)
+        store = text('internal/gatewaylogs/adapters/filestore/store.go')
+        self.assertIn('bodiesExt = ".bodies.jsonl"', store)
+
+    def test_udpcheck_sees_what_a_loopback_does_and_does_not_carry(self):
+        # ::1 on a normal machine carries 16.5 KB datagrams; a size no UDP datagram can have must fail with exit 1 (so a lost datagram is not read as ok).
+        check = R / 'deploy/install/install/udpcheck.py'
+        ok = subprocess.run(['python3', '-I', str(check), '--host', '::1', '--sizes', '1472,16000,16500'], capture_output=True, text=True)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn('every size arrived whole', ok.stdout)
+        bad = subprocess.run(['python3', '-I', str(check), '--host', '::1', '--sizes', '1472,70000'], capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 1, bad.stdout)
+        self.assertIn('FAILED for [70000]', bad.stdout)
+        self.assertIn('find "$D/install/install" -maxdepth 1 -type f -exec cp', text('deploy/install/make-bundle.sh'), 'the bundle must carry install/udpcheck.py')
+
+
 if __name__ == '__main__':
     unittest.main()
