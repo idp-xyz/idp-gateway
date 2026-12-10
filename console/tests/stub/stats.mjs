@@ -8,12 +8,14 @@
 //   statsGap       logd 45 分钟前停了 15 分钟：那一段没有格子（序列里是 null），停和起的那两个分钟只听了一部分
 //   statsDown      logd 45 分钟前停的，到现在没起：最后一个格子在 45 分钟前，存活标记 45 分钟前；总览多一项「日志收集没在跑」
 //   statsNone      一个格子也没有，也没有存活标记（从来没跑过这个版本）
-//   quiet          几乎没有流量：每分钟 0 到 2 个请求，多半是 0；池的最后一行是三天前
+//   quiet          几乎没有流量：每分钟 0 到 2 个请求，多半是 0；池的最后一行是三天前。不跟一天里的高低走：每个格子每分钟有大约 2% 的机会是 1，
+//                  所以一天里任何时候都是这个样子（tests/stubstats.spec.ts 逐小时核过）
 //   empty          听着，但一个请求也没有：全是 0，调用方空
 // 数字是造的，不是任何环境的数。
 
 export const EDGES = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
 export const CLASSES = ["ok", "blocked", "upstream_error", "unauthenticated", "other"];
+const QUIET_SCALE = 0.015;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const SETTLE_LAG = 6 * MINUTE;
@@ -63,6 +65,11 @@ const HIST_WEIGHTS = [2, 5, 12, 20, 20, 15, 10, 7, 4, 2, 1.5, 0.8, 0.3, 0.1];
 
 function backendCell(poolName, pool, name, share, m, scale, noBackend = false) {
   const u = mix(poolName, name, m);
+  if (scale === QUIET_SCALE) {
+    // 几乎没有流量：不骑在一天的曲线上（曲线高的时候下取整会给出一串 1）；每个格子每分钟约 2% 的机会是一个请求，全是通过的。
+    if (noBackend || u < 0.98) return null;
+    return { backend: name, noBackend: false, n: 1, classes: [1, 0, 0, 0, 0], e5xx: 0, reasons: {}, hist: split(1, HIST_WEIGHTS) };
+  }
   let n = Math.floor(pool.rate * share * scale * (0.5 + u) * (1 + 0.5 * Math.sin((m / HOUR) * 0.26)));
   if (noBackend) n = Math.floor(pool.rate * scale * 0.01 * (1 + u) + (scale >= 1 && u > 0.9 ? 1 : 0));
   if (n <= 0) return null;
@@ -193,7 +200,7 @@ export function stats(params, scenario, pool, now = Date.now()) {
   const to = Math.ceil(until / MINUTE) * MINUTE;
 
   const names = pool ? [pool] : Object.keys(POOLS);
-  const scale = scenario === "quiet" ? 0.015 : scenario === "empty" ? 0 : 1;
+  const scale = scenario === "quiet" ? QUIET_SCALE : scenario === "empty" ? 0 : 1;
   const listened = listening(scenario, now);
   const settledUntil = Math.floor((now - SETTLE_LAG) / MINUTE) * MINUTE;
   const computedAt = now - 10_000;
@@ -211,7 +218,7 @@ export function stats(params, scenario, pool, now = Date.now()) {
   // 格子：有「听」的记录（且已经算出来）的分钟才有。
   const cellOf = (poolName, m) => {
     const l = listened(m);
-    if (l <= 0 || m >= computedAt) return null;
+    if (l <= 0 || m >= now) return null; // 已经开始的分钟都有格子（不然每分钟头 10 秒，最后一格是 null，「全是 0」的情形就有一个 null）;
     return { m, listenedMs: Math.min(l, MINUTE), settled: m + MINUTE <= settledUntil, backends: minuteCell(poolName, m, scale) };
   };
 

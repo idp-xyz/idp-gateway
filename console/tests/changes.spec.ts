@@ -137,6 +137,9 @@ test("the 池回滚 filter shows only pool rollbacks, and the row reads properly
   await expect(rows.first()).toContainText("新路由上线后取消接口报错，先回到上一份");
   await expect(rows.first()).toContainText("wanbexpress");
   expect(all).toBeGreaterThan(1);
+  // 分段控件的颜色有 0.12 秒的过渡：截图不能落在过渡中间（全部与池回滚都像半选）
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0);
   await shot(page, "changes", "light", 1440, "rollback-filter");
   await page.getByRole("radio", { name: "全部", exact: true }).check();
   await expect(rows).toHaveCount(all);
@@ -161,6 +164,8 @@ test("the segmented control with five options fits at 390 px", async ({ page, co
     const b = await l.boundingBox();
     expect(b && b.height >= 24 && b.width >= 24).toBe(true);
   }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0);
   await shot(page, "changes", "light", 390, "rollback-filter");
   // 深色、1440 宽：也不溢出
   for (const [w, h] of [[390, 844], [1440, 900]]) {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { EDGES } from "./stub/stats.mjs";
+import { EDGES, stats as statsReport } from "./stub/stats.mjs";
 
 // 替身后端的流量数字（GET /v1/stats）：页面那一轮靠它。内部自洽（五类之和等于总数，序列之和等于总数，各后端之和等于总数，
 // 调用方表之和等于总数），并有几种情形：最近几分钟还在变、没有数据的一段、logd 没在跑、一个格子也没有、几乎没有流量、空。
@@ -135,6 +135,33 @@ test("almost no traffic: mostly zeros, a few ones, and the last line is days old
   expect(body.series.every((p) => p.requests !== null)).toBe(true);
   expect(body.pools.every((p) => !p.no_data && Date.now() - Date.parse(p.last_line_at!) > 2 * 24 * 3600_000)).toBe(true);
   expect(body.collection.alive).toBe(true);
+});
+
+// 几乎没有流量的情形一天里任何时候都是这个样子：直接问替身的函数（它的 now 是参数，页面够不到），一天 24 个整点各问一次（再错开 17 分钟零 5 秒与半小时）。
+test("almost no traffic holds at every hour of the day, not only when the test happens to run", () => {
+  const base = Date.UTC(2026, 11, 9);
+  let ones = 0;
+  for (const offset of [0, 17 * 60_000 + 5000, 30 * 60_000]) {
+    for (let h = 0; h < 24; h++) {
+      const now = base + h * 3600_000 + offset;
+      for (const pool of ["", "ingress", "wanbexpress", "sfintl"]) {
+        const r = statsReport(new URLSearchParams(pool ? { pool } : {}), "quiet", pool || undefined, now);
+        const body = r.body as unknown as Stats;
+        const at = `hour ${h} +${offset / 1000}s pool ${pool || "all"}`;
+        expect(body.summary.requests, at).toBeLessThan(200);
+        const zeros = body.series.filter((p) => p.requests === 0).length;
+        expect(zeros, at).toBeGreaterThan(body.series.length / 2);
+        expect(body.series.every((p) => p.requests !== null), at).toBe(true);
+        ones += body.summary.requests!;
+      }
+    }
+  }
+  expect(ones).toBeGreaterThan(20); // 有那么几个 1，不是全零
+  // 24 小时的范围（总览与调用方页的默认）也是几十个，不是几百个
+  for (let h = 0; h < 24; h++) {
+    const r = statsReport(new URLSearchParams({ since: new Date(base + h * 3600_000 - 24 * 3600_000).toISOString() }), "quiet", undefined, base + h * 3600_000);
+    expect((r.body as unknown as Stats).summary.requests, `24h range ending hour ${h}`).toBeLessThan(400);
+  }
 });
 
 test("empty: listening, but nothing came", async ({ request }) => {
