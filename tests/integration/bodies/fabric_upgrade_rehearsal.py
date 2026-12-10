@@ -68,7 +68,7 @@ def main() -> int:
         out['3. next intent'] = {'post': status, 'state': view.get('state'), 'config changed': fr.config_sha() != before['config sha'], 'has fields': b'req_id' in fr.config_bytes(),
                                  'generation': fr.load_state().get('generation'), 'same gateway process': fr.gateway_pid() == gw_pid}
         cfg = fr.config_bytes().decode()
-        out['3. the fields are in the pool's one accessLog (frontendPolicies: every route)'] = {'req_id': cfg.count("req_id:"), 'routes': cfg.count('- name: ')}
+        out['3. the fields are in the one accessLog of the pool (frontendPolicies: every route)'] = {'req_id': cfg.count("req_id:"), 'routes': cfg.count('- name: ')}
         call = fr.gateway_call('POST', '/providers/wanbexpress/v1/parcels', json.dumps({'ReferenceId': 'after-next-intent', 'Notes': 'rehearsal'}).encode())
         time.sleep(0.5)
         log_lines = [l for l in (fr.WORK / 'gateway.log').read_text(errors='replace').splitlines() if '\trequest ' in l]
