@@ -1,0 +1,89 @@
+{
+ "traffic_class": "INGRESS",
+ "pool": {
+  "name": "ingress-test",
+  "environment": "TEST",
+  "listen_port": 8081,
+  "bind_address": "127.0.0.1",
+  "admin_addr": "127.0.0.1:15000",
+  "stats_addr": "127.0.0.1:15020",
+  "readiness_addr": "127.0.0.1:15021",
+  "readback_port": 8443,
+  "publisher_identity": "spiffe://idp.test/gateway-control/publisher",
+  "tls_dir": "tls",
+  "jwt_issuer": "https://gk.idp.xyz",
+  "jwks_file": "tls/jwks.json",
+  "notes": "First ingress pool on the host. The only backend is a stand-in application; no product application is attached yet.",
+  "limiter": {
+   "host": "gateway-limiter.idp.test",
+   "port": 9445,
+   "tls_hostname": "gateway-limiter.idp.test",
+   "timeout": "1s"
+  }
+ },
+ "backends": [
+  {
+   "key": "standin",
+   "backend_service_ref": "service:idp-gateway/ingress-standin",
+   "hostname": "standin.ingress.idp.test",
+   "audiences": [
+    "ingress-standin"
+   ],
+   "caller_token": "STRIP",
+   "upstream_host": "backend-bridge.idp.test",
+   "upstream_port": 9443,
+   "upstream_tls": "VERIFY_REQUIRED",
+   "upstream_sni": "standin.bridge.idp.test",
+   "route_timeout": "9s",
+   "max_request_body": "1m"
+  }
+ ],
+ "routes": [
+  {
+   "intent_id": "gwi-standin-001",
+   "route_id": "standin-echo",
+   "backend": "standin",
+   "logical_path": "/v1/echo",
+   "allowed_methods": [
+    "GET",
+    "HEAD"
+   ],
+   "api_asset_ref": "apiasset:idp-gateway/ingress-standin/v1",
+   "authz_profile": "public-oidc-jwt-v1",
+   "approval_ref": "APPROVAL-PENDING-STANDIN",
+   "expected_generation": 0,
+   "transport": "HTTP",
+   "policy_bundle_ref": "policy:ingress-standard-v1"
+  },
+  {
+   "intent_id": "gwi-standin-002",
+   "route_id": "standin-item",
+   "backend": "standin",
+   "logical_path": "/v1/items/{item_id}",
+   "allowed_methods": [
+    "GET"
+   ],
+   "api_asset_ref": "apiasset:idp-gateway/ingress-standin/v1",
+   "authz_profile": "public-oidc-jwt-v1",
+   "approval_ref": "APPROVAL-PENDING-STANDIN",
+   "expected_generation": 0,
+   "transport": "HTTP",
+   "policy_bundle_ref": "policy:ingress-standard-v1"
+  },
+  {
+   "intent_id": "gwi-standin-003",
+   "route_id": "standin-items",
+   "backend": "standin",
+   "logical_path": "/v1/items/",
+   "allowed_methods": [
+    "POST"
+   ],
+   "api_asset_ref": "apiasset:idp-gateway/ingress-standin/v1",
+   "authz_profile": "public-oidc-jwt-v1",
+   "approval_ref": "APPROVAL-PENDING-STANDIN",
+   "expected_generation": 0,
+   "transport": "HTTP",
+   "policy_bundle_ref": "policy:ingress-standard-v1"
+  }
+ ]
+}

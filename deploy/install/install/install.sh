@@ -541,8 +541,19 @@ start)
   [ ! -e "$F/state/state.json" ] || echo "start: --force-hand-snapshot：手写快照会盖掉 Fabric 发的配置，登记表（authz/policy/policy.json）和状态文件不动，三处从此不一致；由 Fabric 重发一条意图，或 fabric-rollback 收拾" >&2
   [ -z "$FABRIC" ] || [ -s "$ROOT/authz/policy/policy.json" ] || { echo "start: 缺 $ROOT/authz/policy/policy.json，先跑 fabric（gateway-authz 的叠加文件挂的是这个目录）" >&2; exit 2; }
   compose config -q
-  if [ "$KIND" = ingress ]; then compose up -d agentgateway ${JWKS_URL:+jwks} ${BRIDGE_SPEC:+backend-bridge} gateway-limiter
-  else compose up -d agentgateway gateway-authz pdp-mtls ${JWKS_URL:+jwks} ${SF:+signer}; fi
+  # 切到 OTLP 通道（ADR-0033 工作包 4）：网关容器的日志驱动要从 syslog 换成 local。驱动是容器的创建参数，换驱动就是重建容器，而重建出来的
+  # 容器起来时放的是「最后一次确认的配置」。所以次序要保证没有一刻是「驱动已经是 local、在跑的配置里却还没有 otlp」：那一刻没有任何请求记录
+  # （2026-12-10 宿主机上入口池就是这样丢了三分半钟的记录）。办法：在跑的网关里没有 otlp 而这个池要 otlp 时，先不重建网关容器（--no-recreate），
+  # 先发布带 otlp 的配置（网关热换，记录经 OTLP 来，标准输出的副本被 logd 按标记丢掉），发布成功了才在最后的 compose up -d 里重建网关换驱动；
+  # 发布失败 set -e 在这里就停，容器没动。反方向（去掉 OTLP）相反：先重建（驱动回 syslog），再发布。
+  GW_UP=agentgateway
+  if [ -n "$OTLP" ] && [ -n "$(compose ps -q --status running agentgateway)" ] && ! grep -Eq '^ +otlp:' "$ROOT/pool/config/config.yaml" 2>/dev/null; then
+    echo "start: 在跑的网关配置里还没有 otlp：先发布，再重建网关容器换日志驱动（次序保证没有一刻既没有 otlp 又没有 syslog）"
+    compose up -d --no-recreate agentgateway
+    GW_UP=
+  fi
+  if [ "$KIND" = ingress ]; then compose up -d $GW_UP ${JWKS_URL:+jwks} ${BRIDGE_SPEC:+backend-bridge} gateway-limiter
+  else compose up -d $GW_UP gateway-authz pdp-mtls ${JWKS_URL:+jwks} ${SF:+signer}; fi
   # 操作员 CA 换了（单文件挂载钉 inode）才重建；没变什么也不碰。第一次开启时容器刚按新模型建好，里面的文件与磁盘上的一样。
   if [ -n "$OPS" ]; then
     if [ "$KIND" = ingress ]; then conf_sync gateway-limiter "$ROOT/pki/ops-ca.crt=/limiter/ops-ca.crt"

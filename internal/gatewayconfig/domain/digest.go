@@ -32,6 +32,9 @@ const (
 //     binds[*].listeners.<监听器名>.routes.<路由名>.inlinePolicies[*].jwtAuth.providers[*].keys（路由级的 jwtAuth，
 //     2026-12-02 见到：入口编译器发的就是这种，一份三把密钥的文件，同一次加载里两条路由列出的顺序就不同）。
 //     只有这两个列表这样处理，按它们在导出里的位置认；路由、规则等其它列表的顺序有意义，照原样；
+//   - 访问日志的 remove 列表（policies[*].policy.frontend.accessLog.remove）按字符串排序。网关把它当集合存，每次加载列出的顺序都可能不同
+//     （2026-12-10 在宿主机上见到：入口池的 [http.path, url.query]，同一份配置 14 次加载 9 次一个顺序、5 次另一个，发布因此两次 FAILED，
+//     「网关报的摘要不是预期的」；只有一项的列表不受影响，出站池没事）。它是集合，顺序没有意义；
 //   - 剩下的写成规范形式，取 SHA-256。
 //
 // 同一份快照由同一个版本的网关加载，在哪里加载、对象里的键以什么顺序输出、JWKS 里的密钥以什么顺序列出，
@@ -51,6 +54,7 @@ func PublishedDigest(dump []byte) (string, error) {
 	if err := sortJWKSKeys(published); err != nil {
 		return "", err
 	}
+	sortAccessLogRemove(published)
 	var canonical bytes.Buffer
 	if err := writeCanonical(&canonical, published); err != nil {
 		return "", err
@@ -171,6 +175,39 @@ func sortJWKSKeys(document map[string]any) error {
 		}
 	}
 	return nil
+}
+
+// sortAccessLogRemove 把 policies[*].policy.frontend.accessLog.remove（字符串集合）排序，原地改。不是预期的形状就不动。
+func sortAccessLogRemove(document map[string]any) {
+	policies, _ := document["policies"].([]any)
+	for _, entry := range policies {
+		policy, _ := entry.(map[string]any)
+		policy, _ = policy["policy"].(map[string]any)
+		frontend, _ := policy["frontend"].(map[string]any)
+		accessLog, _ := frontend["accessLog"].(map[string]any)
+		remove, ok := accessLog["remove"].([]any)
+		if !ok {
+			continue
+		}
+		names := make([]string, 0, len(remove))
+		for _, item := range remove {
+			name, isString := item.(string)
+			if !isString {
+				names = nil
+				break
+			}
+			names = append(names, name)
+		}
+		if names == nil {
+			continue
+		}
+		sort.Strings(names)
+		sorted := make([]any, len(names))
+		for i, name := range names {
+			sorted[i] = name
+		}
+		accessLog["remove"] = sorted
+	}
 }
 
 // sortProviderKeys 排一个 jwtAuth 对象里各 provider 的 keys。不是预期的类型就不动。

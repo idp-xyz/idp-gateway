@@ -48,9 +48,10 @@ def build(work: Path) -> dict[str, Path]:
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, PATH=f'{Path(GO).parent}:{os.environ["PATH"]}', CGO_ENABLED='0')
     bins = {}
-    for name in ('gateway-control', 'gateway-logd', 'provider-signer'):
+    for name in ('gateway-control', 'gateway-logd', 'provider-signer', 'digestcli'):
         bins[name] = out / name
-        r = subprocess.run([GO, 'build', '-o', str(bins[name]), f'./cmd/{name}'], cwd=ROOT, env=env, capture_output=True, text=True)
+        src = f'./tests/integration/bodies/digestcli' if name == 'digestcli' else f'./cmd/{name}'
+        r = subprocess.run([GO, 'build', '-o', str(bins[name]), src], cwd=ROOT, env=env, capture_output=True, text=True)
         if r.returncode:
             die(f'go build {name}: {r.stderr}')
     return bins

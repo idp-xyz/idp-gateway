@@ -20,7 +20,7 @@ import rig  # noqa: E402
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('suite', choices=['proofs', 'expressions', 'all'])
+    ap.add_argument('suite', choices=['proofs', 'expressions', 'digest', 'all'])
     ap.add_argument('--only', action='append', help='proofs: only these variants (standin, credhdr, hostile)')
     ap.add_argument('--keep', help='keep the work directory here (default: a temporary one, removed)')
     ap.add_argument('--quick', action='store_true', help='expressions: skip the all-code-points cost table (about a minute)')
@@ -32,6 +32,9 @@ def main() -> int:
     if args.suite in ('proofs', 'all'):
         import proofs
         failures += proofs.run_all(bins, work, only=set(args.only) if args.only else None)
+    if args.suite in ('digest', 'all'):
+        import digest
+        failures += digest.run_all(bins, work)
     if args.suite in ('expressions', 'all'):
         import expressions
         failures += expressions.run_all(bins, work, quick=args.quick)

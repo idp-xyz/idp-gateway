@@ -500,3 +500,27 @@ func TestPublishedDigestSortsBothJWKSKeyPositionsInOneDump(t *testing.T) {
 		t.Error("监听器级的 kid 变了，摘要没有变")
 	}
 }
+
+// 网关把 accessLog.remove 当集合，每次加载列出的顺序都可能不同（2026-12-10 宿主机上入口池的 OTLP 配置因此发布失败两次）。
+func TestPublishedDigestDoesNotDependOnTheOrderOfTheAccessLogRemoveList(t *testing.T) {
+	dump := func(remove string) []byte {
+		return []byte(`{"config":{},"policies":[{"policy":{"frontend":{"accessLog":{"remove":` + remove + `,"add":{"k":"v"}}}}}]}`)
+	}
+	a, err := PublishedDigest(dump(`["http.path","url.query"]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := PublishedDigest(dump(`["url.query","http.path"]`))
+	if a != b {
+		t.Fatalf("order changed the digest: %s %s", a, b)
+	}
+	// 内容变了仍然看得见；不是字符串的列表不动。
+	if c, _ := PublishedDigest(dump(`["http.path"]`)); c == a {
+		t.Fatal("a different set must give a different digest")
+	}
+	x, _ := PublishedDigest(dump(`[1,"a"]`))
+	y, _ := PublishedDigest(dump(`["a",1]`))
+	if x == y {
+		t.Fatal("a list that is not all strings is left as it is")
+	}
+}
