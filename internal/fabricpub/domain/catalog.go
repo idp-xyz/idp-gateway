@@ -36,6 +36,8 @@ type PoolSpec struct {
 	AccessLog         AccessLogSpec  `json:"access_log"`
 	FrontendLimits    *FrontendLimit `json:"frontend_limits,omitempty"`
 	Tracing           *TracingSpec   `json:"tracing,omitempty"`
+	// RecordBodies 原样留着，好让合并后的规格仍带着这个池的开关（ADR-0033 决策 9）。
+	RecordBodies *bool `json:"record_bodies,omitempty"`
 }
 
 // FrontendLimit 是池入口的并发上限。

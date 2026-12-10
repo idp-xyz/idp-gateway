@@ -54,7 +54,11 @@
         "notes": { "type": "string" },
         "tracing": { "$ref": "#/$defs/tracing" },
         "limiter": { "$ref": "#/$defs/limiter" },
-        "frontend_limits": { "$ref": "#/$defs/frontend_limits" }
+        "frontend_limits": { "$ref": "#/$defs/frontend_limits" },
+        "record_bodies": {
+          "description": "Record the request and response headers and bodies in the access log (ADR-0033 decision 9). Default true; false leaves every one of those fields out of the pool's configuration.",
+          "type": "boolean"
+        }
       }
     },
     "limiter": {

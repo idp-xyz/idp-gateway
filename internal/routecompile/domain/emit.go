@@ -96,12 +96,7 @@ func frontend(spec CompileSpec) *ynode {
 			)),
 		)),
 		yp("accessLog", ym(
-			yp("add", ym(
-				yp("authz_decision_id", ys(fixedAuthzDecision)),
-				yp("tenant_ref", ys(fixedTenantRef)),
-				yp("provider_reference_id", ys(spec.Pool.AccessLog.ProviderReferenceExpr)),
-				yp("provider_request_id", ys(spec.Pool.AccessLog.ProviderRequestExpr)),
-			)),
+			yp("add", ym(egressAccessLogFields(spec)...)),
 		)),
 	}
 	pairs = append(pairs, frontendLimitPairs(spec.Pool.FrontendLimits)...)
@@ -109,6 +104,20 @@ func frontend(spec CompileSpec) *ynode {
 		pairs = append(pairs, yp("tracing", tracingPolicy(spec.Pool.Tracing, true)))
 	}
 	return ym(pairs...)
+}
+
+// egressAccessLogFields 是出站访问日志里加的字段：两个对账编号，加上（池没有关掉时）头与正文（bodylog.go）。
+func egressAccessLogFields(spec CompileSpec) []ypair {
+	fields := []ypair{
+		yp("authz_decision_id", ys(fixedAuthzDecision)),
+		yp("tenant_ref", ys(fixedTenantRef)),
+		yp("provider_reference_id", ys(spec.Pool.AccessLog.ProviderReferenceExpr)),
+		yp("provider_request_id", ys(spec.Pool.AccessLog.ProviderRequestExpr)),
+	}
+	if recordBodies(spec.Pool.RecordBodies) {
+		fields = append(fields, bodyLogPairs(bodyLoggingFor(spec.Provider))...)
+	}
+	return fields
 }
 
 // frontendLimitPairs 写成 frontendPolicies 下的 http 与 tcp 两项。出站和入口共用这一处，输出不变。

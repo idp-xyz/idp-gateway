@@ -302,6 +302,9 @@ func TestCredentialPlacedInAnotherHeader(t *testing.T) {
 	spec := wanbSpec()
 	spec.Provider.CredentialScheme = "Bearer "
 	spec.Provider.CredentialHeader = "x-api-key"
+	// 头与正文的日志字段（bodylog.go）自己写着 "authorization"，它们另有测试（bodylog_test.go）；这里查的是转发与凭证的位置。
+	off := false
+	spec.Pool.RecordBodies = &off
 	art, err := Compile(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -337,6 +340,8 @@ func TestCredentialPlacedInAQueryParameter(t *testing.T) {
 	spec := wanbSpec()
 	spec.Provider.CredentialScheme = "Bearer "
 	spec.Provider.CredentialQueryParameter = "api_key"
+	off := false // 同上：日志字段另有测试
+	spec.Pool.RecordBodies = &off
 	art, err := Compile(spec)
 	if err != nil {
 		t.Fatal(err)

@@ -177,3 +177,39 @@ class EvidenceFiles(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AccessLogHeadersAndBodies(unittest.TestCase):
+    """ADR-0033: the access log of both carrier configurations records the headers and bodies, with the credential-like headers shortened in the
+    expression itself. The expressions are written by the route compiler (internal/routecompile/domain/bodylog.go); the Go golden test checks the
+    files equal its output. What this offline test pins is what must never come back: a header map logged whole, or a credential-like
+    header name missing from the shortening."""
+    NEW = {'req_id', 'req_h', 'req_h_masked', 'req_body', 'req_body_size', 'resp_h', 'resp_h_masked', 'resp_body', 'resp_body_size'}
+    FILES = {'wanbexpress': CONFIG, 'sfintl': yaml.safe_load(text('deploy/providers/sfintl/agentgateway.yaml'))}
+
+    def test_the_new_fields_are_there_and_nothing_logs_a_header_map_whole(self):
+        for name, config in self.FILES.items():
+            added = config['frontendPolicies']['accessLog']['add']
+            with self.subTest(file=name):
+                self.assertTrue(self.NEW <= set(added), self.NEW - set(added))
+                self.assertEqual(added['req_id'], 'uuid()')
+                for field, expression in added.items():
+                    self.assertNotIn(expression, ('request.headers', 'response.headers', 'request.body', 'response.body'),
+                                     f'{field} would log a raw map or body')
+                self.assertNotIn('url.query', json.dumps(added))  # ADR-0029: the query string stays out of the log
+                self.assertEqual(set(config['frontendPolicies']['accessLog']), {'add'})
+
+    def test_every_header_field_knows_the_credential_names_and_the_scheme_words(self):
+        for name, config in self.FILES.items():
+            added = config['frontendPolicies']['accessLog']['add']
+            scheme = {'wanbexpress': 'Hc-OweDeveloper', 'sfintl': 'Sf-OpenApi'}[name]
+            for field in ('req_h', 'req_h_masked', 'resp_h', 'resp_h_masked'):
+                with self.subTest(file=name, field=field):
+                    for needle in ('authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'x-forwarded-access-token',
+                                   'auth|token|secret|credential|passw|signature|session|key|cookie', 'idempotency-key'):
+                        self.assertIn(needle, added[field])
+            for field in ('req_h_masked', 'resp_h_masked'):
+                self.assertIn(f'"{scheme}"', added[field])
+                self.assertIn('".****"', added[field], 'a JWT loses its signature')
+                self.assertIn('.substring(size(c) - 4)', added[field], 'the long-value rule shows the last 4 characters')
+                self.assertNotIn('.substring(size(c) - 5)', added[field])

@@ -105,6 +105,8 @@ type IngressPool struct {
 	Limiter *IngressLimiter `json:"limiter,omitempty"`
 	// FrontendLimits 与出站同一个对象：不依赖限流服务的粗底线（ADR-0028 决定 3）。
 	FrontendLimits *FrontendLimit `json:"frontend_limits,omitempty"`
+	// RecordBodies：访问日志里记请求与应答的头和正文（ADR-0033 决策 9）。不写是开；false 时一个字段都不加。
+	RecordBodies *bool `json:"record_bodies,omitempty"`
 }
 
 // IngressLimiter 是到 gateway-limiter 的那一跳。这一跳是双向 TLS，证书用池的 tls_dir；
@@ -686,7 +688,7 @@ func ingressFrontend(spec IngressSpec) *ynode {
 }
 
 // ingressAccessLogFields 是访问日志里入口加的字段（ADR-0028 决定 7）：验过的租户与主体，
-// 有限流那一跳时再加它的判定编号。不记请求头的值，不记令牌；没有令牌的请求取不到 jwt 字段，这些行就没有调用方。
+// 有限流那一跳时再加它的判定编号。头与正文按 ADR-0033 记（bodylog.go），带凭证的头先缩短，整串的令牌不记；没有令牌的请求取不到 jwt 字段，这些行就没有调用方。
 // 后端不作为字段记：日志行本来就带路由名（含被拒绝的请求），路由经规格对应到后端；
 // 而 request.host 会随 urlRewrite 的 authority 改写变化（2026-12-02 量到：转发的请求是上游主机，
 // 改写之前被拒的请求是调用方的主机），同一个字段两种含义，会误导。
@@ -699,6 +701,10 @@ func ingressAccessLogFields(spec IngressSpec) []ypair {
 	}
 	if spec.Pool.Limiter != nil {
 		fields = append(fields, yp("limit_decision_id", ys(fixedAuthzDecision)))
+	}
+	// 头与正文（ADR-0033）：入口没有注入的承运商凭证，要防的主要是被拒绝的请求里调用方的令牌，规则与出站是同一份。
+	if recordBodies(spec.Pool.RecordBodies) {
+		fields = append(fields, bodyLogPairs(BodyLogging{})...)
 	}
 	return fields
 }

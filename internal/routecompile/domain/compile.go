@@ -135,6 +135,8 @@ type PoolSpec struct {
 	AccessLog         AccessLogSpec  `json:"access_log"`
 	FrontendLimits    *FrontendLimit `json:"frontend_limits,omitempty"`
 	Tracing           *TracingSpec   `json:"tracing,omitempty"`
+	// RecordBodies：访问日志里记请求与应答的头和正文（ADR-0033 决策 9）。不写是开；false 时一个字段都不加。
+	RecordBodies *bool `json:"record_bodies,omitempty"`
 }
 
 // FrontendLimit 是池入口的并发上限，给后续的流量治理用。不写就不出现在配置里。
