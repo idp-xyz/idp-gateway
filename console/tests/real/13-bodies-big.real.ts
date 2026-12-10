@@ -116,11 +116,11 @@ test("the page: time until the detail is usable, tab blocking while it renders, 
   const usable = Date.now() - t0;
   const domSize = await page.evaluate(() => document.querySelectorAll("*").length);
   console.log(`PAGE: detail usable after ${usable} ms; DOM elements ${domSize}; blocking time ${Math.round(await blocking(page))} ms, longest task ${Math.round(await longest(page))} ms`);
-  // 显示全部：再取剩下的 2 MiB（遮过的），渐进地排
+  // 加载全部正文：加载剩下的 2 MiB（遮过的），渐进地排
   const b0 = await blocking(page);
   const tAll = Date.now();
-  await req.getByRole("button", { name: "显示全部" }).click();
-  await expect(req.locator(".bd-partline")).toContainText("已全部显示", { timeout: 60000 });
+  await req.getByRole("button", { name: "加载全部正文" }).click();
+  await expect(req.locator(".bd-partline")).toContainText("已全部加载", { timeout: 60000 });
   const showAll = Date.now() - tAll;
   console.log(`PAGE: show all after ${showAll} ms; DOM elements ${await page.evaluate(() => document.querySelectorAll("*").length)}; extra blocking ${Math.round((await blocking(page)) - b0)} ms`);
   expect(showAll).toBeLessThan(5000);

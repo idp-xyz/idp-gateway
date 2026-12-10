@@ -72,7 +72,7 @@ function Block({ title, side, early, where }: { title: string; side: BodiesFacts
   const full = isFull(side) ? side : null;
   const [revealed, setRevealed] = useState<string | null>(null); // 展开的整份正文：只在这里，随这个请求一起没有
   const [wide, setWide] = useState(false);
-  // 遮过的正文：详情只给头一段（body_more 为真时），「显示全部」按需再取，仍然是遮过的；已取到多少字节记在 loaded
+  // 遮过的正文：详情只给头一段（body_more 为真时），「加载全部正文」按需再取，仍然是遮过的；已取到多少字节记在 loaded
   const [maskedText, setMaskedText] = useState(full?.body ?? "");
   const [loaded, setLoaded] = useState(full?.body_shown ?? 0);
   const [more, setMore] = useState(full?.body_more ?? false);
@@ -113,7 +113,7 @@ function Block({ title, side, early, where }: { title: string; side: BodiesFacts
   const paging = { wasPaged, partial, loaded, total: full?.body_total ?? 0, loading, loadErr, onShowAll: () => void showAll() };
   const summary = full
     ? full.body_state === "recorded"
-      ? `${shape ? KIND_WORD[shape.kind] : ""}${side.body_size !== null ? `，${bytes(side.body_size)}` : ""}${side.body_truncated ? "，已截断" : ""}${partial ? `，显示前 ${fmtSize(loaded)}` : ""}`
+      ? `${shape ? KIND_WORD[shape.kind] : ""}${side.body_size !== null ? `，${bytes(side.body_size)}` : ""}${side.body_truncated ? "，已截断" : ""}${partial ? `，只加载了前 ${fmtSize(loaded)}` : ""}`
       : full.body_state === "empty"
         ? "没有正文"
         : "正文没有记"
@@ -265,7 +265,7 @@ function FullBlock(p: {
   }
   const hidden = side.body_masked && revealed === null;
   const copyText = shape ? stripMarks(shape.text) : "";
-  const copyWhat = paging.partial ? `已显示的前 ${fmtSize(paging.loaded)}` : `${title}正文`;
+  const copyWhat = paging.partial ? `已加载的前 ${fmtSize(paging.loaded)}` : `${title}正文`;
   const inM = p.inModal ? "（放大）" : "";
   return (
     <div className="bd-body-wrap">
@@ -287,12 +287,11 @@ function FullBlock(p: {
             <div className="bd-partline" data-partial={paging.partial ? "true" : "false"}>
               <p>
                 正文共 {fmtSize(revealed !== null ? new TextEncoder().encode(revealed).length : side.body_total)}，
-                {paging.partial ? `现在显示前 ${fmtSize(paging.loaded)}` : "已全部显示"}
-                {revealed !== null ? "（整份，没遮）" : ""}。
+                {paging.partial ? `现在只加载了前 ${fmtSize(paging.loaded)}（仍是遮住的）` : revealed !== null ? "已全部加载（整份，没遮）" : "已全部加载（仍是遮住的）"}。
               </p>
               {paging.partial ? (
                 <button type="button" className="btn btn-sm" disabled={paging.loading} onClick={paging.onShowAll}>
-                  {paging.loading ? "正在取…" : "显示全部"}
+                  {paging.loading ? "正在加载…" : "加载全部正文"}
                 </button>
               ) : null}
             </div>
@@ -323,7 +322,7 @@ function FullBlock(p: {
           <div className="bd-actions">
             <CopyText text={copyText} what={copyWhat} />
           </div>
-          {paging.partial ? <p className="hint bd-copy-note">复制的只是已显示的这一部分，不是正文的全部；要全部先点「显示全部」。</p> : null}
+          {paging.partial ? <p className="hint bd-copy-note">复制的只是已加载的这一部分，正文没加载完；要全部先点「加载全部正文」（它加载的仍是遮住的，要看没遮的用「显示完整」）。</p> : null}
           {revealed !== null ? <p className="hint bd-reveal-note">这一次展开已经记入修改记录。离开这个请求或刷新页面就回到遮住的样子。</p> : null}
           {err ? <ErrorNotice error={err} /> : null}
         </>

@@ -1,7 +1,7 @@
-// 大正文（ADR-0033 工作包 4 的控制台一半）：详情只给头一段，「显示全部」再取，渐进地排，复制说清楚复制的是哪一部分，放大看一样，
+// 大正文（ADR-0033 工作包 4 的控制台一半）：详情只给头一段，「加载全部正文」再取，渐进地排，复制说清楚复制的是哪一部分，放大看一样，
 // 展开整份不再取更多段也只写一行审计。在替身上：顺丰池第 3 行的请求是约 330 KB 的 JSON（出货单数组，带个人信息字段），应答是约 220 KB 的文字；
 // 分段由真的遮罩算好放在 fixtures 里（internal/opsconsole/application/stubfixtures_test.go 核对）。2 MiB 的真实数字在 tests/real/13-bodies-big.real.ts。
-// 截图：requests-bodies-big-…（头一段、显示全部之后、放大看）。
+// 截图：requests-bodies-big-…（头一段、加载全部正文之后、放大看）。
 import { expect, test, type Page } from "@playwright/test";
 import fs from "node:fs";
 import { expectClean, log, lowContrastText, noHorizontalOverflow, shot, shotViewport, smallTargets, start, unnamedControls, visit, waitContent } from "./helpers";
@@ -47,16 +47,16 @@ test("the page shows the first part, says how much there is, copies only what is
   await open(page);
   const req = block(page, "req");
   const line = req.locator(".bd-partline");
-  await expect(line).toContainText(/正文共 \d+(\.\d+)? KB，现在显示前 100 KB/);
+  await expect(line).toContainText(/正文共 \d+(\.\d+)? KB，现在只加载了前 100 KB（仍是遮住的）/);
   await expect(line).toHaveAttribute("data-partial", "true");
-  await expect(line.getByRole("button", { name: "显示全部" })).toBeVisible();
+  await expect(line.getByRole("button", { name: "加载全部正文" })).toBeVisible();
   await expect(req.locator(".bd-maskline")).toContainText("整份正文里有");
   await expect(req.locator("pre.bd-view")).not.toContainText("SHP-00001049");
   const shown = await req.locator("pre.bd-view").innerText();
   // 复制：只是显示的这一部分，按钮和旁边的话都这么说
-  const copy = req.getByRole("button", { name: /^复制已显示的前 100 KB$/ });
+  const copy = req.getByRole("button", { name: /^复制已加载的前 100 KB$/ });
   await expect(copy).toBeVisible();
-  await expect(req).toContainText("复制的只是已显示的这一部分");
+  await expect(req).toContainText("复制的只是已加载的这一部分");
   await copy.click();
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   expect(copied.length).toBeGreaterThan(10_000);
@@ -80,10 +80,10 @@ test("show all: asks for the rest once (masked), the line says it is all shown, 
   const s = await start(page, context, "normal");
   await open(page);
   const req = block(page, "req");
-  await req.getByRole("button", { name: "显示全部" }).click();
-  await expect(req.locator(".bd-partline")).toContainText("已全部显示");
+  await req.getByRole("button", { name: "加载全部正文" }).click();
+  await expect(req.locator(".bd-partline")).toContainText("已全部加载");
   await expect(req.locator(".bd-partline")).toHaveAttribute("data-partial", "false");
-  await expect(req.getByRole("button", { name: "显示全部" })).toHaveCount(0);
+  await expect(req.getByRole("button", { name: "加载全部正文" })).toHaveCount(0);
   const calls = (await log(s)).filter((r) => r.path === "/v1/requests/body");
   expect(calls).toHaveLength(1);
   expect(calls[0].query).toMatchObject({ pool: "sfintl", req_id: ID, side: "req", offset: String(reqPart.next), limit: String(8 << 20) });
@@ -97,7 +97,8 @@ test("show all: asks for the rest once (masked), the line says it is all shown, 
   for (const secret of ["person1049@mail-example.test", "Recipient Number 1049", "4155" + "0001049"]) expect(copied).not.toContain(secret); // 全部显示还是遮过的
   expect(copied).toContain("415****1049"); // 最后一个出货单的电话：遮过的样子
   expect(reqCase.masked_count).toBeGreaterThan(1000);
-  await expect(req.getByText("复制的只是已显示的这一部分")).toHaveCount(0);
+  await expect(req.getByText("复制的只是已加载的这一部分")).toHaveCount(0);
+  await expect(req.locator(".bd-partline")).toContainText("已全部加载（仍是遮住的）");
   await expectClean(s);
 });
 
@@ -105,8 +106,8 @@ test("rendering is progressive: the first lines at once, the rest as the region 
   await start(page, context, "normal");
   await open(page);
   const req = block(page, "req");
-  await req.getByRole("button", { name: "显示全部" }).click();
-  await expect(req.locator(".bd-partline")).toContainText("已全部显示");
+  await req.getByRole("button", { name: "加载全部正文" }).click();
+  await expect(req.locator(".bd-partline")).toContainText("已全部加载");
   const region = req.getByRole("region", { name: "请求正文" });
   await expect(region.locator(".bd-sentinel")).toHaveCount(1); // 还有行没排
   const domBefore = await region.locator("mark.bd-mask").count();
@@ -121,29 +122,29 @@ test("rendering is progressive: the first lines at once, the rest as the region 
   expect(await region.locator("mark.bd-mask").count()).toBeGreaterThan(domBefore);
 });
 
-test("the wide view shows the same parts, and 显示全部 in it fills the block behind too", async ({ page, context }) => {
+test("the wide view shows the same parts, and 加载全部正文 in it fills the block behind too", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await open(page);
   await block(page, "req").getByRole("button", { name: "放大看" }).click();
   const dialog = page.getByRole("dialog", { name: "请求：请求头与正文" });
-  await expect(dialog.locator(".bd-partline")).toContainText("现在显示前 100 KB");
-  await expect(dialog.getByRole("button", { name: "显示全部" })).toBeInViewport();
+  await expect(dialog.locator(".bd-partline")).toContainText("现在只加载了前 100 KB（仍是遮住的）");
+  await expect(dialog.getByRole("button", { name: "加载全部正文" })).toBeInViewport();
   await shotViewport(page, "requests-bodies-big-wide", "light", 1440, "normal");
-  await dialog.getByRole("button", { name: "显示全部" }).click();
-  await expect(dialog.locator(".bd-partline")).toContainText("已全部显示");
+  await dialog.getByRole("button", { name: "加载全部正文" }).click();
+  await expect(dialog.locator(".bd-partline")).toContainText("已全部加载");
   await page.keyboard.press("Escape");
-  await expect(block(page, "req").locator(".bd-partline")).toContainText("已全部显示"); // 同一份状态
+  await expect(block(page, "req").locator(".bd-partline")).toContainText("已全部加载"); // 同一份状态
   expect((await log(s)).filter((r) => r.path === "/v1/requests/body")).toHaveLength(1);
 });
 
 test("keyboard: the button is reachable and Enter loads the rest; the focus stays on a control", async ({ page, context }) => {
   await start(page, context, "normal");
   await open(page);
-  const button = block(page, "req").getByRole("button", { name: "显示全部" });
+  const button = block(page, "req").getByRole("button", { name: "加载全部正文" });
   await button.focus();
   await expect(button).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(block(page, "req").locator(".bd-partline")).toContainText("已全部显示");
+  await expect(block(page, "req").locator(".bd-partline")).toContainText("已全部加载");
   // 长正文的区域可以聚焦、能用键盘滚
   const region = block(page, "req").getByRole("region", { name: "请求正文" });
   await region.focus();
@@ -157,10 +158,9 @@ test("reveal of a big body gives the whole text once; no part is fetched afterwa
   const req = block(page, "req");
   await req.getByRole("button", { name: "显示完整" }).click();
   await expect(req.getByText("已显示完整，已记入修改记录")).toBeVisible();
-  await expect(req.locator(".bd-partline")).toContainText("（整份，没遮）");
-  await expect(req.locator(".bd-partline")).toContainText("已全部显示");
+  await expect(req.locator(".bd-partline")).toContainText("已全部加载（整份，没遮）");
   await expect(req.getByRole("region", { name: "请求正文" })).toContainText("Recipient Number 0");
-  await expect(req.getByRole("button", { name: "显示全部" })).toHaveCount(0);
+  await expect(req.getByRole("button", { name: "加载全部正文" })).toHaveCount(0);
   const l = await log(s);
   expect(l.filter((r) => r.path === "/v1/requests/body")).toHaveLength(0);
   expect(l.filter((r) => r.path === "/v1/requests/body/reveal")).toHaveLength(1);
@@ -173,7 +173,7 @@ test("reveal of a big body gives the whole text once; no part is fetched afterwa
 test("a viewer has no way to the parts: no button, and a hand-made request is 403", async ({ page, context }) => {
   await start(page, context, "viewer");
   await open(page);
-  await expect(bodies(page).getByRole("button", { name: /显示全部|显示完整|放大看/ })).toHaveCount(0);
+  await expect(bodies(page).getByRole("button", { name: /加载全部正文|显示完整|放大看/ })).toHaveCount(0);
   const r = await page.evaluate(async () => {
     const x = await fetch("/ops/v1/requests/body?pool=sfintl&ts=2026-12-09T07:57:10Z&req_id=7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0004&side=req");
     return { status: x.status, text: await x.text() };
@@ -191,8 +191,8 @@ for (const width of [1440, 390]) {
         await page.emulateMedia({ colorScheme: scheme });
         await open(page);
         if (state === "all shown") {
-          await block(page, "req").getByRole("button", { name: "显示全部" }).click();
-          await expect(block(page, "req").locator(".bd-partline")).toContainText("已全部显示");
+          await block(page, "req").getByRole("button", { name: "加载全部正文" }).click();
+          await expect(block(page, "req").locator(".bd-partline")).toContainText("已全部加载");
         }
         await expectClean(s);
         await noHorizontalOverflow(page);
