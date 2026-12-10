@@ -6,7 +6,9 @@
     mkfabric.py check     --snapshot 手写快照 --policy authz/policy.json --compiled-gateway 编出的 yaml --compiled-policy 编出的登记表
     mkfabric.py open      <state.json>                 打印还没有结局的记录条数（0 才算没有在途的发布）
     mkfabric.py unit      --pool-name … --root … --user … --group … --listen … --target-id … --identity …
-                          --readback-port … --authz-port … --staging-image … --staging-port …   → 标准输出是单元
+                          --readback-port … --authz-port … --staging-image … --staging-port …
+                          [--ops-listen host:port --ops-client-ca 文件 --ops-identity URI]   → 标准输出是单元
+                          --ops-*（ADR-0032 决策 10）三项一起给才开状态口；不给就一字不加
 
 池的输入是 deploy/providers/<承运商>/compile-spec.json（样例值）加本机的值：签发者、调用方主机名来自 site.env，
 租户、客户端和账户来自这个池已经在用的 authz/policy.json。这样编出来的登记表和那份文件里的行是同一批行，
@@ -204,6 +206,11 @@ WantedBy={name}.service
 """
 
 
+OPS_FLAGS = ('ops-listen', 'ops-client-ca', 'ops-identity')
+# 状态口跟在 ExecStart 的最后一行后面；用的是 --tls-cert/--tls-key 那一张服务端证书（gateway-fabric 的 ops.go）。
+_LAST = '--staging-container-port 8443\nRestart=always\n'
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -218,6 +225,8 @@ def main(argv=None):
     p = sub.add_parser('unit')
     for k in ('pool-name', 'root', 'user', 'group', 'listen', 'target-id', 'identity', 'authz-port', 'readback-port', 'staging-image', 'staging-port'):
         p.add_argument('--' + k, required=True)
+    for k in OPS_FLAGS:
+        p.add_argument('--' + k, default='')
     a = ap.parse_args(argv)
     try:
         if a.cmd == 'base':
@@ -240,9 +249,16 @@ def main(argv=None):
         elif a.cmd == 'unit':
             root = a.root.rstrip('/')
             assert os.path.isabs(root), '--root 要是绝对路径'
-            sys.stdout.write(UNIT.format(name=a.pool_name, root=root, user=a.user, group=a.group, listen=a.listen, target=a.target_id,
-                                         identity=a.identity, authz_port=a.authz_port, readback=a.readback_port,
-                                         image=a.staging_image, staging_port=a.staging_port))
+            unit = UNIT.format(name=a.pool_name, root=root, user=a.user, group=a.group, listen=a.listen, target=a.target_id,
+                               identity=a.identity, authz_port=a.authz_port, readback=a.readback_port,
+                               image=a.staging_image, staging_port=a.staging_port)
+            ops = [getattr(a, k.replace('-', '_')) for k in OPS_FLAGS]
+            if any(ops):
+                if not all(ops):
+                    raise Refused('--ops-listen、--ops-client-ca、--ops-identity 要一起给')
+                assert unit.count(_LAST) == 1, 'UNIT 的 ExecStart 末行变了，这里要跟着改'
+                unit = unit.replace(_LAST, '--staging-container-port 8443 \\\n    ' + ' '.join(f'--{k} {v}' for k, v in zip(OPS_FLAGS, ops)) + '\nRestart=always\n')
+            sys.stdout.write(unit)
     except Refused as e:
         print('mkfabric:', e, file=sys.stderr)
         return 1

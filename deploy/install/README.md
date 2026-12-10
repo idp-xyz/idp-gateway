@@ -11,7 +11,7 @@
 | 路径 | 是什么 |
 |---|---|
 | `make-bundle.sh` | 从一个提交的干净导出里编出五个池用的二进制，另有运维控制台用的 `gateway-console`、`gateway-logd`（放 `ops/bin/`）和页面（`ops/ui/`，在导出里 `npm ci` 加 `npm run build`，两遍构建逐字节相同）。五个池用的二进制是（`gateway-control`、`gateway-authz`、`provider-signer`、`gateway-limiter`、`gateway-fabric`），连同下面的文件和 `deploy/compose`、`deploy/providers` 里的文件装成一个目录（装机包） |
-| `mkunits.py` | 由 `deploy/compose` 的两个 systemd 单元，给一个命名的池（`--pool-name`）和它的根目录（`--root`）生成带项目名、叠加文件和 `--tend` 的版本，单元名取自池名 |
+| `mkunits.py` | 由 `deploy/compose` 的两个 systemd 单元，给一个命名的池（`--pool-name`）和它的根目录（`--root`）生成带项目名、叠加文件和 `--tend` 的版本，单元名取自池名；`site.env` 写了 `KEEPER_OPS_PORT` 时另给看守加操作员口的五项 `--ops-*`（`KEEPER_OPS_ROLLBACK=1` 再加回滚的开关和离线加载的七项），不写就一字不加 |
 | `install/ops.sh`、`install/mkops.py`、`ops.env.example` | 运维控制台（ADR-0031）的整机安装：`install.sh <ops.env> ops`（和 `ops-status`）。账号、目录、二进制与页面、池清单、客户端证书、名单、登录代理的 compose 与密钥、四个单元；`ops.env` 的每项一行说明。见下面「运维控制台」 |
 | `compose/oauth2-proxy.yml`、`oauth2-proxy.yaml`、`nginx-ops-location.example.conf`、`nginx-ops-zone.example.conf` | 控制台前面的登录代理（oauth2-proxy 容器，按摘要锁定）和宿主机 nginx 在 gw 站点上的 `/ops/` 入口。不进池的 `compose/`：在包里放 `ops/` 下 |
 | `compose/gateway-authz-ops.yml`、`gateway-limiter-ops.yml` | 让运维控制台管这个池的叠加文件，由 `site.env` 的 `OPS_CA_FILE`（出站池另有 `OPS_AUTHZ_PORT`）开关加进文件列表（下面「运维控制台」的「让池给控制台管」） |
@@ -348,13 +348,16 @@
 | `idp-gateway-ops-logd.service` | `gateway-logd`，UDP `127.0.0.1:5140`，按池按天写 JSONL，留 14 天、目录上限 `LOG_MAX_SIZE` | 账号 `idp-ops-logd`；只有 `logs/` 可写 |
 | `idp-gateway-ops-jwks.service` | `gateway-control sync-jwks`（ADR-0015），每 15 秒同步 Gatekeeper 的 JWKS 到 `$OPS_ROOT/jwks/jwks.json`（0644） | 专用账号 `idp-ops-jwks`（不是控制台的账号）：控制台只读它，被攻破也改不了验签的密钥。不用 `DynamicUser`：它的状态目录在 0700 的 `/var/lib/private` 下，控制台读不到（2026-12-03 宿主机上撞到） |
 | `idp-gateway-ops-login.service` | oauth2-proxy 容器（compose 项目 `idp-gateway-ops-login`），`network_mode: host`，只听 `127.0.0.1:4180` | root 起 compose；容器不是 root、没有 capability、根文件系统只读 |
-| nginx 的 `location ^~ /ops/` | gw.idp.xyz 站点里加一段（`ops/nginx/`），`/ops/oauth2/` 上 `limit_req` | 宿主机 nginx |
+| nginx 的 `location ^~ /ops/` | gw.idp.xyz 站点里加一段（`ops/nginx/`），`/ops/oauth2/` 上 `limit_req`；里面嵌套精确匹配 `/ops/v1/pools/rollback` 的一段，读超时 130 秒（别的接口 15 秒） | 宿主机 nginx |
+| 看守的操作员口（ADR-0032 决策 9、11） | `site.env` 写 `KEEPER_OPS_PORT` 的池：看守（`<池名>-keep.service`）多听 `127.0.0.1:<端口>`，双向 TLS，只认运维控制台客户端 CA 签的、身份 `spiffe://idp.xyz/ops-console` 的证书，服务 `GET /v1/ops/releases`、`/releases/{n}/routes`、`/releases/{n}/diff`；`KEEPER_OPS_ROLLBACK=1` 再服务 `POST /v1/ops/rollback`。服务端证书 `$ROOT/pki/keeper-ops.{crt,key}`（池自己的 CA 签，名字 `keeper-ops.idp.test`，一年，私钥 0600 属池的账号）。池清单里的 `keeper_ops` | 池的账号（看守本来就是它）；控制台只读 `keeper-ops.crt` 和 `ca.crt` |
+| Fabric 的状态口（ADR-0032 决策 10） | `site.env` 写 `FABRIC_OPS_PORT` 的 Fabric 池：`<池名>-fabric.service`（gateway-fabric）多听 `127.0.0.1:<端口>`，`GET /v1/ops/fabric-status`；用的服务端证书就是 gateway-fabric 的那一张（名字 `FABRIC_SERVER_NAME`）。池清单里的 `fabric_status`；有它的池控制台认作「Fabric 发布的」，不给回滚 | 池的账号 |
+| `$OPS_ROOT/etc/callers.json` | 调用方名单（调用方的名字；ADR-0032 决策 7），`ops.env` 写了 `CALLERS_FILE` 才给控制台加 `--callers-file`；由 root 用 `gk/onboard_client.py export-callers` 写，见下面「调用方名单」 | `0640 root:idp-ops-console` |
 
-`$OPS_ROOT`（缺省 `/opt/idp-gateway/ops`）下：`bin/`、`ui/`（root）；`etc/roles.json`、`etc/pools.json`（root 写、控制台组可读，`0640 root:idp-ops-console`）；`ca/`（运维控制台客户端 CA：`ca.crt` 0644，`ca.key` 0600 只有 root 读，`ops-console.crt`）；`console/`（`0700`，控制台账号：客户端证书 `client.crt` 与私钥 `client.key`（`0600`），`console-audit.jsonl` `0600`）；`logs/`（`2750 idp-ops-logd:idp-ops-console`，setgid：logd 建的池目录和天文件继承控制台的组，天文件 `0640`）；`login/`（`0700` root：`.env` 没有密钥，`secrets.env` `0600` 有客户端密钥和 cookie 密钥）；`units/`（生成的单元，只生成，不装进 `/etc/systemd/system`）。
+`$OPS_ROOT`（缺省 `/opt/idp-gateway/ops`）下：`bin/`、`ui/`（root）；`etc/roles.json`、`etc/pools.json`、可选的 `etc/callers.json`（root 写、控制台组可读，`0640 root:idp-ops-console`）；`ca/`（运维控制台客户端 CA：`ca.crt` 0644，`ca.key` 0600 只有 root 读，`ops-console.crt`）；`console/`（`0700`，控制台账号：客户端证书 `client.crt` 与私钥 `client.key`（`0600`），`console-audit.jsonl` `0600`）；`logs/`（`2750 idp-ops-logd:idp-ops-console`，setgid：logd 建的池目录和天文件继承控制台的组，天文件 `0640`）；`login/`（`0700` root：`.env` 没有密钥，`secrets.env` `0600` 有客户端密钥和 cookie 密钥）；`units/`（生成的单元，只生成，不装进 `/etc/systemd/system`）。
 
 **`gateway-logd` 的流量计数（ADR-0032 工作包 3）。** 除了按天的日志文件，新的 `gateway-logd` 还在同一个日志目录（`logs/`）里写三样东西，都由它自己写、控制台只读：`<池>/<日期>.stats.jsonl`（每分钟一格：按后端的请求数、五类、被拦下的原因、网关 5xx、延迟直方图，和每小时的调用方表）、`_logd/alive.json`（存活标记，每 5 秒写一次，带每个池最后一行是什么时候收到的）、`_logd/pending.json`（最近 6 分钟还没定下来的数，每 30 秒重算一次）。它们与天文件同保留期、同算进 `LOG_MAX_SIZE`，权限同天文件（`--file-mode`、`--dir-mode`，`_logd/` 目录建出来时继承 `logs/` 的组）；缺了或写坏了，`gateway-logd` 起来时在后台从天文件重建，不挡收日志。一分钟结束 6 分钟之后才落盘（拼一条请求的窗口是 5 分钟）。新参数都有缺省值，**已经装着的单元不用改**就能用新的二进制：`--alive-every 5s`、`--stats-every 30s`、`--settle-lag 6m`、`--max-callers 200`（每个池每小时的调用方表留多少个，其余并进「其它」）；`gateway-logd --help` 有说明。存活标记超过 2 分钟没动，控制台的总览报「日志收集没在跑」（控制台的 `--log-stale-after`，缺省 2m）；没有标记文件（旧的 `gateway-logd`）同样会报，升级 `gateway-logd` 就好。重启时 UDP 收不到的那一段没有记录，计数里那几分钟显示为「没有数据」，不是 0。装到宿主机是单独的一步，这里没有动单元与脚本。
 
-池清单由各池的 `site.env` 生成（看守的指标地址、限流服务管理口或 gateway-authz 操作员口的端口、各池 CA 的公开证书、日志里的池名）。
+池清单由各池的 `site.env` 生成（看守的指标地址、限流服务管理口或 gateway-authz 操作员口的端口、各池 CA 的公开证书、日志里的池名；ADR-0032 起还有看守操作员口 `keeper_ops`（`KEEPER_OPS_PORT`）与 Fabric 状态口 `fabric_status`（`FABRIC_OPS_PORT`、`FABRIC_SERVER_NAME`），写了才有）。池清单只在控制台启动时读，改了要重启控制台。
 
 **让池给控制台管（2026-12-03）。** 控制台只带**一张客户端证书**，由整机一份的「运维控制台客户端 CA」签（`$OPS_ROOT/ca/`，`ops` 第一次跑时做；证书 `spiffe://idp.xyz/ops-console`，只有 `clientAuth`，一年，CA 带名字约束：URI 主机只能是 `idp.xyz`）。每个池信这张 CA，**只在专给操作员写的口上**信，不在网关的数据路径上：入口池是限流服务的管理口（`--admin-client-ca`），出站池是 `gateway-authz` 的操作员口（`--ops-listen`、`--ops-client-ca`、`--ops-identity`，只提供撤销、恢复、封禁、解封和两张表的读，别的路径是 404）。开关在池的 `site.env`：`OPS_CA_FILE=$OPS_ROOT/ca/ca.crt`，出站池另写 `OPS_AUTHZ_PORT=<回环端口>`；`layout` 把 CA 的公开证书拷成 `$ROOT/pki/ops-ca.crt`，出站池另建可写的状态目录 `$ROOT/authz/state`（撤销表和封禁表，根文件系统仍只读）；叠加文件 `gateway-authz-ops.yml` 排在所有叠加文件的最后，把万邦/顺丰、接不接 Fabric 的几种 `command` 并成一条（`tests/contracts/test_ops_overlay.py` 对四种池各验一遍）。每个池的服务端证书仍由池自己的 CA 签，控制台按池验（池清单里每个池写自己 CA 的公开部分）。一个池的 CA 签的证书上不了别的池，操作员 CA 签的证书上不了任何池的网关一路。可以管几个入口池。
 
@@ -370,6 +373,103 @@
 4. 换进新的控制台单元，`systemctl restart idp-gateway-ops-console`（单元里的客户端证书换成 `client.{crt,key}`，没有了 `--client-ca`）。从第 3 步入口池重建到这一步之间，旧证书对着已经只信操作员 CA 的管理口，控制台管不了入口池（总览里它「读不到」）。
 5. 旧的 `console/ops-console.{crt,key}` 现在没有用了，`rm` 掉。
 6. 加第二个入口池：它的 `site.env` 写 `OPS_CA_FILE`，列进 `POOL_SITE_ENVS`，再跑一遍 `ops`（池清单多一项），重启控制台。
+
+### 调用方名单（ADR-0032 决策 7）
+
+「调用方」页和请求日志里把调用方的 `sub`（Gatekeeper 的客户端 id）显示成名字，靠一份名单文件。名单由 `gk/onboard_client.py export-callers` 从 Gatekeeper 读出来写成，控制台只读它，没有改它的口。
+
+**这条命令要读生产 Gatekeeper（`gk.idp.xyz`）的管理接口，每次跑都要所有者当次的同意，以前的同意不算。** 它只读（每个租户读一次客户端列表），不改 Gatekeeper；但它用的是管理密钥。
+
+在装机包的目录里，用 root，管理密钥只从环境变量读，不进命令行和 shell 历史：
+
+```
+read -rs ADMIN_API_KEY && export ADMIN_API_KEY
+python3 gk/onboard_client.py export-callers --admin-url https://gk.idp.xyz \
+    --tenant <租户 id>=<租户的名字>:internal --tenant <另一个租户 id>=<名字>:external \
+    --out /opt/idp-gateway/ops/etc/callers.json
+unset ADMIN_API_KEY
+chown root:idp-ops-console /opt/idp-gateway/ops/etc/callers.json && chmod 0640 /opt/idp-gateway/ops/etc/callers.json
+```
+
+`--admin-url` 是 login-consent 的根地址，不带 `/admin/api`。`--tenant` 每个要列的租户写一次，`internal` 或 `external` 是页面上的分类；租户不存在就拒绝，什么也不写。`--out` 原子写（先写临时文件再改名），权限 `0640`，覆盖旧的；组属主脚本不管，要自己改成控制台的组（上面第三行），否则控制台读不到（属主 root、组 root、`0640`）。控制台拒绝符号链接和组或别人可写的文件。
+
+接上控制台：`ops.env` 加 `CALLERS_FILE=/opt/idp-gateway/ops/etc/callers.json`（只能是 `$OPS_ROOT/etc/` 里的文件），跑一遍 `ops`（把已有文件的属主与权限放对；单元里多一行 `--callers-file`），换进新的控制台单元，重启控制台。**先导出、再写这一项**：不写，页面是「没有配置」；写了而文件还不在，页面是「读不到」（`the file does not exist`，每次请求再试一次，文件一出现就读到）。名单变了控制台自己重读，之后重新导出不用重启。两处量到的细节：文件已经被组可写时控制台报 `must not be writable by group or others`，`ops` 把权限改成 0640 之后控制台**不会马上重读**（它按文件的大小和修改时间判断变没变，改权限不算）：`touch` 一下那个文件，或重新导出一次。名单里没有的调用方页面照常显示它的 `sub`。
+
+### 从 `4a8367a` 的包升级到这一版（ADR-0032）
+
+这一版比 `4a8367a` 多的东西，装机脚本现在都能装：看守的操作员口（控制台读发布历史、路由和差别）、可选的回滚、Fabric 的状态口、调用方名单，和回滚要的两层代理超时。下面是对着这样一台机器写的：`4a8367a` 的包装了三个池，入口池 `ingress`（限流服务，`LIMITER_ADMIN_PORT`）、出站池 `sfintl`（手写快照发布，`OPS_AUTHZ_PORT`）、出站池 `wanbexpress`（由 gateway-fabric 发布，`FABRIC_*`）；三个 `site.env` 已经有 `OPS_CA_FILE`、`STAGING_PORT`、`GATEWAY_IMAGE`；`$OPS_ROOT` 下的控制台和 `gateway-logd` 二进制已经手工换成 `29cd806`，单元和 `pools.json` 还是 `4a8367a` 生成的。
+
+**这一版的包（`29cd806` 起）里 `deploy/compose` 与 `deploy/install/compose` 的 compose 文件和 `4a8367a` 的一字不差**（`git diff 4a8367a 29cd806 -- deploy/` 只有 README、`gk/onboard_client.py` 与它的测试、`mkfabric.py` 的三行，没有 compose 文件）。所以升级里没有一步会因为 compose 模型变了而重建池的容器。二进制变了的有：`gateway-control`（看守，宿主机进程）、`gateway-fabric`（宿主机进程）、`gateway-console`、`gateway-logd`，以及两个在容器里跑的：`gateway-limiter`（多了用量的读口）和 `gateway-authz`（令牌桶多了只读的统计，行为不变）；`provider-signer` 的源码没变。容器里的两个二进制是单文件绑定挂载：`layout` 用 `install` 换文件，换的是新 inode，**在跑的容器仍然是旧二进制，直到它被重建**；`start` 只在 compose 模型变了或它比较的几个配置文件变了才重建，二进制变了它看不到，所以**升级的步骤里 `start` 一个容器都不会重建**。这也是下面不跑 `config`、`start` 的原因：快照、配置、compose 模型都没变，跑它们只会重发布同一份快照。要让限流服务用上新二进制（控制台的用量页要它），见最后的「可选」。
+
+开发机上把这条路演练过（`4a8367a` 的包装一个入口池，再按下面升级，非 root、没有 systemd，单元里的命令用生成的 `ExecStart` 直接起；详见这一节末尾的「演练量到的」），**不是真机上跑过**。
+
+**1. 拿新包，备份。** 新包解开在旧包旁边（旧包留着，退回用），`sha256sum -c SHA256SUMS`，`cat SOURCE` 应是 `29cd806` 或之后的提交。备份：三个 `site.env`、`ops.env`、`/etc/systemd/system/idp-gateway-*.service`、`$OPS_ROOT/etc/pools.json`、宿主机 nginx 的 `idp-gateway-ops-location.conf`、`$OPS_ROOT/login/oauth2-proxy.yaml`。不动请求路径、不重启任何东西。
+
+**2. 改输入。** 只加，不删；不加的池一字不变。端口先用 `ss -ltn` 看一下空不空，每个池、每个口一个，不能与别的池的口或本池的 `READBACK_PORT`、`STAGING_PORT`、`KEEPER_METRICS_LISTEN`、`OPS_AUTHZ_PORT`、`LIMITER_ADMIN_PORT`、`FABRIC_AUTHZ_PORT` 重（`install.sh` 核对本池的，`ops` 核对各池之间的）：
+
+| 池 | 加什么 |
+|---|---|
+| `ingress` | `KEEPER_OPS_PORT=9651`；要控制台能回滚它的话再加 `KEEPER_OPS_ROLLBACK=1` |
+| `sfintl` | `KEEPER_OPS_PORT=9652`；`KEEPER_OPS_ROLLBACK=1` 同上 |
+| `wanbexpress`（Fabric） | `KEEPER_OPS_PORT=9653`、`FABRIC_OPS_PORT=29111`。**不要写** `KEEPER_OPS_ROLLBACK`：`install.sh` 拒绝（写这个池的只有 gateway-fabric，ADR-0032 决策 11），控制台对有 `fabric_status` 的池也不给回滚 |
+
+端口数字只是例子。`KEEPER_OPS_ROLLBACK=1` 开不开是所有者的决定：开了，控制台的操作员能在页面上把这个池回滚到历史里到过 ACTIVE 的一条（热换，不重启网关，看守最多做 90 秒），写进发布历史和控制台的审计。不开就只读。这两个池可以先只写 `KEEPER_OPS_PORT`，以后再加 `KEEPER_OPS_ROLLBACK=1`、重做单元、重启看守。
+
+**3. 每个池（一个一个来；先 `sfintl`，再 `ingress`，最后 Fabric 的 `wanbexpress`）。** 用新包的 `install/install.sh`，root：
+
+1. `install.sh <site.env> layout`。做什么：把新包的 `bin/*` 换进 `$ROOT/bin/`（新 inode）；做 `pki/keeper-ops.{crt,key}`（池的 CA 签，一年，私钥 `0600` 属池的账号；`ca.key` 仍只有 root）；整份重写 `.env`、front 与桥的配置（内容与以前相同，`cmp` 一下备份）。**不碰任何容器，请求路径没有中断。** 入口池若控制台改过限额，`layout` 拒绝（退出码 3，什么也没动）：先 `install.sh <site.env> limits-export`，再 `layout`。验证：`ls -l $ROOT/pki/keeper-ops.*`（crt `0644`，key `0600`，属池的账号）；`cmp $ROOT/deploy/compose/.env <备份的 .env>` 无差别；`docker ps` 里容器的启动时间都没变。
+2. 生成单元：普通池 `install.sh <site.env> units <目录>`；Fabric 池 `install.sh <site.env> fabric`（单元在 `$ROOT/fabric/units/`，它还核对手写快照与目录、不动池，要 PyYAML，要 `FABRIC_CLIENT_CSR` 在；它多生成 `<池名>-fabric.service`）。`diff <目录>/<池名>-keep.service /etc/systemd/system/<池名>-keep.service`：只应该多出一段 `--ops-listen … --ops-client-ca … --ops-identity spiffe://idp.xyz/ops-console --ops-tls-cert … --ops-tls-key …`，开了回滚的再多 `--ops-allow-rollback --image … --staging-publish 127.0.0.1:<STAGING_PORT> --staging-container-port 8443 --staging-tls-dir … --staging-work-dir … --staging-name <池名>-scratch`。池的开机单元 `<池名>.service` 应与已装的一字不差（`diff` 为空）：不要为它重启池。
+3. 换看守的单元：`systemctl stop <池名>-keep.service`；`install -m 0644 <目录>/<池名>-keep.service /etc/systemd/system/`；`systemctl daemon-reload`；`systemctl start <池名>-keep.service`。**池照常服务，请求路径没有中断**；看守停着的那几秒没人给容器兜底（那几秒里有容器死了，要等看守起来才被拉起）。看守起来先对一次账，`journalctl -u <池名>-keep.service` 里没有错误行。
+4. 验证操作员口（控制台的客户端证书只有 root 和控制台账号读得到）：
+
+   ```
+   O=/opt/idp-gateway/ops/console; P=<ROOT>/pki
+   curl -s --cacert $P/ca.crt --cert $O/client.crt --key $O/client.key \
+     --resolve keeper-ops.idp.test:<KEEPER_OPS_PORT>:127.0.0.1 https://keeper-ops.idp.test:<KEEPER_OPS_PORT>/v1/ops/releases
+   ```
+   应给出这个池的发布列表 JSON，`"rollback_enabled"` 与 `KEEPER_OPS_ROLLBACK` 一致。再用池自己的 CA 签的证书试一次，必须失败：把 `--cert`、`--key` 换成 `$P/publisher.crt`、`$P/publisher.key`，curl 以 56 退出（`tlsv1 alert unknown ca`）。不带证书同样失败。
+5. 只有 Fabric 池：换 `gateway-fabric` 的单元之前看 Fabric 有没有没结束的发布：`python3 <包>/install/mkfabric.py open $ROOT/fabric/state/state.json`，要是 `0`；不是 0 就等。然后 `install -m 0644 $ROOT/fabric/units/<池名>-fabric.service /etc/systemd/system/`（Fabric 池的三个单元都在 `$ROOT/fabric/units/`，第 2、3 步里的 `<目录>` 就是它），`daemon-reload`，`systemctl restart <池名>-fabric.service`。gateway-fabric 停的几秒里 Fabric 的请求连不上，它会重试；**请求路径没有中断**。验证状态口：
+
+   ```
+   curl -s --cacert $P/ca.crt --cert $O/client.crt --key $O/client.key \
+     --resolve <FABRIC_SERVER_NAME>:<FABRIC_OPS_PORT>:127.0.0.1 https://<FABRIC_SERVER_NAME>:<FABRIC_OPS_PORT>/v1/ops/fabric-status
+   ```
+
+**4. `install.sh <ops.env> ops`**（所有池的看守都起来之后）。做什么：重写 `$OPS_ROOT/etc/pools.json`（每个有 `KEEPER_OPS_PORT` 的池多一项 `keeper_ops`：`127.0.0.1:<端口>`、名字 `keeper-ops.idp.test`、池的 `pki/ca.crt`；每个有 `FABRIC_OPS_PORT` 的池多一项 `fabric_status`：`127.0.0.1:<端口>`、名字 `FABRIC_SERVER_NAME`、池的 `pki/ca.crt`），重写单元（`$OPS_ROOT/units/`）、页面（`ui/` 整个换）、二进制、`login/oauth2-proxy.yaml`（多了上游超时 120 秒）。cookie 密钥与客户端密钥不动。**什么都不重启、不碰池。** 验证：`diff` 旧备份的 `pools.json`，只多了上面两种项；`$OPS_ROOT/units/` 里四个单元与 `/etc/systemd/system/` 里的一字不差（这一步还没加 `CALLERS_FILE`）。
+
+**5. 两层代理的超时（回滚要等最多 100 秒，缺省的会在 15 秒、30 秒切断）。** 控制台等看守最多 100 秒（`--rollback-timeout`），看守自己最多 90 秒；里层要先到，操作员才看到控制台说的「不知道做成没有」，不是代理的 502 或 504。由里到外：控制台 100 秒、oauth2-proxy 上游超时 120 秒、nginx 130 秒。
+
+- oauth2-proxy：第 4 步已把新的 `oauth2-proxy.yaml` 放进 `$OPS_ROOT/login/`（上游加了 `timeout: 120s`；oauth2-proxy 7.15.6 的缺省是 30 秒，开发机上对着真的镜像量到：缺省时一个 40 秒的请求在 30.03 秒得到 502，写了 120s 得到 200）。配置只在启动时读：`cd $OPS_ROOT/login && docker compose -p idp-gateway-ops-login -f oauth2-proxy.yml up -d --force-recreate`。`/ops/` 有几秒的 502，会话在 cookie 里，不用重新登录。验证：`docker inspect -f '{{.State.StartedAt}}' idp-gateway-ops-login-login-1` 晚于第 4 步；`grep timeout $OPS_ROOT/login/oauth2-proxy.yaml`。
+- nginx：**已经装好的 `/etc/nginx/snippets/idp-gateway-ops-location.conf` 要手工改**（包里的样例改了，但装好的不会自己变）。在 `location ^~ /ops/ { … }` 里面、`location ^~ /ops/oauth2/ { … }` 那一段之后、`/ops/` 自己的闭括号之前，加上：
+
+  ```
+      location = /ops/v1/pools/rollback {
+          proxy_read_timeout 130s;
+          proxy_pass http://127.0.0.1:4180;
+      }
+  ```
+  `4180` 要与 `ops.env` 的 `LOGIN_LISTEN` 一致（与同一文件里别处的 `proxy_pass` 相同）。它必须嵌套在 `/ops/` 里面，不要写成与它并列的 `location`：嵌套的从 `/ops/` 继承 `add_header` 的四条（HSTS、nosniff、CSP、Referrer-Policy）、`proxy_cookie_flags`（会话 cookie 的 `SameSite=Strict`）、`proxy_set_header`（含清空 `X-Forwarded-Access-Token`）、`client_max_body_size`、`proxy_next_upstream off`；并列的要把这些全抄一遍，漏一条就是少一道防线（`add_header` 在一个 location 里只要写了一条，server 级与外层的就一条都不继承）。只有 `proxy_pass` 不继承，所以重写。精确匹配 `=` 只管这一个路径，别的接口仍是 15 秒。`nginx -t && systemctl reload nginx`（平滑重载，不断连接）。在开发机上用 nginx 1.27 和一个慢的上游量过：这一段上 20 秒的应答得到 200，带全四个头、cookie 被改成 `SameSite=Strict`、浏览器自己送来的 `X-Forwarded-Access-Token` 被清空；别的路径与 `/ops/v1/pools/rollback/x` 在 15.01 秒得到 504。
+
+**6. 重启控制台。** 池清单只在控制台启动时读：`systemctl restart idp-gateway-ops-console`。控制台停几秒，`/ops/` 有几秒的 502，池不受影响；没有写到一半的东西（它没有后台写）。验证：`install.sh <ops.env> ops-status`；浏览器登录 `https://gw.idp.xyz/ops/`，打开池页：发布列表有、点一条看得到路由和与上一条的差别；开了回滚的池，历史里到过 ACTIVE、又不是当前在用的那几条有「回滚」按钮；`wanbexpress` 显示它由 Fabric 发布，没有回滚按钮，有 Fabric 的状态。
+
+**7. 调用方名单（要所有者当次同意读生产 Gatekeeper）。** 见上面「调用方名单」：导出、`ops.env` 加 `CALLERS_FILE`、再跑 `ops`、换进控制台单元（`diff` 应只多一行 `--callers-file`）、`daemon-reload`、重启控制台。可以晚点做，不挡前面几步。
+
+**可选：让限流服务用上新二进制。** 重建一次容器：`cd $ROOT/deploy/compose && runuser -u <RUN_USER> -- docker compose -p <池名> $(printf -- '-f %s ' <FILES，即 install.sh 里这个池的文件列表>) up -d --force-recreate --no-deps gateway-limiter`，再 `docker compose … run --rm --no-deps egress forget`（看守的 `--tend-pinned` 会自己处理，但手工做就都做）。限流服务那一跳有约 1 秒的 503（上次开发机上量到 1 个 503，约 1 秒），桶被重置。`gateway-authz` 的二进制不需要换：它的改动不改行为。不做这一步池照常服务，只是控制台看不到限流的用量，直到容器下一次被重建。
+
+**每一步的退回。**
+
+- 第 3 步（某个池）：`site.env` 去掉新加的几行，用旧包的 `install.sh` 跑 `layout`（换回旧二进制）和 `units`（`fabric` 池用 `fabric`），换回备份的单元，`daemon-reload`，重启看守（和 `gateway-fabric`）；`pki/keeper-ops.*` 留着无害，要删就删（回滚的开关只在看守的命令行里，单元换回去就关了）。只关回滚：去掉 `KEEPER_OPS_ROLLBACK=1`，`units`，换单元，重启看守，别的不动。
+- 第 4 步：`site.env` 去掉键之后再跑一遍 `ops`，`pools.json` 就与旧的一字不差（开发机上量过）；或直接恢复备份。
+- 第 5 步：恢复备份的 `oauth2-proxy.yaml` 与 nginx 片段，同样重建、`reload`。
+- 第 6、7 步：恢复备份的控制台单元，`ops.env` 去掉 `CALLERS_FILE`，`ops`，重启控制台。名单文件留着无害。
+
+**演练量到的**（开发机，非 root，没有 systemd；单元里的命令用生成的 `ExecStart` 原样起；`4a8367a` 的包装一个入口池再升级）：
+
+- 键都不写时，新包生成的看守单元与 `4a8367a` 的包生成的逐字节相同，`pools.json`、控制台单元也逐字节相同。
+- 升到这一版：`layout` 做出 `keeper-ops.{crt,key}`（`0644`、`0600`），没有一个容器被动；用生成的单元起看守，操作员口听在 `127.0.0.1:<端口>`；用 `ops` 做出的控制台证书调：发布列表、某一条的路由、两条之间的差别都对；池的 CA 签的证书（`publisher.crt`）、没有证书、名字不对都失败。两次发布之后，开了回滚的看守回滚一次：`result: done`，`outcome: ACTIVE`，历史里多一条 `command: rollback`，用时约 2.6 秒；经控制台的 `POST /ops/v1/pools/rollback` 再回滚一次，200，约 1.8 秒。
+- 用 `ops` 生成的参数和 `pools.json` 起的 `gateway-console`，用本机一把 RSA 密钥签的令牌调 `/ops/v1/pools/releases`，读到了这个池的发布列表；`/ops/v1/callers/names` 文件不在时是 `unreadable`，写上名单、权限放对（`touch` 一下）之后是 `ok`。
+- 整个升级过程中（`layout`、换单元、重启看守、第二次发布、回滚）每 0.25 秒从 `front` 打一次请求，约 400 次，没有一次 5xx。
+- **没有做**：真机；root 和 systemd 下的账号、属主、单元；Fabric 池（`gateway-fabric` 的状态口只验了单元里的参数被真的程序的解析器接受，没有起一个 Fabric 池）；真的 Gatekeeper 与 `export-callers`；真的页面（只用 `CONSOLE_DIST` 的空页面，页面上的池页没有看）；限流服务的重建。
 
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 

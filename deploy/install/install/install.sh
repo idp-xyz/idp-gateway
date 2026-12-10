@@ -38,6 +38,14 @@
 #              控制台管不了它）。出站池：OPS_CA_FILE 与 OPS_AUTHZ_PORT 要一起写；OPS_AUTHZ_PORT 是 gateway-authz 操作员口发布在宿主机回环
 #              上的端口（每个池一个，不能与别的池或别的服务重）：加叠加文件 gateway-authz-ops.yml、一个可写的状态目录 $ROOT/authz/state
 #              （撤销表与封禁表，只这一个目录可写）。不写就一项都不加，池与没有这个开关时一字不差。加上它要重建 gateway-authz（或限流服务）的容器。
+#   KEEPER_OPS_PORT, KEEPER_OPS_ROLLBACK, FABRIC_OPS_PORT  可空（ADR-0032 决策 9、10、11）。都要先有 OPS_CA_FILE。
+#              KEEPER_OPS_PORT：看守的操作员口（gateway-control keep --ops-listen）在宿主机回环 127.0.0.1 上的端口，每个池一个：layout 用池自己的 CA
+#              签一张服务端证书 pki/keeper-ops.{crt,key}（URI spiffe://idp.xyz/gateway-control/keeper-ops，DNS 名 keeper-ops.idp.test，一年，私钥 0600 属池的账号），
+#              units（和 fabric）给看守的 ExecStart 加五项 --ops-*；控制台经池清单的 keeper_ops 读发布列表、路由和差别。不写就一项都不加，单元与没有它时一字不差。
+#              KEEPER_OPS_ROLLBACK=1：看守另开 POST /v1/ops/rollback（--ops-allow-rollback 加离线加载的七项，值与 publish 用的相同）；
+#              要先有 KEEPER_OPS_PORT，Fabric 的池（写了任何 FABRIC_*）拒绝：单一写入者是 gateway-fabric。
+#              FABRIC_OPS_PORT：只给接 Fabric 的池；gateway-fabric 的状态口（--ops-listen）的回环端口，fabric 步骤给单元加三项 --ops-*，
+#              服务端证书就是 gateway-fabric 那张（DNS 名 FABRIC_SERVER_NAME）；控制台经池清单的 fabric_status 读。
 #   FABRIC_*   只出站池。写了 FABRIC_LISTEN 就是声明这个池接 gateway-fabric：另要 FABRIC_TARGET_ID FABRIC_SERVER_NAME FABRIC_IDENTITY
 #              FABRIC_AUTHZ_PORT FABRIC_CLIENT_DIR FABRIC_CLIENT_CSR，CARRIER=sfintl 时还要 FABRIC_SIGNER_REF（每项的意思在 site.env.example）
 #   POOL_NAME  docker compose 的项目名、发布历史里的 --pool、systemd 单元的基名；小写字母、数字、_ -（compose 项目名的写法），至多 64 个字符
@@ -131,6 +139,45 @@ if [ -n "${OPS_CA_FILE:-}" ] || [ -n "${OPS_AUTHZ_PORT:-}" ]; then
     FILES="$FILES gateway-authz-ops.yml"
   fi
   OPS=1
+fi
+# 看守的操作员口、Fabric 的状态口（ADR-0032）：开关在 site.env，不写就一项都不加。三个口都在宿主机回环上，端口不能与这个池别的端口相同
+# （别的池的端口在 ops 一步里核对）。
+port_of() { local v="${1##*:}"; echo "$v"; }
+KOPS=; KROLL=; FOPS=
+if [ -n "${KEEPER_OPS_PORT:-}" ] || [ -n "${KEEPER_OPS_ROLLBACK:-}" ] || [ -n "${FABRIC_OPS_PORT:-}" ]; then
+  if [ -n "${KEEPER_OPS_PORT:-}" ]; then
+    [[ "$KEEPER_OPS_PORT" =~ ^[0-9]{4,5}$ ]] || { echo "site.env：KEEPER_OPS_PORT 写一个本机回环端口（每个池不同）" >&2; exit 2; }
+    [ -n "$OPS" ] || { echo "site.env：KEEPER_OPS_PORT 要同时写 OPS_CA_FILE（看守的操作员口只认运维控制台客户端 CA 签的证书）" >&2; exit 2; }
+    KOPS=1
+  fi
+  if [ -n "${KEEPER_OPS_ROLLBACK:-}" ]; then
+    [ "$KEEPER_OPS_ROLLBACK" = 1 ] || { echo "site.env：KEEPER_OPS_ROLLBACK 只能写 1（不开就不写）" >&2; exit 2; }
+    [ -n "$KOPS" ] || { echo "site.env：KEEPER_OPS_ROLLBACK=1 要先有 KEEPER_OPS_PORT（回滚走看守的操作员口）" >&2; exit 2; }
+    for v in $(compgen -A variable FABRIC_); do
+      [ -z "${!v:-}" ] || { echo "site.env：写了 $v：这是接 gateway-fabric 的池，写池的只有 gateway-fabric，KEEPER_OPS_ROLLBACK 不能开（ADR-0032 决策 11）" >&2; exit 2; }
+    done
+    KROLL=1
+  fi
+  if [ -n "${FABRIC_OPS_PORT:-}" ]; then
+    [[ "$FABRIC_OPS_PORT" =~ ^[0-9]{4,5}$ ]] || { echo "site.env：FABRIC_OPS_PORT 写一个本机回环端口（每个池不同）" >&2; exit 2; }
+    [ -n "$FABRIC" ] || { echo "site.env：FABRIC_OPS_PORT 只给接 gateway-fabric 的池（写了 FABRIC_LISTEN 的）" >&2; exit 2; }
+    [ -n "$OPS" ] || { echo "site.env：FABRIC_OPS_PORT 要同时写 OPS_CA_FILE" >&2; exit 2; }
+    FOPS=1
+  fi
+  seen=" $(port_of "$KEEPER_METRICS_LISTEN") $(port_of "$CALLERS_LISTEN") $READBACK_PORT $STAGING_PORT ${FABRIC_AUTHZ_PORT:-} ${OPS_AUTHZ_PORT:-} ${LIMITER_ADMIN_PORT:-} "
+  for v in KEEPER_OPS_PORT FABRIC_OPS_PORT; do
+    [ -n "${!v:-}" ] || continue
+    case "$seen" in *" ${!v} "*) echo "site.env：$v 与这个池的别的端口相同" >&2; exit 2;; esac
+    seen="$seen${!v} "
+  done
+fi
+# 看守的 ExecStart 要加的项：units 和 fabric 两步共用（mkunits.py 说明）。离线加载的值与 publish_snapshot 用的相同。
+KOPS_ARGS=()
+if [ -n "$KOPS" ]; then
+  KOPS_ARGS=(--ops-listen "127.0.0.1:$KEEPER_OPS_PORT" --ops-client-ca "$ROOT/pki/ops-ca.crt" --ops-identity spiffe://idp.xyz/ops-console
+             --ops-tls-cert "$ROOT/pki/keeper-ops.crt" --ops-tls-key "$ROOT/pki/keeper-ops.key")
+  [ -z "$KROLL" ] || KOPS_ARGS+=(--ops-allow-rollback --image "$GATEWAY_IMAGE" --staging-publish "127.0.0.1:$STAGING_PORT" --staging-container-port 8443
+                                 --staging-tls-dir "$ROOT/control/tls" --staging-work-dir "$ROOT/control/work" --staging-name "${POOL_NAME}-scratch")
 fi
 # 看守照看哪些服务：units 和 fabric 两步共用。出站池的网关取 gateway-authz 的地址、入口池取限流服务（和桥）的地址，
 # 容器换了地址之后出口规则里还是旧的，所以这些用 --tend-pinned（README「出口的规则」「看守」）。
@@ -236,6 +283,11 @@ layout)
     # 池的 CA 以前签过控制台的客户端证书（mkpki.sh --ingress --limiter 的旧做法）：现在由操作员 CA 签，池的 pki 里留着的那张已经没有用，
     # 又会在总览里当作这个池的证书算到期天数，删掉。私钥早已被 ops 搬走，没有私钥的 ops-console.crt 才删。
     [ -e "$ROOT/pki/ops-console.key" ] || rm -f "$ROOT/pki/ops-console.crt"
+  fi
+  if [ -n "$KOPS" ]; then
+    # 看守的操作员口的服务端证书：池自己的 CA 签（控制台按池验），名字固定（每个池一张 CA，名字不会撞）；身份与名字没变就不重签。
+    # 看守的 --tls-cert 是发布器的客户端证书，不能当服务端证书用，所以另做一张。私钥 0600，下面的 chown 把它给池的账号。
+    "$HERE/install/mkpki.sh" "$ROOT/pki" --server-leaf keeper-ops spiffe://idp.xyz/gateway-control/keeper-ops keeper-ops.idp.test
   fi
   if [ "$KIND" = egress ] && [ -n "$OPS" ]; then
     # 撤销表与封禁表：容器里唯一可写的目录。文件没有就建一份空的（缺了它 gateway-authz 拒绝启动：文件丢了不能等于全部恢复），已有的不动。
@@ -521,9 +573,10 @@ fabric)
   #    它起回来的 gateway-authz 就是没有策略目录的那个）。只生成，不装进 /etc/systemd/system。
   python3 -I "$HERE/install/mkfabric.py" unit --pool-name "$POOL_NAME" --root "$ROOT" --user "$RUN_USER" --group "$(id -gn "$RUN_USER")" \
     --listen "$FABRIC_LISTEN" --target-id "$FABRIC_TARGET_ID" --identity "$FABRIC_IDENTITY" --authz-port "$FABRIC_AUTHZ_PORT" \
-    --readback-port "$READBACK_PORT" --staging-image "$GATEWAY_IMAGE" --staging-port "$STAGING_PORT" > "$F/units/$POOL_NAME-fabric.service"
+    --readback-port "$READBACK_PORT" --staging-image "$GATEWAY_IMAGE" --staging-port "$STAGING_PORT" \
+    ${FOPS:+--ops-listen "127.0.0.1:$FABRIC_OPS_PORT" --ops-client-ca "$ROOT/pki/ops-ca.crt" --ops-identity spiffe://idp.xyz/ops-console} > "$F/units/$POOL_NAME-fabric.service"
   set -- $FILES; shift
-  python3 -I "$HERE/install/mkunits.py" "$HERE/compose" "$F/units" --pool-name "$POOL_NAME" --root "$ROOT" "$@" "${TEND[@]}" >/dev/null
+  python3 -I "$HERE/install/mkunits.py" "$HERE/compose" "$F/units" --pool-name "$POOL_NAME" --root "$ROOT" "$@" "${TEND[@]}" ${KOPS_ARGS[@]+"${KOPS_ARGS[@]}"} >/dev/null
   chmod 0644 "$F/units"/*.service
   cat <<MSG
 fabric: 准备好了，池里还什么都没有动。往下：
@@ -587,7 +640,7 @@ limits-export)
 units)
   out="${3:?用法：install.sh <site.env> units <输出目录>}"
   set -- $FILES; shift
-  python3 -I "$HERE/install/mkunits.py" "$HERE/compose" "$out" --pool-name "$POOL_NAME" --root "$ROOT" "$@" "${TEND[@]}"
+  python3 -I "$HERE/install/mkunits.py" "$HERE/compose" "$out" --pool-name "$POOL_NAME" --root "$ROOT" "$@" "${TEND[@]}" ${KOPS_ARGS[@]+"${KOPS_ARGS[@]}"}
   chmod 0644 "$out/$POOL_NAME.service" "$out/$POOL_NAME-keep.service"
   echo "units: 生成在 $out，不会自己装进 /etc/systemd/system；换单元之前先停看守（README「四、systemd 单元」）"
   ;;

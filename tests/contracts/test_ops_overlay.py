@@ -4,7 +4,7 @@ OFFLINE。gateway-authz-ops.yml 要整段重写 gateway-authz 的 command（comp
 所以这里把四种池（万邦或顺丰，接不接 Fabric）各自「没有这个文件时的 command」算出来，与加了这个文件之后并出来的 command 逐条比：
 只许多出操作员口的四项，别的一个字不差。变量展开照 compose 的三种写法（${V:?m}、${V-}、${V:-d}）自己做，不起 docker。
 """
-import importlib.util, json, re, subprocess, tempfile, unittest
+import getpass, importlib.util, json, os, re, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 import yaml
 
@@ -203,6 +203,456 @@ class PoolList(unittest.TestCase):
         self.assertNotIn('changes_file', pools['in-a']['limiter'])
         self.assertEqual(pools['wan']['authz'], {'address': '127.0.0.1:9444', 'server_name': 'gatekeeper.idp.test', 'ca': '/opt/w/pki/ca.crt'})
         self.assertNotIn('authz', pools['sf'])
+
+
+# ---- ADR-0032：看守的操作员口、Fabric 的状态口、调用方名单、两层代理的超时 ----------------------------------------------------------------------
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, R / f'deploy/install/install/{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def go_binary(testcase, command):
+    """用本仓的 go 编出 cmd/<command>（真的参数解析器要用）；没有 go 就跳过。编一次，缓存在进程里。"""
+    cache = go_binary.__dict__.setdefault('cache', {})
+    if command not in cache:
+        go = shutil.which('go') or ('/usr/local/go/bin/go' if os.access('/usr/local/go/bin/go', os.X_OK) else None)
+        if go is None:
+            testcase.skipTest('没有 go：真的参数解析器没有跑')
+        out = Path(tempfile.mkdtemp(prefix='idp-gw-test-')) / command
+        done = subprocess.run([go, 'build', '-o', str(out), f'./cmd/{command}'], cwd=R, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        cache[command] = out
+    return cache[command]
+
+
+def exec_start(unit):
+    """单元里的 ExecStart 整条（接续行合并），去掉第一个词前的 /usr/bin/env。"""
+    m = re.search(r'^ExecStart=(.*?)(?<!\\)\n', unit, re.M | re.S)
+    return re.sub(r'\\\n\s*', ' ', m.group(1)).split()
+
+
+KEEP_SERVICE_ARGS = ['--pool-name', 'idp-gateway-pool-x', '--root', '/opt/x']
+KEEPER_OPS = ['--ops-listen', '127.0.0.1:9651', '--ops-client-ca', '/opt/x/pki/ops-ca.crt', '--ops-identity', 'spiffe://idp.xyz/ops-console',
+              '--ops-tls-cert', '/opt/x/pki/keeper-ops.crt', '--ops-tls-key', '/opt/x/pki/keeper-ops.key']
+ROLLBACK = ['--ops-allow-rollback', '--image', 'img@sha256:abc', '--staging-publish', '127.0.0.1:28082', '--staging-container-port', '8443',
+            '--staging-tls-dir', '/opt/x/control/tls', '--staging-work-dir', '/opt/x/control/work', '--staging-name', 'idp-gateway-pool-x-scratch']
+
+
+class KeeperUnit(unittest.TestCase):
+    MKUNITS = str(R / 'deploy/install/mkunits.py')
+
+    def make(self, *extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run(['python3', '-I', self.MKUNITS, str(R / 'deploy/compose'), tmp, *KEEP_SERVICE_ARGS, 'gateway-authz.yml',
+                                   '--tend-pinned', 'gateway-authz', *extra], capture_output=True, text=True)
+            if done.returncode != 0:
+                return done, None, None
+            return done, (Path(tmp) / 'idp-gateway-pool-x-keep.service').read_text(), (Path(tmp) / 'idp-gateway-pool-x.service').read_text()
+
+    def test_without_the_flags_the_unit_is_what_it_was(self):
+        done, keep, pool = self.make()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn('--ops-', keep)
+        self.assertNotIn('--staging', keep)
+        self.assertIn('--pool idp-gateway-pool-x --compose-project idp-gateway-pool-x \\\n    --compose-file compose.yml --compose-file gateway-authz.yml \\\n'
+                      '    --tend-pinned gateway-authz\nRestart=always\n', keep)
+        self.assertNotIn('--ops-', pool)
+
+    def test_the_five_flags_are_added_after_the_tend_flags_and_nothing_else_changes(self):
+        _, plain, _ = self.make()
+        done, keep, pool = self.make(*KEEPER_OPS)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        words = exec_start(keep)
+        for flag, value in zip(KEEPER_OPS[::2], KEEPER_OPS[1::2]):
+            self.assertEqual(words[words.index(flag) + 1], value)
+        self.assertNotIn('--ops-allow-rollback', words)
+        self.assertEqual(keep.replace(' \\\n    ' + ' '.join(KEEPER_OPS), ''), plain)
+
+    def test_rollback_adds_the_seven_staging_values_install_sh_publishes_with(self):
+        done, keep, _ = self.make(*KEEPER_OPS, *ROLLBACK)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        words = exec_start(keep)
+        self.assertIn('--ops-allow-rollback', words)
+        sh = text('deploy/install/install/install.sh')
+        publish = sh[sh.index('publish_snapshot() {'):sh.index('# 限流服务的生效文件')]
+        for flag in ('--image', '--staging-name', '--staging-publish', '--staging-container-port', '--staging-tls-dir', '--staging-work-dir'):
+            self.assertIn(flag, publish)
+        joined = re.sub(r'\\\n\s*', ' ', publish)
+        mine = re.sub(r'\\\n\s*', ' ', sh[sh.index('KOPS_ARGS=()'):sh.index('# 看守照看哪些服务')])
+        for token in ('--image "$GATEWAY_IMAGE"', '--staging-name "${POOL_NAME}-scratch"', '--staging-publish "127.0.0.1:$STAGING_PORT"',
+                      '--staging-container-port 8443', '--staging-tls-dir "$ROOT/control/tls"', '--staging-work-dir "$ROOT/control/work"'):
+            self.assertIn(token, joined)
+            self.assertIn(token, mine)
+
+    def test_partial_or_misplaced_flags_are_refused(self):
+        for extra in (KEEPER_OPS[:8], KEEPER_OPS[2:], ROLLBACK, [*KEEPER_OPS, *ROLLBACK[:-2]], [*KEEPER_OPS, '--staging-name', 'x']):
+            done, keep, _ = self.make(*extra)
+            self.assertNotEqual(done.returncode, 0, extra)
+            self.assertIsNone(keep)
+
+    def test_the_real_keep_flag_parser_accepts_the_generated_commands_and_refuses_a_broken_one(self):
+        binary = go_binary(self, 'gateway-control')
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'config').mkdir()
+            for extra in ([], KEEPER_OPS, [*KEEPER_OPS, *ROLLBACK]):
+                _, keep, _ = self.make(*extra)
+                env = {'GATEWAY_CONTROL': str(binary), 'POOL_DIR': tmp, 'READBACK_PORT': '1', 'READBACK_NAME': 'n', 'PUBLISHER_CERT': tmp + '/none.crt',
+                       'PUBLISHER_KEY': tmp + '/none.key', 'READBACK_CA': tmp + '/none.ca', 'KEEPER_METRICS_LISTEN': '127.0.0.1:9617'}
+                words = [expand(w, env) for w in exec_start(keep)]
+                self.assertEqual(words[0], '/usr/bin/env')
+                done = subprocess.run(words[1:], capture_output=True, text=True, cwd=tmp, timeout=30)
+                # 参数解析过了才会走到读回读口的证书：1，不是 2（用法错误）。
+                self.assertEqual(done.returncode, 1, (extra, done.stderr))
+                self.assertIn('read-back of the pool', done.stderr)
+                # 缺任何一项，真的解析器就以 2 退出：上面的 1 不是因为它什么都不查。
+                if extra:
+                    broken = [w for i, w in enumerate(words) if not (w == '--ops-tls-key' or words[i - 1] == '--ops-tls-key')]
+                    done = subprocess.run(broken[1:], capture_output=True, text=True, cwd=tmp, timeout=30)
+                    self.assertEqual(done.returncode, 2, done.stderr)
+                    self.assertIn('go together', done.stderr)
+                if ROLLBACK[0] in words:
+                    broken = [w for i, w in enumerate(words) if not (w == '--staging-name' or words[i - 1] == '--staging-name')]
+                    done = subprocess.run(broken[1:], capture_output=True, text=True, cwd=tmp, timeout=30)
+                    self.assertEqual(done.returncode, 2, done.stderr)
+                    self.assertIn('--staging-name', done.stderr)
+
+
+class FabricUnitOps(unittest.TestCase):
+    ARGS = dict(pool_name='p', root='/r', user='u', group='g', listen='1.2.3.4:5', target_id='fabric-target:x1', identity='spiffe://idp.xyz/fabric/publisher', authz_port='1',
+                readback_port='2', staging_image='img', staging_port='3')
+
+    def unit(self, *extra):
+        argv = ['unit'] + [x for k, v in self.ARGS.items() for x in ('--' + k.replace('_', '-'), v)] + list(extra)
+        done = subprocess.run(['python3', '-I', str(R / 'deploy/install/install/mkfabric.py'), *argv], capture_output=True, text=True)
+        return done
+
+    OPS = ['--ops-listen', '127.0.0.1:29111', '--ops-client-ca', '/r/pki/ops-ca.crt', '--ops-identity', 'spiffe://idp.xyz/ops-console']
+
+    def test_without_the_flags_the_unit_is_the_template_exactly(self):
+        mkfabric = load('mkfabric')
+        done = self.unit()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, mkfabric.UNIT.format(name='p', root='/r', listen='1.2.3.4:5', user='u', group='g', target='fabric-target:x1', identity='spiffe://idp.xyz/fabric/publisher',
+                                                          authz_port='1', readback='2', image='img', staging_port='3'))
+
+    def test_the_three_flags_go_at_the_end_of_exec_start_and_a_partial_set_is_refused(self):
+        done = self.unit(*self.OPS)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        words = exec_start(done.stdout)
+        self.assertEqual(words[-6:], self.OPS)
+        self.assertNotEqual(self.unit(*self.OPS[:4]).returncode, 0)
+
+    def test_the_real_gateway_fabric_parser_accepts_it(self):
+        binary = go_binary(self, 'gateway-fabric')
+        with tempfile.TemporaryDirectory() as tmp:
+            for extra, code in (([], 1), (self.OPS, 1)):
+                words = exec_start(self.unit(*extra).stdout.replace('/r/', tmp + '/').replace('/r\n', tmp + '\n'))
+                done = subprocess.run([str(binary), *words[1:]], capture_output=True, text=True, cwd=tmp, timeout=30)
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertNotIn('missing required', done.stderr)
+            # 状态口的身份不能与 Fabric 的相同：真的程序启动时拒绝（说的是这一条，不是别的启动错误）。
+            words = exec_start(self.unit(*self.OPS[:5], self.ARGS['identity']).stdout)
+            done = subprocess.run([str(binary), *words[1:]], capture_output=True, text=True, cwd=tmp, timeout=30)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn('--ops-identity must differ from --fabric-identity', done.stderr)
+
+
+class KeeperOpsCertificate(unittest.TestCase):
+    MKPKI = str(R / 'deploy/install/install/mkpki.sh')
+    ARGS = ['--server-leaf', 'keeper-ops', 'spiffe://idp.xyz/gateway-control/keeper-ops', 'keeper-ops.idp.test']
+
+    def test_install_sh_asks_for_exactly_this_leaf(self):
+        self.assertIn('--server-leaf keeper-ops spiffe://idp.xyz/gateway-control/keeper-ops keeper-ops.idp.test', text('deploy/install/install/install.sh'))
+
+    def test_it_is_a_server_certificate_of_the_pool_ca_with_a_private_key_only_the_owner_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pki = Path(tmp) / 'pki'
+            self.assertEqual(subprocess.run(['bash', self.MKPKI, str(pki)], capture_output=True).returncode, 0)
+            self.assertEqual(subprocess.run(['bash', self.MKPKI, str(pki), *self.ARGS], capture_output=True).returncode, 0)
+            crt = pki / 'keeper-ops.crt'
+            ok = subprocess.run(['openssl', 'verify', '-CAfile', str(pki / 'ca.crt'), '-purpose', 'sslserver', str(crt)], capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            info = subprocess.run(['openssl', 'x509', '-in', str(crt), '-noout', '-ext', 'subjectAltName,extendedKeyUsage', '-enddate'], capture_output=True, text=True).stdout
+            self.assertIn('DNS:keeper-ops.idp.test', info)
+            self.assertIn('URI:spiffe://idp.xyz/gateway-control/keeper-ops', info)
+            self.assertIn('TLS Web Server Authentication', info)
+            self.assertNotIn('Client Authentication', info)
+            self.assertTrue(subprocess.run(['openssl', 'x509', '-in', str(crt), '-noout', '-checkend', str(364 * 86400)]).returncode == 0)
+            self.assertEqual(oct(crt.stat().st_mode & 0o777), '0o644')
+            self.assertEqual(oct((pki / 'keeper-ops.key').stat().st_mode & 0o777), '0o600')
+            before = crt.read_bytes()
+            self.assertEqual(subprocess.run(['bash', self.MKPKI, str(pki), *self.ARGS], capture_output=True).returncode, 0)
+            self.assertEqual(before, crt.read_bytes())
+            # 控制台的客户端证书（操作员 CA 签）进不了池的 CA 一路，反过来池的 CA 签的证书也不在操作员 CA 之下。
+            ops = Path(tmp) / 'ops'
+            self.assertEqual(subprocess.run(['bash', self.MKPKI, str(ops), '--ops-ca'], capture_output=True).returncode, 0)
+            self.assertNotEqual(subprocess.run(['openssl', 'verify', '-CAfile', str(ops / 'ca.crt'), str(crt)], capture_output=True).returncode, 0)
+
+
+class SiteChecks(unittest.TestCase):
+    """install.sh 的 site.env 检查在任何一步之前就跑：用一个不存在的步骤名跑到它们过完为止；units 步骤用一个仿装机包的目录真的跑。"""
+    INSTALL = str(R / 'deploy/install/install/install.sh')
+    FABRIC = dict(FABRIC_LISTEN='172.20.0.1:29443', FABRIC_TARGET_ID='fabric-target:x1', FABRIC_SERVER_NAME='fabric.p.idp.test',
+                  FABRIC_IDENTITY='spiffe://idp.xyz/fabric/publisher', FABRIC_AUTHZ_PORT='29101', FABRIC_CLIENT_DIR='/nonexistent/fc',
+                  FABRIC_CLIENT_CSR='/nonexistent/client.csr')
+
+    def run_install(self, step='no-such-step', fabric=False, tmp=None, bundle=None, **over):
+        site = dict(ROOT='/opt/x', RUN_USER=getpass.getuser(), POOL_NAME='idp-gateway-pool-x', CARRIER='wanbexpress',
+                    READBACK_PORT='28443', STAGING_PORT='28082', CALLERS_LISTEN='127.0.0.1:28080', KEEPER_METRICS_LISTEN='127.0.0.1:9617',
+                    ISSUER='https://i.example', CALLER_HOST='g.example', PDP_UPSTREAM='h:3000', GATEWAY_IMAGE='img@sha256:abc', OPS_AUTHZ_PORT='28091')
+        if fabric:
+            site.update(self.FABRIC)
+        site.update(over)
+        with tempfile.TemporaryDirectory() as t:
+            ca = Path(t) / 'ca.crt'
+            ca.write_text('x\n')
+            site.setdefault('OPS_CA_FILE', str(ca))
+            f = Path(t) / 'site.env'
+            f.write_text(''.join("%s='%s'\n" % kv for kv in site.items() if kv[1] is not None))
+            args = ['bash', bundle or self.INSTALL, str(f), step] + ([tmp] if tmp else [])
+            return subprocess.run(args, capture_output=True, text=True)
+
+    def passes(self, **kw):
+        done = self.run_install(**kw)
+        self.assertIn('未知步骤', done.stderr, done.stderr)
+
+    def refused(self, needle, **kw):
+        done = self.run_install(**kw)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn(needle, done.stderr)
+        self.assertNotIn('未知步骤', done.stderr)
+
+    def test_the_keys_are_optional_and_valid_ones_pass(self):
+        self.passes()
+        self.passes(KEEPER_OPS_PORT='9651')
+        self.passes(KEEPER_OPS_PORT='9651', KEEPER_OPS_ROLLBACK='1')
+        self.passes(fabric=True, KEEPER_OPS_PORT='9651', FABRIC_OPS_PORT='29111')
+
+    def test_the_keeper_port_needs_the_ops_ca_and_a_port_of_its_own(self):
+        self.refused('OPS_CA_FILE', KEEPER_OPS_PORT='9651', OPS_CA_FILE='', OPS_AUTHZ_PORT='')
+        self.refused('KEEPER_OPS_PORT', KEEPER_OPS_PORT='abc')
+        for other in ('READBACK_PORT', 'STAGING_PORT', 'OPS_AUTHZ_PORT'):
+            self.refused('别的端口相同', KEEPER_OPS_PORT='28443' if other == 'READBACK_PORT' else '28082' if other == 'STAGING_PORT' else '28091')
+        self.refused('别的端口相同', KEEPER_OPS_PORT='9617')
+        self.refused('别的端口相同', KEEPER_OPS_PORT='28080')
+
+    def test_rollback_needs_the_port_and_is_refused_on_a_fabric_pool(self):
+        self.refused('KEEPER_OPS_PORT', KEEPER_OPS_ROLLBACK='1')
+        self.refused('只能写 1', KEEPER_OPS_PORT='9651', KEEPER_OPS_ROLLBACK='yes')
+        self.refused('gateway-fabric', fabric=True, KEEPER_OPS_PORT='9651', KEEPER_OPS_ROLLBACK='1')
+        # 只写了一个 FABRIC_* 也算：不能因为漏了 FABRIC_LISTEN 就放过。
+        self.refused('FABRIC_TARGET_ID', KEEPER_OPS_PORT='9651', KEEPER_OPS_ROLLBACK='1', FABRIC_TARGET_ID='fabric-target:x1')
+
+    def test_the_fabric_status_port_is_for_a_fabric_pool_with_the_ops_ca(self):
+        self.refused('FABRIC_OPS_PORT', FABRIC_OPS_PORT='29111')
+        self.refused('OPS_CA_FILE', fabric=True, FABRIC_OPS_PORT='29111', OPS_CA_FILE='', OPS_AUTHZ_PORT='')
+        self.refused('别的端口相同', fabric=True, FABRIC_OPS_PORT='29101')
+        self.refused('别的端口相同', fabric=True, KEEPER_OPS_PORT='9651', FABRIC_OPS_PORT='9651')
+
+    def bundle(self, tmp):
+        """仿装机包：install.sh 在 install/，两个单元的原件在 compose/（deploy/install/compose 的叠加文件另在它那边）。"""
+        b = Path(tmp) / 'bundle'
+        (b / 'install').mkdir(parents=True)
+        for f in (R / 'deploy/install/install').iterdir():
+            if f.is_file():
+                shutil.copy(f, b / 'install' / f.name)
+        shutil.copy(R / 'deploy/install/mkunits.py', b / 'install' / 'mkunits.py')
+        shutil.copytree(R / 'deploy/compose', b / 'compose', ignore=shutil.ignore_patterns('*.md', 'README*'))
+        return str(b / 'install' / 'install.sh')
+
+    def units(self, **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'out'
+            done = self.run_install(step='units', tmp=str(out), bundle=self.bundle(tmp), **kw)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return (out / 'idp-gateway-pool-x-keep.service').read_text(), (out / 'idp-gateway-pool-x.service').read_text()
+
+    def test_units_without_the_keys_carry_no_operator_port(self):
+        keep, pool = self.units()
+        self.assertNotIn('--ops-', keep)
+        self.assertNotIn('scratch', keep)
+
+    def test_units_with_the_keys_carry_the_values_install_sh_uses(self):
+        keep, _ = self.units(KEEPER_OPS_PORT='9651')
+        words = exec_start(keep)
+        self.assertEqual(words[words.index('--ops-listen') + 1], '127.0.0.1:9651')
+        self.assertEqual(words[words.index('--ops-client-ca') + 1], '/opt/x/pki/ops-ca.crt')
+        self.assertEqual(words[words.index('--ops-tls-cert') + 1], '/opt/x/pki/keeper-ops.crt')
+        self.assertEqual(words[words.index('--ops-tls-key') + 1], '/opt/x/pki/keeper-ops.key')
+        self.assertEqual(words[words.index('--ops-identity') + 1], 'spiffe://idp.xyz/ops-console')
+        self.assertNotIn('--ops-allow-rollback', words)
+        keep, _ = self.units(KEEPER_OPS_PORT='9651', KEEPER_OPS_ROLLBACK='1')
+        words = exec_start(keep)
+        self.assertEqual(words[words.index('--ops-allow-rollback'):][:1], ['--ops-allow-rollback'])
+        for flag, value in (('--image', 'img@sha256:abc'), ('--staging-publish', '127.0.0.1:28082'), ('--staging-container-port', '8443'),
+                            ('--staging-tls-dir', '/opt/x/control/tls'), ('--staging-work-dir', '/opt/x/control/work'),
+                            ('--staging-name', 'idp-gateway-pool-x-scratch')):
+            self.assertEqual(words[words.index(flag) + 1], value)
+        # 与 install.sh 自己发布时的值是同一处：发布器、看守、gateway-fabric 三者的暂存容器同名同口，靠池的锁一个一个来。
+        self.assertIn('${POOL_NAME}-scratch', text('deploy/install/install/install.sh'))
+
+    def test_the_keeper_of_a_fabric_pool_may_have_the_read_port_and_never_the_rollback(self):
+        keep, _ = self.units(fabric=True, KEEPER_OPS_PORT='9651')
+        self.assertIn('--ops-listen', keep)
+        self.assertNotIn('--ops-allow-rollback', keep)
+
+    def test_the_fabric_step_hands_the_same_arguments_to_both_unit_generators(self):
+        sh = text('deploy/install/install/install.sh')
+        step = sh[sh.index('\nfabric)'):sh.index('\nfabric-rollback)')]
+        self.assertIn('${KOPS_ARGS[@]+"${KOPS_ARGS[@]}"}', step)
+        self.assertIn('--ops-listen "127.0.0.1:$FABRIC_OPS_PORT" --ops-client-ca "$ROOT/pki/ops-ca.crt"', step)
+
+
+class OpsSide(unittest.TestCase):
+    def pools(self, *specs):
+        mkops = load('mkops')
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'pools.json'
+            mkops.pools(type('A', (), dict(out=str(out), logs_dir='/l', pool=list(specs))))
+            return json.loads(out.read_text())
+
+    def test_the_old_five_field_form_gives_what_it_gave(self):
+        old = self.pools('in|ingress|/opt/a|127.0.0.1:9618|9446', 'wan|egress|/opt/w|127.0.0.1:9620|9444')
+        new = self.pools('in|ingress|/opt/a|127.0.0.1:9618|9446|||', 'wan|egress|/opt/w|127.0.0.1:9620|9444|||')
+        self.assertEqual(old, new)
+        for pool in old:
+            self.assertNotIn('keeper_ops', pool)
+            self.assertNotIn('fabric_status', pool)
+
+    def test_keeper_ops_and_fabric_status_have_the_shape_the_console_reads(self):
+        pools = {p['name']: p for p in self.pools('in|ingress|/opt/a|127.0.0.1:9618|9446|9651||', 'sf|egress|/opt/s|127.0.0.1:9621||9652||',
+                                                  'wan|egress|/opt/w|127.0.0.1:9620|9444|9653|29111|fabric.wanbexpress.idp.test')}
+        self.assertEqual(pools['in']['keeper_ops'], {'address': '127.0.0.1:9651', 'server_name': 'keeper-ops.idp.test', 'ca': '/opt/a/pki/ca.crt'})
+        self.assertEqual(pools['sf']['keeper_ops']['address'], '127.0.0.1:9652')
+        self.assertNotIn('fabric_status', pools['sf'])
+        self.assertEqual(pools['wan']['fabric_status'], {'address': '127.0.0.1:29111', 'server_name': 'fabric.wanbexpress.idp.test', 'ca': '/opt/w/pki/ca.crt'})
+        # 控制台自己的解析器（严格，不认识的键就拒绝）读得了它：用 Go 的 domain.ParsePools 核对一遍。
+        go = shutil.which('go') or '/usr/local/go/bin/go'
+        if os.access(go, os.X_OK):
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / 'pools.json').write_text(json.dumps(list(pools.values())))
+                test = R / 'internal/opsconsole/domain/zz_install_pools_test.go'
+                test.write_text('package domain\nimport ("os";"testing")\nfunc TestInstallPools(t *testing.T) {\n raw, err := os.ReadFile(os.Getenv("POOLS"))\n if err != nil { t.Fatal(err) }\n'
+                                ' ps, err := ParsePools(raw)\n if err != nil { t.Fatal(err) }\n if len(ps) != 3 || ps[0].KeeperOps == nil && ps[1].KeeperOps == nil { t.Fatal("no keeper_ops") }\n}\n')
+                try:
+                    done = subprocess.run([go, 'test', '-count=1', '-run', 'TestInstallPools', './internal/opsconsole/domain/'], cwd=R, capture_output=True, text=True,
+                                          env=dict(os.environ, POOLS=str(Path(tmp) / 'pools.json')))
+                finally:
+                    test.unlink()
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_refusals(self):
+        mkops = load('mkops')
+        for spec in ('in|ingress|/opt/a|127.0.0.1:9618|9446||9652|x.idp.test',   # Fabric 的状态口只给出站池
+                     'wan|egress|/opt/w|127.0.0.1:9620|9444||9652|',              # 没有服务端证书的名字
+                     'wan|egress|/opt/w|127.0.0.1:9620|9444|abc||',
+                     'wan|egress|/opt/w|127.0.0.1:9620|9444|1|2|3|4|5'):
+            with self.assertRaises(AssertionError, msg=spec):
+                self.pools(spec)
+
+    def units(self, *extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run(['python3', '-I', str(R / 'deploy/install/install/mkops.py'), 'units', '--out-dir', tmp, '--root', '/opt/idp-gateway/ops',
+                                   '--console-user', 'c', '--console-group', 'c', '--logd-user', 'l', '--logd-group', 'l', '--public-origin', 'https://gw.example',
+                                   '--issuer', 'https://gk.example', '--audience', 'a', '--jwks-url', 'https://gk.example/jwks', '--console-listen', '127.0.0.1:19100',
+                                   '--logd-listen', '127.0.0.1:5140', '--pools', 'a,b', '--retention-days', '14', '--max-size', '5GiB', *extra], capture_output=True, text=True)
+            return done, {f.name: f.read_text() for f in Path(tmp).iterdir()}
+
+    def test_the_callers_file_is_passed_only_when_asked(self):
+        done, plain = self.units()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        console = plain['idp-gateway-ops-console.service']
+        self.assertNotIn('callers', console)
+        self.assertIn('--console-audit /opt/idp-gateway/ops/console/console-audit.jsonl \\\n    --client-cert', console)
+        done, with_file = self.units('--callers-file', '/opt/idp-gateway/ops/etc/callers.json')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        words = exec_start(with_file['idp-gateway-ops-console.service'])
+        self.assertEqual(words[words.index('--callers-file') + 1], '/opt/idp-gateway/ops/etc/callers.json')
+        # 别的三个单元一字不差。
+        for name in plain:
+            if name != 'idp-gateway-ops-console.service':
+                self.assertEqual(plain[name], with_file[name])
+        self.assertEqual(with_file['idp-gateway-ops-console.service'].replace(' \\\n    --callers-file /opt/idp-gateway/ops/etc/callers.json', ''), console)
+        self.assertNotEqual(self.units('--callers-file', 'relative.json')[0].returncode, 0)
+
+    def test_the_real_console_parser_accepts_the_generated_arguments_and_a_missing_callers_file_is_not_a_start_error(self):
+        binary = go_binary(self, 'gateway-console')
+        _, units = self.units('--callers-file', '/nonexistent/callers.json')
+        words = exec_start(units['idp-gateway-ops-console.service'])
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'ui').mkdir()
+            # 路径指到临时目录里不存在的文件：解析器不查路径，文件缺失也不挡启动（页面里是「读不到」）；之后在找 jwks 文件处才以 1 退出。
+            words = [w.replace('/opt/idp-gateway/ops', tmp) for w in words]
+            done = subprocess.run([str(binary), *words[1:]], capture_output=True, text=True, cwd=tmp, timeout=30)
+            self.assertNotEqual(done.returncode, 2, done.stderr)
+            self.assertNotIn('flag provided but not defined', done.stderr)
+
+    def ops_status(self, tmp, sites):
+        env = Path(tmp) / 'ops.env'
+        env.write_text('\n'.join(f'{k}={v}' for k, v in dict(
+            OPS_ROOT=tmp + '/ops', CONSOLE_USER='c', LOGD_USER='l', PUBLIC_ORIGIN='https://gw.example', ISSUER='https://gk.example', JWKS_URL='https://gk.example/jwks',
+            AUDIENCE='a', OIDC_CLIENT_ID='x', OIDC_CLIENT_SECRET_FILE='/none', CONSOLE_LISTEN='127.0.0.1:19101', LOGIN_LISTEN='127.0.0.1:4181',
+            LOGD_LISTEN='127.0.0.1:5141', LOG_RETENTION_DAYS='14', LOG_MAX_SIZE='5GiB', LOGIN_IMAGE='i@sha256:a', POOL_SITE_ENVS='"%s"' % ' '.join(sites)).items()) + '\n')
+        return subprocess.run(['bash', str(R / 'deploy/install/install/install.sh'), str(env), 'ops-status'], capture_output=True, text=True, timeout=60)
+
+    def site(self, tmp, name, **kw):
+        site = dict(ROOT=f'/opt/{name}', POOL_NAME=f'idp-gateway-pool-{name}', KEEPER_METRICS_LISTEN='127.0.0.1:96%02d' % len(name), OPS_CA_FILE=tmp + '/ca.crt')
+        site.update(kw)
+        f = Path(tmp) / f'{name}.site.env'
+        f.write_text(''.join("%s='%s'\n" % kv for kv in site.items() if kv[1] is not None))
+        return str(f)
+
+    def test_ops_reads_the_pool_keys_and_refuses_what_cannot_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'ca.crt').write_text('x\n')
+            ok = self.ops_status(tmp, [self.site(tmp, 'aa', KEEPER_OPS_PORT='9651'), self.site(tmp, 'bbb', KEEPER_OPS_PORT='9652', FABRIC_OPS_PORT='29111',
+                                                                                                FABRIC_SERVER_NAME='fabric.b.idp.test', OPS_AUTHZ_PORT='9641')])
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            same = self.ops_status(tmp, [self.site(tmp, 'aa', KEEPER_OPS_PORT='9651'), self.site(tmp, 'bbb', KEEPER_OPS_PORT='9651')])
+            self.assertEqual(same.returncode, 2)
+            self.assertIn('重复', same.stderr)
+            noca = self.ops_status(tmp, [self.site(tmp, 'aa', KEEPER_OPS_PORT='9651', OPS_CA_FILE='')])
+            self.assertEqual(noca.returncode, 2)
+            self.assertIn('OPS_CA_FILE', noca.stderr)
+            noname = self.ops_status(tmp, [self.site(tmp, 'aa', FABRIC_OPS_PORT='29111', OPS_AUTHZ_PORT='9641')])
+            self.assertEqual(noname.returncode, 2)
+            self.assertIn('FABRIC_SERVER_NAME', noname.stderr)
+            Path(tmp, 'ops.env').write_text(Path(tmp, 'ops.env').read_text() + 'CALLERS_FILE=/etc/callers.json\n')
+            bad = subprocess.run(['bash', str(R / 'deploy/install/install/install.sh'), str(Path(tmp, 'ops.env')), 'ops-status'], capture_output=True, text=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn('CALLERS_FILE', bad.stderr)
+
+
+class Proxies(unittest.TestCase):
+    def test_the_rollback_path_is_the_consoles_and_is_nested_so_the_parent_location_still_applies(self):
+        conf = text('deploy/install/nginx-ops-location.example.conf')
+        route = re.search(r'h\.routes\["(/v1/pools/rollback)"\]', text('internal/opsconsole/adapters/httpapi/poolrollback.go')).group(1)
+        base = re.search(r'--base-path (/\w+)', text('deploy/install/install/mkops.py')).group(1)
+        m = re.search(r'\n    location = (\S+) \{\n(.*?)\n    \}', conf, re.S)
+        self.assertEqual(m.group(1), base + route)
+        # 嵌套在 ^~ /ops/ 里（缩进四格），不是并列的 location：并列的要把 add_header、cookie、头、超时整套抄一遍。
+        self.assertLess(conf.index('location ^~ /ops/ {'), m.start())
+        body = m.group(2)
+        self.assertNotIn('add_header', body)
+        self.assertIn('proxy_pass http://127.0.0.1:4180;', body)
+        self.assertEqual(re.findall(r'proxy_read_timeout (\d+)s', body), ['130'])
+        self.assertEqual(re.findall(r'proxy_read_timeout (\d+)s', conf.replace(m.group(0), '')), ['15'])
+        self.assertEqual(conf.count('location = '), 2)   # 另一个是 /ops 到 /ops/ 的跳转
+
+    def test_the_three_timeouts_nest_from_the_inside_out(self):
+        console = int(re.search(r'DefaultRollbackTimeout = (\d+) \* time.Second', text('internal/opsconsole/adapters/httpapi/poolrollback.go')).group(1))
+        keeper = re.search(r'DefaultRollbackTimeout = (\d+) \* time.Second', text('internal/gatewayconfig/adapters/opsapi/rollback.go'))
+        proxy = int(re.search(r'^      timeout: (\d+)s$', text('deploy/install/compose/oauth2-proxy.yaml'), re.M).group(1))
+        nginx = int(re.search(r'location = /ops/v1/pools/rollback \{\n\s+proxy_read_timeout (\d+)s', text('deploy/install/nginx-ops-location.example.conf')).group(1))
+        self.assertEqual(console, 100)
+        if keeper:
+            self.assertLess(int(keeper.group(1)), console)
+        self.assertLess(console, proxy)
+        self.assertLess(proxy, nginx)
+        self.assertEqual(yaml.safe_load(text('deploy/install/compose/oauth2-proxy.yaml').replace('${', '').replace('}', ''))['upstreamConfig']['upstreams'][0]['timeout'], f'{proxy}s')
 
 
 if __name__ == '__main__':

@@ -8,6 +8,9 @@ upstreamConfig:
     - id: console
       path: /
       uri: http://${CONSOLE_LISTEN}
+      # 等上游应答最多多久（缺省 30 秒）。池回滚要等看守做完，控制台最多等 100 秒（--rollback-timeout）才答；30 秒时代理先放弃，
+      # 操作员收到 502，而回滚其实还在做。要比控制台的 100 秒长，比宿主机 nginx 回滚路径上的 130 秒短（nginx-ops-location.example.conf）。
+      timeout: 120s
 
 # 控制台读的是会话的访问令牌（受众是控制台专用的那个），放在 X-Forwarded-Access-Token 里，与 oauth2-proxy 的 --pass-access-token 放的头同名。
 # 用这里的 injectRequestHeaders 而不用那个命令行开关：用 alpha 配置时开关不起作用（2026-12-03 量到：开关设了，上游收到的头是空的）。

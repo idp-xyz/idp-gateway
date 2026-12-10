@@ -8,6 +8,9 @@
 # 输入是 ops.env（ops.env.example），其中 POOL_SITE_ENVS 列出本机各池的 site.env：池清单从它们生成（看守的指标地址、限流服务的管理口、
 # 日志里的池名）。它不改任何池：池里加日志的开关是各池 site.env 的 LOGD_ADDR（install.sh 的开头），加上要重建那个池的容器，另走一遍。
 #
+# 池清单里每个池的 keeper_ops（看守的操作员口）、fabric_status（Fabric 的状态口）取自各池 site.env 的 KEEPER_OPS_PORT、FABRIC_OPS_PORT 与
+# FABRIC_SERVER_NAME（ADR-0032）；写了才有，不写与以前一字不差。这两个口由各池自己的 layout、units、fabric 做出来，这一步不碰池。
+#
 # 要 root 才建账号、改属主；不是 root 时跳过这两样（开发机上演练用，权限的检查另做）。账号一律不在 docker 组：控制台被攻破不该等于 root。
 #
 # 池的目录不放宽：控制台的账号只读每个池 $ROOT/pki/ 里的 *.crt（那个目录是 0755、证书 0644，layout 就是这样做的；私钥 0600 属池的账号，读不到），
@@ -30,6 +33,9 @@ need OPS_ROOT CONSOLE_USER LOGD_USER PUBLIC_ORIGIN ISSUER JWKS_URL AUDIENCE OIDC
 for v in CONSOLE_LISTEN LOGIN_LISTEN LOGD_LISTEN; do
   [[ "${!v}" =~ ^127\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]{2,5}$ ]] || { echo "ops.env：$v 写成 127.x.x.x:端口（回环；写成 IP，不写主机名）" >&2; exit 2; }
 done
+# 可空：调用方名单（ADR-0032 决策 7）。写了才给控制台加 --callers-file；不写，页面是「没有配置」。写了而文件还不在，页面是「读不到」，所以先导出再写这一项。
+CALLERS_FILE="${CALLERS_FILE:-}"
+[ -z "$CALLERS_FILE" ] || [ "$(dirname "$CALLERS_FILE")" = "${OPS_ROOT%/}/etc" ] || { echo "ops.env：CALLERS_FILE 写 \$OPS_ROOT/etc/ 里的一个文件（例如 $OPS_ROOT/etc/callers.json）：那个目录只有 root 写、控制台组读" >&2; exit 2; }
 [[ "$LOG_RETENTION_DAYS" =~ ^[0-9]{1,3}$ ]] || { echo "ops.env：LOG_RETENTION_DAYS 写天数" >&2; exit 2; }
 [[ "$LOG_MAX_SIZE" =~ ^[0-9]+(GiB|MiB|KiB|B)$ ]] || { echo "ops.env：LOG_MAX_SIZE 写成 5GiB、800MiB 这样" >&2; exit 2; }
 [[ "$LOGIN_IMAGE" == *@sha256:* ]] || { echo "ops.env：LOGIN_IMAGE 要按摘要锁定（名字:标签@sha256:…）" >&2; exit 2; }
@@ -45,14 +51,14 @@ JWKS_USER="${JWKS_USER:-idp-ops-jwks}"
 JWKS_FILE="${JWKS_FILE:-$R/jwks/jwks.json}"
 
 # 每个池读出需要的几项。在子 shell 里读：site.env 是 shell 文件，不能让一个池的值漏到下一个。
-POOLSPECS=(); POOLROOTS=(); LOGPOOLS=(); NEGRESS_OPS=0; NEGRESS_PLAIN=0
+POOLSPECS=(); POOLROOTS=(); LOGPOOLS=(); NEGRESS_OPS=0; NEGRESS_PLAIN=0; OPSPORTS=()
 read_pools() {
-  local f name kind root keeper admin logd opsca opsport
+  local f name kind root keeper admin logd opsca opsport kport fport fname
   for f in $POOL_SITE_ENVS; do
     [ -s "$f" ] || { echo "POOL_SITE_ENVS：$f 不存在或是空的" >&2; exit 2; }
-    IFS='|' read -r name kind root keeper admin logd opsca opsport < <( . "$f"
+    IFS='|' read -r name kind root keeper admin logd opsca opsport kport fport fname < <( . "$f"
       n="${LOG_POOL:-${POOL_NAME#idp-gateway-pool-}}"
-      echo "$n|${KIND:-egress}|$ROOT|${KEEPER_METRICS_LISTEN:-}|${LIMITER_ADMIN_PORT:-}|${LOGD_ADDR:-}|${OPS_CA_FILE:-}|${OPS_AUTHZ_PORT:-}" )
+      echo "$n|${KIND:-egress}|$ROOT|${KEEPER_METRICS_LISTEN:-}|${LIMITER_ADMIN_PORT:-}|${LOGD_ADDR:-}|${OPS_CA_FILE:-}|${OPS_AUTHZ_PORT:-}|${KEEPER_OPS_PORT:-}|${FABRIC_OPS_PORT:-}|${FABRIC_SERVER_NAME:-}" )
     [ -n "$root" ] && [ -n "$name" ] || { echo "POOL_SITE_ENVS：$f 读不出 ROOT 和 POOL_NAME" >&2; exit 2; }
     if [ -n "$logd" ] && [ "$logd" != "$LOGD_LISTEN" ]; then
       echo "ops.env：$f 的 LOGD_ADDR 是 $logd，与这里的 LOGD_LISTEN（$LOGD_LISTEN）不同：池的日志会发到没有人听的地址" >&2; exit 2
@@ -73,7 +79,19 @@ read_pools() {
     else
       NEGRESS_PLAIN=$((NEGRESS_PLAIN+1))
     fi
-    POOLSPECS+=(--pool "$name|$kind|$root|$keeper|$port")
+    # 看守的操作员口与 Fabric 的状态口（ADR-0032）：池的 site.env 写了才进池清单；它们的服务端证书和单元由池自己的 layout、units、fabric 做，
+    # 这里只核对写法和端口不重。
+    for v in kport fport; do
+      [ -z "${!v}" ] || [ -n "$opsca" ] || { echo "POOL_SITE_ENVS：$f 写了 KEEPER_OPS_PORT 或 FABRIC_OPS_PORT，没写 OPS_CA_FILE" >&2; exit 2; }
+      [ -z "${!v}" ] || [[ "${!v}" =~ ^[0-9]{4,5}$ ]] || { echo "POOL_SITE_ENVS：$f 的 KEEPER_OPS_PORT、FABRIC_OPS_PORT 写成端口" >&2; exit 2; }
+    done
+    [ -z "$fport" ] || [ -n "$fname" ] || { echo "POOL_SITE_ENVS：$f 写了 FABRIC_OPS_PORT，没有 FABRIC_SERVER_NAME" >&2; exit 2; }
+    for v in kport fport port; do
+      [ -n "${!v}" ] || continue
+      case " ${OPSPORTS[*]-} " in *" ${!v} "*) echo "POOL_SITE_ENVS：端口 ${!v}（$f）与别的池或本池的操作员口、限流服务管理口、gateway-authz 操作员口重复" >&2; exit 2;; esac
+      OPSPORTS+=("${!v}")
+    done
+    POOLSPECS+=(--pool "$name|$kind|$root|$keeper|$port|$kport|$fport|$fname")
     POOLROOTS+=("$name=$root"); LOGPOOLS+=("$name")
   done
   local uniq; uniq="$(printf '%s\n' "${LOGPOOLS[@]}" | sort -u | wc -l)"
@@ -152,6 +170,17 @@ ops)
   fi
   chmod 0640 "$R/etc/roles.json"; own "root:$CONSOLE_GROUP" "$R/etc/roles.json"
 
+  # 调用方名单：由 root 用 onboard_client.py export-callers 写（README「调用方名单」），不是这里写。已有就把属主和权限放对（控制台的账号读得到，
+  # 不许组和别人写；控制台拒绝符号链接和别人可写的文件）；还没有就只说一声，不建空文件（空文件会让页面显示一份空名单，而不是「读不到」）。
+  if [ -n "$CALLERS_FILE" ]; then
+    if [ -e "$CALLERS_FILE" ] || [ -L "$CALLERS_FILE" ]; then
+      [ -f "$CALLERS_FILE" ] && [ ! -L "$CALLERS_FILE" ] || { echo "ops: $CALLERS_FILE 要是普通文件，不是符号链接" >&2; exit 2; }
+      chmod 0640 "$CALLERS_FILE"; own "root:$CONSOLE_GROUP" "$CALLERS_FILE"
+    else
+      echo "ops: $CALLERS_FILE 还不在：控制台起来后「调用方」页显示读不到，直到 export-callers 写出它（README「调用方名单」）" >&2
+    fi
+  fi
+
   # 池清单：看守的指标、各池 CA 的公开部分、限流服务的管理口、gateway-authz 的操作员口（site.env 写了 OPS_AUTHZ_PORT 的出站池）。
   # 限流服务的改动记录不在里面：控制台经管理口的 GET /v1/ops/changes 读，那个文件是 0600、属池的账号。
   python3 -I "$HERE/install/mkops.py" pools --out "$R/etc/pools.json" --logs-dir "$R/logs" "${POOLSPECS[@]}"
@@ -186,7 +215,7 @@ ENV
     --console-user "$CONSOLE_USER" --console-group "$CONSOLE_GROUP" --logd-user "$LOGD_USER" --logd-group "$LOGD_GROUP" \
     --public-origin "$PUBLIC_ORIGIN" --issuer "$ISSUER" --audience "$AUDIENCE" --jwks-url "$JWKS_URL" --jwks-file "$JWKS_FILE" --jwks-user "$JWKS_USER" \
     --console-listen "$CONSOLE_LISTEN" --logd-listen "$LOGD_LISTEN" --pools "$(IFS=,; echo "${LOGPOOLS[*]}")" \
-    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE"
+    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"}
   chmod 0644 "$R"/units/*.service
   [ "$NEGRESS_PLAIN" = 0 ] || echo "ops: $NEGRESS_PLAIN 个出站池的 site.env 没有 OPS_AUTHZ_PORT：它们在控制台里能看，出站页的撤销与封禁答 revoker_not_configured" >&2
   cat <<MSG
@@ -198,6 +227,7 @@ ops: $R 就绪。往下（每一步都可以单独回退，见 README「运维�
      systemctl enable --now idp-gateway-ops-logd idp-gateway-ops-jwks idp-gateway-ops-console idp-gateway-ops-login
   4. 宿主机 nginx：deploy/install 里 nginx-ops-zone.example.conf 放 http 级，nginx-ops-location.example.conf 放 gw 站点里，nginx -t，reload
   5. 名单 $R/etc/roles.json 里写操作员的 sub（root 手改，控制台马上读到）
+  6. 池清单只在控制台启动时读：各池 site.env 的 KEEPER_OPS_PORT、FABRIC_OPS_PORT 改了，跑 ops 再重启控制台（README「从 4a8367a 的包升级到这一版」）
 MSG
   ;;
 ops-status)

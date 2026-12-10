@@ -4,12 +4,22 @@
 
     mkunits.py <deploy/compose 目录> <输出目录> --pool-name 名字 --root 目录 <叠加文件.yml> [<叠加文件.yml> ...]
                [--tend-pinned 名字 ...] [--tend 名字 ...]
+               [--ops-listen host:port --ops-client-ca 文件 --ops-identity URI --ops-tls-cert 文件 --ops-tls-key 文件
+                [--ops-allow-rollback --image 镜像 --staging-publish host:port --staging-container-port N
+                 --staging-tls-dir 目录 --staging-work-dir 目录 --staging-name 名字]]
 
 --pool-name 与 site.env 的 POOL_NAME 同一个，写法也同；--root 是那个池的 ROOT（绝对路径），单元从 <root>/deploy/compose 里读 compose.yml 和 .env。
 输出 <名字>.service 和 <名字>-keep.service。
 
+--ops-*：看守的操作员口（ADR-0032 决策 9、11）；五项一起给，不给就一字不加，单元与没有这组参数时一字不差。
+--ops-allow-rollback 另要离线加载用的那七项（与 gateway-control rollback 同一组值，见 install.sh 的 publish_snapshot），缺一项就退出。
+
 要替换的文字不是恰好出现预期的次数就退出：仓库里的单元改了写法，这里要跟着改，不能悄悄生成一份没改到的。"""
 import argparse, os, re
+
+
+OPS_FLAGS = ('ops-listen', 'ops-client-ca', 'ops-identity', 'ops-tls-cert', 'ops-tls-key')
+STAGING_FLAGS = ('image', 'staging-publish', 'staging-container-port', 'staging-tls-dir', 'staging-work-dir', 'staging-name')
 
 
 def swap(text, old, new, times, what):
@@ -25,6 +35,11 @@ def main():
     ap.add_argument('--root', required=True)
     ap.add_argument('--tend-pinned', action='append', default=[])
     ap.add_argument('--tend', action='append', default=[])
+    for k in OPS_FLAGS:
+        ap.add_argument('--' + k, default='')
+    ap.add_argument('--ops-allow-rollback', action='store_true')
+    for k in STAGING_FLAGS:
+        ap.add_argument('--' + k, default='')
     a = ap.parse_args()
     name, root = a.pool_name, a.root
     assert re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', name), '--pool-name：小写字母、数字、_ -，以字母或数字开头，至多 64 个字符'
@@ -62,6 +77,17 @@ def main():
     tail += f' \\\n    {" ".join(lines)}'
     if tend:
         tail += f' \\\n    {tend}'
+    given = [k for k in OPS_FLAGS if getattr(a, k.replace('-', '_'))]
+    assert len(given) in (0, len(OPS_FLAGS)), f'--{"、--".join(OPS_FLAGS)} 要一起给，现在只有 {given}'
+    if given:
+        tail += ' \\\n    ' + ' '.join(f'--{k} {getattr(a, k.replace("-", "_"))}' for k in OPS_FLAGS)
+    if a.ops_allow_rollback:
+        assert given, '--ops-allow-rollback 要有 --ops-listen 那一组'
+        missing = [k for k in STAGING_FLAGS if not getattr(a, k.replace('-', '_'))]
+        assert not missing, f'--ops-allow-rollback 还要 {missing}'
+        tail += ' \\\n    --ops-allow-rollback ' + ' '.join(f'--{k} {getattr(a, k.replace("-", "_"))}' for k in STAGING_FLAGS)
+    else:
+        assert not [k for k in STAGING_FLAGS if getattr(a, k.replace('-', '_'))], '离线加载的参数只在 --ops-allow-rollback 时给'
     keep = swap(keep, '--pool idp-gateway-pool\n', tail + '\n', 1, '看守的 ExecStart 末行')
 
     os.makedirs(a.out_dir, exist_ok=True)

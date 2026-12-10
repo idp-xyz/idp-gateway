@@ -2,11 +2,17 @@
 """运维控制台（ADR-0031 工作包 7）的两样生成物：池清单和四个 systemd 单元。给 ops.sh 用，只用标准库。
 
     mkops.py pools --out <pools.json> --logs-dir <目录>
-                   --pool <名字|种类|池的 ROOT|看守指标地址|入口池：限流服务管理口的端口；出站池：gateway-authz 操作员口的端口，没有就空> [--pool ...]
+                   --pool <名字|种类|池的 ROOT|看守指标地址|入口池：限流服务管理口的端口；出站池：gateway-authz 操作员口的端口，没有就空
+                           [|看守操作员口的端口，没有就空|Fabric 状态口的端口，没有就空|Fabric 状态口的服务端证书名（FABRIC_SERVER_NAME）]> [--pool ...]
     mkops.py units --out-dir <目录> --root <OPS_ROOT> --console-user U --console-group G --logd-user U --logd-group G
                    --public-origin <来源> --issuer <URL> --audience <受众> --jwks-url <URL>
                    --console-listen <ip:端口> --logd-listen <ip:端口> --pools <逗号隔开的池名>
-                   --retention-days N --max-size S [--jwks-file <路径>]
+                   --retention-days N --max-size S [--jwks-file <路径>] [--callers-file <路径>]
+
+后三段可以不写（旧的五段写法照常）；写了看守操作员口的端口就多一项 keeper_ops（回环地址、名字 keeper-ops.idp.test、池的 CA），
+写了 Fabric 状态口的端口（要有服务端证书名）就多一项 fabric_status（回环地址、那个名字、池的 CA；只给出站池）。控制台出示的客户端证书与读限流服务、
+gateway-authz 的是同一张。
+--callers-file：控制台的 --callers-file（onboard_client.py export-callers 写的名单，ADR-0032 决策 7）；不给就不加这一项，单元与没有它时一字不差。
 
 池清单按控制台 domain.ParsePools 的形状写；证书和 CA 指向池自己的 <ROOT>/pki（目录 0755、*.crt 0644，私钥 0600 属池的账号，控制台只读公开的那几个）。
 每个池写自己的 CA（pki/ca.crt，公开部分）：控制台按池验限流服务与 gateway-authz 的服务端证书；控制台出示的客户端证书只有一张（运维控制台客户端 CA 签的）。
@@ -31,7 +37,9 @@ def pools(a):
     out = []
     names = set()
     for spec in a.pool:
-        name, kind, root, keeper, admin = spec.split('|')
+        parts = spec.split('|')
+        assert 5 <= len(parts) <= 8, f'--pool 要 5 到 8 段，得到 {len(parts)} 段：{spec!r}'
+        name, kind, root, keeper, admin, keeper_ops, fabric_ops, fabric_name = parts + [''] * (8 - len(parts))
         assert os.path.isabs(root), f'{name}：ROOT 要是绝对路径'
         assert POOL_NAME.match(name), f'池名 {name!r} 不合格'
         assert name not in names, f'池名 {name!r} 重复'
@@ -52,6 +60,18 @@ def pools(a):
             assert admin.isdigit(), f'{name}：OPS_AUTHZ_PORT 要是端口'
             entry['authz'] = {'address': f'127.0.0.1:{admin}', 'server_name': 'gatekeeper.idp.test',
                               'ca': f'{root.rstrip("/")}/pki/ca.crt'}
+        # 看守的操作员口：服务端证书是池的 CA 签的 keeper-ops（install.sh layout，名字固定）。
+        if keeper_ops:
+            assert keeper_ops.isdigit() and 1 <= int(keeper_ops) <= 65535, f'{name}：KEEPER_OPS_PORT 要是端口'
+            entry['keeper_ops'] = {'address': f'127.0.0.1:{keeper_ops}', 'server_name': 'keeper-ops.idp.test',
+                                   'ca': f'{root.rstrip("/")}/pki/ca.crt'}
+        # Fabric 的状态口：用的是 gateway-fabric 的那张服务端证书（名字 FABRIC_SERVER_NAME，池的 CA 签）。有它就是「Fabric 发布的池」，控制台不给回滚。
+        if fabric_ops:
+            assert kind == 'egress', f'{name}：fabric_status 只给出站池'
+            assert fabric_ops.isdigit() and 1 <= int(fabric_ops) <= 65535, f'{name}：FABRIC_OPS_PORT 要是端口'
+            assert fabric_name, f'{name}：fabric_status 要有服务端证书的名字（FABRIC_SERVER_NAME）'
+            entry['fabric_status'] = {'address': f'127.0.0.1:{fabric_ops}', 'server_name': fabric_name,
+                                      'ca': f'{root.rstrip("/")}/pki/ca.crt'}
         out.append(entry)
     assert out, '至少一个池'
     with open(a.out, 'w', encoding='utf-8', newline='') as f:
@@ -144,6 +164,10 @@ WantedBy=multi-user.target
 '''
 
     # 一张客户端证书，限流服务的管理口与 gateway-authz 的操作员口都出示它；验各池服务端证书的 CA 写在池清单里。
+    callers = ''
+    if a.callers_file:
+        assert os.path.isabs(a.callers_file), '--callers-file 要是绝对路径'
+        callers = f' \\\n    --callers-file {a.callers_file}'
     client = f' \\\n    --client-cert {root}/console/client.crt --client-key {root}/console/client.key'
     files['idp-gateway-ops-console.service'] = f'''# 运维控制台的后端（gateway-console，ADR-0031）：只听回环 {a.console_listen}，登录代理（idp-gateway-ops-login）转给它。
 # 账号 {a.console_user} 不在 docker 组，不读任何池的私钥：它有的是自己目录里的操作员客户端证书（{root}/console，0700；运维控制台客户端 CA 签的，限流服务管理口与 gateway-authz 操作员口都认它）、
@@ -165,7 +189,7 @@ ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do [ -s {jwks_file} ] && exit 0; 
 ExecStart={root}/bin/gateway-console --listen {a.console_listen} --base-path /ops --ui {root}/ui \\
     --public-origin {a.public_origin} --issuer {a.issuer} --audience {a.audience} \\
     --jwks-file {jwks_file} --roles-file {root}/etc/roles.json --pools-file {root}/etc/pools.json \\
-    --console-audit {root}/console/console-audit.jsonl{client}
+    --console-audit {root}/console/console-audit.jsonl{callers}{client}
 Restart=on-failure
 RestartSec=2
 ReadWritePaths={root}/console
@@ -215,6 +239,7 @@ def main():
               'console-listen', 'logd-listen', 'pools', 'retention-days', 'max-size'):
         u.add_argument('--' + k, required=True)
     u.add_argument('--jwks-file', default='')
+    u.add_argument('--callers-file', default='')
     u.add_argument('--jwks-user', default='idp-ops-jwks')
     a = ap.parse_args()
     {'pools': pools, 'units': units}[a.cmd](a)
