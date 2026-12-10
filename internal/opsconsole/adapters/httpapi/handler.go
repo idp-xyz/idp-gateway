@@ -75,6 +75,7 @@ func New(o Options) http.Handler {
 		"/v1/me":                 {get: h.me},
 		"/v1/overview":           {get: h.overview},
 		"/v1/requests":           {get: h.requests},
+		"/v1/requests/detail":    {get: h.requestDetail},
 		"/v1/stats":              {get: h.stats},
 		"/v1/blocks":             {get: h.blocks, write: h.addBlock},
 		"/v1/blocks/remove":      {write: h.removeBlock},
@@ -260,6 +261,26 @@ func (h *handler) requests(w http.ResponseWriter, r *http.Request, _ application
 	}
 	if result.MissingDays == nil {
 		result.MissingDays = []string{}
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// requestDetail 是一个请求的请求头与正文（ADR-0033）：只在打开详情时取，请求列表不带它们。
+// 状态（找不到的几种）答 200 加 state；参数不对 400，池不存在 404。角色在应用层定给什么（操作员看全，查看者只看事实）。
+func (h *handler) requestDetail(w http.ResponseWriter, r *http.Request, who application.Principal) {
+	q := r.URL.Query()
+	if q.Get("pool") == "" {
+		h.fail(w, badRequest("pool is required"))
+		return
+	}
+	if q.Get("ts") == "" {
+		h.fail(w, badRequest("ts is required"))
+		return
+	}
+	result, err := h.Service.RequestBodies(r.Context(), who, q.Get("pool"), q.Get("ts"), q.Get("req_id"))
+	if err != nil {
+		h.fail(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, result)
 }

@@ -216,6 +216,38 @@ paths:
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {description: Unknown pool, or the pool has no log directory}
+  /v1/requests/detail:
+    get:
+      summary: One request's recorded headers and bodies (ADR-0033) - read only when the detail is opened, never in the list
+      description: >
+        Looks the request up in the pool's <day>.bodies.jsonl by the gateway line's ts (which says which day) and req_id.
+        Answered with 200 and a state, so the page can say what happened: ok; no_req_id (the request has no req_id: it was
+        recorded before this feature, or the pool does not record bodies - req_id may then be left out); file_missing (no
+        bodies file for that day: expired, or never written); not_in_file (the file is there and the request is not in it:
+        gateway-logd was down, or a datagram was lost); unreadable (the file cannot be read, or the line is damaged or
+        longer than 16 MiB). No path or operating system message is in any answer.
+
+
+        The role decides what is in it, in the back end. view full (operators): per direction the headers (plain ones as a
+        map, a repeated header as a list of values), the credential-like ones as the gateway shortened them (masked; the whole
+        value is stored nowhere), and the body text (body_masked is false now; personal-data masking, work package 2, will set it
+        true and send the masked text in body). view facts (viewers): per direction only whether the headers were recorded, the
+        body state, size, truncation and why - no header names, no values, no body text, and the fields for them do not exist.
+        The work is bounded: one day file is read once, sequentially, at most 15 seconds.
+      parameters:
+        - {in: query, name: pool, required: true, schema: {type: string}}
+        - {in: query, name: ts, required: true, description: "The gateway line's ts", schema: {type: string, format: date-time}}
+        - {in: query, name: req_id, description: "The gateway line's req_id; leave out for a request that has none", schema: {type: string, maxLength: 64, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*$"}}
+      responses:
+        "200":
+          description: The state, and the two directions when it is ok
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RequestBodies"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool, or the pool has no log directory}
   /v1/stats:
     get:
       summary: Traffic numbers for one pool or all pools over a time range - totals, five classes, 5xx, P50 and P95, a series, one row per backend, the busiest callers, and how far the data goes
@@ -1234,7 +1266,9 @@ components:
           type: object
           nullable: true
           description: >
-            The gateway's request line as gateway-logd wrote it (no backend, no trace id). null: there is no gateway
+            The gateway's request line as gateway-logd wrote it (no backend, no trace id). When the request's headers and bodies
+            were recorded (ADR-0033) the line has req_id, the key for GET /v1/requests/detail; older lines and pools that do not
+            record them have none. null: there is no gateway
             line for this request (only decision lines): the decision happened, but the gateway line is not in the files.
         decisions:
           type: array
@@ -1261,6 +1295,64 @@ components:
           type: string
           nullable: true
           description: The 32 hex characters of the trace id in a decision line's traceparent (only gateway-authz writes one, and only when the ExtAuthZ request carried it); null otherwise.
+    RequestBodies:
+      type: object
+      additionalProperties: false
+      required: [state, view, req_id, req, resp]
+      properties:
+        state: {type: string, enum: [ok, no_req_id, file_missing, not_in_file, unreadable]}
+        view: {type: string, enum: [full, facts], description: "full for operators, facts for viewers"}
+        req_id: {type: string}
+        req:
+          nullable: true
+          description: The request direction; null unless state is ok
+          oneOf: [{$ref: "#/components/schemas/BodiesFullSide"}, {$ref: "#/components/schemas/BodiesFactsSide"}]
+        resp:
+          nullable: true
+          description: The response direction; null unless state is ok
+          oneOf: [{$ref: "#/components/schemas/BodiesFullSide"}, {$ref: "#/components/schemas/BodiesFactsSide"}]
+    BodiesFullSide:
+      type: object
+      additionalProperties: false
+      required: [headers_state, headers, masked, body_state, body, body_masked, body_size, body_truncated, why]
+      properties:
+        headers_state: {type: string, enum: [recorded, not_recorded]}
+        headers:
+          type: object
+          description: Lower-case name to value, or to a list of values for a repeated header. Credential-like headers are not here.
+          additionalProperties:
+            oneOf: [{type: string}, {type: array, items: {type: string}}]
+        masked:
+          type: array
+          description: Credential-like headers with the value as the gateway shortened it inside the gateway. The whole value is stored nowhere.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, value]
+            properties: {name: {type: string}, value: {type: string}}
+        body_state: {type: string, enum: [recorded, empty, not_recorded]}
+        body: {type: string, nullable: true, description: "The text to show; null unless body_state is recorded. At most 2000 characters in work package 1"}
+        body_masked: {type: boolean, description: "True when body is the partly hidden text (work package 2); false: the text as recorded"}
+        body_size: {type: integer, nullable: true, description: "Original size in bytes; null when the gateway gave none"}
+        body_truncated: {type: boolean, description: "True when body_size says there was more than body holds"}
+        why:
+          type: string
+          nullable: true
+          enum: [too_large, compressed, binary, field_missing, guard, unknown, null]
+          description: Why something was not recorded (only with not_recorded); a code the console does not know is passed on as unknown
+    BodiesFactsSide:
+      type: object
+      additionalProperties: false
+      required: [headers_state, body_state, body_size, body_truncated, why]
+      properties:
+        headers_state: {type: string, enum: [recorded, not_recorded]}
+        body_state: {type: string, enum: [recorded, empty, not_recorded]}
+        body_size: {type: integer, nullable: true}
+        body_truncated: {type: boolean}
+        why:
+          type: string
+          nullable: true
+          enum: [too_large, compressed, binary, field_missing, guard, unknown, null]
     RequestResult:
       type: object
       additionalProperties: false

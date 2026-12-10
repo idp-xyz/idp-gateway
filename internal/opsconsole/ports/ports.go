@@ -60,6 +60,12 @@ type Logs interface {
 	Search(ctx context.Context, pool domain.Pool, query domain.LogQuery) (domain.RequestResult, error)
 }
 
+// Bodies 读一个请求的请求头与正文（ADR-0033）：gateway-logd 写的 <池>/<日>.bodies.jsonl。找不到的几种情形是
+// domain.ErrBodiesFileMissing、ErrBodiesNotInFile、ErrBodiesUnreadable。
+type Bodies interface {
+	Find(ctx context.Context, key domain.BodiesKey) (domain.StoredBodies, error)
+}
+
 // Stats 读 gateway-logd 落盘的流量计数与存活标记（ADR-0032 工作包 3）。读的是文件，没有网络口。
 type Stats interface {
 	// Read 读一个池在 [from, to) 里的分钟格子与覆盖这段的小时表，另有这个池的存活标记与数据到哪里。

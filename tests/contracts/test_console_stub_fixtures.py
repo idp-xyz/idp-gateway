@@ -23,7 +23,7 @@ POOL_DETAIL_PATHS = {"/v1/pools/releases", "/v1/pools/release-routes", "/v1/pool
 
 
 # Paths whose fixed answers sit under their own top-level keys (added after the "get" table, ADR-0032 work package 4).
-EXTRA_GET_FIXTURES = {"/v1/callers/names": "callers_names", "/v1/limits/usage": "limits_usage"}
+EXTRA_GET_FIXTURES = {"/v1/callers/names": "callers_names", "/v1/limits/usage": "limits_usage", "/v1/requests/detail": "request_bodies"}
 
 
 def resolve(schema):
@@ -109,6 +109,38 @@ class ConsoleStubFixtures(unittest.TestCase):
                 self.assertNotIn("trace_id", row["gateway"])
                 # nor a backend: only the limiter's rows have it (found by console/tests/real, 2026-12-09)
                 self.assertNotIn("backend", row["gateway"])
+
+    def test_request_bodies_fixture_has_the_contract_shape(self):
+        schemas = DOC["components"]["schemas"]
+        full = schemas["BodiesFullSide"]
+        table = FIXTURES["request_bodies"]
+        states = set(schemas["RequestBodies"]["properties"]["state"]["enum"])
+        self.assertTrue(table["cases"])
+        for rid, case in table["cases"].items():
+            self.assertIn(case["state"], states, rid)
+            self.assertEqual(case["state"] == "ok", "req" in case and "resp" in case, rid)
+            for name in ("req", "resp"):
+                if case["state"] != "ok":
+                    continue
+                side = case[name]
+                self.assertEqual(sorted(side), sorted(full["required"]), f"{rid} {name}")
+                self.assertIn(side["body_state"], full["properties"]["body_state"]["enum"])
+                self.assertIn(side["headers_state"], full["properties"]["headers_state"]["enum"])
+                self.assertEqual(side["body"] is not None, side["body_state"] == "recorded", f"{rid} {name}: body only when recorded")
+                if side["body_truncated"]:
+                    self.assertGreater(side["body_size"], len(side["body"].encode()), f"{rid} {name}: truncated must be shorter")
+                if side["why"] is not None:
+                    self.assertIn(side["why"], full["properties"]["why"]["enum"])
+                if side["body_state"] == "not_recorded" or side["headers_state"] == "not_recorded":
+                    self.assertIsNotNone(side["why"], f"{rid} {name}: not recorded needs a why")
+                for item in side["masked"]:
+                    self.assertEqual(sorted(item), ["name", "value"])
+        # every row points at a case of its own pool, and the row has a gateway line (only that line has a req_id)
+        for pool, rows in table["rows"].items():
+            source = FIXTURES["get"]["/v1/requests"]["requests"] if pool == "ingress" else FIXTURES["requests_egress"]
+            for index, rid in rows.items():
+                self.assertEqual(table["cases"][rid]["pool"], pool)
+                self.assertIsNotNone(source[int(index)]["gateway"], f"{pool} row {index}")
 
     def test_stats_fixture_has_the_contract_shape_and_adds_up(self):
         body = FIXTURES["get"]["/v1/stats"]

@@ -582,6 +582,35 @@ func (h *harness) control() http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write(raw)
 	})
+	// 往日志目录里追加一段文字（ADR-0033 的测试：真的 gateway-logd 这一版还不写 <日>.bodies.jsonl，所以架子照契约自己写；
+	// 元数据行也是追加到真的天文件里）。只许 .jsonl，路径在日志目录里。
+	mux.HandleFunc("/logfile/append", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Path, Text string }
+		if err := decode(r, &b); err != nil {
+			bad(w, err)
+			return
+		}
+		full, ok := inLogs(b.Path)
+		if !ok || !strings.HasSuffix(full, ".jsonl") {
+			bad(w, fmt.Errorf("only .jsonl files under the log directory"))
+			return
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			bad(w, err)
+			return
+		}
+		f, err := os.OpenFile(full, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			bad(w, err)
+			return
+		}
+		defer f.Close()
+		if _, err := f.WriteString(b.Text); err != nil {
+			bad(w, err)
+			return
+		}
+		reply(w, 200, map[string]bool{"appended": true})
+	})
 	// 计数文件删掉，或者写坏中间一行（gateway-logd 停着的时候做）。
 	mux.HandleFunc("/logfile/damage", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Path, Mode string }

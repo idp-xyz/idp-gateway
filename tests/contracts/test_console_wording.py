@@ -168,6 +168,19 @@ class Wording(unittest.TestCase):
         for code, text in TABLE["request_mark"].items():
             self.assertLessEqual(len(text), 8, f"request_mark.{code} is too long for a table cell: {text}")
 
+    # ---- the request detail's headers and bodies (ADR-0033): the states of one lookup and the reasons for "not recorded" ----
+    def test_bodies_states_and_reasons(self):
+        why = found("internal/opsconsole/domain/bodies.go", r'^\s*Why\w+\s*=\s*"([a-z_]+)"')
+        self.assert_covered("bodies_why", why, "reasons something was not recorded")
+        states = found("internal/opsconsole/domain/bodies.go", r'^\s*Bodies\w+\s+BodiesState\s*=\s*"([a-z_]+)"')
+        self.assertEqual(sorted(c for c, _ in states), ["file_missing", "no_req_id", "not_in_file", "ok", "unreadable"])
+        self.assertEqual(set(table("bodies_state")), {c for c, _ in states} - {"ok"})
+        # the console's list is the same list the format contract between gateway-logd and the console fixes
+        logs = found("internal/gatewaylogs/domain/bodies.go", r'^\s*Why\w+\s*=\s*"([a-z_]+)"')
+        self.assertEqual({c for c, _ in why}, {c for c, _ in logs})
+        enum = OPENAPI["components"]["schemas"]["BodiesFullSide"]["properties"]["why"]["enum"]
+        self.assertEqual({c for c, _ in why}, {c for c in enum if c})
+
     # ---- the table itself ----
     def test_every_sentence_is_a_sentence(self):
         for section, rows in TABLE.items():

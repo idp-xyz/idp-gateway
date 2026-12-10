@@ -4116,5 +4116,538 @@
    }
   ]
  },
- "_comment_limits_usage": "GET /v1/limits/usage for the ingress pool, passed through from the limiter's /v1/ops/limits/usage (internal/ingresslimit/adapters/httpapi/usage.go). One bucket is nearly at its limit (b41f0d2c... has 3.2 of 100 left) and one has just been emptied (load-test-client, 0 of 100). seconds_to_full is (capacity - remaining) / refill rate. The keys are split by dimension. The egress pools answer 404 no_limiter."
+ "_comment_limits_usage": "GET /v1/limits/usage for the ingress pool, passed through from the limiter's /v1/ops/limits/usage (internal/ingresslimit/adapters/httpapi/usage.go). One bucket is nearly at its limit (b41f0d2c... has 3.2 of 100 left) and one has just been emptied (load-test-client, 0 of 100). seconds_to_full is (capacity - remaining) / refill rate. The keys are split by dimension. The egress pools answer 404 no_limiter.",
+ "request_bodies": {
+  "_comment": "GET /v1/requests/detail (ADR-0033 work package 1). rows says which row of the list (by position in the fixed rows of that pool) carries which req_id (the stub puts it on the gateway line); cases are the answers the operator gets (view full). The viewer's answer is made from the same case by dropping what the back end drops (headers, masked, body, body_masked). Rows with no entry have no req_id (recorded before the feature): ingress 8, wanbexpress and sfintl 3. Shapes: contracts/console/openapi.yaml RequestBodies. Values are fake; the shortened credential headers are in the form the gateway stores them (ADR-0033 fact 18). The first ingress row has a response cut at 2000 characters of 8.2 KB; the 3rd (429) and 4th (403) are refused before the body was read: empty request body.",
+  "rows": {
+   "ingress": {
+    "0": "a0b1c2d3-1111-4aaa-8bbb-000000000001",
+    "1": "a0b1c2d3-1111-4aaa-8bbb-000000000002",
+    "2": "a0b1c2d3-1111-4aaa-8bbb-000000000003",
+    "3": "a0b1c2d3-1111-4aaa-8bbb-000000000004",
+    "4": "a0b1c2d3-1111-4aaa-8bbb-000000000005",
+    "5": "a0b1c2d3-1111-4aaa-8bbb-000000000006",
+    "6": "a0b1c2d3-1111-4aaa-8bbb-000000000007",
+    "7": "a0b1c2d3-1111-4aaa-8bbb-000000000008",
+    "9": "a0b1c2d3-1111-4aaa-8bbb-000000000009",
+    "11": "a0b1c2d3-1111-4aaa-8bbb-000000000010"
+   },
+   "wanbexpress": {
+    "0": "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001",
+    "1": "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0002",
+    "2": "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0003"
+   },
+   "sfintl": {
+    "0": "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0001",
+    "1": "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0002",
+    "2": "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0003"
+   }
+  },
+  "cases": {
+   "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001": {
+    "pool": "wanbexpress",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "application/json",
+      "accept": "application/json",
+      "user-agent": "idp-client/1.4",
+      "x-request-id": "c1f4",
+      "content-length": "1146"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImdrLTIwMjYtMTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2drLmV4YW1wbGUiLCJzdWIiOiI3ZTJkOWYxMC1hYTMxLTRjNTUtOGIwZS03YzRkMmUxOWYzYTYiLCJhdWQiOlsiaWRwLWluZ3Jlc3MiXSwiZXhwIjoxNzk2ODAwMDAwLCJ0ZW5hbnRfaWQiOiJteXNob3AtMDE5MyJ9.****"
+      }
+     ],
+     "body_state": "recorded",
+     "body": "{\"ReferenceId\":\"IDPGW-20261209-3fa9c1d27b64\",\"SellingPlatformOrder\":null,\"ShippingAddress\":{\"Company\":\"Example Trading Ltd\",\"Street1\":\"1 Example Road\",\"Street2\":\"\",\"Street3\":null,\"City\":\"Exampleton\",\"Province\":\"\",\"Country\":\"\",\"CountryCode\":\"GB\",\"Postcode\":\"EX1 1AA\",\"Contacter\":\"Test Recipient\",\"Tel\":\"0000000000\",\"Email\":\"\",\"TaxId\":\"\"},\"WeightInKg\":1.2,\"ItemDetails\":[{\"GoodsId\":\"GoodsId\",\"GoodsTitle\":\"GoodsTitle\",\"DeclaredNameEn\":\"Test\",\"DeclaredNameCn\":\"品名测试\",\"DeclaredValue\":{\"Code\":\"USD\",\"Value\":5.0},\"ExportDeclaredValue\":{\"Code\":\"USD\",\"Value\":10.0},\"WeightInKg\":0.6,\"Quantity\":2,\"HSCode\":\"\",\"CaseCode\":\"\",\"SalesUrl\":\"http://shop.example/product/B000000000\",\"IsSensitive\":false,\"Brand\":\"\",\"Model\":\"\"}],\"TotalValue\":{\"Code\":\"USD\",\"Value\":10.0},\"TotalVolume\":{\"Length\":1.0,\"Width\":1.0,\"Height\":1.0,\"Unit\":\"CM\"},\"WithBatteryType\":\"NOBattery\",\"Notes\":\"Test\",\"BatchNo\":\"\",\"WarehouseCode\":\"SZ\",\"ShippingMethod\":\"3HPA\",\"ItemType\":\"SPX\",\"TradeType\":\"B2C\",\"TrackingNumber\":\"\",\"IsMPS\":false,\"Cases\":[],\"AllowRemoteArea\":true,\"AutoConfirm\":false,\"ShipperInfo\":null,\"ProductionOrSalesCompany\":{\"Name\":\"Example Co\",\"USCC\":\"000000000000000000\"}}",
+     "body_masked": false,
+     "body_size": 1146,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": "267",
+      "date": "Wed, 09 Dec 2026 07:59:30 GMT"
+     },
+     "masked": [],
+     "body_state": "recorded",
+     "body": "{\"Succeeded\":true,\"Data\":{\"ReferenceId\":\"IDPGW-20261209-3fa9c1d27b64\",\"ProcessCode\":\"WB0000000042\",\"Status\":\"Created\",\"TrackingNumber\":null},\"Errors\":[],\"Message\":null}",
+     "body_masked": false,
+     "body_size": 168,
+     "body_truncated": false,
+     "why": null
+    }
+   },
+   "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0002": {
+    "pool": "wanbexpress",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "accept": "application/json",
+      "user-agent": "idp-client/1.4"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Bearer ****st [len 20]"
+      }
+     ],
+     "body_state": "empty",
+     "body": null,
+     "body_masked": false,
+     "body_size": 0,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "text/plain",
+      "content-length": "21"
+     },
+     "masked": [],
+     "body_state": "recorded",
+     "body": "authorization failed",
+     "body_masked": false,
+     "body_size": 20,
+     "body_truncated": false,
+     "why": null
+    }
+   },
+   "6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0003": {
+    "pool": "wanbexpress",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "application/json",
+      "accept": "application/json",
+      "user-agent": "idp-client/1.4",
+      "x-request-id": "c1f4"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Hc-OweDeveloper ****3256 [len 49]"
+      }
+     ],
+     "body_state": "recorded",
+     "body": "{\"ReferenceId\":\"IDPGW-20261209-3fa9c1d27b64\",\"SellingPlatformOrder\":null,\"ShippingAddress\":{\"Company\":\"Example Trading Ltd\",\"Street1\":\"1 Example Road\",\"Street2\":\"\",\"Street3\":null,\"City\":\"Exampleton\",\"Province\":\"\",\"Country\":\"\",\"CountryCode\":\"GB\",\"Postcode\":\"EX1 1AA\",\"Contacter\":\"Test Recipient\",\"Tel\":\"0000000000\",\"Email\":\"\",\"TaxId\":\"\"},\"WeightInKg\":1.2,\"ItemDetails\":[{\"GoodsId\":\"GoodsId\",\"GoodsTitle\":\"GoodsTitle\",\"DeclaredNameEn\":\"Test\",\"DeclaredNameCn\":\"品名测试\",\"DeclaredValue\":{\"Code\":\"USD\",\"Value\":5.0},\"ExportDeclaredValue\":{\"Code\":\"USD\",\"Value\":10.0},\"WeightInKg\":0.6,\"Quantity\":2,\"HSCode\":\"\",\"CaseCode\":\"\",\"SalesUrl\":\"http://shop.example/product/B000000000\",\"IsSensitive\":false,\"Brand\":\"\",\"Model\":\"\"}],\"TotalValue\":{\"Code\":\"USD\",\"Value\":10.0},\"TotalVolume\":{\"Length\":1.0,\"Width\":1.0,\"Height\":1.0,\"Unit\":\"CM\"},\"WithBatteryType\":\"NOBattery\",\"Notes\":\"Test\",\"BatchNo\":\"\",\"WarehouseCode\":\"SZ\",\"ShippingMethod\":\"3HPA\",\"ItemType\":\"SPX\",\"TradeType\":\"B2C\",\"TrackingNumber\":\"\",\"IsMPS\":false,\"Cases\":[],\"AllowRemoteArea\":true,\"AutoConfirm\":false,\"ShipperInfo\":null,\"ProductionOrSalesCompany\":{\"Name\":\"Example Co\",\"USCC\":\"000000000000000000\"}}",
+     "body_masked": false,
+     "body_size": 1146,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "text/plain",
+      "content-length": "24"
+     },
+     "masked": [],
+     "body_state": "recorded",
+     "body": "upstream request timeout",
+     "body_masked": false,
+     "body_size": 24,
+     "body_truncated": false,
+     "why": null
+    }
+   },
+   "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0001": {
+    "pool": "sfintl",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "application/json",
+      "accept": "application/json",
+      "user-agent": "idp-client/1.4",
+      "x-request-id": "c1f4",
+      "content-length": "996"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImdrLTIwMjYtMTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2drLmV4YW1wbGUiLCJzdWIiOiI3ZTJkOWYxMC1hYTMxLTRjNTUtOGIwZS03YzRkMmUxOWYzYTYiLCJhdWQiOlsiaWRwLWluZ3Jlc3MiXSwiZXhwIjoxNzk2ODAwMDAwLCJ0ZW5hbnRfaWQiOiJteXNob3AtMDE5MyJ9.****"
+      }
+     ],
+     "body_state": "recorded",
+     "body": "{\"apiUsername\":\"idpgw-test\",\"customerOrderNo\":\"IDPGW-0042\",\"platformOrderId\":\"IDPGW-0042\",\"platformCode\":\"IDPGW\",\"erpCode\":\"0000\",\"erpName\":\"0000\",\"interProductCode\":\"INT0255\",\"parcelQuantity\":1,\"parcelTotalWeight\":0.31,\"declaredValue\":1.1,\"declaredCurrency\":\"USD\",\"isBat\":0,\"createOrderType\":\"1\",\"customsInfo\":{},\"parcelInfoList\":[{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31}],\"receiverInfo\":{\"address\":\"1 EXAMPLE ST\",\"company\":\"Example Recipient\",\"contact\":\"Example Recipient\",\"country\":\"US\",\"email\":\"test@example.com\",\"phoneNo\":\"0000000000\",\"postCode\":\"00000\",\"regionFirst\":\"WI\",\"regionSecond\":\"EXAMPLE\",\"regionThird\":\"\",\"telNo\":\"0000000000\"},\"senderInfo\":{\"address\":\"1 Sender Road\",\"company\":\"1\",\"contact\":\"sender\",\"country\":\"CN\",\"phoneNo\":\"00000000000\",\"postCode\":\"518000\",\"regionFirst\":\"GuangDong\",\"regionSecond\":\"ShenZhen\",\"regionThird\":\"baoan\",\"telNo\":\"00000000000\"}}",
+     "body_masked": false,
+     "body_size": 996,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": "267",
+      "date": "Wed, 09 Dec 2026 07:59:30 GMT"
+     },
+     "masked": [],
+     "body_state": "recorded",
+     "body": "{\"success\":true,\"errorCode\":\"S0000\",\"errorMsg\":null,\"msgData\":{\"customerOrderNo\":\"IDPGW-0042\",\"sfWaybillNo\":\"SF0000000042\"}}",
+     "body_masked": false,
+     "body_size": 124,
+     "body_truncated": false,
+     "why": null
+    }
+   },
+   "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0002": {
+    "pool": "sfintl",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "accept": "application/json"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Bearer ****st [len 20]"
+      }
+     ],
+     "body_state": "empty",
+     "body": null,
+     "body_masked": false,
+     "body_size": 0,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "text/plain"
+     },
+     "masked": [],
+     "body_state": "recorded",
+     "body": "authorization failed",
+     "body_masked": false,
+     "body_size": 20,
+     "body_truncated": false,
+     "why": null
+    }
+   },
+   "7a1d3b2f-9e4c-4f8b-8d26-3c8e5fab0003": {
+    "pool": "sfintl",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "application/json",
+      "accept": "application/json",
+      "user-agent": "idp-client/1.4",
+      "x-request-id": "c1f4"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Sf-OpenApi ****76F8 [len 101]"
+      }
+     ],
+     "body_state": "recorded",
+     "body": "{\"apiUsername\":\"idpgw-test\",\"customerOrderNo\":\"IDPGW-0042\",\"platformOrderId\":\"IDPGW-0042\",\"platformCode\":\"IDPGW\",\"erpCode\":\"0000\",\"erpName\":\"0000\",\"interProductCode\":\"INT0255\",\"parcelQuantity\":1,\"parcelTotalWeight\":0.31,\"declaredValue\":1.1,\"declaredCurrency\":\"USD\",\"isBat\":0,\"createOrderType\":\"1\",\"customsInfo\":{},\"parcelInfoList\":[{\"amount\":1.1,\"cName\":\"孕妇上衣\",\"currency\":\"USD\",\"goodsUrl\":\"shop.example\",\"hsCode\":\"620432\",\"name\":\"Maternity Shirt\",\"quantity\":1,\"unit\":\"piece\",\"weight\":0.31}],\"receiverInfo\":{\"address\":\"1 EXAMPLE ST\",\"company\":\"Example Recipient\",\"contact\":\"Example Recipient\",\"country\":\"US\",\"email\":\"test@example.com\",\"phoneNo\":\"0000000000\",\"postCode\":\"00000\",\"regionFirst\":\"WI\",\"regionSecond\":\"EXAMPLE\",\"regionThird\":\"\",\"telNo\":\"0000000000\"},\"senderInfo\":{\"address\":\"1 Sender Road\",\"company\":\"1\",\"contact\":\"sender\",\"country\":\"CN\",\"phoneNo\":\"00000000000\",\"postCode\":\"518000\",\"regionFirst\":\"GuangDong\",\"regionSecond\":\"ShenZhen\",\"regionThird\":\"baoan\",\"telNo\":\"00000000000\"}}",
+     "body_masked": false,
+     "body_size": 996,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "text/plain"
+     },
+     "masked": [],
+     "body_state": "recorded",
+     "body": "upstream request timeout",
+     "body_masked": false,
+     "body_size": 24,
+     "body_truncated": false,
+     "why": null
+    }
+   },
+   "a0b1c2d3-1111-4aaa-8bbb-000000000001": {
+    "pool": "ingress",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "accept": "application/json",
+      "user-agent": "myshop-sync/2.3",
+      "x-forwarded-for": [
+       "203.0.113.7",
+       "10.0.4.2"
+      ],
+      "x-idp-verified-tenant": "myshop-0193"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImdrLTIwMjYtMTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2drLmV4YW1wbGUiLCJzdWIiOiJiMGI0YzVkMi02ZjFlLTRjMGEtOWQzYi0wMTIzNDU2Nzg5YWIiLCJhdWQiOlsiaWRwLWluZ3Jlc3MiXSwiZXhwIjoxNzk2ODAwMDAwLCJ0ZW5hbnRfaWQiOiJteXNob3AtMDE5MyJ9.****"
+      }
+     ],
+     "body_state": "empty",
+     "body": null,
+     "body_masked": false,
+     "body_size": 0,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "application/json",
+      "cache-control": "no-store"
+     },
+     "masked": [],
+     "body_state": "recorded",
+     "body": "{\"merchant\":\"0193\",\"orderRef\":\"ORD-2026-12-09-000123456789\",\"shipments\":[{\"id\":\"SHP-00001\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000007\"}],\"events\":[{\"at\":\"2026-12-09T01:11:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00002\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000014\"}],\"events\":[{\"at\":\"2026-12-09T02:12:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00003\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000021\"}],\"events\":[{\"at\":\"2026-12-09T03:13:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00004\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000028\"}],\"events\":[{\"at\":\"2026-12-09T04:14:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00005\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000035\"}],\"events\":[{\"at\":\"2026-12-09T05:15:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00006\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000042\"}],\"events\":[{\"at\":\"2026-12-09T06:10:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00007\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000049\"}],\"events\":[{\"at\":\"2026-12-09T07:11:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00008\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000056\"}],\"events\":[{\"at\":\"2026-12-09T08:12:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00009\",\"carrier\":\"wanbexpress\",\"status\":\"in_transit\",\"parcels\":[{\"weightKg\":1.2,\"tracking\":\"WB0000000063\"}],\"events\":[{\"at\":\"2026-12-09T00:13:00Z\",\"where\":\"Exampleton\",\"what\":\"Departed facility\"}]},{\"id\":\"SHP-00010\",\"carrier\":\"wanbexpress\",\"sta",
+     "body_masked": false,
+     "body_size": 8225,
+     "body_truncated": true,
+     "why": null
+    }
+   },
+   "a0b1c2d3-1111-4aaa-8bbb-000000000002": {
+    "pool": "ingress",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "accept": "application/json",
+      "user-agent": "idp-client/1.4"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImdrLTIwMjYtMTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2drLmV4YW1wbGUiLCJzdWIiOiI3ZTJkOWYxMC1hYTMxLTRjNTUtOGIwZS03YzRkMmUxOWYzYTYiLCJhdWQiOlsiaWRwLWluZ3Jlc3MiXSwiZXhwIjoxNzk2ODAwMDAwLCJ0ZW5hbnRfaWQiOiJteXNob3AtMDE5MyJ9.****"
+      }
+     ],
+     "body_state": "empty",
+     "body": null,
+     "body_masked": false,
+     "body_size": 0,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "not_recorded",
+     "headers": {
+      "content-type": "application/json",
+      "content-length": "58"
+     },
+     "masked": [],
+     "body_state": "recorded",
+     "body": "{\"sku\":\"SKU-8841\",\"onHand\":412,\"reserved\":17}",
+     "body_masked": false,
+     "body_size": 58,
+     "body_truncated": false,
+     "why": "field_missing"
+    }
+   },
+   "a0b1c2d3-1111-4aaa-8bbb-000000000003": {
+    "pool": "ingress",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "accept": "application/json",
+      "user-agent": "myshop-sync/2.3"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImdrLTIwMjYtMTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2drLmV4YW1wbGUiLCJzdWIiOiJiMGI0YzVkMi02ZjFlLTRjMGEtOWQzYi0wMTIzNDU2Nzg5YWIiLCJhdWQiOlsiaWRwLWluZ3Jlc3MiXSwiZXhwIjoxNzk2ODAwMDAwLCJ0ZW5hbnRfaWQiOiJteXNob3AtMDE5MyJ9.****"
+      }
+     ],
+     "body_state": "empty",
+     "body": null,
+     "body_masked": false,
+     "body_size": 0,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "text/plain",
+      "retry-after": "2"
+     },
+     "masked": [],
+     "body_state": "recorded",
+     "body": "rate limit exceeded",
+     "body_masked": false,
+     "body_size": 19,
+     "body_truncated": false,
+     "why": null
+    }
+   },
+   "a0b1c2d3-1111-4aaa-8bbb-000000000004": {
+    "pool": "ingress",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "application/x-www-form-urlencoded",
+      "content-length": "249"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Bearer [hidden, len 6]"
+      }
+     ],
+     "body_state": "empty",
+     "body": null,
+     "body_masked": false,
+     "body_size": 0,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "text/plain"
+     },
+     "masked": [],
+     "body_state": "recorded",
+     "body": "authorization failed",
+     "body_masked": false,
+     "body_size": 20,
+     "body_truncated": false,
+     "why": null
+    }
+   },
+   "a0b1c2d3-1111-4aaa-8bbb-000000000005": {
+    "pool": "ingress",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "application/x-www-form-urlencoded",
+      "content-length": "105"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImdrLTIwMjYtMTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2drLmV4YW1wbGUiLCJzdWIiOiJiMGI0YzVkMi02ZjFlLTRjMGEtOWQzYi0wMTIzNDU2Nzg5YWIiLCJhdWQiOlsiaWRwLWluZ3Jlc3MiXSwiZXhwIjoxNzk2ODAwMDAwLCJ0ZW5hbnRfaWQiOiJteXNob3AtMDE5MyJ9.****"
+      }
+     ],
+     "body_state": "recorded",
+     "body": "warehouse=WH-3&sku=SKU-8841&qty=12&reason=cycle+count+%E4%BA%8C%E6%9C%9F&note=fragile%3A+handle+with+care",
+     "body_masked": false,
+     "body_size": 105,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "text/plain",
+      "server": "envoy"
+     },
+     "masked": [],
+     "body_state": "recorded",
+     "body": "upstream connect error or disconnect/reset before headers. reset reason: connection failure",
+     "body_masked": false,
+     "body_size": 91,
+     "body_truncated": false,
+     "why": null
+    }
+   },
+   "a0b1c2d3-1111-4aaa-8bbb-000000000006": {
+    "pool": "ingress",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "accept": "application/json"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImdrLTIwMjYtMTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2drLmV4YW1wbGUiLCJzdWIiOiI3ZTJkOWYxMC1hYTMxLTRjNTUtOGIwZS03YzRkMmUxOWYzYTYiLCJhdWQiOlsiaWRwLWluZ3Jlc3MiXSwiZXhwIjoxNzk2ODAwMDAwLCJ0ZW5hbnRfaWQiOiJteXNob3AtMDE5MyJ9.****"
+      }
+     ],
+     "body_state": "empty",
+     "body": null,
+     "body_masked": false,
+     "body_size": 0,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "application/json"
+     },
+     "masked": [],
+     "body_state": "not_recorded",
+     "body": null,
+     "body_masked": false,
+     "body_size": null,
+     "body_truncated": false,
+     "why": "too_large"
+    }
+   },
+   "a0b1c2d3-1111-4aaa-8bbb-000000000007": {
+    "pool": "ingress",
+    "state": "unreadable"
+   },
+   "a0b1c2d3-1111-4aaa-8bbb-000000000008": {
+    "pool": "ingress",
+    "state": "ok",
+    "req": {
+     "headers_state": "recorded",
+     "headers": {
+      "accept-encoding": "gzip",
+      "accept": "application/json"
+     },
+     "masked": [
+      {
+       "name": "authorization",
+       "value": "Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImdrLTIwMjYtMTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2drLmV4YW1wbGUiLCJzdWIiOiJiMGI0YzVkMi02ZjFlLTRjMGEtOWQzYi0wMTIzNDU2Nzg5YWIiLCJhdWQiOlsiaWRwLWluZ3Jlc3MiXSwiZXhwIjoxNzk2ODAwMDAwLCJ0ZW5hbnRfaWQiOiJteXNob3AtMDE5MyJ9.****"
+      }
+     ],
+     "body_state": "empty",
+     "body": null,
+     "body_masked": false,
+     "body_size": 0,
+     "body_truncated": false,
+     "why": null
+    },
+    "resp": {
+     "headers_state": "recorded",
+     "headers": {
+      "content-type": "application/json",
+      "content-encoding": "gzip"
+     },
+     "masked": [],
+     "body_state": "not_recorded",
+     "body": null,
+     "body_masked": false,
+     "body_size": 1380,
+     "body_truncated": false,
+     "why": "compressed"
+    }
+   },
+   "a0b1c2d3-1111-4aaa-8bbb-000000000009": {
+    "pool": "ingress",
+    "state": "not_in_file"
+   },
+   "a0b1c2d3-1111-4aaa-8bbb-000000000010": {
+    "pool": "ingress",
+    "state": "file_missing"
+   }
+  }
+ }
 }

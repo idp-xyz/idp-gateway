@@ -42,6 +42,8 @@ type Config struct {
 	Keeper   ports.Keeper
 	Certs    ports.Certs
 	Logs     ports.Logs
+	// Bodies 可以是 nil：没有这一项时 GET /v1/requests/detail 是 404。
+	Bodies ports.Bodies
 	// Stats 可以是 nil：没有这一项时 GET /v1/stats 是 404，「日志收集没在跑」也不报。
 	Stats ports.Stats
 	// LogStaleAfter 是 gateway-logd 的存活标记多久没动就算日志收集没在跑；0 是 domain.AliveStaleAfter（2 分钟）。

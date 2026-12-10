@@ -96,6 +96,8 @@ export type LogEntry = {
   reason?: string;
   refused_by?: string;
   error?: string;
+  // 这个请求的头与正文在 <池>/<日>.bodies.jsonl 里的编号（ADR-0033）；老的行和没有开这项记录的池没有。
+  req_id?: string;
   [key: string]: unknown;
 };
 // 结果类别、判定规则见 contracts/console/openapi.yaml 的 GET /v1/requests。
@@ -122,6 +124,31 @@ export type RequestResult = {
   // 读够了上限（50 万行）才停：这一页可能不满，用 next_cursor 接着读。
   scan_limit_reached: boolean;
   scanned_lines: number;
+};
+// 一个请求的请求头与正文（GET /v1/requests/detail，ADR-0033；契约在 openapi.yaml 的 RequestBodies）。
+export type BodiesState = "ok" | "no_req_id" | "file_missing" | "not_in_file" | "unreadable";
+export type BodyWhy = "too_large" | "compressed" | "binary" | "field_missing" | "guard" | "unknown";
+export type BodiesFacts = {
+  headers_state: "recorded" | "not_recorded";
+  body_state: "recorded" | "empty" | "not_recorded";
+  body_size: number | null;
+  body_truncated: boolean;
+  why: BodyWhy | null;
+};
+export type BodiesFull = BodiesFacts & {
+  headers: Record<string, string | string[]>;
+  masked: { name: string; value: string }[];
+  body: string | null;
+  // 真：body 是局部遮住的文字（工作包 2）；假：记下来的原文
+  body_masked: boolean;
+};
+export type RequestBodies = {
+  state: BodiesState;
+  // full：操作员，有头与正文；facts：查看者，只有事实（没有头的名字、值和正文，字段也没有）
+  view: "full" | "facts";
+  req_id: string;
+  req: BodiesFull | BodiesFacts | null;
+  resp: BodiesFull | BodiesFacts | null;
 };
 export type RequestQuery = {
   pool: string;
@@ -410,6 +437,7 @@ export const getOverview = () => call<Overview>("GET", "overview");
 export const getRequests = (query: Query) => call<RequestResult>("GET", "requests", { query });
 // 翻页：第一页不带 cursor，之后每页带上一页的 next_cursor（since、until 与别的条件不变，可以不再给 since 与 until）。
 export const getRequestPage = (query: RequestQuery) => call<RequestResult>("GET", "requests", { query });
+export const getRequestBodies = (query: { pool: string; ts: string; req_id: string }) => call<RequestBodies>("GET", "requests/detail", { query });
 export const getStats = (query: StatsQuery) => call<StatsReport>("GET", "stats", { query });
 export const getBlocks = (pool: string) => call<BlockList>("GET", "blocks", { query: { pool } });
 export const addBlock = (body: { pool: string; kind: string; value: string; backend?: string; expires_at?: string; reason: string }) =>

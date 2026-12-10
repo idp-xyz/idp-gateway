@@ -219,7 +219,7 @@ func assemble(o options, log *slog.Logger) (*application.Service, http.Handler, 
 	service := application.New(application.Config{
 		Verifier: domain.Verifier{Issuer: o.issuer, Audience: o.audience},
 		Pools:    pools, Keys: keys, Roles: roles,
-		Keeper: keeper.New(keeperTimeout), Certs: files.Certs{}, Logs: logReader{}, Stats: statsReader{}, LogStaleAfter: o.logStaleAfter,
+		Keeper: keeper.New(keeperTimeout), Certs: files.Certs{}, Logs: logReader{}, Bodies: bodiesReader{}, Stats: statsReader{}, LogStaleAfter: o.logStaleAfter,
 		Limiter: limiterClient, Revoker: revoker, Journal: journal, Clock: files.SystemClock{}, Log: log,
 		Callers: files.OpenCallers(o.callersFile, log),
 	})

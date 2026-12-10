@@ -294,7 +294,7 @@ test("detail: a rate-limited request", async ({ page, context }) => {
   await pick(page, /429 被限流/);
   const d = detail(page);
   await expect(d.locator(".verdict")).toHaveText("被限流：超过了额度规则「tenant-myshop-0193-per-backend」的上限，限流服务拒绝了请求（429）。请求没有转给后端。");
-  await expect(d.locator(".badge")).toContainText("429 被限流");
+  await expect(d.locator(".req-detail-head .badge")).toContainText("429 被限流");
   expect(await stepTitles(page)).toEqual(["网关收到请求", "限流判定：拒绝", "没有转给后端", "总共 3 毫秒"]);
   await expect(d.locator('[data-step="decision-0"]')).toContainText("超过额度，被限流（429）");
   await expect(d.locator('[data-step="decision-0"]')).toContainText("拒绝的规则：tenant-myshop-0193-per-backend");
@@ -430,10 +430,10 @@ test("detail: the actions search for this caller or backend, and the raw records
   await expect(d.getByRole("button", { name: "只看这个调用方" })).toBeVisible();
   await expect(d.getByRole("link", { name: "封禁此调用方…" })).toHaveAttribute("href", /#\/limits\?.*kind=subject.*value=b0b4c5d2/);
   // 原始记录：折叠着，展开是网关行和判定行的原样
-  await expect(d.locator("pre")).toBeHidden();
+  await expect(d.locator("details.raw pre")).toBeHidden();
   await d.getByText("原始记录（JSON）").click();
-  await expect(d.locator("pre")).toContainText('"refused_by": "tenant-myshop-0193-per-backend"');
-  await expect(d.locator("pre")).toContainText('"decision_id": "dec-5a17c880-0002"');
+  await expect(d.locator("details.raw pre")).toContainText('"refused_by": "tenant-myshop-0193-per-backend"');
+  await expect(d.locator("details.raw pre")).toContainText('"decision_id": "dec-5a17c880-0002"');
   await d.getByRole("button", { name: "只看这个后端" }).click();
   await expect(page).toHaveURL(/q=orders-service-prod-eu-west-1/);
   await expect(rows(page)).toHaveCount(3);

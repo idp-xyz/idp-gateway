@@ -55,6 +55,7 @@ import { derive, search as searchRequests } from "./requests.mjs";
 import { stats as statsReport } from "./stats.mjs";
 import { poolDetail } from "./pooldetail.mjs";
 import { rollback, view } from "./rollback.mjs";
+import { detail as bodiesDetail, withReqIds } from "./bodies.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = new Map();
@@ -184,6 +185,13 @@ async function api(req, res, url, scenario) {
     bucket.push(record);
     if (req.method !== "GET") return reply(405, { error: "method_not_allowed" }, { Allow: "GET" });
     const out = poolDetail({ ...fixtures, pool_detail: view(fixtures.pool_detail, rolledBack.get(scenario.id)) }, scenario.name, route, url.searchParams, shifted);
+    return reply(out.status, out.body);
+  }
+  // 一个请求的头与正文（bodies.mjs）：不在 fixtures.get 里；角色决定给多少
+  if (route === "/v1/requests/detail") {
+    bucket.push(record);
+    if (req.method !== "GET") return reply(405, { error: "method_not_allowed" }, { Allow: "GET" });
+    const out = bodiesDetail(fixtures.request_bodies, url.searchParams, scenario.name === "viewer" ? "viewer" : "operator", POOLS);
     return reply(out.status, out.body);
   }
   const known = route in fixtures.get || route in fixtures.post;
@@ -347,7 +355,7 @@ async function api(req, res, url, scenario) {
       let rows = POOLS[pool] === "egress" ? shifted(fixtures.requests_egress) : data.requests;
       if (empty) rows = [];
       if (quiet) rows = rows.slice(0, 1);
-      const out = searchRequests(rows.map(derive), url.searchParams, scenario.name, pool);
+      const out = searchRequests(withReqIds(rows.map(derive), pool, fixtures.request_bodies), url.searchParams, scenario.name, pool);
       return reply(out.status, out.body);
     }
     case "/v1/blocks":

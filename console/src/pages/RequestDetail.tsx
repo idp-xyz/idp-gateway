@@ -7,7 +7,9 @@ import { fieldsOf, journeyOf, markOf, pick, verdictOf, type PoolKind, type Tone 
 import type { useCallerNames } from "../names";
 import { lookup } from "../wording";
 import { Badge, CodeText, CopyButton, Time } from "../ui";
+import { RequestBodies } from "./RequestBodies";
 
+const rowId = (r: RequestRow) => `${r.at}|${r.gateway?.req_id ?? ""}`;
 const DOT: Record<Tone, string> = { ok: "✓", warn: "!", alarm: "✕", unknown: "○" };
 
 export const RequestDetail = forwardRef<HTMLElement, {
@@ -94,6 +96,8 @@ export const RequestDetail = forwardRef<HTMLElement, {
           </div>
         ))}
       </dl>
+
+      <RequestBodies key={rowId(row)} row={row} pool={pool} />
 
       <div className="row req-actions">
         {subject ? <button type="button" className="btn btn-sm" onClick={() => onSearch(subject)}>只看这个调用方</button> : null}
