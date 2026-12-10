@@ -11,6 +11,7 @@
 //
 // 流量计数（ADR-0032 工作包 3）：除了天文件，它还在 <目录> 里写三样东西，都是天文件的派生物，缺了坏了能从天文件重算：
 //
+//	<池>/<日期>.bodies.jsonl  每个带 req_id 的请求一行：请求与应答的头和正文（ADR-0033；算进 --max-size，与天文件同一个保留期）
 //	<池>/<日期>.stats.jsonl   每分钟一格（按后端：总数、五类、被拦下的原因、网关 5xx、延迟直方图）和每小时的调用方表
 //	_logd/alive.json          存活标记，每 --alive-every 写一次：时间戳、每个池最后一行是什么时候收到的
 //	_logd/pending.json        还没定下来的分钟（最近 --settle-lag 之内），每 --stats-every 重算一次
@@ -38,6 +39,7 @@ import (
 	"go.idp.xyz/idp-gateway/internal/gatewaylogs/adapters/filestore"
 	"go.idp.xyz/idp-gateway/internal/gatewaylogs/adapters/udp"
 	"go.idp.xyz/idp-gateway/internal/gatewaylogs/application"
+	"go.idp.xyz/idp-gateway/internal/gatewaylogs/domain"
 )
 
 const (
@@ -79,6 +81,7 @@ type serveOptions struct {
 	statsEvery    time.Duration
 	settleLag     time.Duration
 	maxCallers    int
+	bodyLimit     int64
 }
 
 func runServe(parent context.Context, args []string, stderr io.Writer) int {
@@ -99,6 +102,7 @@ func runServe(parent context.Context, args []string, stderr io.Writer) int {
 	flags.DurationVar(&o.statsEvery, "stats-every", 30*time.Second, "隔多久把新定下来的分钟落盘、重算还没定下来的（_logd/pending.json）")
 	flags.DurationVar(&o.settleLag, "settle-lag", application.DefaultSettleLag, "一分钟结束多久之后才落盘。拼请求的窗口是 5 分钟，所以缺省 6 分钟；改小只为测试，更近的分钟之后还会变")
 	flags.IntVar(&o.maxCallers, "max-callers", application.DefaultMaxCallers, "每个池每小时的调用方表里留多少个，其余并进「其它」")
+	flags.Int64Var(&o.bodyLimit, "body-buffer-limit", domain.DefaultBodyBufferLimit, "网关的 maxBufferSize（字节，缺省 2 MiB）：网关的行里没有正文字段、而 content-length 超过它，bodies 文件里写 too_large（ADR-0033）")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -148,7 +152,10 @@ func runServe(parent context.Context, args []string, stderr io.Writer) int {
 		return usage("%v", err)
 	}
 	defer store.Close()
-	ingest, err := application.NewIngest(store, pools, time.Now)
+	if o.bodyLimit <= 0 {
+		return usage("--body-buffer-limit must be positive")
+	}
+	ingest, err := application.NewIngest(store, pools, time.Now, application.WithBodyBufferLimit(o.bodyLimit))
 	if err != nil {
 		return usage("--pools: %v", err)
 	}
@@ -219,6 +226,8 @@ func reportStats(ingest *application.Ingest, stderr io.Writer, kind string) {
 		"gateway_logd": kind, "received": s.Received, "kept": s.Kept, "dropped": s.Dropped,
 		// query_cut 不是 0：网关的访问日志又带上了查询串（ADR-0029 的 remove 丢了）。
 		"query_cut": s.QueryCut, "redacted": s.Redacted,
+		// ADR-0033：写进 bodies 文件的行数，和有 req_id 却没写进去的（按原因）。line_split（行太长被 docker 切开）在 dropped 里。
+		"bodies_kept": s.BodiesKept, "bodies_dropped": s.BodiesDropped,
 	})
 	fmt.Fprintln(stderr, string(line))
 }

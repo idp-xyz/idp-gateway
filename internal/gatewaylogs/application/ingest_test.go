@@ -2,6 +2,7 @@ package application
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,17 @@ type fakeStore struct {
 	at      []time.Time
 	err     error
 	swept   []time.Time
+	bodies  []domain.BodiesRecord
+	bodyAt  []time.Time
+	bodyErr error
+}
+
+func (f *fakeStore) AppendBodies(pool string, rec domain.BodiesRecord, at time.Time) error {
+	if f.bodyErr != nil {
+		return f.bodyErr
+	}
+	f.bodies, f.bodyAt = append(f.bodies, rec), append(f.bodyAt, at)
+	return nil
 }
 
 func (f *fakeStore) Append(e domain.Entry, at time.Time) error {
@@ -105,5 +117,98 @@ func TestSweepUsesTheClock(t *testing.T) {
 	ingest, _ := NewIngest(store, []string{"p"}, func() time.Time { return at })
 	if swept, err := ingest.Sweep(); err != nil || swept.Expired != 1 || len(store.swept) != 1 || !store.swept[0].Equal(at) {
 		t.Fatalf("%+v %v %v", swept, err, store.swept)
+	}
+}
+
+// ---- ADR-0033：头与正文、被切开的行 ----
+
+const bodiesGatewayLine = "2026-12-10T05:06:54.104545Z\tinfo\trequest listener=egress-test route=default/r http.method=POST http.status=200 " +
+	`req_id="979d4844-438d-4817-b5ec-104017e9fd9f" req_h="content-type: application/json" req_h_masked="authorization: Bearer ****st [len 20]" req_body="{}" req_body_size=2 ` +
+	`resp_h="" resp_h_masked="" resp_body="" resp_body_size=0`
+
+func newIngest(t *testing.T, store *fakeStore) *Ingest {
+	t.Helper()
+	at := time.Date(2026, 12, 10, 5, 6, 55, 0, time.UTC)
+	ingest, err := NewIngest(store, []string{"egress"}, func() time.Time { return at })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ingest
+}
+
+func TestBodiesAreWrittenWithTheSameTimeAsTheMetadataLine(t *testing.T) {
+	store := &fakeStore{}
+	ingest := newIngest(t, store)
+	ingest.Handle(syslog("egress.agentgateway", bodiesGatewayLine))
+	if len(store.entries) != 1 || store.entries[0].ReqID == "" || len(store.bodies) != 1 {
+		t.Fatalf("%+v %+v", store.entries, store.bodies)
+	}
+	if !store.bodyAt[0].Equal(store.at[0]) || store.bodies[0].ReqID != store.entries[0].ReqID {
+		t.Fatalf("day rule: %v %v", store.bodyAt, store.at)
+	}
+	if s := ingest.Stats(); s.Kept != 1 || s.BodiesKept != 1 || len(s.BodiesDropped) != 0 {
+		t.Fatalf("%+v", s)
+	}
+	// 旧行：没有 req_id，没有 bodies 行。
+	ingest.Handle(syslog("egress.agentgateway", "2026-12-10T05:06:54Z\tinfo\trequest http.status=200"))
+	if len(store.entries) != 2 || len(store.bodies) != 1 {
+		t.Fatalf("%+v", store.bodies)
+	}
+}
+
+func TestBodiesWriteFailureIsCountedAndTheMetadataLineStays(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want domain.Dropped
+	}{"满了": {ports.ErrFull, domain.DropOverCap}, "写盘失败": {errors.New("disk"), domain.DropWriteError}} {
+		store := &fakeStore{bodyErr: tc.err}
+		ingest := newIngest(t, store)
+		ingest.Handle(syslog("egress.agentgateway", bodiesGatewayLine))
+		s := ingest.Stats()
+		if len(store.entries) != 1 || s.Kept != 1 || s.BodiesKept != 0 || s.BodiesDropped[tc.want] != 1 {
+			t.Errorf("%s: %+v", name, s)
+		}
+	}
+}
+
+// docker 把超过 16384 字节的一行切成 16384 字节一段、一段一个数据报，没有后面还有的标记：
+// 第一段、中间各段、最后一段都要算 line_split，下一行照常收。
+func TestSplitLinesAreNamedNotMalformed(t *testing.T) {
+	store := &fakeStore{}
+	ingest := newIngest(t, store)
+	head := "2026-12-10T05:06:54.104545Z\tinfo\trequest http.status=200 req_body=\""
+	first := head + strings.Repeat("x", domain.ChunkBytes-len(head))
+	middle := strings.Repeat("y", domain.ChunkBytes)
+	last := strings.Repeat("z", 700) + `" req_body_size=40000`
+	for _, chunk := range []string{first, middle, last} {
+		ingest.Handle(syslog("egress.agentgateway", chunk))
+	}
+	ingest.Handle(syslog("egress.agentgateway", bodiesGatewayLine))
+	s := ingest.Stats()
+	if s.Dropped[domain.DropLineSplit] != 3 || s.Dropped[domain.DropMalformed] != 0 || s.Dropped[domain.DropNotWanted] != 0 || s.Kept != 1 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestAFullLengthLineIsFollowedByARealLineNotSwallowed(t *testing.T) {
+	// 恰好 16384 字节的整行与被切的第一段分不开，按被切的算；但它后面真正的下一行（以时间戳开头）照常收。
+	store := &fakeStore{}
+	ingest := newIngest(t, store)
+	head := "2026-12-10T05:06:54Z\tinfo\trequest http.status=200 pad=\""
+	ingest.Handle(syslog("egress.agentgateway", head+strings.Repeat("x", domain.ChunkBytes-len(head)-1)+`"`))
+	ingest.Handle(syslog("egress.agentgateway", bodiesGatewayLine))
+	if s := ingest.Stats(); s.Dropped[domain.DropLineSplit] != 1 || s.Kept != 1 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestSplitStateIsPerTag(t *testing.T) {
+	store := &fakeStore{}
+	ingest := newIngest(t, store)
+	ingest.Handle(syslog("egress.agentgateway", strings.Repeat("a", domain.ChunkBytes)))
+	// 另一个来源的短消息不是这一行的后续。
+	ingest.Handle(syslog("egress.gateway-limiter", limitLine))
+	if s := ingest.Stats(); s.Dropped[domain.DropLineSplit] != 1 || s.Kept != 1 {
+		t.Fatalf("%+v", s)
 	}
 }

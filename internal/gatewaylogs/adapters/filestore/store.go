@@ -25,8 +25,11 @@ const (
 	statsExt = ".stats.jsonl"
 	// AuxDir 是目录下放存活标记与未定下的计数的子目录；它不是池（名字以下划线开头，过不了池名的检查）。
 	AuxDir = "_logd"
+	// bodiesExt 是头与正文文件的后缀：<池>/<日期>.bodies.jsonl（ADR-0033），与天文件放在一起，算进同一个大小上限。
+	bodiesExt = ".bodies.jsonl"
 	// kindStats 是 key.kind 里计数文件的记号；空是天文件；AuxDir 里的文件用文件名当记号。
-	kindStats = "stats"
+	kindStats  = "stats"
+	kindBodies = "bodies"
 )
 
 // Options 是一个存储的参数。没有默认值：每一项都由调用的人给，不在这里替他定。
@@ -135,6 +138,12 @@ func (s *Store) rescan() error {
 
 // fileOf 认池目录里的一个文件名：天文件还是计数文件，哪一天。
 func fileOf(name string) (day, kind string, ok bool) {
+	if base, found := strings.CutSuffix(name, bodiesExt); found {
+		if _, err := time.Parse(dayLayout, base); err == nil {
+			return base, kindBodies, true
+		}
+		return "", "", false
+	}
 	if base, found := strings.CutSuffix(name, statsExt); found {
 		if _, err := time.Parse(dayLayout, base); err == nil {
 			return base, kindStats, true
@@ -162,6 +171,8 @@ func (s *Store) path(k key) string {
 		return filepath.Join(s.opts.Dir, AuxDir, k.kind)
 	case k.kind == kindStats:
 		return filepath.Join(s.opts.Dir, k.pool, k.day+statsExt)
+	case k.kind == kindBodies:
+		return filepath.Join(s.opts.Dir, k.pool, k.day+bodiesExt)
 	}
 	return filepath.Join(s.opts.Dir, k.pool, k.day+fileExt)
 }
@@ -169,6 +180,11 @@ func (s *Store) path(k key) string {
 // StatsFile 是某池某天的计数文件路径。
 func StatsFile(dir, pool string, day time.Time) string {
 	return filepath.Join(dir, pool, day.UTC().Format(dayLayout)+statsExt)
+}
+
+// BodiesFile 是某池某天的头与正文文件路径。
+func BodiesFile(dir, pool string, day time.Time) string {
+	return filepath.Join(dir, pool, day.UTC().Format(dayLayout)+bodiesExt)
 }
 
 // DayFile 是某池某天的文件路径（查询用同一个规矩找它）。
@@ -182,8 +198,20 @@ func (s *Store) Append(entry domain.Entry, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	k := key{entry.Pool, at.UTC().Format(dayLayout), ""}
+	return s.append(key{entry.Pool, at.UTC().Format(dayLayout), ""}, line)
+}
 
+// AppendBodies 见 ports.Store。
+func (s *Store) AppendBodies(pool string, rec domain.BodiesRecord, at time.Time) error {
+	line, err := rec.MarshalLine()
+	if err != nil {
+		return err
+	}
+	return s.append(key{pool, at.UTC().Format(dayLayout), kindBodies}, line)
+}
+
+// append 把一行写进 k 的文件。大小上限是整个目录的：腾地方、记账都在这一处，天文件与头正文文件没有两套。
+func (s *Store) append(k key, line []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.total+int64(len(line)) > s.opts.MaxBytes {
@@ -270,8 +298,11 @@ func (s *Store) remove(k key, why string) error {
 	delete(s.sizes, k)
 	if s.opts.Removed != nil {
 		day := k.day
-		if k.kind == kindStats {
+		switch k.kind {
+		case kindStats:
 			day += ".stats"
+		case kindBodies:
+			day += ".bodies"
 		}
 		s.opts.Removed(k.pool, day, why)
 	}

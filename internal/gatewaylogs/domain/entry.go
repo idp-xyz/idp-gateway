@@ -72,6 +72,7 @@ type Entry struct {
 	PolicyVersion   string `json:"policy_version,omitempty"`
 	RevocationEpoch uint64 `json:"revocation_epoch,omitempty"`
 	Traceparent     string `json:"traceparent,omitempty"`
+	ReqID           string `json:"req_id,omitempty"` // ADR-0033：这个请求在 <池>/<日>.bodies.jsonl 里的编号；没有记头与正文的行没有它
 }
 
 // Time 是 Ts 解出来的时间；写不成时间的行在规范化时就丢了，所以落盘的行总是解得出。
@@ -88,6 +89,9 @@ const (
 	DropOverCap       Dropped = "over_cap"     // 目录已满，当天的文件也腾不出地方
 	DropWriteError    Dropped = "write_error"  // 写盘失败
 	DropMessageTooBig Dropped = "message_too_big"
+	// DropLineSplit：一行日志超过 docker syslog 驱动一条消息的 16384 字节，被它切成几个数据报（ADR-0033 第 21 条）。
+	// 被切的第一段与后面的各段都算（第一段是不收尾的半行，后面的不是 request 行），这一行没有留下。
+	DropLineSplit Dropped = "line_split"
 )
 
 // ErrDropped 带着原因。Normalise 返回它时那一行不落盘。

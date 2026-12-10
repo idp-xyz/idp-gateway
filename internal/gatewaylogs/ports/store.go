@@ -23,6 +23,9 @@ type Store interface {
 	// 行里的时间是别人写的，凭它决定落在哪个文件，一个乱写的时间就能把文件撒到任意的日子里。
 	// 写不下时返回 ErrFull，别的错误是写盘失败。
 	Append(entry domain.Entry, at time.Time) error
+	// AppendBodies 把一个请求的头与正文写进同一个池、同一天（at 与它的元数据行是同一个）的 <日>.bodies.jsonl（ADR-0033）。
+	// 它算进同一个大小上限，写不下时返回 ErrFull。
+	AppendBodies(pool string, rec domain.BodiesRecord, at time.Time) error
 	// Sweep 按 now 删掉过期的天，再按大小上限从最旧的一天删起。
 	Sweep(now time.Time) (Swept, error)
 	// Close 关掉打开着的文件。

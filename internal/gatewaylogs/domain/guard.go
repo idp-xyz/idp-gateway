@@ -61,3 +61,67 @@ func (g *Guard) Path(s string) string {
 	}
 	return g.Text(s)
 }
+
+// ---- ADR-0033 决策 5：头与正文再扫一遍 ----
+//
+// 头和正文是别人写的，里面什么都可能有：调用方的令牌、承运商回显的 Authorization、被贴进正文的 JWT。网关在表达式里
+// 已经把名字像凭证的头缩短了（第一层）；这里是第二层，认得出形状的才换，认不出的不碰，所以它不是证明。
+// 与 Text 不同的两点：
+//   - 头与正文里的 JWT 保留头和载荷、只把签名换成 ****（决策 5「只留头和载荷」；控制台要读 sub、tenant_id、jti）；
+//     Text 管的是路径之类的短字段，整个 JWT 换成占位。
+//   - 网关缩短过的值（`Bearer eyJ….eyJ….****`、`Hc-OweDeveloper ****3256 [len 49]`）原样放过，不当成泄漏。
+//
+// 一律是「换成占位并计数」，不拒绝整个值：丢掉整个正文，请求记录就少了一块，而其余的字没有问题。所以 body 的 why 码
+// guard（契约里留着的）这一版 logd 不会写出来。
+const (
+	redactedCarrier = "[redacted:carrier]"
+	redactedSigMark = "****"
+)
+
+var (
+	// 承运商凭证的两种形状：方案词、空格、三段用分号隔开的 token 字符（不含引号、括号，免得吞掉 JSON 的收尾；万邦：账号;令牌;随机数；顺丰：appKey;访问令牌;AES 密钥）。
+	carrierShape = regexp.MustCompile(`\b(?:Hc-OweDeveloper|Sf-OpenApi)[ \t]+[A-Za-z0-9._~+/=:-]+;[A-Za-z0-9._~+/=:-]+;[A-Za-z0-9._~+/=:-]+`)
+	// 带签名的 JWT：头、载荷各 4 个以上字符，签名至少 8 个。已经缩短过的（签名是 ****）不匹配。
+	jwtSigned = regexp.MustCompile(`(eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,})\.[A-Za-z0-9_-]{8,}`)
+)
+
+// Body 守一段头值或正文。返回换过之后的文字。
+func (g *Guard) Body(s string) string {
+	if s == "" {
+		return s
+	}
+	if at := strings.Index(s, "-----BEGIN"); at >= 0 {
+		g.Redacted++
+		s = s[:at] + redactedPEM
+	}
+	if carrierShape.MatchString(s) {
+		g.Redacted++
+		s = carrierShape.ReplaceAllStringFunc(s, func(m string) string {
+			return m[:strings.IndexAny(m, " \t")] + " " + redactedCarrier
+		})
+	}
+	if jwtSigned.MatchString(s) {
+		g.Redacted++
+		s = jwtSigned.ReplaceAllString(s, "${1}."+redactedSigMark)
+	}
+	// Bearer 后面的不透明令牌：后面紧跟 **** 的是网关缩短过的 JWT（签名没了），留着。
+	if bearerShape.MatchString(s) {
+		var out strings.Builder
+		last, hit := 0, false
+		for _, loc := range bearerShape.FindAllStringIndex(s, -1) {
+			if strings.HasPrefix(s[loc[1]:], redactedSigMark) {
+				continue
+			}
+			hit = true
+			out.WriteString(s[last:loc[0]])
+			out.WriteString(redactedBearer)
+			last = loc[1]
+		}
+		if hit {
+			g.Redacted++
+			out.WriteString(s[last:])
+			s = out.String()
+		}
+	}
+	return s
+}

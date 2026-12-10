@@ -17,54 +17,63 @@ const maxError = 256
 // pools 是认的池；它不在里面的 tag 整行丢掉：回环上的 UDP 谁都能发，没有这一道，本机上任何进程
 // 都能用一个新池名让这里建一个目录。
 func Normalise(msg Message, pools map[string]bool, g *Guard) (Entry, error) {
+	entry, _, err := NormaliseWithBodies(msg, pools, g, NormaliseOptions{})
+	return entry, err
+}
+
+// NormaliseWithBodies 与 Normalise 一样，另外在网关行带着 req_id 时给出 bodies 文件的一行（ADR-0033）；
+// 没有的话那一项是 nil。元数据行（Entry）与没有新字段时逐字相同，只多一个 req_id。
+func NormaliseWithBodies(msg Message, pools map[string]bool, g *Guard, opts NormaliseOptions) (Entry, *BodiesRecord, error) {
 	pool, source, err := SplitTag(msg.App)
 	if err != nil {
-		return Entry{}, err
+		return Entry{}, nil, err
 	}
 	if !pools[pool] {
-		return Entry{}, ErrDropped{DropUnknownPool}
+		return Entry{}, nil, ErrDropped{DropUnknownPool}
 	}
 	var entry Entry
+	var bodies *BodiesRecord
 	switch source {
 	case SourceGateway:
-		entry, err = gatewayLine(msg.Text, g)
+		entry, bodies, err = gatewayLine(msg.Text, g, opts)
 	case SourceLimiter:
 		entry, err = limiterLine(msg.Text, g)
 	case SourceAuthz:
 		entry, err = authzLine(msg.Text, g)
 	}
 	if err != nil {
-		return Entry{}, err
+		return Entry{}, nil, err
 	}
 	entry.Pool, entry.Source = pool, source
-	return entry, nil
+	return entry, bodies, nil
 }
 
 // ---- 网关：`时间<TAB>级别<TAB>request k=v k=v …`，值里有空格时加引号（量到的第 4 条）----
 
-func gatewayLine(text string, g *Guard) (Entry, error) {
+func gatewayLine(text string, g *Guard, opts NormaliseOptions) (Entry, *BodiesRecord, error) {
 	// 时间、级别、其余，各以制表符隔开；其余的开头是 "request "，后面是 k=v。别的行（启动、重载）是
 	// "模块名<TAB>消息"，开头不是 "request "，不要。
 	parts := strings.SplitN(text, "\t", 3)
 	if len(parts) < 3 {
-		return Entry{}, ErrDropped{DropNotWanted}
+		return Entry{}, nil, ErrDropped{DropNotWanted}
 	}
 	ts, level := parts[0], parts[1]
 	rest, isRequest := strings.CutPrefix(parts[2], "request ")
 	if !isRequest {
-		return Entry{}, ErrDropped{DropNotWanted}
+		return Entry{}, nil, ErrDropped{DropNotWanted}
 	}
 	at, err := time.Parse(time.RFC3339Nano, ts)
 	if err != nil {
-		return Entry{}, ErrDropped{DropMalformed}
+		return Entry{}, nil, ErrDropped{DropMalformed}
 	}
-	fields, ok := splitFields(rest)
+	raws, ok := scanFields(rest)
 	if !ok {
-		return Entry{}, ErrDropped{DropMalformed}
+		return Entry{}, nil, ErrDropped{DropMalformed}
 	}
+	fields := decodedFields(raws)
 	// 回读口上的请求是发布器每 100 毫秒来读一次的，不是调用方；留下来只会盖住真请求。
 	if fields["listener"] == "read-back" {
-		return Entry{}, ErrDropped{DropNotWanted}
+		return Entry{}, nil, ErrDropped{DropNotWanted}
 	}
 	e := Entry{Ts: at.UTC().Format(time.RFC3339Nano), Event: EventRequest, Level: level}
 	e.Route = g.Text(fields["route"])
@@ -84,12 +93,15 @@ func gatewayLine(text string, g *Guard) (Entry, error) {
 	e.ProviderReferenceID = g.Text(fields["provider_reference_id"])
 	e.ProviderRequestID = g.Text(fields["provider_request_id"])
 	e.DecisionID = first(e.LimitDecisionID, e.AuthzDecisionID)
-	return e, nil
+	reqID, bodies := bodiesFrom(raws, e.Ts, g, opts)
+	e.ReqID = reqID
+	return e, bodies, nil
 }
 
-// splitFields 读 `k=v k=v`：值要么到下一个空格，要么是带引号的一段（里面 \" 与 \\ 是转义）。
-func splitFields(s string) (map[string]string, bool) {
-	fields := map[string]string{}
+// scanFields 读 `k=v k=v`：值要么到下一个空格，要么是带引号的一段（里面 \" 与 \\ 是转义，别的转义这里不解，
+// 留给用它的字段按各自的写法解：raw 是引号里面原样的文字）。
+func scanFields(s string) (map[string]rawField, bool) {
+	fields := map[string]rawField{}
 	for i := 0; i < len(s); {
 		if s[i] == ' ' {
 			i++
@@ -105,45 +117,67 @@ func splitFields(s string) (map[string]string, bool) {
 		}
 		i += eq + 1
 		if i < len(s) && s[i] == '"' {
-			var b strings.Builder
 			i++
+			start := i
 			closed := false
 			for i < len(s) {
 				c := s[i]
 				if c == '\\' && i+1 < len(s) {
-					switch s[i+1] {
-					case 'n':
-						b.WriteByte('\n')
-					case 't':
-						b.WriteByte('\t')
-					default:
-						b.WriteByte(s[i+1])
-					}
 					i += 2
 					continue
 				}
 				if c == '"' {
 					closed = true
-					i++
 					break
 				}
-				b.WriteByte(c)
 				i++
 			}
 			if !closed {
 				return nil, false
 			}
-			fields[key] = b.String()
+			fields[key] = rawField{raw: s[start:i], quoted: true}
+			i++
 			continue
 		}
 		end := strings.IndexByte(s[i:], ' ')
 		if end < 0 {
 			end = len(s) - i
 		}
-		fields[key] = s[i : i+end]
+		fields[key] = rawField{raw: s[i : i+end]}
 		i += end
 	}
 	return fields, true
+}
+
+// decodedFields 是旧字段的读法，与这次改动之前的 splitFields 逐字相同：引号里 \n、\t 解成换行与制表，
+// 别的反斜杠只留后面那个字符。新字段（头与正文）不走这里，它们用 rawField.text 读 Rust 的转义。
+func decodedFields(raws map[string]rawField) map[string]string {
+	fields := make(map[string]string, len(raws))
+	for k, f := range raws {
+		if !f.quoted {
+			fields[k] = f.raw
+			continue
+		}
+		var b strings.Builder
+		for i := 0; i < len(f.raw); i++ {
+			c := f.raw[i]
+			if c == '\\' && i+1 < len(f.raw) {
+				switch f.raw[i+1] {
+				case 'n':
+					b.WriteByte('\n')
+				case 't':
+					b.WriteByte('\t')
+				default:
+					b.WriteByte(f.raw[i+1])
+				}
+				i++
+				continue
+			}
+			b.WriteByte(c)
+		}
+		fields[k] = b.String()
+	}
+	return fields
 }
 
 // millis 把网关写的耗时（3ms、1.5s、120µs）化成毫秒；读不懂时 0。

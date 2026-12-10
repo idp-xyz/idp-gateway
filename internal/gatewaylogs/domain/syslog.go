@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // MaxDatagram 是认的最大数据报。UDP 的上限本来就是 64 KiB；比这大的整个丢掉，不截。
@@ -105,4 +106,27 @@ func SplitTag(tag string) (pool string, source Source, err error) {
 		}
 	}
 	return "", "", ErrDropped{DropUnknownTag}
+}
+
+// ChunkBytes 是 docker 的 syslog 驱动（UDP、RFC 5424）一条消息最多装多少字节：一行日志更长，它就切成这么长的几段，
+// 每段一个数据报，没有「后面还有」的标记（ADR-0033 第 21 条，2026-12-10 量到：16000 字节整个到；16384 字节起被切）。
+// 恰为这个长度的消息不是整行就是被切下来的第一段或中间一段，分不出来，所以按被切的算：
+// 正常的网关行都在它以下（compile 出来的字段有上限，见 routecompile/domain/bodylog.go）。
+const ChunkBytes = 16384
+
+// IsFullChunk 说这一条消息的长度到了被切的那一刻。
+func (m Message) IsFullChunk() bool { return len(m.Text) >= ChunkBytes }
+
+// StartsLine 说这条消息看着是一行的开头：网关的行以 RFC 3339 的时间加制表符开头，限流服务与 gateway-authz 的行是 JSON 对象。
+// 前一条是满长度的，而这一条不像开头，它就是被切的那一行的下一段。
+func (m Message) StartsLine() bool {
+	if strings.HasPrefix(m.Text, "{") {
+		return true
+	}
+	ts, _, ok := strings.Cut(m.Text, "\t")
+	if !ok {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, ts)
+	return err == nil
 }
