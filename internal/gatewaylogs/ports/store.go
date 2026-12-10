@@ -15,6 +15,9 @@ var ErrFull = errors.New("gatewaylogs: the log directory is at its size cap and 
 type Swept struct {
 	// Expired：过了保留天数的天文件。Evicted：为了大小上限，从最旧的一天起删的。
 	Expired, Evicted int
+	// BodiesExpired：过了头与正文自己的保留天数的正文文件（和索引）；BodiesEvicted：为了大小上限先删掉的正文文件（ADR-0033 工作包 3：
+	// 头与正文先走，没有正文可删了才轮到天文件）。
+	BodiesExpired, BodiesEvicted int
 }
 
 // Store 是按池、按天存放日志行的地方。

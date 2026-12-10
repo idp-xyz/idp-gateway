@@ -85,7 +85,18 @@ func findIn(ctx context.Context, path, reqID string) (domain.BodiesLine, error) 
 		return domain.BodiesLine{}, fmt.Errorf("%w: open", ErrBodiesUnreadable)
 	}
 	defer f.Close()
+	if line, err, done := findViaIndex(ctx, path, f, reqID); done {
+		return line, err
+	}
+	return scanFrom(ctx, f, 0, reqID)
+}
+
+// scanFrom 从 offset 起顺着读，按 req_id 找一行。
+func scanFrom(ctx context.Context, f *os.File, offset int64, reqID string) (domain.BodiesLine, error) {
 	needle := []byte(`"` + reqID + `"`)
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return domain.BodiesLine{}, fmt.Errorf("%w: seek", ErrBodiesUnreadable)
+	}
 	rd := bufio.NewReaderSize(f, bodiesChunk)
 	var acc []byte
 	n := 0
@@ -101,8 +112,7 @@ func findIn(ctx context.Context, path, reqID string) (domain.BodiesLine, error) 
 			got, derr := domain.DecodeBodiesLine(line)
 			if derr != nil {
 				// 子串对上了但不是这一行（别的字段里恰好有同样的字），或者这一行写坏了：不是这个请求的，接着找；
-				// 只有 req_id 对得上又读不懂才算坏。
-				// 文件尾没有换行的那一段是写到一半的行，不算坏。
+				// 只有 req_id 对得上又读不懂才算坏。文件尾没有换行的那一段是写到一半的行，不算坏。
 				if err == nil && bytes.Contains(line, []byte(`"req_id":`+string(needle))) {
 					return domain.BodiesLine{}, fmt.Errorf("%w: %v", ErrBodiesUnreadable, derr)
 				}

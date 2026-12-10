@@ -79,6 +79,8 @@ func TestUsageErrorsExitTwoAndWriteNothing(t *testing.T) {
 		{"权限不是八进制", with("--file-mode", "rw"), "--file-mode"},
 		{"多余的参数", with("extra"), "unexpected argument"},
 		{"保留天数是负的", with("--retention-days", "-1"), "retention"},
+		{"正文保留比日志长", with("--retention-days", "7", "--bodies-retention-days", "8"), "--bodies-retention-days"},
+		{"正文保留是负的（不是 -1）", with("--bodies-retention-days", "-2"), "--bodies-retention-days"},
 		{"存活间隔是 0", with("--alive-every", "0s"), "--alive-every"},
 		{"落盘间隔是负的", with("--stats-every", "-1s"), "--stats-every"},
 		{"调用方上限是 0", with("--max-callers", "0"), "--max-callers"},
@@ -279,4 +281,49 @@ func fileHasLine(dir string) bool {
 		}
 	}
 	return false
+}
+
+// --bodies-retention-days（ADR-0033 工作包 3）：启动时的第一次清理就删过期的头与正文文件（和索引），天文件留着；
+// 周期计数行里有按年龄删掉的数；不给这个参数时与以前一样（正文跟着天文件）。
+func TestBodiesRetentionDeletesOnlyBodiesAndCountsThem(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	pool := filepath.Join(dir, "egress")
+	if err := os.MkdirAll(pool, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().AddDate(0, 0, -3).Format("2006-01-02")
+	for _, name := range []string{old + ".jsonl", old + ".bodies.jsonl", old + ".bodies.idx"} {
+		if err := os.WriteFile(filepath.Join(pool, name), []byte("x\n"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe, _ := net.ListenPacket("udp", "127.0.0.1:0")
+	addr := probe.LocalAddr().String()
+	probe.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	errOut := &syncBuffer{}
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"--listen", addr, "--dir", dir, "--pools", "egress", "--max-size", "1MiB", "--retention-days", "14", "--bodies-retention-days", "1"}, &bytes.Buffer{}, errOut)
+	}()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(pool, old+".bodies.jsonl")); err != nil {
+			break
+		}
+	}
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	for _, gone := range []string{old + ".bodies.jsonl", old + ".bodies.idx"} {
+		if _, err := os.Stat(filepath.Join(pool, gone)); err == nil {
+			t.Fatalf("%s is still there", gone)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(pool, old+".jsonl")); err != nil {
+		t.Fatalf("the day file must stay: %v", err)
+	}
+	if !strings.Contains(errOut.String(), `"bodies_removed_by_age":1`) || !strings.Contains(errOut.String(), `"bodies_removed_by_size":0`) {
+		t.Fatalf("the counters are not in the stats line: %s", errOut.String())
+	}
 }
