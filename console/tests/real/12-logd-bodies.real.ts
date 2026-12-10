@@ -67,6 +67,40 @@ test("real gateway lines go through the real gateway-logd into the day file and 
   expect(bodiesLines.find((l) => l.req_id === ID.denied).req).toMatchObject({ body_state: "not_recorded", why: "not_read", body_size: 312 });
 });
 
+// 索引（工作包 3）：真的 logd 写 <日>.bodies.idx，每个正文行一条 63 字节的记录，偏移指到正文文件里那一行的头；控制台按它找。
+test("the real logd writes the req_id index: one fixed-width record per bodies line, each pointing at its line", async ({ request }) => {
+  const day = new Date().toISOString().slice(0, 10);
+  const files = await logFiles(request);
+  const idxFile = files.find((f) => f.path === `${POOL}/${day}.bodies.idx`);
+  expect(idxFile, "the index file").toBeTruthy();
+  const bodies = Buffer.from(await logFile(request, `${POOL}/${day}.bodies.jsonl`), "utf8");
+  const idx = Buffer.from(await logFile(request, `${POOL}/${day}.bodies.idx`), "utf8");
+  const REC = 63;
+  expect(idx.length % REC).toBe(0);
+  expect(idx.length / REC).toBe(4);
+  expect(idxFile!.size).toBe(idx.length);
+  let expectedOffset = 0;
+  const seen: string[] = [];
+  for (let i = 0; i < idx.length; i += REC) {
+    const rec = idx.subarray(i, i + REC).toString("utf8");
+    expect(rec).toMatch(/^[0-9a-f-]{36} [0-9a-f]{16} [0-9a-f]{8}\n$/);
+    const id = rec.slice(0, 36);
+    const off = parseInt(rec.slice(37, 53), 16);
+    const len = parseInt(rec.slice(54, 62), 16);
+    expect(off, "records are contiguous").toBe(expectedOffset);
+    const line = bodies.subarray(off, off + len).toString("utf8");
+    expect(line.endsWith("\n")).toBe(true);
+    expect(JSON.parse(line).req_id).toBe(id);
+    expectedOffset = off + len;
+    seen.push(id);
+  }
+  expect(expectedOffset).toBe(bodies.length);
+  expect(seen.sort()).toEqual(Object.values(ID).sort());
+  // the index counts into the cap: logd's directory total is the sum of every file (the harness lists them)
+  const all = await logFiles(request);
+  expect(all.map((f) => f.path)).toContain(`${POOL}/${day}.bodies.idx`);
+});
+
 test("an operator: the shortened credential, the masked body, the whole body on reveal (audited)", async ({ page, context, request }) => {
   const s = await begin(page, context, "operator");
   const bodies = await openRow(page, PATHS.ok);

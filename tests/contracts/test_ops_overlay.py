@@ -431,6 +431,39 @@ class SiteChecks(unittest.TestCase):
         self.passes(KEEPER_OPS_PORT='9651', KEEPER_OPS_ROLLBACK='1')
         self.passes(fabric=True, KEEPER_OPS_PORT='9651', FABRIC_OPS_PORT='29111')
 
+    def test_record_bodies_is_0_or_1_and_zero_is_for_ingress_pools_only(self):
+        self.passes(RECORD_BODIES='1')
+        self.refused('RECORD_BODIES', RECORD_BODIES='yes')
+        self.refused('RECORD_BODIES', RECORD_BODIES='2')
+        # 出站池的网关配置是装机包里写好的：写 0 会让控制台说「不记」而网关还在记
+        self.refused('只给入口池', RECORD_BODIES='0')
+
+    def test_the_ingress_spec_gets_record_bodies_from_site_env_alone(self):
+        sh = text('deploy/install/install/install.sh')
+        snippet = re.search(r"<<'PY' \|\| exit 2\n(.*?)\nPY\n", sh, re.S).group(1)
+        spec = json.dumps({'pool': {'name': 'x'}, 'routes': []}, indent=1) + '\n'
+        def run(content, want):
+            with tempfile.TemporaryDirectory() as t:
+                src, dst = Path(t) / 'in.json', Path(t) / 'out.json'
+                src.write_text(content)
+                done = subprocess.run(['python3', '-I', '-c', snippet, str(src), str(dst), want], capture_output=True, text=True)
+                return done, (dst.read_bytes() if dst.exists() else None)
+        done, out = run(spec, '1')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(out, spec.encode(), 'the default copies the spec byte for byte')
+        done, out = run(spec, '0')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIs(json.loads(out)['record_bodies'], False)
+        self.assertEqual({k: v for k, v in json.loads(out).items() if k != 'record_bodies'}, json.loads(spec))
+        # the spec's own record_bodies would be a second source of the same fact: refused, whatever it says
+        for own in (True, False):
+            done, out = run(json.dumps({'record_bodies': own}), '1')
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('RECORD_BODIES', done.stderr)
+            self.assertIsNone(out)
+        # and the real compiler reads the key under that name
+        self.assertIn('json:"record_bodies,omitempty"', text('internal/routecompile/domain/ingress.go'))
+
     def test_the_keeper_port_needs_the_ops_ca_and_a_port_of_its_own(self):
         self.refused('OPS_CA_FILE', KEEPER_OPS_PORT='9651', OPS_CA_FILE='', OPS_AUTHZ_PORT='')
         self.refused('KEEPER_OPS_PORT', KEEPER_OPS_PORT='abc')
@@ -521,6 +554,28 @@ class OpsSide(unittest.TestCase):
         for pool in old:
             self.assertNotIn('keeper_ops', pool)
             self.assertNotIn('fabric_status', pool)
+
+    def test_record_bodies_reaches_the_pool_list_only_when_it_is_off(self):
+        pools = {p['name']: p for p in self.pools('in|ingress|/opt/a|127.0.0.1:9618|9446||||0', 'wan|egress|/opt/w|127.0.0.1:9620|9444||||1', 'sf|egress|/opt/s|127.0.0.1:9621|||||')}
+        self.assertIs(pools['in']['record_bodies'], False)
+        self.assertNotIn('record_bodies', pools['wan'])
+        self.assertNotIn('record_bodies', pools['sf'])
+        with self.assertRaises(AssertionError):
+            self.pools('in|ingress|/opt/a|127.0.0.1:9618|9446||||2')
+
+    def test_the_bodies_retention_is_passed_only_when_asked_and_never_longer_than_the_logs(self):
+        done, plain = self.units()
+        logd = plain['idp-gateway-ops-logd.service'] if 'idp-gateway-ops-logd.service' in plain else [v for k, v in plain.items() if 'logd' in k][0]
+        self.assertNotIn('bodies', logd)
+        done, with_ret = self.units('--bodies-retention-days', '7')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        text_ = [v for k, v in with_ret.items() if 'logd' in k][0]
+        self.assertIn('--retention-days 14 --max-size 5GiB --bodies-retention-days 7 --dir-mode 0750', text_)
+        done, _ = self.units('--bodies-retention-days', '15')
+        self.assertNotEqual(done.returncode, 0)
+        for name in plain:  # the other units are untouched
+            if 'logd' not in name:
+                self.assertEqual(plain[name], with_ret[name])
 
     def test_keeper_ops_and_fabric_status_have_the_shape_the_console_reads(self):
         pools = {p['name']: p for p in self.pools('in|ingress|/opt/a|127.0.0.1:9618|9446|9651||', 'sf|egress|/opt/s|127.0.0.1:9621||9652||',

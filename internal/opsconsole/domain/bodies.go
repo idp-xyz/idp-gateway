@@ -13,7 +13,8 @@ type BodiesState string
 
 const (
 	BodiesOK          BodiesState = "ok"
-	BodiesNoReqID     BodiesState = "no_req_id"    // 这条请求没有 req_id：这个功能之前记的，或者这个池没有记
+	BodiesNoReqID     BodiesState = "no_req_id"    // 这条请求没有 req_id：这个功能上线之前记的
+	BodiesPoolOff     BodiesState = "pool_off"     // 池清单写着这个池不记头与正文（record_bodies 为 false），请求也没有 req_id；不去找文件
 	BodiesFileMissing BodiesState = "file_missing" // 那一天没有正文文件：过期删掉了，或者从没写过
 	BodiesNotInFile   BodiesState = "not_in_file"  // 文件在，里面没有这一行：logd 停着，或数据报丢了
 	BodiesUnreadable  BodiesState = "unreadable"   // 读不了：权限、写坏了、一行太长

@@ -22,11 +22,11 @@ export function RequestBodies({ row, pool }: { row: RequestRow; pool: string }) 
   const [nonce, setNonce] = useState(0);
   const seq = useRef(0);
 
-  // 没有 req_id 的行不用问后端（后端同样会答 no_req_id）；其余在详情打开时取一次
+  // 详情打开时取一次。没有 req_id 的行也问：后端答 no_req_id（这项记录上线之前）或 pool_off（池清单说这个池不记），都不去找文件
   useEffect(() => {
     setData(null);
     setError(null);
-    if (!ts || !id) return;
+    if (!ts) return;
     const mine = ++seq.current;
     void getRequestBodies({ pool, ts, req_id: id }).then((r) => {
       if (mine !== seq.current) return;
@@ -39,7 +39,7 @@ export function RequestBodies({ row, pool }: { row: RequestRow; pool: string }) 
   }, [pool, ts, id, nonce]);
 
   if (!row.gateway) return null; // 只有判定行：没有网关行，也就没有头与正文
-  const state = id ? data?.state : "no_req_id";
+  const state = data?.state;
   return (
     <section className="bodies" aria-labelledby="bodies-h" data-state={state ?? (error ? "error" : "loading")}>
       <h3 id="bodies-h">请求头与正文</h3>
