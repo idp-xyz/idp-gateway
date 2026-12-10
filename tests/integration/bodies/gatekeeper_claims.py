@@ -26,7 +26,8 @@ def main():
     h, p, sig = token.split('.')
     header, payload = seg(h), seg(p)
     print(json.dumps({'segment lengths (header, payload, signature)': [len(h), len(p), len(sig)], 'header fields': {k: (v if k in ('alg', 'typ') else f'<{type(v).__name__} {len(str(v))}>') for k, v in header.items()},
-                      'payload claims': {k: f'<{type(v).__name__} {len(json.dumps(v))}>' for k, v in payload.items()}}, indent=1))
+                      'payload claims': {k: f'<{type(v).__name__} {len(json.dumps(v))}>' for k, v in payload.items()},
+                      'names inside dict claims': {k: sorted(v) for k, v in payload.items() if isinstance(v, dict)}}, indent=1))
 
 
 if __name__ == '__main__':

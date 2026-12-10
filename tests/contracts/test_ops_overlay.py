@@ -453,11 +453,12 @@ class SiteChecks(unittest.TestCase):
         self.assertEqual(out, spec.encode(), 'the default copies the spec byte for byte')
         done, out = run(spec, '0')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIs(json.loads(out)['record_bodies'], False)
-        self.assertEqual({k: v for k, v in json.loads(out).items() if k != 'record_bodies'}, json.loads(spec))
+        # the compiler reads it from the pool object (a top-level record_bodies is refused as an unknown field: the first version of this step wrote it there)
+        self.assertIs(json.loads(out)['pool']['record_bodies'], False)
+        self.assertEqual({'pool': {k: v for k, v in json.loads(out)['pool'].items() if k != 'record_bodies'}, 'routes': []}, json.loads(spec))
         # the spec's own record_bodies would be a second source of the same fact: refused, whatever it says
         for own in (True, False):
-            done, out = run(json.dumps({'record_bodies': own}), '1')
+            done, out = run(json.dumps({'pool': {'record_bodies': own}}), '1')
             self.assertEqual(done.returncode, 1)
             self.assertIn('RECORD_BODIES', done.stderr)
             self.assertIsNone(out)
@@ -754,8 +755,10 @@ class BodiesUpgrade(unittest.TestCase):
         self.assertIn('find "$D/install/install" -maxdepth 1 -type f -exec cp', text('deploy/install/make-bundle.sh'), 'the bundle must carry install/udpcheck.py')
 
 
-class OTLPInstall(SiteChecks):
+class OTLPInstall(unittest.TestCase):
     """ADR-0033 工作包 4：OTLP 通道在安装脚本里的样子。"""
+    INSTALL, FABRIC = SiteChecks.INSTALL, SiteChecks.FABRIC
+    run_install, passes, refused = SiteChecks.run_install, SiteChecks.passes, SiteChecks.refused
 
     def test_the_keys_and_their_refusals(self):
         self.passes(LOGD_ADDR='127.0.0.1:5140', OTLP_ADDR='172.17.0.1:4318')
@@ -767,7 +770,11 @@ class OTLPInstall(SiteChecks):
 
     def test_an_otlp_pool_swaps_the_gateways_log_driver_and_keeps_the_other_services_on_syslog(self):
         text_ = text('deploy/install/install/install.sh')
-        self.assertIn('[ -n "${OTLP_ADDR:-}" ] && echo logging-otlp.yml || echo logging.yml', text_)
+        self.assertIn('GWLOG=logging-otlp.yml', text_)
+        self.assertIn('GWLOG=logging-otlp-none.yml', text_)
+        self.assertIn('${OTLP_ADDR:+otlp-env.yml}', text_)
+        env = yaml.safe_load(text('deploy/install/compose/otlp-env.yml'))['services']['agentgateway']['environment']
+        self.assertEqual(env, {'OTEL_BLRP_MAX_EXPORT_BATCH_SIZE': '4', 'OTEL_BLRP_SCHEDULE_DELAY': '200', 'OTEL_BLRP_MAX_QUEUE_SIZE': '128'})
         otlp = yaml.safe_load(text('deploy/install/compose/logging-otlp.yml'))
         self.assertEqual(set(otlp['services']), {'agentgateway'})
         self.assertEqual(otlp['services']['agentgateway']['logging']['driver'], 'local')
