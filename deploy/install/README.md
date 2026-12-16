@@ -640,6 +640,24 @@ grep -Eq '^ +otlp:' $ROOT/pool/config/config.yaml && echo '在跑的配置里有
 4. `gateway-logd` 换新二进制（`install.sh <ops.env> ops`，重启 `idp-gateway-ops-logd`）：只为了 `read_back` 这个计数项和第二道防线；不换也行，旧的 logd 会把这些行记成 `not_wanted`、`line_split`。
 5. 验证：`grep -c "request.path == \"/config_dump\"" $ROOT/pool/config/config.yaml` 是 1（在跑的配置里有这一项；这个文件是网关读的那一份）；然后等两三分钟，**什么请求也不发**：logd 计数行的 `otlp_records`、`line_split`、`not_wanted` 不再自己涨，`docker logs --since 3m agentgateway | grep -c listener=read-back` 是 0。
 
+### 关掉与打开头与正文的记录（`RECORD_BODIES`，ADR-0033）
+
+一个键，网关与控制台两边：`site.env` 写 `RECORD_BODIES=0`，这个池的网关配置**一个记录字段都没有**（没有 `req_id`、头与正文，没有回读的 `filter`，没有 `otlp`），就是 ADR-0033 之前那份配置；池清单里写 `record_bodies: false`，控制台对这个池的请求详情说「这个池不记」。不写或写 `1` 就是记（缺省），池与以前一字不差（开发机上对着 `2a3a289` 的包量过：两家承运商、syslog 与 OTLP 的池，`config` 写出的快照、策略、第一份配置逐字节相同）。入口池、手写发布的出站池、接 Fabric 的出站池都认这个键。
+
+**`RECORD_BODIES=0` 与 `OTLP_ADDR` 不能一起**（`install.sh` 在任何一步之前拒绝，退出码 2）：不记就没有东西要走 OTLP，编译器也拒绝没有 `record_bodies` 的 `bodies_otlp`。要把一个在 OTLP 上的池切到不记，同时去掉 `OTLP_ADDR`、`OTLP_STDOUT`，见下面第 3 种。
+
+**`config` 怎么出这个池的快照。** 键是 0 的出站池不再用包里的手写文件（它一直记），而是让编译器对承运商的规格（`providers/<承运商>.compile-spec.json`）编一份：`mkotlp.py egress-spec … --no-record` 写 `control/egress-spec.json`（只换签发者、调用方主机名和 `record_bodies: false`；这两个值正是 `mksnapshot.py` 换的那两个，别的都在规格里），再 `gateway-control compile`。结果与 `8d9bd01`（ADR-0033 之前）的手写配置逐项相同（结构比较，两家都量过），与今天的快照只差记录字段与 `filter`（`tests/contracts/test_record_bodies_egress.py`）。SF 的 `SF_CARRIER_URL`、`SF_EGRESS_HOST`、`SF_PLAIN_HTTP_HOST` 不在快照里（它们是签名器的 compose 设置与出口规则），所以不受影响。
+
+**每一步重启什么：** 下面每种都是 `layout`、`config`、`start`（都在看守停着的时候），再 `units`、起看守，与 OTLP 一节的次序相同；`start` 的发布是热发布，网关不重启。只有第 3 种的第二阶段重建网关容器。
+
+1. **入口池。** `site.env` 加 `RECORD_BODIES=0`（规格文件里不要写 `record_bodies`，`layout` 拒绝两处都写）；`layout` 把它写进 `control/ingress-spec.json`，`config` 编，`start` 发布。没有容器被重建，没有 502。
+2. **手写发布的出站池，syslog 通道。** 同上。演练（`tests/integration/bodies/record_bodies_rehearsal.py`，顺丰池，从 `2a3a289` 的包装起，每 0.25 秒一个探测）：切到不记 6.5 秒，56 个探测全是 200；发布历史多一条（`ACTIVE`，上一条 `SUPERSEDED`）；网关容器没有重建（只有一次性的 `confirm`、`egress`、`place`、`signer-egress` 重跑）；之后 3 个调用方请求在天文件里有行、没有 `req_id`、bodies 文件一行都没多，`docker logs` 里的网关行没有 `req_id`，最长 439 字节；看守 `IN_SYNC`。去掉键再来一遍就是打开：又一条历史，请求又有 `req_id` 与 bodies 行，56 个探测全是 200。
+3. **在 OTLP 上的出站池（或入口池）切到不记。** `site.env` 去掉 `OTLP_ADDR` 与 `OTLP_STDOUT`，加 `RECORD_BODIES=0`（`LOGD_ADDR` 留着：网关的行仍去 logd），`layout`、`config`、`start`。次序不用另想，`start` 已经是对的：驱动是 `local` 或 `none`（第二阶段）时，叠加文件换回 `logging.yml`，`start` 先重建网关容器（驱动回 syslog；这一刻在跑的配置里还有 `otlp:`，所以记录照旧经 OTLP 来，标准输出的副本被 logd 按标记丢掉），**然后**才发布不记的配置：没有哪一刻是 `local` 驱动而配置里没有 `otlp:`、也没有 syslog。代价是重建那一次的约 1 到 1.5 秒 502（演练：57 个探测里 6 个 502，都在重建那 1.5 秒；发布历史多一条；之后的请求没有 `req_id`，看守 `IN_SYNC`）。第一阶段（`OTLP_STDOUT=syslog`，没换过驱动）的池没有重建，只是热发布。之后可以再跑一次 `install.sh <ops.env> ops` 并重启 `idp-gateway-ops-logd`，把这个池从 `$OPS_ROOT/otlp/tokens` 里去掉（不做也不出错，logd 只是还认那个令牌）；`$ROOT/secrets/otlp-token` 留着，以后再切回 OTLP 沿用它。
+4. **接 Fabric 的池。** `site.env` 加 `RECORD_BODIES=0`；`layout`、`config`（重做手写快照，供 `fabric` 核对与 `fabric-rollback`）、`install.sh <site.env> fabric`（`pool-base.json` 里写 `record_bodies: false`，并核对「编出来的」与快照相同），重启 `gateway-fabric`。**网关配置要到 Fabric 的下一次发布意图才变**（`gateway-fabric` 重启不会重发）；这之前网关照旧记。控制台这段时间的样子：池清单（`ops` 重写之后）说「不记」，而这期间的新请求仍有 `req_id`，详情照常读得到（详情只看请求有没有 `req_id`：有就去读 bodies 文件，没有且池清单说不记才写「这个池不记」，没有且池清单说记才写「上线之前」）；发布之后的请求没有 `req_id`，写「这个池不记」。所以 **`ops` 要在 Fabric 发布之后再跑**，池清单与网关才同时说一样的话；先跑也只是页面比网关早说不记。
+5. **控制台的池清单。** 每种都要 `install.sh <ops.env> ops`（重写 `pools.json`）、重启 `idp-gateway-ops-console`，页面才说「不记」；不跑它，网关不记了，页面还说记。
+
+**已经写下的文件：** `<池>/<日>.bodies.jsonl` 与天文件里的 `req_id` 不动，留到保留期（`--bodies-retention-days`、14 天）到期；控制台继续能读到这些旧的请求的头与正文。**退回（打开）：** 去掉 `RECORD_BODIES`（或写 `1`），同样的步骤；要回到 OTLP 就按上面「切到 OTLP 通道」的次序再加 `OTLP_ADDR`。
+
 ### 大正文在控制台里（ADR-0033 工作包 4 的控制台一半）：宿主机上要手改的
 
 OTLP 池的正文每个方向可以到 2 MiB。控制台这一边不让它整个走一遍：**请求详情只给每个方向遮过的头 100 KiB**（应答约 0.2 MB，不是 4 MB），「显示全部」再取剩下的（仍然遮过，一次最多 8 MiB），「显示完整」（展开没遮的整份，写一行审计）一次给整份，最多约 2.4 MB（两个方向的正文各最多 2 MiB，JSON 转义之后更大一点）。所以路上能碰到的是这几个 2 到 8 MB 的 JSON 应答，对着本机的真镜像量过（`nginx:1.27-alpine` 加 `deploy/install/nginx-ops-location.example.conf` 里 `/ops/` 的那几行指令，`oauth2-proxy` 用 `compose/oauth2-proxy.yml` 钉的镜像，后面是个吐 8 MiB JSON 的小服务）：
