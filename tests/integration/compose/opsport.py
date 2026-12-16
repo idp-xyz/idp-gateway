@@ -11,6 +11,10 @@
 from __future__ import annotations
 import datetime, http.client, json, os, socket, ssl
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/integration: portguard
+import portguard  # noqa: E402
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -69,9 +73,8 @@ def issue(directory: Path, hours: int = 6):
 
 
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+    """A port for the keeper to bind later: from portguard (below the kernel's ephemeral range, locked until this process exits), not bind(0) and close."""
+    return portguard.reserve()
 
 
 class _Connection(http.client.HTTPSConnection):

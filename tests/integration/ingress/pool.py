@@ -56,6 +56,8 @@ import time
 import traceback
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/integration: portguard
+import portguard  # noqa: E402
 import jwt
 import yaml
 from cryptography import x509
@@ -3012,9 +3014,8 @@ def layout_bundle() -> Path:
 
 
 def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        return probe.getsockname()[1]
+    """A port for the host limiter to bind later: from portguard (below the kernel's ephemeral range, locked until this process exits), not bind(0) and close."""
+    return portguard.reserve()
 
 
 class HostLimiter:

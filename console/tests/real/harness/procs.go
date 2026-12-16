@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"go.idp.xyz/idp-gateway/internal/platform/porttest"
 	"io"
 	"net"
 	"os"
@@ -152,41 +153,28 @@ func goBuild(repo, outDir, pkg string) (string, error) {
 	return bin, nil
 }
 
-// freePorts 在 [lo, hi] 里挑空闲的 TCP 端口（以及一个 UDP 端口），跳过 taken。
+// portPool 在 19300 到 19330 里挑端口（在内核临时范围之外，别的进程的出站连接拿不到）。挑的时候取 porttest 的跨进程锁并一直握着，
+// 直到架子退出：两个架子同时跑也不会挑到同一个号；号本身 TCP 和 UDP 都空着。taken 是这个架子已经分出去的。
 type portPool struct {
 	next  int
 	hi    int
 	taken map[int]bool
 }
 
-func (pp *portPool) tcp() (int, error) {
+func (pp *portPool) pick() (int, error) {
 	for ; pp.next <= pp.hi; pp.next++ {
 		if pp.taken[pp.next] {
 			continue
 		}
-		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", pp.next))
-		if err != nil {
-			continue
+		if _, _, err := porttest.Reserve(pp.next, pp.next+1); err != nil {
+			continue // 锁在别人手里，或者有人在用；锁不放，架子退出时随进程一起没
 		}
-		_ = l.Close()
 		pp.taken[pp.next] = true
 		return pp.next, nil
 	}
 	return 0, fmt.Errorf("no free port left between 19300 and 19330")
 }
 
-func (pp *portPool) udp() (int, error) {
-	for ; pp.next <= pp.hi; pp.next++ {
-		if pp.taken[pp.next] {
-			continue
-		}
-		l, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", pp.next))
-		if err != nil {
-			continue
-		}
-		_ = l.Close()
-		pp.taken[pp.next] = true
-		return pp.next, nil
-	}
-	return 0, fmt.Errorf("no free port left between 19300 and 19330")
-}
+func (pp *portPool) tcp() (int, error) { return pp.pick() }
+
+func (pp *portPool) udp() (int, error) { return pp.pick() }

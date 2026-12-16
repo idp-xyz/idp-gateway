@@ -22,6 +22,7 @@ import (
 
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/adapters/directory"
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/application"
+	"go.idp.xyz/idp-gateway/internal/platform/porttest"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls/tlstest"
 )
@@ -666,13 +667,8 @@ func TestFailsBeforeTouchingThePool(t *testing.T) {
 	if err := os.WriteFile(empty, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// 一个没有人在听的回环地址。
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	nobody := listener.Addr().String()
-	_ = listener.Close()
+	// 一个没有人在听的回环地址：绑着、不听的套接字，连接一定被拒绝，号也不会被别人拿走。
+	nobody := porttest.Refused(t)
 
 	cases := []struct {
 		name string

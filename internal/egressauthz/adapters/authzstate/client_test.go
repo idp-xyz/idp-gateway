@@ -3,7 +3,6 @@ package authzstate
 import (
 	"context"
 	"crypto/tls"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"go.idp.xyz/idp-gateway/internal/egressauthz/adapters/filestore"
 	"go.idp.xyz/idp-gateway/internal/egressauthz/domain"
+	"go.idp.xyz/idp-gateway/internal/platform/porttest"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls/tlstest"
 )
@@ -22,12 +22,7 @@ func TestCoordinatorDownFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	addr := porttest.Refused(t)
 	client, err := New("https://"+addr, tlsConfig, nil)
 	if err != nil {
 		t.Fatal(err)

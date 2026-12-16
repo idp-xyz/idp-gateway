@@ -14,6 +14,9 @@ from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/integration: portguard
+import portguard  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[3]
 LOCK = ROOT / 'deploy/agentgateway/agentgateway.lock.json'
 GO = '/usr/local/go/bin/go'
@@ -27,35 +30,14 @@ def die(message: str):
 
 
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+    """A port for a child process that is handed a port number: from portguard (below the kernel's ephemeral range, locked against every
+    other caller until this process exits). Not `bind(0)` and close: the number can be taken between the close and the child's bind."""
+    return portguard.reserve()
 
 
 def free_ports(n: int) -> list[int]:
-    """n DIFFERENT ports nobody holds, for a child process that is handed port numbers. They come from 30000-32500, below the kernel's ephemeral range
-    (32768 and up, or 44620-48715 here): a port from `bind(0)` can be taken by another process's OUTGOING connection between the pick and the child's
-    bind (Address already in use under load), and n calls of free_port() can return the same port twice (a gateway whose listen and admin addresses are
-    equal does not start). All the sockets stay open until every port is chosen."""
-    import random
-    held, ports = [], []
-    try:
-        while len(ports) < n:
-            port = random.randint(30000, 32500)
-            if port in ports:
-                continue
-            s = socket.socket()
-            try:
-                s.bind(('127.0.0.1', port))
-            except OSError:
-                s.close()
-                continue
-            held.append(s)
-            ports.append(port)
-        return ports
-    finally:
-        for s in held:
-            s.close()
+    """n DIFFERENT ports for a child process (a gateway whose listen and admin addresses are equal does not start), see free_port()."""
+    return portguard.reserve_many(n)
 
 
 def pinned_gateway() -> Path:
@@ -238,10 +220,7 @@ class Logd:
     def __init__(self, bins, work: Path, procs: Procs, pool: str, extra=(), otlp_token: str | None = None):
         self.dir = work / 'logs'
         self.pool, self.work = pool, work
-        self.port = free_port()
-        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:  # a free UDP port on ::1
-            s.bind(('::1', 0))
-            self.port = s.getsockname()[1]
+        self.port = portguard.reserve(v6=True)  # a UDP port on ::1 for the child to bind
         self.stderr_path = work / 'logd.stderr'
         self.otlp_port = None
         if otlp_token:

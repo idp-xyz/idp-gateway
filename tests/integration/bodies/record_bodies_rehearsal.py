@@ -57,8 +57,7 @@ def main() -> int:
     ur.HOST_IP = docker('network', 'inspect', 'bridge', '-f', '{{(index .IPAM.Config 0).Gateway}}').stdout.strip()
     host_ip = ur.HOST_IP
     keys = rig.Keys(work)
-    with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
-        s.bind(('::1', 0)); logd_port = s.getsockname()[1]
+    logd_port = rig.portguard.reserve(v6=True)  # a port logd binds on ::1 later: locked, not bind(0)-and-close
     procs, probers, logd, p = [], [], None, None
     otlp = a.scenario == 'otlp'
     try:

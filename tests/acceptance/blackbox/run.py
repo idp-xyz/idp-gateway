@@ -189,6 +189,9 @@ def body_json(resp: dict) -> dict:
 PROCS: dict[str, subprocess.Popen] = {}
 
 
+_KEEP_OPEN: list = []
+
+
 def port_open(port: int) -> bool:
     with socket.socket() as s:
         s.settimeout(0.3)
@@ -2949,10 +2952,12 @@ def _(c):
         c.check(f'{what}: the endpoint is well again: the next request is served with a token it issued',
                 r['status'] == 200 and body_json(r).get('account') == 'account-oauth-1' and len(hits) == 1
                 and bearer_of(hits[0]) in oauth_client('account-oauth-1')['issued'])
-    # An address nobody listens on: a port the OS has just handed out and taken back.
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        closed = probe.getsockname()[1]
+    # An address nobody listens on: a socket bound and never listening, kept open for the rest of the run (a port handed out and taken back could be
+    # taken by another process before the request is made).
+    probe = socket.socket()
+    probe.bind(('127.0.0.1', 0))
+    _KEEP_OPEN.append(probe)
+    closed = probe.getsockname()[1]
     oauth_begin('oa05-unreachable')
     write_oauth_clients('oa05-unreachable', endpoint=f'http://127.0.0.1:{closed}{OAUTH_PATH}')
     send(PORTS['provider'], 'POST', '/admin/reset', ADMIN(), b'')

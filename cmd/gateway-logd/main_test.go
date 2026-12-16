@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"go.idp.xyz/idp-gateway/internal/platform/porttest"
 )
 
 type syncBuffer struct {
@@ -125,13 +127,8 @@ func send(t *testing.T, addr, tag, text string) {
 // 起一个真的 logd，发几个数据报，看文件和查询。
 func TestServeWritesTheKeptLinesAndQueryFindsThem(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs")
-	// 找一个空的回环端口。
-	probe, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := probe.LocalAddr().String()
-	probe.Close()
+	// 留给 logd 去绑的回环端口（内核临时范围之外，跨进程上锁）。
+	addr := porttest.UDPAddress(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errOut := &syncBuffer{}
@@ -223,12 +220,8 @@ func TestQueryUsage(t *testing.T) {
 // 已经装着的单元不给新参数：照样跑，照样写存活标记；收到一行之后标记里有这个池最后一行的时间；退出时再写一次心跳。
 func TestServeWritesTheAliveMarkerWithoutAnyNewFlag(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs")
-	probe, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := probe.LocalAddr().String()
-	probe.Close()
+	// 留给 logd 去绑的回环端口（内核临时范围之外，跨进程上锁）。
+	addr := porttest.UDPAddress(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	errOut := &syncBuffer{}
 	done := make(chan int, 1)
@@ -297,9 +290,7 @@ func TestBodiesRetentionDeletesOnlyBodiesAndCountsThem(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	probe, _ := net.ListenPacket("udp", "127.0.0.1:0")
-	addr := probe.LocalAddr().String()
-	probe.Close()
+	addr := porttest.UDPAddress(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	errOut := &syncBuffer{}
 	done := make(chan int, 1)

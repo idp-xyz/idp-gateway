@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.idp.xyz/idp-gateway/internal/fabricpub/domain"
+	"go.idp.xyz/idp-gateway/internal/platform/porttest"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls/tlstest"
 )
 
@@ -126,12 +127,7 @@ func bootFabric(t *testing.T, extra func(opsCA *tlstest.CA, ops string) []string
 		runArgs := args
 		f.ops = ""
 		if extra != nil {
-			listener, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.ops = listener.Addr().String()
-			_ = listener.Close()
+			f.ops = porttest.Address(t)
 			runArgs = append(append([]string{}, args...), extra(opsCA, f.ops)...)
 		}
 		ctx, cancel := context.WithCancel(context.Background())

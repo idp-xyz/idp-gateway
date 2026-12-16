@@ -21,6 +21,7 @@ import (
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/adapters/directory"
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/application"
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/ports"
+	"go.idp.xyz/idp-gateway/internal/platform/porttest"
 )
 
 const testProject = "idp-gateway-test-pool"
@@ -643,15 +644,11 @@ func TestKeepDoesNotStartWhenItCannotHoldThePool(t *testing.T) {
 	}
 }
 
-// freeAddress 是本机回环上一个此刻没有人用的地址。
+// freeAddress 是本机回环上一个留给看守去绑的地址：取自内核临时端口范围之外，跨进程上了锁，到测试结束才放（internal/platform/porttest）。
+// 不再是「绑端口 0 再关掉」：关掉之后到看守来绑之前，别的进程的出站连接或别的测试的端口 0 会拿走这个号。
 func freeAddress(t *testing.T) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	return listener.Addr().String()
+	return porttest.Address(t)
 }
 
 // scrape 读一次看守的指标，读成 名字{标签} -> 值。

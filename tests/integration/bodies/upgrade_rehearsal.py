@@ -360,9 +360,7 @@ def main() -> int:
     HOST_IP = docker('network', 'inspect', 'bridge', '-f', '{{(index .IPAM.Config 0).Gateway}}').stdout.strip()
     keys = rig.Keys(work)
     logd_port = None
-    with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
-        s.bind(('::1', 0))
-        logd_port = s.getsockname()[1]
+    logd_port = rig.portguard.reserve(v6=True)  # a port logd binds on ::1 later: locked, not bind(0)-and-close
     procs: list[subprocess.Popen] = []
     pools: dict[str, Pool] = {}
     probers: list[Prober] = []
@@ -628,9 +626,7 @@ def main_otlp(args) -> int:
     report: dict = {}
     HOST_IP = docker('network', 'inspect', 'bridge', '-f', '{{(index .IPAM.Config 0).Gateway}}').stdout.strip()
     keys = rig.Keys(work)
-    with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
-        s.bind(('::1', 0))
-        logd_port = s.getsockname()[1]
+    logd_port = rig.portguard.reserve(v6=True)  # a port logd binds on ::1 later: locked, not bind(0)-and-close
     otlp_port = free_port()
     procs, pools, probers = [], {}, []
     logd = None

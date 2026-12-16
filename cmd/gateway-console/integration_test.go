@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"go.idp.xyz/idp-gateway/internal/opsconsole/domain/tokentest"
+	"go.idp.xyz/idp-gateway/internal/platform/porttest"
 )
 
 type proc struct {
@@ -60,25 +61,10 @@ func startProc(t *testing.T, name string, args ...string) *proc {
 	return &proc{cmd: cmd, out: out}
 }
 
-func freeTCP(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
-}
+// freeTCP、freeUDP：留给子进程去绑的地址（internal/platform/porttest：临时端口范围之外、跨进程上锁）。
+func freeTCP(t *testing.T) string { t.Helper(); return porttest.Address(t) }
 
-func freeUDP(t *testing.T) string {
-	t.Helper()
-	l, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.LocalAddr().String()
-}
+func freeUDP(t *testing.T) string { t.Helper(); return porttest.UDPAddress(t) }
 
 func waitFor(t *testing.T, what string, p *proc, ok func() bool) {
 	t.Helper()

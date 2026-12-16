@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"go.idp.xyz/idp-gateway/internal/platform/porttest"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls/tlstest"
 )
@@ -276,6 +276,7 @@ func coordinatorBinary(t *testing.T) string {
 type coordProc struct {
 	cmd       *exec.Cmd
 	done      chan error
+	exited    chan struct{} // 进程退出后关闭
 	logs      *lockedBuffer
 	leaseFile string
 	stopOnce  sync.Once
@@ -290,17 +291,28 @@ func (p *coordProc) stop() {
 	})
 }
 
+// startCoordinator 起真的协调器二进制。它的地址要写在命令行里，起来之前就得知道：地址取自 porttest（临时端口范围之外、跨进程上锁）；
+// 即便如此还可能输给不认识这个包的程序，所以绑端口输了（它的输出里写着 address already in use）就换一个地址整个重来，别的失败当场报。
 func startCoordinator(t *testing.T) (*coordProc, *HTTPLeaseClient) {
 	t.Helper()
 	ca := tlstest.NewCA(t, "lease CA")
 	server := ca.Issue("coordinator", []string{"spiffe://idp.test/sf-lease"}, coordName)
 	client := ca.Issue("authz", []string{coordIdentity})
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for attempt := 1; ; attempt++ {
+		proc, lease, logs, err := startCoordinatorAt(t, porttest.Address(t), ca, server, client)
+		if err == nil {
+			return proc, lease
+		}
+		if attempt < 5 && porttest.InUse(logs) {
+			t.Logf("coordinator lost its port (attempt %d), starting again", attempt)
+			continue
+		}
+		t.Fatalf("coordinator not healthy: %v\n%s", err, logs)
 	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+}
+
+func startCoordinatorAt(t *testing.T, addr string, ca *tlstest.CA, server, client tlstest.Leaf) (*coordProc, *HTTPLeaseClient, string, error) {
+	t.Helper()
 	leaseFile := filepath.Join(t.TempDir(), "leases.json")
 	logs := &lockedBuffer{}
 	cmd := exec.Command(coordinatorBinary(t),
@@ -317,8 +329,12 @@ func startCoordinator(t *testing.T) (*coordProc, *HTTPLeaseClient) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	proc := &coordProc{cmd: cmd, done: make(chan error, 1), logs: logs, leaseFile: leaseFile}
-	go func() { proc.done <- cmd.Wait() }()
+	proc := &coordProc{cmd: cmd, done: make(chan error, 1), exited: make(chan struct{}), logs: logs, leaseFile: leaseFile}
+	go func() {
+		err := cmd.Wait()
+		close(proc.exited)
+		proc.done <- err
+	}()
 	t.Cleanup(proc.stop)
 
 	tlsConfig, err := workloadtls.ClientConfigWithLogger(client.CertFile, client.KeyFile, ca.File(), coordName, nil)
@@ -341,14 +357,18 @@ func startCoordinator(t *testing.T) (*coordProc, *HTTPLeaseClient) {
 			raw, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK && strings.Contains(string(raw), `"ok":true`) {
-				return proc, lease
+				return proc, lease, "", nil
 			}
 			last = fmt.Errorf("health %d %s", resp.StatusCode, raw)
 		} else {
 			last = err
 		}
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case <-proc.exited: // 进程已经没了：不用再等
+			return nil, nil, logs.String(), last
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
-	t.Fatalf("coordinator not healthy: %v\n%s", last, logs.String())
-	return nil, nil
+	proc.stop()
+	return nil, nil, logs.String(), last
 }

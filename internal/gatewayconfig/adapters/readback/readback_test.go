@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"go.idp.xyz/idp-gateway/internal/platform/porttest"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls/tlstest"
 )
@@ -193,12 +194,7 @@ func TestObserveVerifiesTheGatewayAndHonoursTheContext(t *testing.T) {
 		t.Fatal("ctx 已取消，却读到了")
 	}
 	// 那里没有人在听。
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	_ = listener.Close()
+	address := porttest.Refused(t)
 	if _, err := client(t, ca, address, readBackName).Observe(context.Background()); err == nil {
 		t.Fatal("没有人在听，却读到了")
 	}

@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"go.idp.xyz/idp-gateway/internal/platform/porttest"
 )
 
 func TestParseTraceparent(t *testing.T) {
@@ -213,14 +214,7 @@ func TestExportBatchAndStripSecrets(t *testing.T) {
 }
 
 func TestRecordDoesNotBlockWhenCollectorIsUnreachable(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatal(err)
-	}
+	addr := porttest.Refused(t)
 	exp := newTestExporter(t, "http://"+addr+"/v1/traces", Config{BatchSize: 1, FlushInterval: 10 * time.Millisecond, Timeout: 200 * time.Millisecond})
 	span := Span{TraceID: NewTraceID(), SpanID: NewSpanID(), Name: "check", Kind: SpanKindServer, StartTime: time.Now(), EndTime: time.Now(), StatusCode: StatusCodeOK}
 	started := time.Now()

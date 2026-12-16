@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	mathrand "math/rand"
 	"net"
 	"net/http"
 	"os"
@@ -28,6 +27,7 @@ import (
 	gapplication "go.idp.xyz/idp-gateway/internal/gatewayconfig/application"
 	gdomain "go.idp.xyz/idp-gateway/internal/gatewayconfig/domain"
 	gports "go.idp.xyz/idp-gateway/internal/gatewayconfig/ports"
+	"go.idp.xyz/idp-gateway/internal/platform/porttest"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls/tlstest"
 )
 
@@ -278,34 +278,11 @@ func TestBinaryStagingReapsWhenPortsAreFree(t *testing.T) {
 	ln.Close()
 }
 
-// freePorts 挑 n 个互不相同、此刻没人占的端口，交给子进程去绑。端口取自 20000 到 27000：内核给「端口 0」和别的进程的出站连接分配的是它的临时端口范围
-// （这台机器上是 44620 到 48715），所以别的进程的出站连接不会在挑和绑之间把它们占走（以前用端口 0 挑：机器忙的时候，子进程的
-// readiness 端口会被别的进程的出站连接占着，Address already in use）。挑完之前一个都不关。
+// freePorts 挑 n 个互不相同的端口，交给子进程去绑：取自内核临时端口范围之外、跨进程上锁，到测试结束才放（internal/platform/porttest）。
+// 以前用端口 0 挑、再用 20000 到 27000 里随机挑再关掉：前者会被别的进程的出站连接占走，后者在别的测试进程里同样会挑到同一个。
 func freePorts(t *testing.T, n int) []int {
 	t.Helper()
-	var held []net.Listener
-	var ports []int
-	seen := map[int]bool{}
-	for tries := 0; len(ports) < n; tries++ {
-		if tries > 1000 {
-			t.Fatal("no free port between 20000 and 27000")
-		}
-		port := 20000 + mathrand.Intn(7000)
-		if seen[port] {
-			continue
-		}
-		seen[port] = true
-		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if err != nil {
-			continue
-		}
-		held = append(held, ln)
-		ports = append(ports, port)
-	}
-	for _, ln := range held {
-		_ = ln.Close()
-	}
-	return ports
+	return porttest.Ports(t, n)
 }
 
 func copyFile(t *testing.T, dst, src string) {
