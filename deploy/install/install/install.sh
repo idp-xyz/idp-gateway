@@ -22,6 +22,9 @@
 #   install.sh <site.env> fabric     出站池接上 gateway-fabric（site.env 写了 FABRIC_LISTEN 才有）：备份、核对、证书、目录、单元；见 README「接上 gateway-fabric 的池」
 #   install.sh <site.env> fabric-rollback [--accept-open]
 #                                    退回手写快照：恢复登记表、重发布手写快照、把 gateway-fabric 的状态文件挪开
+#   install.sh <site.env> gateway-recreate
+#                                    只重建网关的容器，换成 site.env 现在的日志驱动（OTLP 的第二阶段，接 Fabric 的池也用它：start 对它拒绝）；不发布。
+#                                    在跑的配置里没有 otlp: 而驱动要换成 local 或 none 时拒绝（退出码 3）
 #   install.sh <site.env> start --force-hand-snapshot
 #                                    已接上 gateway-fabric 的池，start 默认拒绝（会用手写快照盖掉 Fabric 发的）；这个参数是明说要盖
 #
@@ -706,6 +709,30 @@ fabric-rollback: 完成。池在手写快照上，登记表是备份的那一份
   - 叠加文件、策略目录、回环口留着：现在登记表读的是 $P/policy.json，不是 authz/policy.json，手改登记表改它（写临时文件再 mv）
   - Fabric 一侧：目标保持停用；以后重接，要先把目标的已知代次重设成新状态的代次
 MSG
+  ;;
+gateway-recreate)
+  # 只重建网关的容器，换成 site.env 现在的日志驱动与批次环境变量（OTLP 的第二阶段，OTLP_STDOUT=local 或 none；或者从它退回 syslog）。
+  # 给 start 拒绝的池用（接了 gateway-fabric 的池：start 会拿手写快照盖掉 Fabric 发的配置），任何池都可以用：它不发布、不碰别的容器。
+  # 次序的依据同 start：驱动是容器的创建参数，换驱动就是重建；而重建之后这个池的请求记录只经在跑的配置里的 otlp: 到 logd，
+  # 所以在跑的配置里没有 otlp: 就拒绝（退出码 3，什么也不动）。看守要先停（它的 --compose-file 列表是旧的，容器一停它会按旧的起回来），
+  # 做完用 units（接 Fabric 的池用 fabric）换单元再起看守：README 里有次序。
+  compose config -q
+  if [ -n "$OTLP" ] && [ "${OTLP_STDOUT:-syslog}" != syslog ] && ! grep -Eq '^ +otlp:' "$ROOT/pool/config/config.yaml" 2>/dev/null; then
+    echo "gateway-recreate: 在跑的网关配置里没有 otlp:（$ROOT/pool/config/config.yaml）。网关容器换成 ${OTLP_STDOUT} 驱动之后，这个池的请求记录只经 otlp: 到 logd，现在换就是没有任何记录。" >&2
+    echo "                  先让池的配置带上 otlp:（接 Fabric 的池：Fabric 发布一次；别的池：install.sh $SITE start），再来；什么也没有动。" >&2
+    exit 3
+  fi
+  [ -n "$(compose ps -q --status running agentgateway)" ] || { echo "gateway-recreate: 网关容器没有在跑：用看守起它，或者对手写发布的池跑 start" >&2; exit 1; }
+  # 与 start 同样：旧容器的出口规则要放行 OTLP 地址、导出队列要排空，才重建（不然最后一秒的记录没了）。
+  if [ -n "$OTLP" ] && [ "${OTLP_STDOUT:-syslog}" != syslog ]; then
+    for i in $(seq 1 30); do compose logs --no-log-prefix egress-watch 2>/dev/null | grep -q "pinned $OTLP_ADDR" && break; sleep 1; done
+    sleep 3
+  fi
+  compose up -d agentgateway
+  for i in $(seq 1 60); do [ "$(readback)" = 200 ] && break; sleep 1; done
+  [ "$(readback)" = 200 ] || { echo "gateway-recreate: 回读口没有应答" >&2; compose ps -a >&2; exit 1; }
+  compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.ExitCode}}\t{{.Ports}}'
+  echo "gateway-recreate: 网关容器的日志驱动现在是 $(docker inspect -f '{{.HostConfig.LogConfig.Type}}' "$(compose ps -q agentgateway)")"
   ;;
 limits-export)
   [ "$KIND" = ingress ] || { echo "limits-export：只给入口池（限流服务只在入口池里）" >&2; exit 2; }
