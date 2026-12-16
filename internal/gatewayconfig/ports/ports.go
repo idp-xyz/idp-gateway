@@ -50,6 +50,12 @@ type Delivery interface {
 	Confirm(ctx context.Context, confirmation domain.Confirmation) error
 }
 
+// LogDriver 报告池里网关容器的日志驱动（docker inspect 的 HostConfig.LogConfig.Type：syslog、local、none、json-file）。
+// 驱动是容器的创建参数，只有重建容器才会变。读不到（容器不在、docker 不答、没有给项目名）时返回错误。
+type LogDriver interface {
+	GatewayLogDriver(ctx context.Context) (string, error)
+}
+
 // ReadBack 读一个池里的网关此刻在跑什么。
 type ReadBack interface {
 	// Observe 返回错误表示这一次没有读到：网关够不着，或答的不是预期的东西。

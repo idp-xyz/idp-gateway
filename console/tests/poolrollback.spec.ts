@@ -78,6 +78,33 @@ test("the keeper has the switch off: no button, one plain line that names the co
   await expectClean(s);
 });
 
+test("the gateway container is on the local log driver: the releases without the otlp channel get no button, only the reason; nothing can be sent for them", async ({ page, context }) => {
+  const s = await open(page, context, "losesRecords");
+  // 19 和 18 到过生效、不在用，但没有 otlp 通道：不给按钮，给一句原因；21 在用、20 没生效过，本来就没有
+  await expect(history(page).getByRole("button", { name: /回滚到这一版/ })).toHaveCount(0);
+  for (const n of [19, 18]) {
+    await expect(rollbackButton(page, n)).toHaveCount(0);
+    await expect(history(page).locator(`tr[data-release="${n}"] [data-rollback-blocked=would_lose_records]`)).toContainText("不能回到这一版");
+  }
+  const note = page.locator("[data-rollback-note=loses-records]");
+  await expect(note).toContainText("local");
+  await expect(note).toContainText("OTLP_STDOUT=syslog");
+  await expect(note).toContainText("有 otlp 通道的发布");
+  const text = await history(page).innerText();
+  for (const code of INTERNAL.concat(["would_lose_records", "log_driver"])) expect(text, code).not.toContain(code);
+  await shot(page, "pool-rollback-loses-records", "light", 1440, "losesRecords");
+  expect(await sent(s)).toHaveLength(0);
+  await expectClean(s);
+});
+
+test("the gateway container is on the syslog driver: nothing is marked, the buttons are as before", async ({ page, context }) => {
+  const s = await open(page, context);
+  await expect(history(page).getByRole("button", { name: /回滚到这一版/ })).toHaveCount(2);
+  await expect(page.locator("[data-rollback-blocked]")).toHaveCount(0);
+  await expect(page.locator("[data-rollback-note=loses-records]")).toHaveCount(0);
+  await expectClean(s);
+});
+
 test("the confirmation: what is in use, the target, the routes it adds, removes and changes (target against what is in use), no restart; nothing is sent until confirmed", async ({ page, context }) => {
   const s = await open(page, context);
   await rollbackButton(page, 19).click();

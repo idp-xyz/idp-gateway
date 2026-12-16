@@ -849,7 +849,7 @@ paths:
         "422":
           description: >
             fabric_published or not_configured (the console, nothing sent), or the keeper's refusal - never_active,
-            already_current, refused, restart_required, pool_not_ready, not_done, history_unavailable, not_effective
+            already_current, would_lose_records, refused, restart_required, pool_not_ready, not_done, history_unavailable, not_effective
           content:
             application/json:
               schema: {$ref: "#/components/schemas/PoolRollbackRefused"}
@@ -1592,6 +1592,7 @@ components:
           type: boolean
           description: The highest ACTIVE release in the history, which the history takes to be in use now (the pool's own record decides what really is)
         reason: {type: string, description: Why a release did not take effect; empty when there is nothing to say}
+        would_lose_records: {type: boolean, description: "True when a rollback to this release would be refused with would_lose_records: it has no accessLog.otlp, the configuration in use has, and the gateway container's log driver is not syslog (or cannot be read). The page offers no rollback button for it"}
     PoolReleases:
       type: object
       additionalProperties: false
@@ -1602,6 +1603,7 @@ components:
         total: {type: integer}
         truncated: {type: boolean}
         rollback_enabled: {type: boolean, description: True when the pool's keeper was started with --ops-allow-rollback (POST /v1/pools/rollback can work); false means the page must not offer a rollback}
+        log_driver: {type: string, description: "The gateway container's log driver (syslog, local, none ...); empty when the keeper did not ask or could not read it"}
         releases:
           type: array
           items: {$ref: "#/components/schemas/ReleaseView"}

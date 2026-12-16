@@ -15,6 +15,8 @@ const (
 	CodeNeverActive     = "never_active"
 	CodeAlreadyCurrent  = "already_current"
 	CodeCurrentChanged  = "current_changed"
+	// CodeWouldLoseRecords：回滚的目标没有 accessLog.otlp，而池的网关容器不用 syslog 驱动：换上去之后这个池的请求一条也不记（records_guard.go）。
+	CodeWouldLoseRecords = "would_lose_records"
 )
 
 // OutcomeCurrentChanged：回滚的调用方说它看到的在用的那一条是 N，占着池之后核对，历史里此刻在用的不是 N

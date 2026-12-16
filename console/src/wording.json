@@ -127,6 +127,7 @@
     "rollback_disabled": "这个池的看守没有打开回滚",
     "current_changed": "现在在用的发布已经不是确认时看到的那一条了",
     "never_active": "这一条发布从来没有生效过，不能回到它",
+    "would_lose_records": "回到这一条之后，这个池的请求就一条也不会被记录了：它没有记录用的 otlp 通道，而这个池的网关容器已经不再用 syslog 驱动",
     "already_current": "池里现在放的就是这一份，没有什么可回的",
     "release_not_found": "发布历史里没有这个编号",
     "busy": "池正被另一次发布、回滚或看守的对账占着，什么也没有做",

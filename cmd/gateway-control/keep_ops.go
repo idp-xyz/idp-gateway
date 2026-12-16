@@ -95,6 +95,7 @@ func startOps(o options, stderr io.Writer, docker dockerRunner) (stop func(), er
 	}
 	if o.ops.allowRollback {
 		handler.WithRollback(rollbackRoller(o, docker), o.ops.rollbackTimeout, log.New(stderr, "gateway-control: ops port: ", 0))
+		handler.WithRecordGuard(recordGuard(o, docker))
 	}
 	listener, err := net.Listen("tcp", o.ops.listen)
 	if err != nil {

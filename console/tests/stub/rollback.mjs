@@ -15,6 +15,7 @@
 //   noHistoryPort 情形        422 not_configured，什么也没发
 //   sfintl（看守读不到）       502 downstream_unreachable
 //   理由 slow-keeper          做成，但慢 1.5 秒
+//   情形 losesRecords 且 to 是 18 或 19  422 would_lose_records，池没有被碰过（发布列表里它们标了 would_lose_records）
 //   理由 busy                 409 busy
 //   理由 keeper-off           404 rollback_disabled（情形 rollbackOff 也是，那时发布列表的 rollback_enabled 为假）
 //   理由 not-effective        422 not_effective（pool_touched 为真）
@@ -57,6 +58,7 @@ export function rollback(fixtures, scenario, body, states, shifted) {
   if (!target) return rejected(404, "release_not_found");
   if (target.recorded_state !== "ACTIVE") return rejected(422, "never_active");
   if (target.number === now) return rejected(422, "already_current");
+  if (scenario.name === "losesRecords" && target.number < 20) return rejected(422, "would_lose_records");
   const created = Math.max(...current.releases.map((r) => r.number)) + 1;
   if (reason === "not-effective") return { status: 422, body: { result: "rejected", error: "not_effective", pool_touched: true, release: created, detail: "the pool did not take the snapshot; the previous one was put back" } };
   if (reason === "unknown-outcome")

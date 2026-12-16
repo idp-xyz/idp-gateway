@@ -61,6 +61,7 @@ const AFTER: Record<string, { todo?: string; reload?: boolean }> = {
   rollback_disabled: { todo: `回滚要到服务器上用 ${COMMAND} 命令做，或者让管理员打开这个池看守的回滚开关。` },
   pool_not_ready: { todo: "等看守对账一次再试。" },
   not_done: { todo: "原因在看守的日志里；修好之后再试一次。" },
+  would_lose_records: { todo: "先在服务器上把这个池的网关容器换回 syslog 驱动（site.env 里 OTLP_STDOUT=syslog，install.sh start），再回滚；或者回到一条有 otlp 通道的发布。", reload: true },
   never_active: { todo: "发布历史已经重新读取。", reload: true },
   already_current: { todo: "发布历史已经重新读取。", reload: true },
   release_not_found: { todo: "发布历史已经重新读取。", reload: true },

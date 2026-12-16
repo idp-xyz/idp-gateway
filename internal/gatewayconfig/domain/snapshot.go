@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"regexp"
 )
 
 // Snapshot 是要下发给一个池的一份网关配置。内容定下来就不再变；它的名字是内容的摘要，
@@ -41,3 +42,10 @@ func (s Snapshot) Content() []byte { return append([]byte(nil), s.content...) }
 
 // IsZero 报告这是不是一个没有内容的零值。
 func (s Snapshot) IsZero() bool { return s.id == "" }
+
+// otlpBlock 是网关配置里 accessLog.otlp 那一段的开头：编译器写的缩进的一行 `otlp:`（install.sh 的 start 用同样的 grep；缩进的 JSON 写成 "otlp": 也算）。
+var otlpBlock = regexp.MustCompile(`(?m)^[ ]+"?otlp"?:`)
+
+// HasOTLP 报告这份配置把访问日志（请求的头与正文，ADR-0033）经 OTLP 送去 gateway-logd。网关容器的日志驱动不是 syslog 的池
+// （OTLP_STDOUT=local 或 none）靠它才有请求记录：配置里没有它，那个池的请求就一条也不记。
+func (s Snapshot) HasOTLP() bool { return otlpBlock.Match(s.content) }

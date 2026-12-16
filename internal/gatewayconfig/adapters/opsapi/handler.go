@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"go.idp.xyz/idp-gateway/internal/gatewayconfig/application"
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/domain"
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/ports"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls"
@@ -43,7 +44,9 @@ type Handler struct {
 	pool     string
 	identity string
 	// 回滚的写路径（rollback.go）；roll 为 nil 表示开关没开。
-	roll        Roller
+	roll Roller
+	// guard 不为 nil 时发布列表给每一条标 would_lose_records（回滚会不会让池没有请求记录），与回滚口用的是同一段规则。
+	guard       *application.RecordGuard
 	rollTimeout time.Duration
 	logger      *log.Logger
 }
@@ -97,7 +100,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	releases = domain.DeriveSuperseded(releases)
 	switch kind {
 	case "list":
-		h.list(w, r, releases)
+		h.list(w, r, history, releases)
 	case "routes":
 		h.routes(w, r, history, releases, number)
 	default:
@@ -152,6 +155,9 @@ type releaseView struct {
 	Current bool `json:"current"`
 	// Reason 是最后一个带原因的步骤的原因（没有生效时是为什么）。
 	Reason string `json:"reason"`
+	// WouldLoseRecords 为真：回到这一条会被看守的回滚口挡下（would_lose_records）：它没有 accessLog.otlp，在用的有，而网关容器的
+	// 日志驱动不是 syslog（或读不到）。页面据此不给这一条回滚的按钮，而不是点了确认之后才失败。
+	WouldLoseRecords bool `json:"would_lose_records"`
 }
 
 type listBody struct {
@@ -162,11 +168,13 @@ type listBody struct {
 	// Truncated 为真：还有更旧的没有列出来。
 	Truncated bool `json:"truncated"`
 	// RollbackEnabled 为真：这个看守启动时给了 --ops-allow-rollback，POST /v1/ops/rollback 会受理。页面据此决定要不要给回滚的按钮。
-	RollbackEnabled bool          `json:"rollback_enabled"`
-	Releases        []releaseView `json:"releases"`
+	RollbackEnabled bool `json:"rollback_enabled"`
+	// LogDriver 是网关容器的日志驱动（syslog、local、none…）；没有问（在用的配置没有 otlp，用不着）或读不到时为空串。
+	LogDriver string        `json:"log_driver"`
+	Releases  []releaseView `json:"releases"`
 }
 
-func (h *Handler) list(w http.ResponseWriter, r *http.Request, releases []domain.Release) {
+func (h *Handler) list(w http.ResponseWriter, r *http.Request, history ports.History, releases []domain.Release) {
 	limit := DefaultLimit
 	if text := r.URL.Query().Get("limit"); text != "" {
 		n, err := strconv.Atoi(text)
@@ -182,6 +190,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, releases []domain
 		current = last.Number
 		body.Current = &current
 	}
+	losing := h.losingReleases(r.Context(), history, releases, current, &body)
 	for i := len(releases) - 1; i >= 0; i-- {
 		if len(body.Releases) == limit {
 			body.Truncated = true
@@ -195,7 +204,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, releases []domain
 			HasNote: release.Note != "", Note: release.Note,
 			Snapshot: domain.ShortSnapshot(release.Snapshot), SnapshotID: release.Snapshot,
 			RolledBackTo: release.RolledBackTo, SupersededBy: release.SupersededBy,
-			Current: release.Number == current, Reason: release.Reason(),
+			Current: release.Number == current, Reason: release.Reason(), WouldLoseRecords: losing[release.Number],
 		})
 	}
 	write(w, http.StatusOK, body)
@@ -349,4 +358,41 @@ func write(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_, _ = w.Write(encoded)
+}
+
+// losingReleases 是发布列表里回滚会被 would_lose_records 挡下的那些条（编号）。只在开了回滚、给了规则、历史里在用的那一条有 otlp 时才去读
+// 各条的快照和驱动；别的情形一条都不标，也不问 docker。读不到在用的快照时不标（回滚口自己会查）。
+func (h *Handler) losingReleases(ctx context.Context, history ports.History, releases []domain.Release, current uint64, body *listBody) map[uint64]bool {
+	out := map[uint64]bool{}
+	if h.roll == nil || h.guard == nil || current == 0 {
+		return out
+	}
+	currentRelease, ok := find(releases, current)
+	if !ok {
+		return out
+	}
+	live, err := history.Snapshot(ctx, currentRelease.Snapshot)
+	if err != nil || !live.HasOTLP() {
+		return out
+	}
+	driver, err := "", errors.New("no driver probe")
+	if h.guard.Driver != nil {
+		driver, err = h.guard.Driver.GatewayLogDriver(ctx)
+	}
+	if err == nil {
+		body.LogDriver = driver
+		if driver == application.LogDriverSyslog {
+			return out
+		}
+	}
+	for _, release := range releases {
+		if release.Number == current || !release.ReachedActive() {
+			continue
+		}
+		target, err := history.Snapshot(ctx, release.Snapshot)
+		if err == nil && !target.HasOTLP() {
+			out[release.Number] = true
+		}
+	}
+	return out
 }

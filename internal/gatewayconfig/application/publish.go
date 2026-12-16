@@ -205,6 +205,8 @@ type Publisher struct {
 	// history 为 nil 表示没有历史（WithHistory）。
 	history ports.History
 	meta    ReleaseMeta
+	// recordGuard 不为 nil 时回滚先过 RecordGuard（records_guard.go）。
+	recordGuard *RecordGuard
 }
 
 // New 构造一个池的发布器。
@@ -357,6 +359,9 @@ func (p *Publisher) publish(ctx context.Context, snapshot domain.Snapshot, opts 
 	defer release()
 
 	if opts.expectCurrent != 0 && p.staleExpectation(ctx, opts.expectCurrent, &result) {
+		return result, nil
+	}
+	if opts.rollbackTo != 0 && p.recordsRefusal(ctx, snapshot, &result) {
 		return result, nil
 	}
 	if opts.refuseInPlace {

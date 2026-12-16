@@ -508,6 +508,8 @@ export type ReleaseView = {
   /** 历史认为现在在用的那一条（编号最大的 ACTIVE）；池里实际是什么以池的记录为准 */
   current: boolean;
   reason: string;
+  /** 回到这一条会被看守挡下（would_lose_records）：它没有 otlp 通道，在用的有，而网关容器的日志驱动不是 syslog。页面不给它回滚的按钮。旧的看守没有这个字段 */
+  would_lose_records?: boolean;
 };
 export type PoolReleases = {
   pool: string;
@@ -516,6 +518,8 @@ export type PoolReleases = {
   truncated: boolean;
   /** 这个池的看守打开了回滚的开关（--ops-allow-rollback）。为假时页面不给回滚的按钮：它只会失败 */
   rollback_enabled: boolean;
+  /** 网关容器的日志驱动（syslog、local、none…）；看守没有问或读不到时是空串 */
+  log_driver?: string;
   releases: ReleaseView[];
 };
 

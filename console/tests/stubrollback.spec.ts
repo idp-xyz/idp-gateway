@@ -22,6 +22,19 @@ async function get(request: APIRequestContext, s: Session, query: string) {
 }
 const good = { pool: "ingress", to: 19, expect_current: 21, reason: "checkout broke" };
 
+test("losesRecords: the list marks the releases the keeper would refuse, and the refusal is the keeper's, with the pool untouched", async ({ request }) => {
+  const s = session("losesRecords");
+  const list = (await get(request, s, "releases?pool=ingress")).body as PoolReleases;
+  expect(list.log_driver).toBe("local");
+  expect(list.releases.filter((r) => r.would_lose_records).map((r) => r.number)).toEqual([19, 18]);
+  const refused = await post(request, s, { ...good, to: 19 });
+  expect(refused).toMatchObject({ status: 422, body: { result: "rejected", error: "would_lose_records", pool_touched: false } });
+  expect(((await get(request, s, "releases?pool=ingress")).body as PoolReleases).current).toBe(21);
+  const normal = (await get(request, session(), "releases?pool=ingress")).body as PoolReleases;
+  expect(normal.log_driver).toBe("syslog");
+  expect(normal.releases.some((r) => r.would_lose_records)).toBe(false);
+});
+
 test("a rollback that is done adds a rollback release, and what is in use becomes the target's snapshot", async ({ request }) => {
   const s = session();
   const before = (await get(request, s, "releases?pool=ingress")).body as PoolReleases;

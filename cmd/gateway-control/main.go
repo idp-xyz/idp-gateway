@@ -291,6 +291,8 @@ type options struct {
 	withRestart bool
 	// rollbackExpect 不为 0 时是运维控制台经看守的口回滚（keep_rollback.go）：占着池之后核对历史里在用的是不是它。
 	rollbackExpect uint64
+	// allowLosingRecords：回滚的目标没有 otlp 而网关容器的日志驱动不是 syslog 时也做（只有命令行有这个开关，看守的口没有）
+	allowLosingRecords bool
 }
 
 // tended 是看守另外照看的全部服务：钉住的在前。
@@ -375,6 +377,8 @@ func parse(command string, args []string, output io.Writer) (options, error) {
 			flags.Uint64Var(&o.rollbackTo, "to", 0, "回到历史里的这一条（编号）：它放上去的那份快照，必须到过 ACTIVE；走的是 publish 的全套检查，记成新的一条")
 			flags.BoolVar(&o.withRestart, "with-restart", false, "快照的启动设置与网关启动时不同时重启网关（像 restart）；不给就是 RESTART_REQUIRED，什么都不做")
 			text(&o.container, "container", "池里的网关容器的名字或 ID：--with-restart 时要重启的就是它", false)
+			flags.StringVar(&o.composeProject, "compose-project", "", "docker compose 的项目名：回滚前读网关容器的日志驱动要用（目标没有 otlp、在跑的配置有 otlp、驱动不是 syslog 的回滚会让这个池没有请求记录，被挡下）；不给就读不到驱动，同样的回滚也被挡下")
+			flags.BoolVar(&o.allowLosingRecords, "allow-losing-records", false, "明知这次回滚会让这个池没有请求记录（目标没有 otlp 而网关容器的驱动不是 syslog，或驱动读不到）也做；结果里有一条警告")
 			flags.DurationVar(&o.stopTimeout, "stop-timeout", 0, "让 docker 等网关多久才杀掉它（整秒）；不设则用容器自己设的")
 		}
 		addStagingFlags(flags, &o, text, true)
@@ -509,6 +513,10 @@ func publish(ctx context.Context, o options, docker dockerRunner) (application.R
 	}
 	if history != nil {
 		publisher.WithHistory(history, application.ReleaseMeta{Command: o.command, By: initiator(o), Note: o.note})
+	}
+	if o.command == commandRollback {
+		guard := recordGuard(o, docker)
+		publisher.WithRecordGuard(guard)
 	}
 	if o.command == commandPublish {
 		return publisher.Publish(ctx, snapshot)
@@ -858,4 +866,16 @@ func report(result application.Result) outcome {
 		}
 	}
 	return o
+}
+
+// recordGuard 是回滚的「不让池没有请求记录」那道检查（application.RecordGuard）：命令行与看守的口用同一个。读驱动要项目名；
+// 命令行不给 --compose-project 就读不到，要用到驱动时按读不到处理。只有命令行有 --allow-losing-records。
+func recordGuard(o options, docker dockerRunner) application.RecordGuard {
+	guard := application.RecordGuard{Override: o.allowLosingRecords}
+	if o.composeProject != "" {
+		if project, err := container.NewPool(container.PoolConfig{Project: o.composeProject, Timeout: time.Minute, Docker: docker}); err == nil {
+			guard.Driver = project
+		}
+	}
+	return guard
 }

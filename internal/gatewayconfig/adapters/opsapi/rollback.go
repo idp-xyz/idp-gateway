@@ -69,6 +69,12 @@ func (h *Handler) WithRollback(roll Roller, timeout time.Duration, logger *log.L
 	return h
 }
 
+// WithRecordGuard 让发布列表带 would_lose_records 与 log_driver（它与回滚口里的检查是同一个 application.RecordGuard）。
+func (h *Handler) WithRecordGuard(guard application.RecordGuard) *Handler {
+	h.guard = &guard
+	return h
+}
+
 func (h *Handler) logf(format string, args ...any) {
 	if h.logger != nil {
 		h.logger.Printf(format, args...)

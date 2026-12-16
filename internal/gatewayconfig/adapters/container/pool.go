@@ -447,3 +447,26 @@ func (p *Pool) compose(ctx context.Context, command ...string) error {
 	}
 	return nil
 }
+
+// GatewayLogDriver 返回这个项目里网关容器的日志驱动（docker inspect 的 HostConfig.LogConfig.Type）。
+// 项目里没有、或有不止一个网关容器时返回错误：不猜。
+func (p *Pool) GatewayLogDriver(ctx context.Context) (string, error) {
+	bounded, cancel := context.WithTimeout(ctx, p.look)
+	defer cancel()
+	ids, err := p.listed(bounded, "ps", "ps", "-a", "--filter", "label="+serviceLabel+"="+GatewayService)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) != 1 {
+		return "", fmt.Errorf("container: project %s has %d gateway containers, expected one", p.config.Project, len(ids))
+	}
+	output, err := p.config.Docker(bounded, nil, "inspect", "-f", "{{.HostConfig.LogConfig.Type}}", ids[0])
+	if err != nil {
+		return "", fmt.Errorf("container: docker inspect: %w: %s", err, lastLine(output))
+	}
+	driver := lastLine(output)
+	if driver == "" || strings.ContainsAny(driver, " \t{}") {
+		return "", fmt.Errorf("container: docker inspect gave something unexpected: %q", driver)
+	}
+	return driver, nil
+}

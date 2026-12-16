@@ -122,6 +122,16 @@ test.describe("rollback outcomes in words", () => {
     expect(missing.kind).toBe("audit_missing");
     expect(missing.text).toContain("#7");
   });
+  test("would_lose_records is the keeper's refusal: pool untouched, a plain sentence and what to do instead, the list is read again", () => {
+    const o = classifyRollback(failure(422, { result: "rejected", error: "would_lose_records", pool_touched: false }), 3);
+    expect(o).toMatchObject({ kind: "untouched", reload: true });
+    expect(o.unknownCode).toBeUndefined();
+    expect(o.text).toContain("池没有被动过");
+    expect(o.text).toContain("一条也不会被记录");
+    expect(o.todo).toContain("syslog");
+    expect(o.todo).toContain("otlp");
+    expect(o.text + o.todo).not.toContain("would_lose_records");
+  });
   test("a restart-needing kind lists the settings; a code the table does not know is kept and marked", () => {
     const restart = classifyRollback(failure(422, { result: "rejected", error: "restart_required", pool_touched: false, restart: ["a", "b"] }), 3);
     expect(restart.items).toEqual(["a", "b"]);

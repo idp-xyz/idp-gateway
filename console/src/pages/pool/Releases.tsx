@@ -208,12 +208,13 @@ function HistoryPanel({ pool, list, retry, mode, canWrite, sub }: { pool: PoolOv
             </thead>
             <tbody>
               {list.data.releases.map((r) => (
-                <ReleaseRow key={r.number} pool={pool.name} release={r} rollback={ready ? { enabled: currentNumber !== null && canRollbackTo(r, currentRelease), start: () => { setOutcome(null); setTarget(r); } } : undefined} />
+                <ReleaseRow key={r.number} pool={pool.name} release={r} rollback={ready ? { enabled: currentNumber !== null && canRollbackTo(r, currentRelease) && !r.would_lose_records, blocked: currentNumber !== null && canRollbackTo(r, currentRelease) && r.would_lose_records === true, start: () => { setOutcome(null); setTarget(r); } } : undefined} />
               ))}
             </tbody>
           </table>
         </div>
         <RollbackNote mode={mode} canWrite={canWrite} />
+        {ready && list.data.releases.some((r) => r.would_lose_records) ? <LosesRecordsNote driver={list.data.log_driver ?? ""} /> : null}
       </>
     );
   return (
@@ -226,6 +227,17 @@ function HistoryPanel({ pool, list, retry, mode, canWrite, sub }: { pool: PoolOv
       {body}
       <RollbackDialog pool={pool} target={target} current={currentNumber !== null ? { number: currentNumber, release: currentRelease } : null} sub={sub} onClose={() => setTarget(null)} onOutcome={finished} />
     </section>
+  );
+}
+
+// 有发布被标了 would_lose_records 时历史下面再多的一句：为什么那几条没有按钮，该怎么办。
+function LosesRecordsNote({ driver }: { driver: string }) {
+  return (
+    <p className="panel-note muted" data-rollback-note="loses-records">
+      {driver ? <>这个池的网关容器的日志驱动是 <span className="mono">{driver}</span>，</> : <>读不到这个池的网关容器的日志驱动，</>}
+      请求记录只靠在用的配置里的 otlp 通道到日志服务；标着「不能回到这一版」的发布没有这个通道，回去之后这个池就一条请求也不记了。
+      要回到它们：先在服务器上把网关容器换回 syslog 驱动（<span className="mono">OTLP_STDOUT=syslog</span>，<span className="mono">install.sh start</span>）；或者回到一条有 otlp 通道的发布。
+    </p>
   );
 }
 
@@ -245,7 +257,7 @@ function RollbackNote({ mode, canWrite }: { mode: RollbackMode; canWrite: boolea
   }
 }
 
-function ReleaseRow({ pool, release: r, rollback }: { pool: string; release: ReleaseView; rollback?: { enabled: boolean; start: () => void } }) {
+function ReleaseRow({ pool, release: r, rollback }: { pool: string; release: ReleaseView; rollback?: { enabled: boolean; blocked?: boolean; start: () => void } }) {
   const [open, setOpen] = useState(false);
   const fabric = publishedByFabric(r);
   const names = useCallerNames();
@@ -289,6 +301,10 @@ function ReleaseRow({ pool, release: r, rollback }: { pool: string; release: Rel
                 回滚到这一版…
                 <span className="sr-only"> #{r.number}</span>
               </button>
+            </span>
+          ) : rollback?.blocked ? (
+            <span className="cell-sub muted" data-rollback-blocked="would_lose_records">
+              不能回到这一版<span className="sr-only"> #{r.number}</span>：回去之后这个池就没有请求记录了
             </span>
           ) : null}
         </td>
