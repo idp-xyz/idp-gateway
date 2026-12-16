@@ -2,7 +2,7 @@
 // 状态：加载中是骨架；池清单里没有配看守的口是一句平常的话（不是错误）；读不到（502）是「读不到」加重试；
 // 历史里最后生效的那一条的快照与看守报告的不一致时明说，不悄悄显示其中一个。
 // 回滚（工作包 6）：到过 ACTIVE 又不是在用的那一条有一个按钮，只给操作员、人手发布的池、看守开了回滚的开关的池；确认框在 Rollback.tsx。
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useCallerNames } from "../../names";
 import {
   getFabricStatus,
@@ -159,12 +159,20 @@ function HistoryPanel({ pool, list, retry, mode, canWrite, sub }: { pool: PoolOv
   const currentNumber = list.kind === "ok" ? list.data.current : null;
   const currentRelease = list.kind === "ok" ? list.data.releases.find((r) => r.number === currentNumber) : undefined;
 
+  // 框关的时候浏览器把焦点还给打开它的按钮；做成了、在用的变了的时候那个按钮已经没有了（或马上没有），焦点改放到结局这一条上。
+  // 以前这里用 requestAnimationFrame：它与 React 的提交（结局那一条在提交里才出现，框在提交后的 effect 里才关、焦点才被还回去）谁先谁后
+  // 取决于机器忙不忙，机器忙时焦点先放上去又被还给按钮，或者结局那一条还没有出现、放不上去。现在放焦点的是这一条出现之后的 effect：
+  // 它在同一次提交里，子组件（框）的 effect 之后跑，所以框先关、焦点先还回去，然后才放到结局上。
+  const [focusOutcome, setFocusOutcome] = useState(0);
+  useEffect(() => {
+    if (focusOutcome > 0) box.current?.focus();
+  }, [focusOutcome]);
+
   function finished(o: RollbackOutcome) {
     setTarget(null);
     setOutcome(o);
     if (o.reload) retry();
-    // 框关的时候浏览器把焦点还给打开它的按钮；做成了、在用的变了的时候那个按钮已经没有了（或马上没有），焦点改放到结局这一条上
-    if (o.moveFocus) requestAnimationFrame(() => box.current?.focus());
+    if (o.moveFocus) setFocusOutcome((n) => n + 1);
   }
 
   let body;

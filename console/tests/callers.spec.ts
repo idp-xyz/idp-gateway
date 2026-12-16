@@ -57,11 +57,17 @@ test("the range is in the address: 24 hours by default, 1 hour on request; the s
   expect(Math.abs(span - 24 * 3600_000)).toBeLessThan(120_000);
   await page.getByRole("radio", { name: "最近 1 小时" }).check();
   await expect(page).toHaveURL(/range=1h/);
-  await expect.poll(async () => (await log(s)).filter((r) => r.path === "/v1/stats").length).toBeGreaterThan(1);
-  const last = (await log(s)).filter((r) => r.path === "/v1/stats").at(-1)!;
-  expect(Math.abs(Date.now() - Date.parse(last.query.since) - 3600_000)).toBeLessThan(120_000);
+  // 等的是「最近一次读 stats 用的是 1 小时」这个状态，不是「读过不止一次」：第一次加载本来就可能读了不止一次，机器忙时会在换范围的那一次读之前就满足
+  await expect
+    .poll(async () => {
+      const last = (await log(s)).filter((r) => r.path === "/v1/stats").at(-1);
+      return last ? Math.abs(Date.now() - Date.parse(last.query.since) - 3600_000) < 120_000 : false;
+    })
+    .toBe(true);
   await expect(page.getByRole("radio", { name: "最近 1 小时" })).toBeChecked();
 
+  // 换了范围之后表是重读的：等表里又有行再数，不是数那一刻有几行
+  await expect.poll(async () => page.locator("table.callers tbody tr").count()).toBeGreaterThan(1);
   const all = await page.locator("table.callers tbody tr").count();
   await page.getByLabel("搜索", { exact: true }).fill("acme");
   await expect(page.locator("table.callers tbody tr")).toHaveCount(1);

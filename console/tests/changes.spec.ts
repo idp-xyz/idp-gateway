@@ -109,8 +109,13 @@ test("filters: kind, who, pool and count", async ({ page, context }) => {
   for (const who of await page.locator(".event-who").allInnerTexts()) expect(who.trim()).toBe("ops-check");
   await page.getByLabel("谁", { exact: true }).selectOption("");
   await page.getByLabel("池", { exact: true }).selectOption("wanbexpress");
-  await expect(page.locator("li.event")).not.toHaveCount(0);
-  for (const pool of await page.locator(".event-side .muted").allInnerTexts()) expect(pool).toBe("wanbexpress");
+  // 池是服务端的筛选（换了池要重读）：等页面里的行都是这个池的，不是读那一刻页面上有什么（那时还可能是换池之前的列表）
+  await expect
+    .poll(async () => {
+      const pools = await page.locator(".event-side .muted").allInnerTexts();
+      return pools.length > 0 && pools.every((pool) => pool === "wanbexpress");
+    })
+    .toBe(true);
 });
 
 test("empty: says there is nothing, no footer promise about deleted records either", async ({ page, context }) => {
