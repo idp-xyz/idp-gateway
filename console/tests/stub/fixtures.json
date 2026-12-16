@@ -22,7 +22,7 @@
       "last_look_failed": false,
       "release": {
        "id": "12",
-       "snapshot": "0848684eff14a751a1c6af433d5757182068e567f00c37030081194f0a588a88",
+       "snapshot": "0848684eff14",
        "activated_at": "2026-12-01T08:00:00Z"
       }
      },
@@ -87,7 +87,7 @@
       "last_look_failed": false,
       "release": {
        "id": "5",
-       "snapshot": "8a4b011c1df88f378697bda238fbf20ed56d6124a174a5b2d71854e5c0901ceb",
+       "snapshot": "8a4b011c1df8",
        "activated_at": "2026-12-01T08:00:00Z"
       }
      },
@@ -152,7 +152,7 @@
       "last_look_failed": false,
       "release": {
        "id": "21",
-       "snapshot": "96c5e8c32deca07f7985f14390419b00d559c795b3f507670f2886491ffc7030",
+       "snapshot": "96c5e8c32dec",
        "activated_at": "2026-12-01T08:00:00Z"
       }
      },

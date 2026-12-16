@@ -108,7 +108,11 @@ function SnapshotAgreement({ pool, releases }: { pool: PoolOverview; releases: R
   }
   return (
     <p className="panel-note muted" data-snapshot="unknown">
-      <Badge tone="unknown">没法对照</Badge> {check.history ? "看守没有报告池里正在跑的快照（读不到看守，或看守还没有确认过发布），所以没法拿它和历史对照。" : "历史里没有生效过的发布。"}
+      <Badge tone="unknown">没法对照</Badge> {!check.history
+        ? "历史里没有生效过的发布。"
+        : check.reported
+          ? "看守报告的快照写法认不得（应该是快照摘要的前 12 位十六进制），所以没法拿它和历史对照。"
+          : "看守没有报告池里正在跑的快照（读不到看守，或看守还没有确认过发布），所以没法拿它和历史对照。"}
     </p>
   );
 }

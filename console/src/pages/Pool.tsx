@@ -130,7 +130,8 @@ function Certificates({ pool }: { pool: PoolOverview }) {
                 return (
                   <tr key={c.file}>
                     <td title={c.subject}>
-                      {use ? <Trunc value={use} size="lg" /> : <span className="mono">{c.file}</span>}
+                      {/* 说明是我们自己写的固定短句，不是数据：窄了让它折行，不截断 */}
+                      {use ? <span className="cert-use">{use}</span> : <span className="mono">{c.file}</span>}
                       {use ? <span className="cell-sub mono">{c.file}</span> : null}
                     </td>
                     <td>{c.error ? <Trunc value={c.error} size="md" /> : <Time iso={c.not_after} date />}</td>

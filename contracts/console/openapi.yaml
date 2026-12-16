@@ -1122,7 +1122,7 @@ components:
               required: [id, snapshot, activated_at]
               properties:
                 id: {type: string}
-                snapshot: {type: string}
+                snapshot: {type: string, pattern: '^[0-9a-f]{12}$', description: "The first 12 hex characters of the snapshot SHA-256, as the keeper's metrics give it. The release history's snapshot_id is the full 64; compare by prefix."}
                 activated_at: {type: string}
         keeper_error: {type: string}
         certificates:

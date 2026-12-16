@@ -28,7 +28,7 @@ test("healthy: nothing to attend to, the pool table reads the real exporter's te
   await expect(page.locator("li.attn")).toHaveCount(0);
   const row = (n: string) => page.getByRole("row", { name: new RegExp(`^${n}`) });
   await expect(row("ingress")).toContainText("正常");
-  await expect(row("ingress")).toContainText("#7");
+  await expect(row("ingress")).toContainText("#2");
   await expect(row("ingress")).toContainText("2 条规则");
   await expect(row("ingress")).toContainText("gateway-limiter.crt");
   await expect(row("wanbexpress")).toContainText("正常");

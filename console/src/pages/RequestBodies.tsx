@@ -11,8 +11,16 @@ import { Badge, ErrorNotice, LoadError, Modal, Notice } from "../ui";
 const isFull = (s: BodiesFacts | BodiesFull): s is BodiesFull => "headers" in s;
 const bytes = (n: number) => `${n} 字节`;
 
-// 网关在读正文之前就拒绝了：401、403、404、429 一类，没有转给后端
-const refusedEarly = (row: RequestRow) => row.forwarded === "no" || [401, 403, 404, 429].includes(row.gateway?.status ?? 0);
+// 头没有记（headers_state: not_recorded）：后端给的 why 只管正文，头的原因它不给，不能借正文的来说（没有 why 就会说成「不认识的码」）。
+// 出处 internal/gatewaylogs/domain/bodies.go side()：网关写的头两半（原样的、凭证头缩短后的）缺一半，整个头都不留；凭证头在不在、什么样不知道。
+const HEADERS_WHY = "网关写下的这一行里，头的两部分（普通的头、缩短过的凭证头）没有都在，凭证头在不在、是什么不知道，所以整个头都没有留。";
+
+// 请求头是网关发往上游的那一份，不是调用方发来的（ADR-0033 第 14 条：request.headers 在路由的改写与 backendAuth 之后求值）。
+// 出站池：调用方的令牌换成了承运商的凭证（缩短后显示）；入口池：只剩 accept、content-type、traceparent 和网关加的 x-idp-verified-*。被网关拒绝的请求没走到改写，记的是调用方的头。
+const REQUEST_HEADERS_NOTE = "这是网关转发给后端时的请求头，不是调用方发来的原样：调用方的令牌转发前已去掉（出站池换成承运商的凭证，入口池只留网关加的 x-idp-verified-*），所以看不到调用方的 authorization 是正常的。被网关拒绝的请求没有转发，记的是调用方发来的头。";
+
+// 一侧没有正文（body_state: empty）：只说没有。正文有没有被读、为什么没记，是 not_recorded 的 why 的事。
+const noBody = (title: string) => `${title}没有正文。`;
 
 export function RequestBodies({ row, pool }: { row: RequestRow; pool: string }) {
   const ts = row.gateway?.ts ?? "";
@@ -49,8 +57,8 @@ export function RequestBodies({ row, pool }: { row: RequestRow; pool: string }) 
       {state === "ok" && data?.req && data.resp ? (
         <>
           {data.view === "facts" ? <p className="muted bodies-role">请求头和正文的内容只给操作员看；这里只写有没有记、有多大。</p> : null}
-          <Block title="请求" side={data.req} early={refusedEarly(row)} where={{ pool, ts, req_id: id, side: "req" }} />
-          <Block title="应答" side={data.resp} early={false} where={{ pool, ts, req_id: id, side: "resp" }} />
+          <Block title="请求" side={data.req} where={{ pool, ts, req_id: id, side: "req" }} />
+          <Block title="应答" side={data.resp} where={{ pool, ts, req_id: id, side: "resp" }} />
         </>
       ) : null}
     </section>
@@ -68,7 +76,7 @@ function Why({ why, size }: { why: string | null; size?: number | null }) {
 const byteLen = (t: string) => new TextEncoder().encode(t).length;
 const WHOLE_LIMIT = 8 << 20; // 一次取到底（后端的上限）
 
-function Block({ title, side, early, where }: { title: string; side: BodiesFacts | BodiesFull; early: boolean; where: Where }) {
+function Block({ title, side, where }: { title: string; side: BodiesFacts | BodiesFull; where: Where }) {
   const full = isFull(side) ? side : null;
   const [revealed, setRevealed] = useState<string | null>(null); // 展开的整份正文：只在这里，随这个请求一起没有
   const [wide, setWide] = useState(false);
@@ -126,10 +134,10 @@ function Block({ title, side, early, where }: { title: string; side: BodiesFacts
       </summary>
       {full ? (
         <>
-          <FullBlock title={title} side={full} early={early} shape={shape} where={where} revealed={revealed} onReveal={setRevealed} paging={paging} onWide={() => setWide(true)} />
+          <FullBlock title={title} side={full} shape={shape} where={where} revealed={revealed} onReveal={setRevealed} paging={paging} onWide={() => setWide(true)} />
           <Modal open={wide} onClose={() => setWide(false)} title={`${title}：请求头与正文`}>
             <div className="bd-wide">
-              <FullBlock title={title} side={full} early={early} shape={shape} where={where} revealed={revealed} onReveal={setRevealed} paging={paging} inModal />
+              <FullBlock title={title} side={full} shape={shape} where={where} revealed={revealed} onReveal={setRevealed} paging={paging} inModal />
             </div>
             <div className="form-actions">
               <button type="button" className="btn" data-autofocus onClick={() => setWide(false)}>关闭</button>
@@ -153,7 +161,7 @@ function FactsBlock({ title, side }: { title: string; side: BodiesFacts }) {
   return (
     <ul className="bd-facts">
       <li>
-        {title}头：{side.headers_state === "recorded" ? "有记录" : <>没有记录。{side.why ? <Why why={side.why} /> : null}</>}
+        {title}头：{side.headers_state === "recorded" ? "有记录" : `没有记录。${HEADERS_WHY}`}
       </li>
       <li>
         正文：
@@ -240,7 +248,6 @@ const Marked = memo(function Marked({ text }: { text: string }) {
 function FullBlock(p: {
   title: string;
   side: BodiesFull;
-  early: boolean;
   shape: BodyShape | null;
   where: Where;
   revealed: string | null;
@@ -249,7 +256,7 @@ function FullBlock(p: {
   onWide?: () => void;
   inModal?: boolean;
 }) {
-  const { title, side, early, shape, where, revealed, paging } = p;
+  const { title, side, shape, where, revealed, paging } = p;
   const names = Object.keys(side.headers);
   const hasHeaders = names.length > 0 || side.masked.length > 0;
   const [busy, setBusy] = useState(false);
@@ -328,7 +335,7 @@ function FullBlock(p: {
         </>
       ) : side.body_state === "empty" ? (
         <p className="muted bd-note">
-          没有正文。{early ? "网关在读正文之前就拒绝了这个请求，所以请求正文没有记；被拒绝的请求只有应答正文。" : ""}
+          {noBody(title)}
         </p>
       ) : (
         <p className="muted bd-note">
@@ -337,9 +344,9 @@ function FullBlock(p: {
       )}
       <h4 className="bd-sub">{title}头</h4>
       {side.headers_state === "not_recorded" ? (
-        <p className="muted bd-note"><Why why={side.why} /></p>
+        <p className="muted bd-note">{title}头没有记。{HEADERS_WHY}</p>
       ) : !hasHeaders ? (
-        <p className="muted bd-note">没有请求头。</p>
+        <p className="muted bd-note">{title}没有头。</p>
       ) : (
         <>
           <dl className="bd-headers" aria-label={`${title}头${inM}`}>
@@ -365,6 +372,7 @@ function FullBlock(p: {
             ))}
           </dl>
           {side.masked.length > 0 ? <p className="hint bd-why">已缩短：网关在记下之前就把这个值缩短了，完整的值哪里也没有存。</p> : null}
+          {title === "请求" ? <p className="hint bd-headers-forwarded">{REQUEST_HEADERS_NOTE}</p> : null}
           {headersMayBeCut(side.headers, side.masked) ? <p className="hint bd-headers-note">头的记录长到了日志一路的上限，后面的头可能没有记下来。</p> : null}
           <CopyText text={headersText(side.headers, side.masked)} what={`${title}头`} />
         </>

@@ -123,7 +123,7 @@ test.describe("operator", () => {
   const WHY: [string, number, string][] = [
     ["too large", 5, "正文太大，超过了网关的缓冲上限"],
     ["compressed", 7, "正文是压缩的"],
-    ["a header the gateway left out", 1, "网关这一行里没有这一项"],
+    ["a header the gateway left out", 1, "头的两部分（普通的头、缩短过的凭证头）没有都在"],
   ];
   for (const [name, index, words] of WHY) {
     test(`not recorded (${name}): the plain reason`, async ({ page, context }) => {

@@ -397,7 +397,14 @@ class PoolDetailFixtures(unittest.TestCase):
                 listing = self.DETAIL["releases"][pool["name"]]
                 current = [r for r in listing["releases"] if r["current"]][0]
                 self.assertEqual(str(current["number"]), pool["keeper"]["release"]["id"], pool["name"])
-                self.assertEqual(current["snapshot_id"], pool["keeper"]["release"]["snapshot"], pool["name"])
+                # 看守的指标给的是快照 SHA-256 的前 12 位（internal/gatewayconfig/adapters/telemetry），历史给完整的 64 位：
+                # 两种写法都要和真的一样，页面按前缀比（宿主机上因为替身两边都给 64 位，一条假警报没有被看到）。
+                reported = pool["keeper"]["release"]["snapshot"]
+                self.assertRegex(reported, r"^[0-9a-f]{12}$", pool["name"])
+                self.assertRegex(current["snapshot_id"], r"^[0-9a-f]{64}$", pool["name"])
+                self.assertRegex(current["snapshot"], r"^[0-9a-f]{12}$", pool["name"])
+                self.assertEqual(current["snapshot_id"][:12], current["snapshot"], pool["name"])
+                self.assertEqual(current["snapshot_id"][:12], reported, pool["name"])
 
     def test_routes_use_the_contracts_fields_and_cover_every_release(self):
         schema = self.SCHEMAS["SnapshotRoute"]

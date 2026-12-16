@@ -110,7 +110,9 @@ type seeded struct {
 }
 
 // seedHistory 用真的历史适配器写发布历史：一条发布一个快照，各自的步骤与时间。
-func seedHistory(dir, pool string, releases []seeded) {
+// 返回最后一条生效的发布（编号、完整快照、生效时刻），看守的替身照它报告池里在跑的发布：真看守读的就是这份历史。
+func seedHistory(dir, pool string, releases []seeded) gdomain.Release {
+	var active gdomain.Release
 	must(os.MkdirAll(dir, 0o700))
 	h, err := history.New(dir, pool)
 	must(err)
@@ -129,7 +131,11 @@ func seedHistory(dir, pool string, releases []seeded) {
 		}
 		must(h.Advance(context.Background(), number, gdomain.ReleaseStep{State: gdomain.StateApplying, Name: gdomain.StepReplaceFile, At: at.Add(10 * time.Second)}))
 		must(h.Advance(context.Background(), number, gdomain.ReleaseStep{State: r.outcome, Reason: r.reason, At: at.Add(time.Minute)}))
+		if r.outcome == gdomain.StateActive {
+			active = gdomain.Release{Number: number, Pool: pool, Snapshot: snapshot.ID(), Steps: []gdomain.ReleaseStep{{State: gdomain.StateActive, At: at.Add(time.Minute)}}}
+		}
 	}
+	return active
 }
 
 // addOpsPorts 起两个看守的操作员口和 gateway-fabric，把它们写进池清单（keeper_ops、fabric_status），返回新的池清单。
@@ -161,7 +167,7 @@ func (h *harness) addOpsPorts(poolsJSON string) (string, error) {
 	probe("pool-ca", h.ca, opsConsoleIdentity)
 
 	// 看守的操作员口：每个池一个，处理器是看守挂的那一个。
-	seedHistory(filepath.Join(dir, "history-ingress"), "ingress", []seeded{
+	h.keepers["ingress"].release = seedHistory(filepath.Join(dir, "history-ingress"), "ingress", []seeded{
 		{content: compiled(h.repo, "contracts/gateway/ingress-compile-spec.example.json", func(map[string]any) {}), command: "publish", outcome: gdomain.StateActive},
 		{content: compiled(h.repo, "contracts/gateway/ingress-compile-spec.example.json", func(spec map[string]any) {
 			routes := spec["routes"].([]any)
@@ -169,7 +175,7 @@ func (h *harness) addOpsPorts(poolsJSON string) (string, error) {
 		}), command: "publish", note: "retire the items route", outcome: gdomain.StateActive},
 	})
 	const wanb = "deploy/providers/wanbexpress/compile-spec.json"
-	seedHistory(filepath.Join(dir, "history-wanbexpress"), "wanbexpress", []seeded{
+	h.keepers["wanbexpress"].release = seedHistory(filepath.Join(dir, "history-wanbexpress"), "wanbexpress", []seeded{
 		{content: compiled(h.repo, wanb, func(map[string]any) {}), command: "publish", note: "gateway-fabric", outcome: gdomain.StateActive},
 		{content: compiled(h.repo, wanb, func(spec map[string]any) {
 			spec["routes"] = spec["routes"].([]any)[1:]

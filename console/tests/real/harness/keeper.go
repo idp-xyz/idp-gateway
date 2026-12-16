@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,7 +47,8 @@ func newKeeperPool(name string, tended bool, started time.Time) *keeperPool {
 	if tended {
 		m.Tend([]string{"gateway-authz", "authz-state"}, []string{"gateway-authz"})
 	}
-	active := domain.Release{Number: 7, Pool: name, Snapshot: "3f9a1c07b2d84e55a6c0d1e2f3a4b5c6d7e8f901234567890abcdef12345678",
+	// 池里在跑的发布：架子起历史时（seedHistory）换成历史里最后生效的那一条，和真看守一样读自历史；这里只是起点。
+	active := domain.Release{Number: 1, Pool: name, Snapshot: strings.Repeat("0", 64),
 		Steps: []domain.ReleaseStep{{State: domain.StateActive, At: started.Add(10 * time.Minute)}}}
 	return &keeperPool{name: name, state: "healthy", metrics: m, tended: tended, release: active}
 }

@@ -2,7 +2,7 @@
 // 数据：架子里万邦池的历史是真历史适配器写的四条（1 发布、2 去掉 whoami 并改超时、3 没有生效、4 回滚到 1），快照是真编译器编的。
 // 放在 09 之前（文件名 08c）：09 最后把口停了。
 import { expect, test } from "@playwright/test";
-import { begin, expectClean, visit, waitContent } from "./support";
+import { apiGet, begin, expectClean, visit, waitContent } from "./support";
 
 const INTERNAL = ["SUPERSEDED", "FAILED", "ACTIVE", "OVERTAKEN", "history_unavailable", "downstream_error", "release_not_found"];
 
@@ -18,7 +18,9 @@ test("ingress: the real history's routes and a difference, in words, with no int
   await expect(routes).toContainText("模板");
   await expect(routes).toContainText("变量名没有记在快照里");
   await expect(routes.locator("tbody")).toContainText("{*}");
-  await expect(routes.locator("[data-snapshot]")).toBeVisible();
+  // 看守读的是这个池的真历史，指标是真的 telemetry 写的：前 12 位对完整的 64 位，页面写「一致」，不是红色的不一致（2026-12-16 宿主机上看到的假警报）
+  await expect(routes.locator("[data-snapshot=match]")).toContainText("一致");
+  await expect(page.locator("[data-snapshot=mismatch]")).toHaveCount(0);
   const history = page.locator("[data-block=history]");
   await expect(history.locator("tbody tr[data-release]")).toHaveCount(2);
   await expect(history.locator('tr[data-release="2"]')).toContainText("retire the items route");
@@ -61,4 +63,19 @@ test("wanbexpress: the real Fabric port has received nothing yet, three releases
   const text = await page.locator("main").innerText();
   for (const code of INTERNAL) expect(text, code).not.toContain(code);
   await expectClean(s);
+});
+
+test("the two shapes of a snapshot are the host's: the real keeper's metrics give 12 hex characters, the real history 64, one the prefix of the other", async ({ request }) => {
+  for (const pool of ["ingress", "wanbexpress"]) {
+    const overview = await apiGet(request, "/overview");
+    const keeper = overview.body.pools.find((p: { name: string }) => p.name === pool).keeper.release;
+    expect(keeper.snapshot, `${pool} keeper`).toMatch(/^[0-9a-f]{12}$/);
+    expect(keeper.id, `${pool} keeper id`).toMatch(/^[1-9][0-9]*$/);
+    const list = await apiGet(request, `/pools/releases?pool=${pool}`);
+    const current = list.body.releases.find((r: { current: boolean }) => r.current);
+    expect(current.snapshot_id, pool).toMatch(/^[0-9a-f]{64}$/);
+    expect(current.snapshot, pool).toBe(current.snapshot_id.slice(0, 12));
+    expect(String(current.number), pool).toBe(keeper.id);
+    expect(current.snapshot_id.startsWith(keeper.snapshot), pool).toBe(true);
+  }
 });

@@ -42,6 +42,7 @@ tbody tr:hover td.actions-cell { background: var(--c-selected); }
 .trunc-md { max-width: 10rem; }
 .trunc-lg { max-width: 15rem; }
 .cell-sub { display: block; font-size: var(--fs-xs); color: var(--c-text-2); }
+.cert-use { white-space: normal; }
 
 /* 复制按钮：在行上悬停或键盘走到时才显出来，但始终在键盘的顺序里 */
 .copy {

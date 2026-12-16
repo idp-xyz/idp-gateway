@@ -37,12 +37,28 @@ export const publishedByFabric = (r: Pick<ReleaseView, "command" | "note">) => r
 // pending：两边不一样，但看守上一次看池是在这一条生效之前（或没有看过），它的报告还是旧的，不算不一致，等它再看一次。
 export type SnapshotCheck = { kind: "match" | "mismatch" | "pending" | "unknown"; history?: ReleaseView; reported?: string };
 
-// 历史里「现在在用的那一条」的快照摘要，和总览里看守报告的、池里正在跑的那个。
-// 历史里没有生效过的发布，或者看守没报快照（读不到看守），就是不知道，不是一致。
+// 看守在指标里报的快照是 SHA-256 的前 12 位十六进制（internal/gatewayconfig/adapters/telemetry），历史里的 snapshot_id 是完整的 64 位：
+// 两边不是同一种写法，要按前缀比，不能按全文比（宿主机上就是因为按全文比，每个池页都亮了一条假警报）。
+// 看守报的短于 12 位或不是十六进制，不当成任何快照的摘要：不知道，不是一致（太短的前缀会碰巧对上）。
+export const MIN_REPORTED_SNAPSHOT = 12;
+const HEX = /^[0-9a-f]+$/;
+
+// 看守报的值是不是某个完整快照的前缀。reported 不合格（不是十六进制、不足 12 位）或 full 不是完整的 64 位十六进制，返回 undefined（不知道）。
+export function snapshotMatches(full: string | undefined, reported: string | undefined): boolean | undefined {
+  const a = (full ?? "").toLowerCase();
+  const b = (reported ?? "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(a) || !HEX.test(b) || b.length < MIN_REPORTED_SNAPSHOT || b.length > 64) return undefined;
+  return a.startsWith(b);
+}
+
+// 历史里「现在在用的那一条」的快照，和总览里看守报告的、池里正在跑的那个。
+// 历史里没有生效过的发布，或者看守没报快照（读不到看守）、报的不成样子，就是不知道，不是一致。
 export function checkSnapshot(releases: ReleaseView[], reported: string | undefined, lastLookAt?: string): SnapshotCheck {
   const history = releases.find((r) => r.current);
   if (!history || !reported) return { kind: "unknown", history, reported };
-  if (history.snapshot_id === reported) return { kind: "match", history, reported };
+  const same = snapshotMatches(history.snapshot_id, reported);
+  if (same === undefined) return { kind: "unknown", history, reported };
+  if (same) return { kind: "match", history, reported };
   const look = lastLookAt ? Date.parse(lastLookAt) : NaN;
   const done = Date.parse(history.finished_at);
   // 没有看过，或者看的时间早于这一条生效：报告里的快照是这一条之前的

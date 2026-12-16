@@ -31,9 +31,27 @@ test("only a publish with gateway-fabric's own note is a Fabric release; a perso
 test("the history and the keeper must report the same snapshot: match, mismatch, and not known (never taken for a match)", () => {
   const list = [rel({ number: 3, current: true, snapshot_id: "b".repeat(64) }), rel({ number: 2 })];
   expect(checkSnapshot(list, "b".repeat(64)).kind).toBe("match");
+  expect(checkSnapshot(list, "b".repeat(12)).kind).toBe("match"); // 看守报的是前 12 位
   expect(checkSnapshot(list, "c".repeat(64), "2026-12-01T10:00:00Z").kind).toBe("mismatch"); // 看守在它生效之后看过，报的还是别的
   expect(checkSnapshot(list, undefined).kind).toBe("unknown");
   expect(checkSnapshot([rel({ current: false })], "b".repeat(64)).kind).toBe("unknown");
+});
+
+test("the keeper's 12-character digest is a prefix of the history's 64-character id: the host's real values match; short, non-hex or foreign values never do", () => {
+  const full = "6f5f337bb5741e78f5f919c37741f6d94c62d934a8cbf9ace0e92491a99390a7";
+  const cur = rel({ number: 13, current: true, snapshot: "6f5f337bb574", snapshot_id: full, finished_at: "2026-12-16T08:31:20Z" });
+  const look = "2026-12-16T08:35:15Z";
+  expect(checkSnapshot([cur], "6f5f337bb574", look).kind).toBe("match");
+  expect(checkSnapshot([cur], "6F5F337BB574", look).kind).toBe("match");
+  expect(checkSnapshot([cur], full, look).kind).toBe("match");
+  expect(checkSnapshot([cur], "6f5f337bb575", look).kind).toBe("mismatch");
+  expect(checkSnapshot([cur], "6f5f337bb575", "2026-12-16T08:31:00Z").kind).toBe("pending");
+  expect(checkSnapshot([cur], "6f5f337bb575", undefined).kind).toBe("pending");
+  for (const bad of ["6f5f337bb57", "6f5f", "6", "6f5f337bb57g", "6f5f337bb574 ", "6f5f337bb574" + "0".repeat(60), "sha256:6f5f337bb574"]) {
+    expect(checkSnapshot([cur], bad, look).kind, bad).toBe("unknown");
+  }
+  // 历史那边不是完整的 64 位，也不拿来比
+  expect(checkSnapshot([{ ...cur, snapshot_id: "6f5f337bb574" }], "6f5f337bb574", look).kind).toBe("unknown");
 });
 
 test("timeouts and the template note", () => {

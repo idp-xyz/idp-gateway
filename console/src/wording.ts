@@ -88,7 +88,8 @@ export const CERT_CONSEQUENCE: Record<string, string> = {
   "gateway-limiter.crt": "限流服务的服务端证书：到期后网关连不上限流服务，请求被拒绝（503）",
 };
 
-// 证书文件名 → 用来做什么（池页的证书表）。认不得的文件名页面只写文件名。
+// 证书文件名 → 用来做什么（池页的证书表）。认不得的文件名页面只写文件名（等宽字体，没有说明那一行）。
+// 每一条的出处：deploy/install/install/mkpki.sh（叶子证书的身份与用处）和 install.sh（谁挂了哪一张）。
 export const CERT_USE: Record<string, string> = {
   "ca.crt": "池的根证书（签发池里各张证书）",
   "gateway.crt": "网关的身份证书",
@@ -97,6 +98,12 @@ export const CERT_USE: Record<string, string> = {
   "gatekeeper.crt": "gateway-authz 对网关出示的服务端证书",
   "gateway-authz.crt": "gateway-authz 对 Gatekeeper 授权服务出示的证书",
   "gateway-limiter.crt": "限流服务的服务端证书",
+  "pdp.crt": "Gatekeeper 授权口前的 mTLS 代理（pdp-mtls）的服务端证书",
+  "provider-signer.crt": "承运商请求签名器（provider-signer）的服务端证书",
+  "backend-bridge.crt": "同机后端的桥（backend-bridge）的服务端证书，每个后端一个名字",
+  "keeper-ops.crt": "看守的操作员口的服务端证书（运维控制台经它读发布历史、做回滚）",
+  "gateway-fabric.crt": "gateway-fabric（接收 Fabric 发布）的服务端证书",
+  "ops-ca.crt": "运维控制台客户端 CA 的公开证书：限流服务和 gateway-authz 的操作员口靠它认出控制台",
 };
 
 // BEGIN ATTENTION（契约测试按这两行之间每个两格缩进的键核对种类）

@@ -221,3 +221,9 @@ test("day labels: today, yesterday, then month and day", () => {
   expect(dayLabel(new Date(2026, 11, 7, 12, 0).toISOString(), now)).toBe("12 月 7 日");
   expect(dayLabel(new Date(2025, 10, 29, 12, 0).toISOString(), now)).toBe("2025 年 11 月 29 日");
 });
+
+test("certificate files: the six that had only a file name now have a description; an unknown name has none (the page then writes only the file name)", async () => {
+  const { CERT_USE } = await import("../src/wording");
+  for (const f of ["backend-bridge.crt", "keeper-ops.crt", "ops-ca.crt", "gateway-fabric.crt", "pdp.crt", "provider-signer.crt"]) expect(CERT_USE[f], f).toMatch(/\S{6,}/);
+  expect(CERT_USE["audit-sink.crt"]).toBeUndefined();
+});
