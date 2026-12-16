@@ -235,7 +235,8 @@ class EgressRun(proofs.Run):
     n_caller_requests = 5  # accepted, invalid token, policy-denied, oversized token, repeated Authorization
 
     def __init__(self, bins, work, provider, variant, control):
-        super().__init__(bins, work, provider, 'compiled', variant)
+        (work / 'readback').mkdir(exist_ok=True)  # the proofs of work package 1 use the same names in `all`
+        super().__init__(bins, work / 'readback', provider, 'compiled', variant)
         self.control = control
         self.name = f'{provider}-{variant}' + ('-control' if control else '')
         self.gw_env_extra = OTLP_FLUSH
@@ -297,7 +298,8 @@ class IngressRun:
     def __init__(self, bins, work, variant, control):
         self.bins, self.variant, self.control = bins, variant, control
         self.name = f'ingress-{variant}' + ('-control' if control else '')
-        self.work = work / self.name
+        (work / 'readback').mkdir(exist_ok=True)
+        self.work = work / 'readback' / self.name
         self.work.mkdir(parents=True)
         self.procs = rig.Procs()
         self.results: dict[str, tuple[int, bytes]] = {}

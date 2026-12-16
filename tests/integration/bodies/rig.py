@@ -274,6 +274,106 @@ class Logd:
         return last
 
 
+WINDOW = 5  # a coincidence is a shared run of this many characters: the proofs allow 4 (scheme word plus the 4-character tail the shortening shows)
+
+
+def grams(text: str) -> set[str]:
+    return {text[i:i + WINDOW] for i in range(len(text) - WINDOW + 1)}
+
+
+class Material:
+    """What the proofs of ADR-0033 decision 12 measure is the longest verbatim run of a credential in captured bytes. A random credential can share
+    5 consecutive characters with unrelated text by chance (megabytes of captured bytes hold tens of thousands of other 5-character windows: it
+    happened in one of three runs, in the sfintl OTLP proofs). The run is therefore made so that it cannot: every random text the TEST puts into the
+    run (credentials, the carrier's nonces, tokens, request ids, decision ids) is generated through here and regenerated while it shares a
+    5-character window with anything it must not coincide with:
+
+      secret   a protected text (a credential, a token, an AES key, a JWT signature): no window in common with any plain material or with a
+               secret of ANOTHER family (the pieces of one credential are one family: the credential contains its token)
+      plain    text the test sends that is not protected (JWT headers and payloads, bodies, ids, headers, scheme words, path words): no window in
+               common with any secret
+
+    `explain` says, for a window found in the captured bytes, which registered text it belongs to: a window that belongs to registered plain
+    material is the test's own bug (this class missed it), one that belongs to nothing registered is text of the gateway or of a carrier mock
+    (ids, timestamps) or a real leak: the failure message says which, with the surrounding text, so a leak can be told from a coincidence."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.secrets: list[tuple[str, str, set[str]]] = []  # (label, family, windows)
+        self.plain: list[tuple[str, set[str]]] = []
+
+    def _clash(self, text: str, family: str | None) -> str | None:
+        g = grams(text)
+        if family is not None and any(w.isdigit() for w in g):
+            return 'decimal numbers (ports, sizes, counters are everywhere in the captured text)'
+        for label, windows in self.plain:
+            if family is not None and g & windows:
+                return label
+        for label, fam, windows in self.secrets:
+            if (family is None or fam != family) and g & windows:
+                return label
+        return None
+
+    def fixed(self, label: str, text: str) -> None:
+        """Plain text that is not random (a body, a header, a scheme word): secrets are made to avoid it."""
+        with self.lock:
+            self.plain.append((label, grams(text)))
+
+    def secret(self, label: str, family: str, make, attempts: int = 400) -> str:
+        for _ in range(attempts):
+            value = make()
+            with self.lock:
+                if self._clash(value, family) is None:
+                    self.secrets.append((label, family, grams(value)))
+                    return value
+        raise RuntimeError(f'could not make a {label} that shares no {WINDOW}-character window with the other material in {attempts} tries')
+
+    def random_plain(self, label: str, make, attempts: int = 400) -> str:
+        for _ in range(attempts):
+            value = make()
+            with self.lock:
+                if self._clash(value, None) is None:
+                    self.plain.append((label, grams(value)))
+                    return value
+        raise RuntimeError(f'could not make a {label} that shares no {WINDOW}-character window with a secret in {attempts} tries')
+
+    def token(self, label: str, make, attempts: int = 400) -> str:
+        """A JWT: its header and payload are plain text, its signature a secret of its own family."""
+        for _ in range(attempts):
+            value = make()
+            h, p, sig = value.split('.')
+            with self.lock:
+                if self._clash(h + '.' + p, None) is None and self._clash(sig, label) is None:
+                    self.plain.append((label + ' header and payload', grams(h + '.' + p)))
+                    self.secrets.append((f'JWT signature ({label})', label, grams(sig)))
+                    return value
+        raise RuntimeError(f'could not make a {label} token without a shared window in {attempts} tries')
+
+    def explain(self, window_text: str) -> str:
+        """Which registered text does this stretch share a window with?"""
+        g = grams(window_text)
+        with self.lock:
+            for label, windows in self.plain:
+                if g & windows:
+                    return f'it is also in registered plain material ({label}): a coincidence the generator should have excluded'
+            for label, fam, windows in self.secrets:
+                if g & windows:
+                    return f'it is also in another registered secret ({label})'
+        return 'it is in nothing the test registered: text of the gateway or of a stand-in (ids, timestamps), or a real leak'
+
+
+def longest_run_where(secret: str, corpus: bytes) -> tuple[int, str, int, int]:
+    """(length, the run, where it starts in the secret, where it is in the corpus text) of the longest stretch of `secret` found verbatim."""
+    text = corpus.decode('utf-8', 'replace')
+    best, at = 0, 0
+    for i in range(len(secret)):
+        j = i + best + 1
+        while j <= len(secret) and secret[i:j] in text:
+            best, at = j - i, i
+            j += 1
+    return best, secret[at:at + best], at, (text.find(secret[at:at + best]) if best else -1)
+
+
 def longest_run(secret: str, corpus: bytes) -> int:
     """The longest stretch of `secret` that appears verbatim in `corpus` (the way m6test.py measured it)."""
     text = corpus.decode('utf-8', 'replace')

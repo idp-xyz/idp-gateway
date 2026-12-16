@@ -24,6 +24,8 @@ import yaml
 import rig
 from rig import ROOT, die, free_port, call, longest_run, split_jwt
 
+UUID = re.compile(rb'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+STAMP = re.compile(rb'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?')
 HOST = {'Host': 'egress-api.idp.test'}
 TAG_POOL = 'egress-test'
 
@@ -31,8 +33,9 @@ TAG_POOL = 'egress-test'
 class Stub:
     """gateway-authz as the gateway sees it: allow, hand out the carrier credential in the Authorization response header, or refuse."""
 
-    def __init__(self, make_credential):
+    def __init__(self, make_credential, mat=None):
         self.make_credential, self.creds, self.deny_next = make_credential, [], False
+        self.mat = mat
         stub = self
 
         class H(BaseHTTPRequestHandler):
@@ -56,7 +59,7 @@ class Stub:
                 stub.creds.append(credential)
                 self.send_response(200)
                 self.send_header('authorization', credential)
-                self.send_header('x-idp-decision-id', 'dec-' + secrets.token_hex(4))
+                self.send_header('x-idp-decision-id', stub.mat.random_plain('decision id', lambda: 'dec-' + secrets.token_hex(4)) if stub.mat else 'dec-' + secrets.token_hex(4))
                 self.send_header('content-length', '0')
                 self.end_headers()
 
@@ -113,12 +116,19 @@ class Run:
         self.results: dict[str, tuple[int, bytes]] = {}
         self.secrets: list[tuple[str, str, int]] = []  # label, value, longest verbatim run allowed
         self.jwts: dict[str, str] = {}
+        self.mat = rig.Material()  # every random text of this run is made so that it shares no 5-character window with a secret (see rig.Material)
 
     # ---- set-up
     def start(self):
         w, p = self.work, self.provider
         rig.make_pki(w)
         self.keys = rig.Keys(w)
+        mat = self.mat
+        for label, text in (('Host header', HOST['Host']), ('content type', 'application/json'), ('scheme words', 'Hc-OweDeveloper Sf-OpenApi Bearer Basic'),
+                            ('carrier paths', '/providers/wanbexpress/v1/parcels /providers/sfintl/v1/orders'), ('pool name', TAG_POOL),
+                            ('wanbexpress body', wanb_body('IDPGW-0033-')), ('sfintl body', sf_body('ORD')),
+                            ('repeated bodies', wanb_body('IDPGW-REP') + sf_body('ORDREP')), ('repeated Authorization request', 'Authorization: Bearer Content-Type: application/json Content-Length Connection: close')):
+            mat.fixed(label, text)
         mock_port = free_port()
         self.signer_port = free_port()
         scheme = 'Hc-OweDeveloper' if p == 'wanbexpress' else 'Sf-OpenApi'
@@ -128,31 +138,37 @@ class Run:
             (w / 'hostile.py').write_text(HOSTILE)
             self.procs.start(['python3', str(w / 'hostile.py'), str(mock_port)], w / 'carrier.log')
         elif p == 'wanbexpress':
-            self.account, self.token = 'ACCT-BLUE', 'TOK-' + secrets.token_hex(10)
+            self.account = 'ACCT-BLUE'
+            mat.fixed('account', self.account)
+            self.token = mat.secret('configured carrier token', 'carrier', lambda: 'TOK-' + secrets.token_hex(10))
             (w / 'state.json').write_text(json.dumps({'admin_secret': 'adm', 'accounts': {f'{self.account};{self.token}': self.account}}))
             self.procs.start(['python3', str(ROOT / 'tests/integration/wanbexpress/mock_wanbexpress.py'), '--port', str(mock_port), '--state', str(w / 'state.json')], w / 'carrier.log')
         else:
-            self.app_key, self.app_secret = 'APPKEY-' + secrets.token_hex(4).upper(), 'APPSECRET-' + secrets.token_hex(8)
-            self.aes = base64.b64encode(secrets.token_bytes(32)).decode().rstrip('=')[:43]
+            self.app_key = mat.secret('appKey', 'sf-credential', lambda: 'APPKEY-' + secrets.token_hex(4).upper())
+            self.app_secret = mat.secret('appSecret', 'sf-app-secret', lambda: 'APPSECRET-' + secrets.token_hex(8))
+            self.aes = mat.secret('AES key', 'sf-credential', lambda: base64.b64encode(secrets.token_bytes(32)).decode().rstrip('=')[:43])
             (w / 'state.json').write_text(json.dumps({'admin_secret': 'adm', 'token_lifetime_seconds': 7200,
                                                       'apps': [{'app_key': self.app_key, 'app_secret': self.app_secret, 'encoding_aes_key': self.aes, 'api_username': 'user1'}]}))
             self.procs.start(['python3', str(ROOT / 'tests/integration/sfintl/mock_sfintl.py'), '--port', str(mock_port), '--state', str(w / 'state.json')], w / 'carrier.log')
         rig.wait_port(mock_port)
         self.mock_port = mock_port
         if p == 'sfintl':
-            c, body = None, call(mock_port, 'GET', f'/openapi/api/token?appKey={self.app_key}&appSecret={self.app_secret}')[1]
-            self.access_token = json.loads(body)['apiResultData']['accessToken']
+            # the carrier stand-in issues the access token: ask again while it shares a window with anything it must not
+            self.access_token = mat.secret('access token', 'sf-credential', lambda: json.loads(call(mock_port, 'GET', f'/openapi/api/token?appKey={self.app_key}&appSecret={self.app_secret}')[1])['apiResultData']['accessToken'])
             self.procs.start([str(self.bins['provider-signer']), '--listen', f'127.0.0.1:{self.signer_port}', '--tls-cert', str(w / 'signer.crt'), '--tls-key', str(w / 'signer.key'),
                               '--client-ca', str(w / 'ca.crt'), '--gateway-identity', 'spiffe://idp.test/gateway', '--carrier-url', f'http://127.0.0.1:{mock_port}/openapi/api/dispatch'], w / 'signer.log')
             rig.wait_port(self.signer_port)
 
         def credential():
+            # the pieces that change from one credential to the next are made through the registry too (the hostile run has no configured ones)
             if p == 'wanbexpress':
-                return f'{scheme} {getattr(self, "account", "ACCT-BLUE")};{getattr(self, "token", "TOK-HOSTILE-" + secrets.token_hex(6))};nonce{secrets.token_hex(6)}'
+                token = getattr(self, 'token', None) or mat.secret('hostile carrier token', 'carrier', lambda: 'TOK-HOSTILE-' + secrets.token_hex(6))
+                nonce = mat.secret('carrier nonce', 'carrier', lambda: 'nonce' + secrets.token_hex(6))
+                return f'{scheme} {getattr(self, "account", "ACCT-BLUE")};{token};{nonce}'
             return f'{scheme} {getattr(self, "app_key", "APPKEY-X")};{getattr(self, "access_token", "auth_hostile_" + secrets.token_hex(8))};{getattr(self, "aes", "AES" + secrets.token_hex(20))}'
 
-        self.stub = Stub(credential)
-        self.otlp_token = secrets.token_urlsafe(24) if self.variant == 'otlp' else None
+        self.stub = Stub(credential, mat)
+        self.otlp_token = mat.random_plain('OTLP path token', lambda: secrets.token_urlsafe(24)) if self.variant == 'otlp' else None
         self.logd = rig.Logd(self.bins, w, self.procs, TAG_POOL, otlp_token=self.otlp_token)
         self.tap = rig.Tap(self.logd.otlp_port) if self.otlp_token else None
         cfg = self.config()
@@ -196,24 +212,25 @@ class Run:
     # ---- the four requests
     def create(self, headers, body=None):
         if self.provider == 'wanbexpress':
-            return call(self.gw_port, 'POST', '/providers/wanbexpress/v1/parcels', body or wanb_body('IDPGW-0033-' + secrets.token_hex(3)), {**HOST, 'Content-Type': 'application/json', **headers})
-        return call(self.gw_port, 'POST', '/providers/sfintl/v1/orders', body or sf_body('ORD' + secrets.token_hex(3)), {**HOST, 'Content-Type': 'application/json', **headers})
+            return call(self.gw_port, 'POST', '/providers/wanbexpress/v1/parcels', body or wanb_body('IDPGW-0033-' + self.mat.random_plain('reference id', lambda: secrets.token_hex(3))), {**HOST, 'Content-Type': 'application/json', **headers})
+        return call(self.gw_port, 'POST', '/providers/sfintl/v1/orders', body or sf_body('ORD' + self.mat.random_plain('order id', lambda: secrets.token_hex(3))), {**HOST, 'Content-Type': 'application/json', **headers})
 
     def drive(self):
         k = self.keys
-        good = k.token()
+        mk = lambda label, **kw: self.mat.token(label, lambda: k.token(**kw))
+        good = mk('good')
         self.jwts['good'] = good
         self.results['accepted'] = self.create({'Authorization': 'Bearer ' + good})
-        bad = k.token(valid=False)
+        bad = mk('bad', valid=False)
         self.jwts['bad'] = bad
         self.results['invalid-token'] = self.create({'Authorization': 'Bearer ' + bad})
         self.stub.deny_next = True
-        self.jwts['policy'] = k.token()
+        self.jwts['policy'] = mk('policy')
         self.results['policy-denied'] = self.create({'Authorization': 'Bearer ' + self.jwts['policy']})
-        huge = k.token(valid=False, pad=rig.BIGGER_THAN_ANY_BUDGET)
+        huge = mk('huge', valid=False, pad=rig.BIGGER_THAN_ANY_BUDGET)
         self.jwts['huge'] = huge
         self.results['oversized-token'] = self.create({'Authorization': 'Bearer ' + huge})
-        t1, t2 = k.token(), k.token(subject='client-green')
+        t1, t2 = mk('rep1'), mk('rep2', subject='client-green')
         self.jwts['rep1'], self.jwts['rep2'] = t1, t2
         path = '/providers/wanbexpress/v1/parcels' if self.provider == 'wanbexpress' else '/providers/sfintl/v1/orders'
         body = wanb_body('IDPGW-REP') if self.provider == 'wanbexpress' else sf_body('ORDREP')
@@ -254,6 +271,12 @@ class Run:
                   'logd day file': day, 'logd bodies file': bodies, 'logd stderr': self.logd.stderr_path.read_bytes()}
         if self.tap:
             places['otlp request bytes'] = bytes(self.tap.captured)  # what leaves the gateway on the OTLP channel
+        # The gateway's own request ids (uuid4, req_id) are random text that has nothing to do with any credential, and each is in every place several
+        # times: a credential that shares 5 characters with one is a coincidence (seen: 2 failures in 10 runs). They are taken out of the measured text;
+        # The same for the gateway's timestamps (microsecond digits; seen: 1 failure in 9 runs). Nothing a credential could be written into is a uuid (the shortened values are `****tail [len n]`, JWT parts, cookies, not uuids).
+        places = {k: STAMP.sub(b'<time>', UUID.sub(b'<uuid>', v)) for k, v in places.items()}
+        # logd's own stderr is numbers (ports, byte limits, counters: seen 1073741824 against a hex token): long digit runs are taken out of it
+        places['logd stderr'] = re.sub(rb'\d{5,}', b'<number>', places['logd stderr'])
         return places
 
     def collect_secrets(self):
@@ -290,17 +313,18 @@ class Run:
         hostile_expected_in = {'gateway stdout', 'udp datagrams'} if self.variant == 'hostile' else set()
         for label, value, allowed in self.collect_secrets():
             for place, text in places.items():
-                run = longest_run(value, text)
+                run, found, at, pos = rig.longest_run_where(value, text)
+                where = f'{found!r} (characters {at}-{at + run} of the secret) found in {place} at ...{text.decode("utf-8", "replace")[max(0, pos - 30):pos + run + 30]!r}...; {self.mat.explain(found)}' if run > allowed else ''
                 if label.startswith('JWT signature'):
                     if value in text.decode('utf-8', 'replace'):
                         failures.append(f'(b) {label}: the signature segment appears in {place}')
                     if run > allowed:
-                        failures.append(f'(b) {label}: a verbatim run of {run} characters in {place} (allowed {allowed})')
+                        failures.append(f'(b) {label}: a verbatim run of {run} characters in {place} (allowed {allowed}): {where}')
                     continue
                 if self.variant == 'hostile' and place in hostile_expected_in:
                     continue  # the known limitation (the carrier echoed the credential into a body the gateway does not scan), asserted below
                 if run > allowed:
-                    failures.append(f'(a) {label}: a verbatim run of {run} characters in {place} (allowed {allowed})')
+                    failures.append(f'(a) {label}: a verbatim run of {run} characters in {place} (allowed {allowed}): {where}')
         # (b) the header and payload of the invalid token ARE there, readable, in the bodies file; the oversized token keeps its header, a cut payload
         # (OTLP: the whole of it) and always ends in the marker
         _, bodies = self.logd.files()
@@ -371,7 +395,31 @@ class Run:
                 'invalid-token header+payload in bodies file': (h in places['logd bodies file'].decode()) and (pl in places['logd bodies file'].decode())}
 
 
+def material_selftest() -> list[str]:
+    """The registry that keeps the run's random texts from coinciding does what it says (a run that cannot see a coincidence would be no better than
+    the one that failed at random)."""
+    failures = []
+    m = rig.Material()
+    m.fixed('plain', 'abcdefghij')
+    tries = iter(['xxabcdexx', 'yyyyyyyyy'])  # the first shares 'abcde' with the plain material, the second does not
+    if m.secret('s', 'fam', lambda: next(tries)) != 'yyyyyyyyy':
+        failures.append('material: a secret that shares a 5-character window with plain material was accepted')
+    other = iter(['zzyyyyyzz', 'qqqqqqqqq'])  # shares 'yyyyy' with the secret
+    if m.random_plain('p', lambda: next(other)) != 'qqqqqqqqq':
+        failures.append('material: plain text that shares a window with a secret was accepted')
+    if m.secret('same family', 'fam', lambda: 'yyyyyyyyyz') != 'yyyyyyyyyz':
+        failures.append('material: the pieces of one family may share windows')
+    if 'abcdefghij' not in m.explain('abcde') and 'plain material (plain)' not in m.explain('abcde'):
+        failures.append(f'material: explain says {m.explain("abcde")!r}')
+    if 'nothing the test registered' not in m.explain('QWERT'):
+        failures.append('material: explain does not say a window is unregistered')
+    return failures
+
+
 def run_all(bins, work: Path, only=None, verbose=True) -> list[str]:
+    selftest = material_selftest()
+    if selftest:
+        return selftest
     plan = [('wanbexpress', 'compiled', 'otlp'), ('sfintl', 'compiled', 'otlp'), ('wanbexpress', 'compiled', 'standin'), ('wanbexpress', 'file', 'standin'), ('sfintl', 'compiled', 'standin'), ('sfintl', 'file', 'standin'),
             ('wanbexpress', 'compiled', 'credhdr'), ('wanbexpress', 'compiled', 'hostile')]
     failures: list[str] = []
