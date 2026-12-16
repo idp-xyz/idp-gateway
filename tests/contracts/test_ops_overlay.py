@@ -4,7 +4,7 @@ OFFLINE。gateway-authz-ops.yml 要整段重写 gateway-authz 的 command（comp
 所以这里把四种池（万邦或顺丰，接不接 Fabric）各自「没有这个文件时的 command」算出来，与加了这个文件之后并出来的 command 逐条比：
 只许多出操作员口的四项，别的一个字不差。变量展开照 compose 的三种写法（${V:?m}、${V-}、${V:-d}）自己做，不起 docker。
 """
-import getpass, importlib.util, json, os, re, shutil, subprocess, tempfile, unittest
+import getpass, importlib.util, json, os, re, shutil, stat, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 import yaml
 
@@ -647,6 +647,10 @@ class OpsSide(unittest.TestCase):
                 self.pools(spec)
 
     def units(self, *extra):
+        return OpsSide.units_with(self, *extra)
+
+    @staticmethod
+    def units_with(_self, *extra):
         with tempfile.TemporaryDirectory() as tmp:
             done = subprocess.run(['python3', '-I', str(R / 'deploy/install/install/mkops.py'), 'units', '--out-dir', tmp, '--root', '/opt/idp-gateway/ops',
                                    '--console-user', 'c', '--console-group', 'c', '--logd-user', 'l', '--logd-group', 'l', '--public-origin', 'https://gw.example',
@@ -717,6 +721,351 @@ class OpsSide(unittest.TestCase):
             bad = subprocess.run(['bash', str(R / 'deploy/install/install/install.sh'), str(Path(tmp, 'ops.env')), 'ops-status'], capture_output=True, text=True)
             self.assertEqual(bad.returncode, 2)
             self.assertIn('CALLERS_FILE', bad.stderr)
+
+
+def systemd_words(unit, key='ExecStart'):
+    """单元里某个 Key= 的命令行，按 systemd 的规则拆词：续行合并、空白分词、双引号成组、反斜杠转义、$$ 是 $、%% 是 %。"""
+    m = re.search(rf'^{key}=(.*?)(?<!\\)\n', unit, re.M | re.S)
+    line = re.sub(r'\\\n\s*', ' ', m.group(1))
+    words, cur, quote, i, started = [], '', False, 0, False
+    while i < len(line):
+        c = line[i]
+        if c == '\\' and i + 1 < len(line):
+            cur += line[i + 1]; i += 2; started = True; continue
+        if c == '"':
+            quote = not quote; started = True
+        elif c.isspace() and not quote:
+            if started: words.append(cur); cur, started = '', False
+        elif c in '$%' and line[i + 1:i + 2] == c:
+            cur += c; i += 1; started = True
+        else:
+            cur += c; started = True
+        i += 1
+    assert not quote
+    if started: words.append(cur)
+    return words
+
+
+GK_DIR = str(R / 'deploy/install/gk')
+EXPORT = R / 'deploy/install/install/callers_export.py'
+EXPORT_UNITS = ('idp-gateway-ops-callers-export.service', 'idp-gateway-ops-callers-export.timer')
+SANDBOX_NAME = 'IDP Gateway 沙箱联调'  # 空格与非 ASCII：2026-12-16 宿主机上真的有的租户名
+UNIT_OUT = '/opt/idp-gateway/ops/etc/callers.json'
+ADMIN_KEY = 'test-admin-key-not-real'  # 替身 Gatekeeper 认的那一个
+
+
+class CallersExport(unittest.TestCase):
+    """每天的调用方名单导出（单元与包装脚本）。替身 Gatekeeper 在回环、随机端口；不访问任何外部域名。"""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, GK_DIR)
+        import test_onboard_client as stubs  # noqa: E402
+        cls.stubs = stubs
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / 'etc').mkdir()
+        self.out = self.tmp / 'etc' / 'callers.json'
+        self.key_file = self.tmp / 'gatekeeper.env'
+        self.key_file.write_text('POSTGRES_PASSWORD=decoy-db-secret\nHYDRA_SECRET="decoy-hydra-secret"\nADMIN_API_KEY=' + ADMIN_KEY + '\nSESSION_SECRET=decoy-session-secret\n')
+        self.key_file.chmod(0o600)
+        self.stub = self.stubs.StubGatekeeper({'t-int': [self.stubs.client('c-b', 'Parcel app'), self.stubs.client('c-a', 'Billing')],
+                                               't-ext': [self.stubs.client('c-x', 'Shop One 店')]})
+        self.addCleanup(self.stub.close)
+
+    TENANTS = f't-int={SANDBOX_NAME}:internal;t-ext=Shop: One, Ltd.:external'
+
+    def unit_words(self, tenants=None, url=None, key_file=None):
+        done, units = OpsSide.units_with(self, '--callers-file', UNIT_OUT,
+                                         '--callers-export-admin-url', url or self.stub.url,
+                                         '--callers-export-key-file', str(key_file or self.key_file),
+                                         '--callers-export-tenants', tenants or self.TENANTS)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return units, systemd_words(units[EXPORT_UNITS[0]])
+
+    def run_unit(self, words, key_file=None, extra_env=None):
+        """用生成的 ExecStart 的词跑真的包装脚本（只把单元里的路径换成这里的）。"""
+        self.assertEqual(words[:2], ['/usr/bin/python3', '-I'])
+        words = [str(EXPORT) if w == '/opt/idp-gateway/ops/bin/callers_export.py' else str(self.out) if w == UNIT_OUT else w for w in words[2:]]
+        env = dict(os.environ, **(extra_env or {}))
+        return subprocess.run([sys.executable, '-I', *words], capture_output=True, text=True, timeout=60, env=env)
+
+    # ---- 没有这几项就没有这两个单元，别的一字不差 ----
+
+    def test_without_the_keys_there_are_no_export_units_and_nothing_else_changes(self):
+        done, plain = OpsSide.units_with(self)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(sorted(plain), ['idp-gateway-ops-console.service', 'idp-gateway-ops-jwks.service', 'idp-gateway-ops-logd.service', 'idp-gateway-ops-login.service'])
+        units, _ = self.unit_words()
+        self.assertEqual(sorted(units), sorted(list(plain) + list(EXPORT_UNITS)))
+        # 带 --callers-file 而不导出：控制台单元多一行，也没有导出单元。
+        done, with_file = OpsSide.units_with(self, '--callers-file', UNIT_OUT)
+        for name in plain:
+            if name != 'idp-gateway-ops-console.service':
+                self.assertEqual(plain[name], units[name])
+                self.assertEqual(with_file[name], units[name])
+        self.assertEqual(with_file['idp-gateway-ops-console.service'], units['idp-gateway-ops-console.service'])
+        self.assertFalse(set(EXPORT_UNITS) & set(with_file))
+
+    def test_a_half_written_set_of_keys_is_refused(self):
+        for extra in (['--callers-export-admin-url', 'http://127.0.0.1:3000'],
+                      ['--callers-export-key-file', '/root/x.env', '--callers-export-tenants', 'a=A:internal'],
+                      ['--callers-export-admin-url', 'http://127.0.0.1:3000', '--callers-export-key-file', '/root/x.env', '--callers-export-tenants', 'a=A:internal']):  # 缺 --callers-file
+            done, _ = OpsSide.units_with(self, *extra)
+            self.assertNotEqual(done.returncode, 0, extra)
+
+    def test_bad_values_are_refused(self):
+        base = ['--callers-file', '/opt/idp-gateway/ops/etc/callers.json', '--callers-export-admin-url', 'http://127.0.0.1:3000', '--callers-export-key-file', '/root/x.env']
+        for tenants in ('a=A:partner', 'a=A', '=A:internal', 'a b=A:internal', 'a=A:internal;a=B:external', 'a=A:internal;', 'a= A:internal', 'a=' + 'x' * 200 + ':internal'):
+            done, _ = OpsSide.units_with(self, *base, '--callers-export-tenants', tenants)
+            self.assertNotEqual(done.returncode, 0, tenants)
+        for url in ('gk.idp.xyz', 'https://gk.idp.xyz/admin/api', 'ftp://x'):
+            done, _ = OpsSide.units_with(self, *base[:2], '--callers-export-admin-url', url, *base[4:], '--callers-export-tenants', 'a=A:internal')
+            self.assertNotEqual(done.returncode, 0, url)
+        for key in ('relative.env', '/root/a b.env', '/root/a"b.env'):
+            done, _ = OpsSide.units_with(self, *base[:4], '--callers-export-key-file', key, '--callers-export-tenants', 'a=A:internal')
+            self.assertNotEqual(done.returncode, 0, key)
+
+    # ---- 单元的样子 ----
+
+    def test_the_service_is_hardened_and_never_loads_the_whole_key_file(self):
+        units, words = self.unit_words()
+        svc = units[EXPORT_UNITS[0]]
+        lines = [l for l in svc.splitlines() if l and not l.startswith('#')]
+        self.assertFalse([l for l in lines if l.startswith(('EnvironmentFile', 'Environment=', 'PassEnvironment', 'LoadCredential', 'SetCredential'))])
+        for want in ('Type=oneshot', 'User=root', 'Group=c', 'UMask=0027', 'NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=tmpfs',
+                     f'BindReadOnlyPaths={self.key_file}', 'ReadWritePaths=/opt/idp-gateway/ops/etc', 'PrivateTmp=yes', 'PrivateDevices=yes',
+                     'RestrictAddressFamilies=AF_INET AF_INET6', 'CapabilityBoundingSet=', 'AmbientCapabilities=', 'MemoryDenyWriteExecute=yes',
+                     'RestrictSUIDSGID=yes', 'IPAddressDeny=any', 'IPAddressAllow=localhost'):
+            self.assertIn(want, lines)
+        self.assertEqual([l for l in lines if l.startswith('ReadWritePaths=')], ['ReadWritePaths=/opt/idp-gateway/ops/etc'])
+        # 只有一个文件被绑进来，没有绑它所在的目录。
+        self.assertEqual([l for l in lines if l.startswith('Bind')], [f'BindReadOnlyPaths={self.key_file}'])
+        self.assertFalse(re.search(r'^User=(?!root)', svc, re.M))
+
+    def test_a_remote_gatekeeper_is_not_pinned_to_loopback(self):
+        units, _ = self.unit_words(url='https://gk.example.test')
+        self.assertNotIn('IPAddress', units[EXPORT_UNITS[0]])
+
+    def test_the_arguments_keep_names_with_spaces_quotes_and_dollar_signs_whole(self):
+        awkward = f't-int={SANDBOX_NAME}:internal;t-ext=Shop "A" $5 100%: x\\y:external'
+        _, words = self.unit_words(tenants=awkward)
+        got = [words[i + 1] for i, w in enumerate(words) if w == '--tenant']
+        self.assertEqual(got, [f't-int={SANDBOX_NAME}:internal', 't-ext=Shop "A" $5 100%: x\\y:external'])
+
+    def test_the_timer_is_daily_with_a_random_delay_and_is_accepted_by_systemd(self):
+        units, _ = self.unit_words()
+        timer = units[EXPORT_UNITS[1]]
+        self.assertIn('OnCalendar=*-*-* 04:20:00', timer)
+        self.assertIn('RandomizedDelaySec=30min', timer)
+        self.assertIn('Persistent=true', timer)
+        self.assertIn('Unit=idp-gateway-ops-callers-export.service', timer)
+        _, units2 = OpsSide.units_with(self, '--callers-file', UNIT_OUT, '--callers-export-admin-url', 'http://127.0.0.1:3000',
+                                       '--callers-export-key-file', '/root/k.env', '--callers-export-tenants', 'a=A:internal', '--callers-export-oncalendar', 'Mon *-*-* 03:00:00')
+        self.assertIn('OnCalendar=Mon *-*-* 03:00:00', units2[EXPORT_UNITS[1]])
+        analyze = shutil.which('systemd-analyze')
+        if not analyze:
+            self.skipTest('systemd-analyze is not installed')
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in units.items():
+                (Path(tmp) / name).write_text(text)
+            done = subprocess.run([analyze, 'verify', *[str(Path(tmp) / n) for n in EXPORT_UNITS]], capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stderr), (0, ''), done.stdout)
+            for cal in ('*-*-* 04:20:00', 'Mon *-*-* 03:00:00'):
+                self.assertEqual(subprocess.run([analyze, 'calendar', cal], capture_output=True, text=True).returncode, 0, cal)
+
+    # ---- 包装脚本，对着替身 Gatekeeper ----
+
+    def test_a_run_writes_the_names_with_the_right_mode_and_leaks_nothing(self):
+        _, words = self.unit_words()
+        old = os.umask(0o077)
+        try:
+            done = self.run_unit(words, extra_env={'HYDRA_SECRET': 'decoy-in-parent-env'})
+        finally:
+            os.umask(old)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(stat.S_IMODE(self.out.stat().st_mode), 0o640)
+        doc = json.loads(self.out.read_text(encoding='utf-8'))
+        self.assertEqual([(c['subject'], c['tenant_name'], c['kind']) for c in doc['callers']],
+                         [('c-a', SANDBOX_NAME, 'internal'), ('c-b', SANDBOX_NAME, 'internal'), ('c-x', 'Shop: One, Ltd.', 'external')])
+        self.assertEqual(sorted(p.name for p in self.out.parent.iterdir()), ['callers.json'])
+        # 只读 Gatekeeper，用的是文件里那一行的密钥。
+        self.assertTrue(self.stub.requests and all(m == 'GET' for m, _, _ in self.stub.requests), self.stub.requests)
+        self.assertTrue(all(k == ADMIN_KEY for _, _, k in self.stub.requests))
+        # 密钥和那个文件里别的行，既不在输出里，也不在名单里。
+        seen = done.stdout + done.stderr + self.out.read_text(encoding='utf-8')
+        for secret in (ADMIN_KEY, 'decoy-db-secret', 'decoy-hydra-secret', 'decoy-session-secret'):
+            self.assertNotIn(secret, seen)
+
+    def test_the_child_gets_only_the_one_key_in_its_environment(self):
+        # 包装脚本旁边放一个假的 onboard_client.py：把自己的环境写下来，并故意把密钥打印出来（输出里的密钥要被抹掉）。
+        bin_dir = self.tmp / 'bin'; bin_dir.mkdir()
+        shutil.copy(EXPORT, bin_dir / 'callers_export.py')
+        (bin_dir / 'onboard_client.py').write_text(
+            'import json, os, sys\njson.dump({"env": dict(os.environ), "argv": sys.argv[1:]}, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen.json"), "w"))\n'
+            'print("key is " + os.environ["ADMIN_API_KEY"])\n')
+        _, words = self.unit_words()
+        words = [str(bin_dir / 'callers_export.py') if w.endswith('/callers_export.py') else str(self.out) if w == UNIT_OUT else w for w in words[2:]]
+        env = dict(os.environ, HYDRA_SECRET='decoy-in-parent-env', POSTGRES_PASSWORD='decoy-in-parent-env')
+        done = subprocess.run([sys.executable, '-I', *words], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn(ADMIN_KEY, done.stdout + done.stderr)
+        self.assertIn('key is ***', done.stdout)
+        seen = json.loads((bin_dir / 'seen.json').read_text())
+        # LC_CTYPE 是 python 自己在 C 语言环境下补的（PEP 538），不是我们给的。
+        self.assertEqual(sorted(set(seen['env']) - {'LC_CTYPE'}), ['ADMIN_API_KEY', 'PATH'])
+        self.assertEqual(seen['env']['ADMIN_API_KEY'], ADMIN_KEY)
+        self.assertNotIn(ADMIN_KEY, ' '.join(seen['argv']))
+
+    def test_the_key_line_may_be_quoted_exported_or_come_last(self):
+        _, words = self.unit_words()
+        for text in (f"ADMIN_API_KEY='{ADMIN_KEY}'\n", f'ADMIN_API_KEY="{ADMIN_KEY}"\n', f'export ADMIN_API_KEY={ADMIN_KEY}\n', f'ADMIN_API_KEY=old\n  ADMIN_API_KEY = {ADMIN_KEY}  \n',
+                     f'# ADMIN_API_KEY=commented\nX=1\nADMIN_API_KEY={ADMIN_KEY}'):
+            self.key_file.write_text(text)
+            done = self.run_unit(words)
+            self.assertEqual(done.returncode, 0, (text, done.stdout, done.stderr))
+
+    def test_a_second_run_with_unchanged_content_still_gives_the_console_something_new_to_read(self):
+        # 控制台按文件的大小、修改时间和 inode 判断变没变：每次导出是新文件（改名换进去），generated_at 也变，所以不会因为内容一样而被当成没变。
+        _, words = self.unit_words()
+        self.assertEqual(self.run_unit(words).returncode, 0)
+        first, first_ino, first_doc = self.out.stat(), self.out.stat().st_ino, json.loads(self.out.read_text(encoding='utf-8'))
+        time.sleep(1.1)
+        self.assertEqual(self.run_unit(words).returncode, 0)
+        second_doc = json.loads(self.out.read_text(encoding='utf-8'))
+        self.assertNotEqual(first_doc['generated_at'], second_doc['generated_at'])
+        self.assertEqual(first_doc['callers'], second_doc['callers'])
+        self.assertNotEqual((first_ino, first.st_mtime_ns), (self.out.stat().st_ino, self.out.stat().st_mtime_ns))
+
+    def assert_failed_with_old_file_intact(self, done, code, why):
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        out = done.stdout + done.stderr
+        self.assertIn(why, out)
+        self.assertIn('the names file is unchanged', out)
+        for secret in (ADMIN_KEY, 'decoy-db-secret', 'decoy-hydra-secret', 'decoy-session-secret'):
+            self.assertNotIn(secret, out)
+        self.assertEqual(self.out.read_text(), 'OLD')
+        self.assertEqual(sorted(p.name for p in self.out.parent.iterdir()), ['callers.json'])
+
+    def test_failures_exit_non_zero_with_a_reason_and_leave_the_old_names(self):
+        self.out.write_text('OLD')
+        _, words = self.unit_words()
+        self.key_file.write_text('POSTGRES_PASSWORD=decoy-db-secret\nHYDRA_SECRET="decoy-hydra-secret"\n')
+        self.assert_failed_with_old_file_intact(self.run_unit(words), 2, 'no ADMIN_API_KEY= line')
+        for empty in ('ADMIN_API_KEY=\n', 'ADMIN_API_KEY=""\n', "ADMIN_API_KEY=''\n", 'ADMIN_API_KEY=   \n'):
+            self.key_file.write_text(empty + 'SESSION_SECRET=decoy-session-secret\n')
+            self.assert_failed_with_old_file_intact(self.run_unit(words), 2, 'is empty')
+        self.key_file.unlink()
+        self.assert_failed_with_old_file_intact(self.run_unit(words), 2, 'cannot read the key file')
+        self.key_file.write_text(f'ADMIN_API_KEY={ADMIN_KEY}-wrong\nHYDRA_SECRET="decoy-hydra-secret"\n')  # Gatekeeper 拒绝这个密钥
+        done = self.run_unit(words)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn(ADMIN_KEY + '-wrong', done.stdout + done.stderr)
+        self.assertEqual(self.out.read_text(), 'OLD')
+
+    def test_gatekeeper_unreachable_and_a_tenant_that_does_not_exist(self):
+        self.out.write_text('OLD')
+        units, words = self.unit_words()
+        self.stub.close()  # 连不上
+        done = self.run_unit(words)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('失败', done.stdout)
+        self.assertIn('the names file is unchanged', done.stdout)
+        self.assertNotIn(ADMIN_KEY, done.stdout + done.stderr)
+        self.assertEqual(self.out.read_text(), 'OLD')
+        live = self.stubs.StubGatekeeper({'t-int': [self.stubs.client('c-a', 'Billing')]})
+        self.addCleanup(live.close)
+        _, words = self.unit_words(url=live.url, tenants=f't-int={SANDBOX_NAME}:internal;ghost=Ghost:external')
+        done = self.run_unit(words)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn('拒绝', done.stdout)
+        self.assertIn('the names file is unchanged', done.stdout)
+        self.assertEqual(self.out.read_text(), 'OLD')
+        self.assertEqual(sorted(p.name for p in self.out.parent.iterdir()), ['callers.json'])
+
+    # ---- ops 一步（install.sh <ops.env> ops）----
+
+    def test_the_ops_step_installs_the_scripts_and_units_only_when_the_keys_are_there(self):
+        users = (getpass.getuser(), 'nobody')
+        try:
+            import pwd; [pwd.getpwnam(u) for u in users]
+        except KeyError:
+            self.skipTest('needs the accounts of the current user and nobody')
+        if not shutil.which('openssl'):
+            self.skipTest('openssl is not installed')
+        bundle = self.tmp / 'bundle'
+        shutil.copytree(R / 'deploy/install/install', bundle / 'install')
+        shutil.copytree(R / 'deploy/install/gk', bundle / 'gk')
+        for rel in ('ops/bin/gateway-console', 'ops/bin/gateway-logd', 'bin/gateway-control'):
+            (bundle / rel).parent.mkdir(parents=True, exist_ok=True); (bundle / rel).write_text('x'); (bundle / rel).chmod(0o755)
+        (bundle / 'ops/ui').mkdir(parents=True); (bundle / 'ops/ui/index.html').write_text('x')
+        shutil.copytree(R / 'deploy/install/compose', bundle / 'ops/compose', ignore=lambda d, names: [n for n in names if not n.startswith('oauth2-proxy')])
+        (self.tmp / 'pool/pki').mkdir(parents=True); (self.tmp / 'pool/pki/ca.crt').write_text('x')
+        site = self.tmp / 'aa.site.env'
+        site.write_text(f"ROOT='{self.tmp}/pool'\nPOOL_NAME='idp-gateway-pool-aa'\nOPS_CA_FILE='{self.tmp}/ops/ca/ca.crt'\nKEEPER_METRICS_LISTEN='127.0.0.1:9601'\n")
+        secret = self.tmp / 'oidc.secret'; secret.write_text('s'); secret.chmod(0o600)
+        base = dict(OPS_ROOT=f'{self.tmp}/ops', CONSOLE_USER=users[0], LOGD_USER=users[1], PUBLIC_ORIGIN='https://gw.example', ISSUER='https://gk.example',
+                    JWKS_URL='https://gk.example/jwks', AUDIENCE='a', OIDC_CLIENT_ID='x', OIDC_CLIENT_SECRET_FILE=str(secret), CONSOLE_LISTEN='127.0.0.1:19101',
+                    LOGIN_LISTEN='127.0.0.1:4181', LOGD_LISTEN='127.0.0.1:5141', LOG_RETENTION_DAYS='14', LOG_MAX_SIZE='5GiB', LOGIN_IMAGE='i@sha256:a', POOL_SITE_ENVS=str(site),
+                    CALLERS_FILE=f'{self.tmp}/ops/etc/callers.json')
+        export = dict(CALLERS_EXPORT_ADMIN_URL='http://127.0.0.1:3000', CALLERS_EXPORT_KEY_FILE='/root/idp/idp-gatekeeper/deploy/compose/.env',
+                      CALLERS_EXPORT_TENANTS=self.TENANTS)
+
+        def ops(**extra):
+            env_file = self.tmp / 'ops.env'
+            env_file.write_text(''.join("%s='%s'\n" % kv for kv in {**base, **extra}.items()))
+            return subprocess.run(['bash', str(bundle / 'install/install.sh'), str(env_file), 'ops'], capture_output=True, text=True, timeout=120)
+
+        units_dir, bin_dir = self.tmp / 'ops/units', self.tmp / 'ops/bin'
+        done = ops()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        plain = {p.name: p.read_bytes() for p in units_dir.iterdir()}
+        self.assertFalse(set(EXPORT_UNITS) & set(plain))
+        self.assertFalse((bin_dir / 'callers_export.py').exists() or (bin_dir / 'onboard_client.py').exists())
+        done = ops(**export, CALLERS_EXPORT_ONCALENDAR='*-*-* 05:05:00')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with_export = {p.name: p.read_bytes() for p in units_dir.iterdir()}
+        self.assertEqual(sorted(with_export), sorted(list(plain) + list(EXPORT_UNITS)))
+        for name in plain:
+            self.assertEqual(plain[name], with_export[name], name)
+        self.assertIn(b'OnCalendar=*-*-* 05:05:00', with_export[EXPORT_UNITS[1]])
+        for name in ('callers_export.py', 'onboard_client.py'):
+            self.assertEqual(stat.S_IMODE((bin_dir / name).stat().st_mode), 0o755)
+        words = systemd_words(with_export[EXPORT_UNITS[0]].decode())
+        self.assertEqual([words[i + 1] for i, w in enumerate(words) if w == '--tenant'], [f't-int={SANDBOX_NAME}:internal', 't-ext=Shop: One, Ltd.:external'])
+        self.assertEqual(words[words.index('--out') + 1], f'{self.tmp}/ops/etc/callers.json')
+        # 单元里的命令行：包装脚本装在 $OPS_ROOT/bin 里，它旁边就是 onboard_client.py，换到本机的替身上跑得通。
+        self.assertEqual(words[2], f'{self.tmp}/ops/bin/callers_export.py')
+        self.key_file.write_text(f'ADMIN_API_KEY={ADMIN_KEY}\n')
+        words[words.index('--key-file') + 1] = str(self.key_file)
+        words[words.index('--admin-url') + 1] = self.stub.url
+        done = subprocess.run([sys.executable, '-I', *words[2:]], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(stat.S_IMODE(Path(words[words.index('--out') + 1]).stat().st_mode), 0o640)
+        # 写了一部分、或没有 CALLERS_FILE：拒绝，不生成。
+        for extra in ({'CALLERS_EXPORT_ADMIN_URL': 'http://127.0.0.1:3000'}, {**export, 'CALLERS_FILE': ''}, {**export, 'CALLERS_EXPORT_TENANTS': ''}):
+            bad = ops(**extra)
+            self.assertEqual(bad.returncode, 2, extra)
+            self.assertIn('ops.env', bad.stderr)
+        bad = ops(**{**export, 'CALLERS_EXPORT_TENANTS': 'a=A:partner'})
+        self.assertNotEqual(bad.returncode, 0)
+
+    def test_the_bundle_carries_the_wrapper_and_the_example_documents_the_keys(self):
+        self.assertIn('install/install', text('deploy/install/make-bundle.sh'))
+        example = text('deploy/install/ops.env.example')
+        for name in ('CALLERS_EXPORT_ADMIN_URL', 'CALLERS_EXPORT_KEY_FILE', 'CALLERS_EXPORT_TENANTS', 'CALLERS_EXPORT_ONCALENDAR'):
+            self.assertIn(name, example)
+        # 例子里写的值，一旦取消注释就能被生成器接受。
+        live = {m.group(1): m.group(2) for m in re.finditer(r"^#(CALLERS_EXPORT_[A-Z_]+)=(.*)$", example, re.M)}
+        self.assertEqual(set(live), {'CALLERS_EXPORT_ADMIN_URL', 'CALLERS_EXPORT_KEY_FILE', 'CALLERS_EXPORT_TENANTS', 'CALLERS_EXPORT_ONCALENDAR'})
+        shell = subprocess.run(['bash', '-c', '. /dev/stdin; printf "%s\\n" "$CALLERS_EXPORT_ADMIN_URL" "$CALLERS_EXPORT_KEY_FILE" "$CALLERS_EXPORT_TENANTS" "$CALLERS_EXPORT_ONCALENDAR"'],
+                               input='\n'.join(f'{k}={v}' for k, v in live.items()), capture_output=True, text=True)
+        url, key, tenants, oncal = shell.stdout.split('\n')[:4]
+        done, units = OpsSide.units_with(self, '--callers-file', '/opt/idp-gateway/ops/etc/callers.json', '--callers-export-admin-url', url, '--callers-export-key-file', key,
+                                         '--callers-export-tenants', tenants, '--callers-export-oncalendar', oncal)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 class Proxies(unittest.TestCase):

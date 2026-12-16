@@ -12,6 +12,8 @@
 后三段可以不写（旧的五段写法照常）；写了看守操作员口的端口就多一项 keeper_ops（回环地址、名字 keeper-ops.idp.test、池的 CA），
 写了 Fabric 状态口的端口（要有服务端证书名）就多一项 fabric_status（回环地址、那个名字、池的 CA；只给出站池）。控制台出示的客户端证书与读限流服务、
 gateway-authz 的是同一张。
+--callers-export-admin-url/-key-file/-tenants [--callers-export-oncalendar]：每天导出一次调用方名单的两个单元（idp-gateway-ops-callers-export.service 与 .timer）；
+三项一起给才生成（还要 --callers-file），不给就只有四个单元，输出与没有这个功能时一字不差。租户用分号隔开：`ID=名字:internal|external;ID=名字:external`（名字里不能有分号）。
 --callers-file：控制台的 --callers-file（onboard_client.py export-callers 写的名单，ADR-0032 决策 7）；不给就不加这一项，单元与没有它时一字不差。
 
 池清单按控制台 domain.ParsePools 的形状写；证书和 CA 指向池自己的 <ROOT>/pki（目录 0755、*.crt 0644，私钥 0600 属池的账号，控制台只读公开的那几个）。
@@ -102,6 +104,29 @@ SystemCallArchitectures=native
 CapabilityBoundingSet=
 AmbientCapabilities=
 '''
+
+
+TENANT_ID = re.compile(r'^[A-Za-z0-9._:-]+$')
+
+
+def export_tenants(spec):
+    """`ID=名字:kind;ID=名字:kind` -> [(id, 名字, kind)]。名字可以有空格、冒号和非 ASCII 字符，不能有分号；kind 取最后一个冒号之后。真正的校验在 onboard_client.py。"""
+    out = []
+    for part in spec.split(';'):
+        tid, eq, rest = part.partition('=')
+        name, colon, kind = rest.rpartition(':')
+        assert eq and colon and TENANT_ID.match(tid) and kind in ('internal', 'external') and name.strip() == name and 1 <= len(name.encode()) <= 128 \
+            and not any(ord(c) < 0x20 or 0x7f <= ord(c) < 0xa0 for c in name), \
+            f'CALLERS_EXPORT_TENANTS：{part!r} 不合格，要写成 ID=租户名:internal 或 ID=租户名:external，几个租户用分号隔开'
+        out.append((tid, name, kind))
+    assert len({t[0] for t in out}) == len(out), 'CALLERS_EXPORT_TENANTS：同一个租户写了两次'
+    return out
+
+
+def unit_word(w):
+    """一个词写进 ExecStart= 的样子：整个用双引号括起来，里面的反斜杠、双引号、% 和 $ 照 systemd 的规矩转义（空格与非 ASCII 字符原样）。"""
+    w = w.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$')
+    return f'"{w}"'
 
 
 def units(a):
@@ -238,11 +263,81 @@ TimeoutStopSec=60
 [Install]
 WantedBy=multi-user.target
 '''
+
+    if a.callers_export_admin_url or a.callers_export_key_file or a.callers_export_tenants:
+        files.update(callers_export_units(a, root))
     for name, text in sorted(files.items()):
         path = os.path.join(a.out_dir, name)
         with open(path, 'w', encoding='utf-8', newline='') as f:
             f.write(text)
         print('written', path)
+
+
+# 每天导出一次调用方名单（ADR-0032 决策 7；所有者 2026-12-16 同意的常设安排：每天只读一次生产 Gatekeeper 的管理接口，不写那边）。
+# 要读 root 才读得了的密钥文件、写 root:控制台组 的名单，所以以 root 跑；加固到不需要任何 capability：
+#   - 进程的组就是控制台的组（Group=），新文件天生是 root:控制台组，不要 chown，也就没有换了文件而控制台读不了的空档；
+#   - $OPS_ROOT/etc 属 root、0750，root 作为属主就能写，不要 CAP_DAC_OVERRIDE；密钥文件 0600 属 root，同理；
+#   - ProtectHome=tmpfs 把 /root 与 /home 清空，再只把密钥文件那一个文件以只读绑进来。
+CALLERS_EXPORT_UNIT = 'idp-gateway-ops-callers-export'
+DEFAULT_ONCALENDAR = '*-*-* 04:20:00'
+
+
+def callers_export_units(a, root):
+    assert a.callers_export_admin_url and a.callers_export_key_file and a.callers_export_tenants, \
+        'CALLERS_EXPORT_ADMIN_URL、CALLERS_EXPORT_KEY_FILE、CALLERS_EXPORT_TENANTS 要一起写'
+    assert a.callers_file, '导出要有 CALLERS_FILE（写到哪里）'
+    assert a.callers_file.startswith(root + '/etc/'), 'CALLERS_FILE 要在 $OPS_ROOT/etc/ 里'
+    m = re.match(r'^https?://([^/:@\s]+)(:\d+)?/?$', a.callers_export_admin_url)
+    assert m, f'CALLERS_EXPORT_ADMIN_URL 写成 http(s)://主机[:端口]（login-consent 的根，不带 /admin/api），得到 {a.callers_export_admin_url!r}'
+    assert os.path.isabs(a.callers_export_key_file) and not re.search(r'[\s"%$\\]', a.callers_export_key_file), 'CALLERS_EXPORT_KEY_FILE 要是绝对路径，不含空白、引号、% 、$ 与反斜杠'
+    oncal = a.callers_export_oncalendar or DEFAULT_ONCALENDAR
+    assert oncal.isprintable() and '\n' not in oncal, 'CALLERS_EXPORT_ONCALENDAR 不合格'
+    tenants = export_tenants(a.callers_export_tenants)
+    loopback = m.group(1) == 'localhost' or m.group(1).startswith('127.')
+    words = [f'{root}/bin/callers_export.py', '--key-file', a.callers_export_key_file, '--admin-url', a.callers_export_admin_url, '--out', a.callers_file]
+    for tid, name, kind in tenants:
+        words += ['--tenant', f'{tid}={name}:{kind}']
+    # 第一个词（脚本）不用引号括，免得看着像参数；别的词一律括。
+    exec_start = '/usr/bin/python3 -I ' + words[0] + ' \\\n    ' + ' \\\n    '.join(unit_word(w) for w in words[1:])
+    # Gatekeeper 在本机（回环）时只放行回环：这个单元读到的只有那一个地址。
+    net = 'IPAddressDeny=any\nIPAddressAllow=localhost\n' if loopback else ''
+    harden = HARDEN.replace('ProtectHome=yes\n', 'ProtectHome=tmpfs\nBindReadOnlyPaths=' + a.callers_export_key_file + '\n')
+    harden += 'RestrictSUIDSGID=yes\nProtectProc=invisible\nProcSubset=pid\nProtectHostname=yes\nSystemCallFilter=@system-service\nSystemCallFilter=~@privileged @resources\n'
+    service = f'''# 调用方名单的导出（onboard_client.py export-callers，每天由 {CALLERS_EXPORT_UNIT}.timer 起；手动：systemctl start {CALLERS_EXPORT_UNIT}.service）。
+# 读生产 Gatekeeper 的管理接口（只 GET：每个租户的客户端列表），写 {a.callers_file}（root:{a.console_group}、0640，原子换文件）；Gatekeeper 那边什么也不写。
+# 管理密钥只从 {a.callers_export_key_file} 里取 ADMIN_API_KEY 那一行（callers_export.py），不用 EnvironmentFile=：那个文件里还有别的项目的密钥。
+# 任何一步失败：退出码不是 0，journal 里有一行原因，旧名单原样在（控制台继续用它）。
+
+[Unit]
+Description=IDP Gateway operations console: export the callers list from Gatekeeper (read-only)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+Group={a.console_group}
+UMask=0027
+ExecStart={exec_start}
+TimeoutStartSec=120
+ReadWritePaths={root}/etc
+RestrictAddressFamilies=AF_INET AF_INET6
+{net}{harden}'''
+    timer = f'''# 每天导出一次调用方名单：本机时间 {oncal}，再随机晚最多 30 分钟（Persistent：关机错过了，开机后补一次）。
+# 关掉：systemctl disable --now {CALLERS_EXPORT_UNIT}.timer。
+
+[Unit]
+Description=IDP Gateway operations console: daily callers list export
+
+[Timer]
+OnCalendar={oncal}
+RandomizedDelaySec=30min
+Persistent=true
+Unit={CALLERS_EXPORT_UNIT}.service
+
+[Install]
+WantedBy=timers.target
+'''
+    return {f'{CALLERS_EXPORT_UNIT}.service': service, f'{CALLERS_EXPORT_UNIT}.timer': timer}
 
 
 def main():
@@ -259,6 +354,8 @@ def main():
     u.add_argument('--bodies-retention-days', default='')
     u.add_argument('--jwks-file', default='')
     u.add_argument('--callers-file', default='')
+    for k in ('admin-url', 'key-file', 'tenants', 'oncalendar'):
+        u.add_argument('--callers-export-' + k, default='')
     u.add_argument('--otlp-listen', default='')
     u.add_argument('--otlp-tokens-file', default='')
     u.add_argument('--jwks-user', default='idp-ops-jwks')

@@ -379,7 +379,7 @@
 
 「调用方」页和请求日志里把调用方的 `sub`（Gatekeeper 的客户端 id）显示成名字，靠一份名单文件。名单由 `gk/onboard_client.py export-callers` 从 Gatekeeper 读出来写成，控制台只读它，没有改它的口。
 
-**这条命令要读生产 Gatekeeper（`gk.idp.xyz`）的管理接口，每次跑都要所有者当次的同意，以前的同意不算。** 它只读（每个租户读一次客户端列表），不改 Gatekeeper；但它用的是管理密钥。
+**这条命令要读生产 Gatekeeper（`gk.idp.xyz`）的管理接口，手工每次跑都要所有者当次的同意，以前的同意不算；唯一的例外是下面「每天自动导出」的定时器（所有者 2026-12-16 同意的常设安排，只有它）。** 它只读（每个租户读一次客户端列表），不改 Gatekeeper；但它用的是管理密钥。
 
 在装机包的目录里，用 root，管理密钥只从环境变量读，不进命令行和 shell 历史：
 
@@ -395,6 +395,46 @@ chown root:idp-ops-console /opt/idp-gateway/ops/etc/callers.json && chmod 0640 /
 `--admin-url` 是 login-consent 的根地址，不带 `/admin/api`。`--tenant` 每个要列的租户写一次，`internal` 或 `external` 是页面上的分类；租户不存在就拒绝，什么也不写。`--out` 原子写（先写临时文件再改名），权限 `0640`，覆盖旧的；组属主脚本不管，要自己改成控制台的组（上面第三行），否则控制台读不到（属主 root、组 root、`0640`）。控制台拒绝符号链接和组或别人可写的文件。
 
 接上控制台：`ops.env` 加 `CALLERS_FILE=/opt/idp-gateway/ops/etc/callers.json`（只能是 `$OPS_ROOT/etc/` 里的文件），跑一遍 `ops`（把已有文件的属主与权限放对；单元里多一行 `--callers-file`），换进新的控制台单元，重启控制台。**先导出、再写这一项**：不写，页面是「没有配置」；写了而文件还不在，页面是「读不到」（`the file does not exist`，每次请求再试一次，文件一出现就读到）。名单变了控制台自己重读，之后重新导出不用重启。两处量到的细节：文件已经被组可写时控制台报 `must not be writable by group or others`，`ops` 把权限改成 0640 之后控制台**不会马上重读**（它按文件的大小和修改时间判断变没变，改权限不算）：`touch` 一下那个文件，或重新导出一次。名单里没有的调用方页面照常显示它的 `sub`。
+
+#### 每天自动导出（所有者 2026-12-16 同意的常设安排）
+
+`install.sh <ops.env> ops` 在 `ops.env` 写了下面的键时，多生成两个单元：`idp-gateway-ops-callers-export.service`（oneshot）和 `idp-gateway-ops-callers-export.timer`，同样只生成在 `$OPS_ROOT/units/`，不装、不启用。定时器每天一次（缺省本机时间 04:20，再随机晚最多 30 分钟；关机错过了开机后补一次）起这个服务，服务就是上面那条 `export-callers`：**每天用管理密钥读一次生产 Gatekeeper 的管理接口（每个租户的客户端列表，只 GET），那边什么也不写**，把名单原子地写到 `CALLERS_FILE`（`root:<控制台组>`、`0640`）。控制台自己重读（每次导出是一个新文件，`generated_at` 也变，所以内容没变也会被当成新的），不用重启。不写这些键，`ops` 的输出与没有这个功能时一字不差，也不会往 `$OPS_ROOT/bin/` 里多放脚本。
+
+| `ops.env` 的键 | 意思 |
+|---|---|
+| `CALLERS_EXPORT_ADMIN_URL` | Gatekeeper login-consent 的根，不带 `/admin/api`。宿主机上是 `http://127.0.0.1:3000` |
+| `CALLERS_EXPORT_KEY_FILE` | 一个 env 风格的文件，里面有 `ADMIN_API_KEY=…` 一行（可带 `export `、可整个括在引号里）。宿主机上就是 Gatekeeper 的 `/root/idp/idp-gatekeeper/deploy/compose/.env`。**只取这一行**：脚本 `callers_export.py` 自己读它，密钥只放进唯一一个子进程（`onboard_client.py`）的环境变量，不打印、不写任何地方；单元里没有 `EnvironmentFile=`，那个文件里别的密钥不会进进程 |
+| `CALLERS_EXPORT_TENANTS` | 要导出的租户，**用分号隔开**，每个 `ID=名字:internal` 或 `ID=名字:external`。名字里可以有空格、冒号和中文（`t1=IDP Gateway 沙箱联调:internal`），不能有分号；整个值用单引号括起来。写进单元时每个词都加了引号，空格和 `$`、`%` 不会被拆或被 systemd 展开 |
+| `CALLERS_EXPORT_ONCALENDAR` | 可空。systemd 的日历写法，缺省 `*-*-* 04:20:00`（本机时间） |
+| `CALLERS_FILE` | 上面已有的那一项，导出写到这里；写了导出的键就必须写它 |
+
+`ops` 还把 `callers_export.py` 和 `onboard_client.py` 放进 `$OPS_ROOT/bin/`（`0755`，root 的）：单元指向这里，不指向安装包的目录，包删了也照常跑。
+
+**单元怎么加固的。** 它以 root 跑（要读 root 才读得了的密钥文件、写 `root:控制台组` 的名单），但不需要任何 capability：`Group=` 是控制台的组，新文件天生就是 `root:<控制台组>`（所以不用 chown，也没有「文件换了、控制台还读不了」的空档）；`$OPS_ROOT/etc` 属 root、`0750`，root 作为属主就能写；密钥文件 `0600` 属 root，同理。`CapabilityBoundingSet=` 与 `AmbientCapabilities=` 都是空的，`NoNewPrivileges`，`ProtectSystem=strict` 且只有 `$OPS_ROOT/etc` 可写，`ProtectHome=tmpfs`（`/root`、`/home` 清空）再用 `BindReadOnlyPaths=` 只把密钥文件那一个文件绑进来，`PrivateTmp`、`PrivateDevices`、`RestrictAddressFamilies=AF_INET AF_INET6`、`MemoryDenyWriteExecute`、`SystemCallFilter=@system-service` 去掉 `@privileged @resources`，`RestrictSUIDSGID`；Gatekeeper 在回环地址时再加 `IPAddressDeny=any` 与 `IPAddressAllow=localhost`。在开发机上不是 root，用用户级的 systemd（去掉 `User=`、`Group=`，路径换到不在 `/tmp`、`/home`、`/run/user` 下的目录，因为 `PrivateTmp` 与 `ProtectHome` 把它们藏起来）把这整套加固加上替身 Gatekeeper 真起过：名字、引号、绑一个文件进 `ProtectHome=tmpfs`、写名单、缺密钥行时的失败都对。**没有在开发机上验过的**：真的以 `User=root`、空的 capability 集在宿主机上写 `root:控制台组` 的文件（理由在上面，要在宿主机上看一次 `ls -l` 才算数）、`/root` 下那个真的密钥文件被绑进来、`IPAddressAllow=localhost` 在宿主机的内核上放行 `127.0.0.1:3000`、定时器真的到点起。
+
+**失败是看得见的，旧名单原样在。** 密钥那一行缺或是空的、读不了密钥文件、Gatekeeper 连不上或答错、租户不存在：服务以非 0 退出，journal 里有一行原因（不含密钥；`callers-export: failed … the names file is unchanged`，前面一行是 `onboard_client.py` 自己说的原因），`systemctl status` 是 `failed`。`onboard_client.py` 先读完所有租户才换文件，所以失败时旧文件一个字节没动，控制台继续用它。**控制台页面不会因为导出失败而报：** 它判「名单旧了」只看名单里的 `generated_at`，超过 30 天才说「名单可能旧了」，不看文件的修改时间。每天一次的节奏下，这条线是连着失败三十天才亮；所以导出失败要看 systemd（下面的 `systemctl status`），不要等页面。阈值不用改。
+
+**装、启用、手动跑、看结果、关掉。**
+
+```
+install /opt/idp-gateway/ops/units/idp-gateway-ops-callers-export.{service,timer} /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now idp-gateway-ops-callers-export.timer      # 只启用定时器，服务不用 enable
+systemctl start idp-gateway-ops-callers-export.service           # 手动跑一次，同一个单元；oneshot，跑完才返回
+systemctl status idp-gateway-ops-callers-export.service          # 上次的结果：Result、退出码
+journalctl -u idp-gateway-ops-callers-export.service -n 20       # 一次导出说了什么
+systemctl list-timers idp-gateway-ops-callers-export.timer       # 下次什么时候跑
+systemctl disable --now idp-gateway-ops-callers-export.timer     # 关掉：以后不自动读 Gatekeeper
+```
+
+**已经装着控制台的机器上加这个功能：**
+
+1. 宿主机上的 `ops.env` 加四项（`CALLERS_FILE` 已经有就不用再加）：`CALLERS_EXPORT_ADMIN_URL=http://127.0.0.1:3000`、`CALLERS_EXPORT_KEY_FILE=/root/idp/idp-gatekeeper/deploy/compose/.env`、`CALLERS_EXPORT_TENANTS='<id>=<名字>:internal;<id>=<名字>:external'`，`CALLERS_EXPORT_ONCALENDAR` 要改时间才写。
+2. 用新的包跑 `install.sh <ops.env> ops`。控制台、日志、登录那四个单元的字节不变（`diff` 与现在 `$OPS_ROOT/units/` 里的应该一样）；`$OPS_ROOT/bin/` 多两个脚本，`$OPS_ROOT/units/` 多两个单元。
+3. `install` 两个单元到 `/etc/systemd/system/`，`systemctl daemon-reload`。
+4. `systemctl enable --now idp-gateway-ops-callers-export.timer`。
+5. 手动起一次：`systemctl start idp-gateway-ops-callers-export.service`，期望退出 0。
+6. 验：`ls -l /opt/idp-gateway/ops/etc/callers.json` 是 `-rw-r----- root idp-ops-console`；文件里的 `generated_at` 是刚才；控制台「调用方」页的名单状态是新的生成时间，不用重启；`journalctl -u idp-gateway-ops-callers-export.service -n 5` 里没有密钥；`systemctl list-timers` 有下次的时间。
 
 ### 从 `4a8367a` 的包升级到这一版（ADR-0032）
 

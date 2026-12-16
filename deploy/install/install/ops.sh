@@ -39,6 +39,18 @@ OTLP_LISTEN="${OTLP_LISTEN:-}"
 # 可空：调用方名单（ADR-0032 决策 7）。写了才给控制台加 --callers-file；不写，页面是「没有配置」。写了而文件还不在，页面是「读不到」，所以先导出再写这一项。
 CALLERS_FILE="${CALLERS_FILE:-}"
 [ -z "$CALLERS_FILE" ] || [ "$(dirname "$CALLERS_FILE")" = "${OPS_ROOT%/}/etc" ] || { echo "ops.env：CALLERS_FILE 写 \$OPS_ROOT/etc/ 里的一个文件（例如 $OPS_ROOT/etc/callers.json）：那个目录只有 root 写、控制台组读" >&2; exit 2; }
+# 可空：每天导出一次调用方名单的定时器（所有者 2026-12-16 同意的常设安排：每天只读一次生产 Gatekeeper 的管理接口）。三项一起写才生成两个单元
+# （idp-gateway-ops-callers-export.service 与 .timer，只生成在 $OPS_ROOT/units/，不装、不启用），还要有 CALLERS_FILE；都不写，输出与没有这个功能时一字不差。
+# CALLERS_EXPORT_TENANTS 用分号隔开几个租户：ID=名字:internal|external;ID=名字:external（名字里可以有空格、冒号和非 ASCII 字符，不能有分号）。
+CALLERS_EXPORT_ADMIN_URL="${CALLERS_EXPORT_ADMIN_URL:-}"; CALLERS_EXPORT_KEY_FILE="${CALLERS_EXPORT_KEY_FILE:-}"; CALLERS_EXPORT_TENANTS="${CALLERS_EXPORT_TENANTS:-}"
+CALLERS_EXPORT_ONCALENDAR="${CALLERS_EXPORT_ONCALENDAR:-}"
+CALLERS_EXPORT=
+if [ -n "$CALLERS_EXPORT_ADMIN_URL$CALLERS_EXPORT_KEY_FILE$CALLERS_EXPORT_TENANTS$CALLERS_EXPORT_ONCALENDAR" ]; then
+  for v in CALLERS_EXPORT_ADMIN_URL CALLERS_EXPORT_KEY_FILE CALLERS_EXPORT_TENANTS CALLERS_FILE; do
+    [ -n "${!v}" ] || { echo "ops.env：写了调用方名单的定时导出，$v 也要写（CALLERS_EXPORT_ADMIN_URL、CALLERS_EXPORT_KEY_FILE、CALLERS_EXPORT_TENANTS、CALLERS_FILE 一起写）" >&2; exit 2; }
+  done
+  CALLERS_EXPORT=1
+fi
 [[ "$LOG_RETENTION_DAYS" =~ ^[0-9]{1,3}$ ]] || { echo "ops.env：LOG_RETENTION_DAYS 写天数" >&2; exit 2; }
 # 可空：头与正文文件自己的保留天数（ADR-0033），不能比 LOG_RETENTION_DAYS 长；不写就与请求日志一样。
 LOG_BODIES_RETENTION_DAYS="${LOG_BODIES_RETENTION_DAYS:-}"
@@ -140,6 +152,11 @@ ops)
   # 二进制和页面。页面整个换：旧的带哈希的资源文件不留。
   install -m 0755 "$HERE/ops/bin/gateway-console" "$HERE/ops/bin/gateway-logd" "$R/bin/"
   install -m 0755 "$HERE/bin/gateway-control" "$R/bin/gateway-control"
+  # 名单的定时导出要的两个脚本：放在 $R/bin/（root 的），单元不指向安装包的目录（包可以删）。
+  if [ -n "$CALLERS_EXPORT" ]; then
+    install -m 0755 "$HERE/install/callers_export.py" "$HERE/gk/onboard_client.py" "$R/bin/"
+    [ -e "$CALLERS_EXPORT_KEY_FILE" ] || echo "ops: $CALLERS_EXPORT_KEY_FILE 在这台机器上还没有：导出单元起来时才读它（这里不读）" >&2
+  fi
   rm -rf "$R/ui.new"; cp -r "$HERE/ops/ui" "$R/ui.new"; find "$R/ui.new" -type d -exec chmod 0755 {} +; find "$R/ui.new" -type f -exec chmod 0644 {} +
   rm -rf "$R/ui.old"; [ ! -e "$R/ui" ] || mv "$R/ui" "$R/ui.old"; mv "$R/ui.new" "$R/ui"; rm -rf "$R/ui.old"
 
@@ -241,8 +258,12 @@ ENV
     --console-user "$CONSOLE_USER" --console-group "$CONSOLE_GROUP" --logd-user "$LOGD_USER" --logd-group "$LOGD_GROUP" \
     --public-origin "$PUBLIC_ORIGIN" --issuer "$ISSUER" --audience "$AUDIENCE" --jwks-url "$JWKS_URL" --jwks-file "$JWKS_FILE" --jwks-user "$JWKS_USER" \
     --console-listen "$CONSOLE_LISTEN" --logd-listen "$LOGD_LISTEN" --pools "$(IFS=,; echo "${LOGPOOLS[*]}")" \
-    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${LOG_BODIES_RETENTION_DAYS:+--bodies-retention-days "$LOG_BODIES_RETENTION_DAYS"} ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"} ${OTLP_ARGS[@]+"${OTLP_ARGS[@]}"}
+    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${LOG_BODIES_RETENTION_DAYS:+--bodies-retention-days "$LOG_BODIES_RETENTION_DAYS"} ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"} ${CALLERS_EXPORT:+--callers-export-admin-url "$CALLERS_EXPORT_ADMIN_URL" --callers-export-key-file "$CALLERS_EXPORT_KEY_FILE" --callers-export-tenants "$CALLERS_EXPORT_TENANTS" ${CALLERS_EXPORT_ONCALENDAR:+--callers-export-oncalendar "$CALLERS_EXPORT_ONCALENDAR"}} ${OTLP_ARGS[@]+"${OTLP_ARGS[@]}"}
   chmod 0644 "$R"/units/*.service
+  [ -z "$CALLERS_EXPORT" ] || chmod 0644 "$R"/units/idp-gateway-ops-callers-export.timer
+  if [ -n "$CALLERS_EXPORT" ]; then
+    echo "ops: 调用方名单的定时导出：$R/units/idp-gateway-ops-callers-export.{service,timer} 已生成（没有装、没有启用）；它每天读一次生产 Gatekeeper 的管理接口（README「调用方名单」的定时导出）" >&2
+  fi
   [ "$NEGRESS_PLAIN" = 0 ] || echo "ops: $NEGRESS_PLAIN 个出站池的 site.env 没有 OPS_AUTHZ_PORT：它们在控制台里能看，出站页的撤销与封禁答 revoker_not_configured" >&2
   cat <<MSG
 ops: $R 就绪。往下（每一步都可以单独回退，见 README「运维控制台」）：
@@ -258,6 +279,7 @@ MSG
   ;;
 ops-status)
   read_pools
+  [ -z "$CALLERS_EXPORT" ] || { printf '%-28s %s\n' idp-gateway-ops-callers-export.timer "$(systemctl is-active idp-gateway-ops-callers-export.timer 2>&1 || true)"; systemctl list-timers idp-gateway-ops-callers-export.timer --no-pager 2>/dev/null | sed -n 1,2p || true; }
   for u in logd jwks console login; do printf '%-28s %s\n' "idp-gateway-ops-$u" "$(systemctl is-active "idp-gateway-ops-$u.service" 2>&1 || true)"; done
   for spec in "console $CONSOLE_LISTEN" "login $LOGIN_LISTEN"; do
     n="${spec%% *}"; a="${spec#* }"; printf '%-28s %s\n' "$n 监听 $a" "$(curl -s --noproxy '*' -m 2 -o /dev/null -w '%{http_code}' "http://$a/ops/" || echo 无)"
