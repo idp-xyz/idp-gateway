@@ -458,7 +458,7 @@ systemctl disable --now idp-gateway-ops-callers-export.timer     # 关掉：以�
 | `sfintl` | `KEEPER_OPS_PORT=9652`；`KEEPER_OPS_ROLLBACK=1` 同上 |
 | `wanbexpress`（Fabric） | `KEEPER_OPS_PORT=9653`、`FABRIC_OPS_PORT=29111`。**不要写** `KEEPER_OPS_ROLLBACK`：`install.sh` 拒绝（写这个池的只有 gateway-fabric，ADR-0032 决策 11），控制台对有 `fabric_status` 的池也不给回滚 |
 
-端口数字只是例子。`KEEPER_OPS_ROLLBACK=1` 开不开是所有者的决定：开了，控制台的操作员能在页面上把这个池回滚到历史里到过 ACTIVE 的一条（热换，不重启网关，看守最多做 90 秒），写进发布历史和控制台的审计。不开就只读。这两个池可以先只写 `KEEPER_OPS_PORT`，以后再加 `KEEPER_OPS_ROLLBACK=1`、重做单元、重启看守。
+端口数字只是例子。`KEEPER_OPS_ROLLBACK=1` 开不开是所有者的决定：开了，控制台的操作员能在页面上把这个池回滚到历史里到过 ACTIVE 的一条（热换，不重启网关，看守最多做 90 秒），写进发布历史和控制台的审计。不开就只读。这两个池可以先只写 `KEEPER_OPS_PORT`，以后再加 `KEEPER_OPS_ROLLBACK=1`、重做单元、重启看守。**网关容器用 `local`/`none` 驱动（OTLP 的第二阶段）的池，回到没有 `otlp:` 的旧发布会让它一条请求也不记：看守的口答 422 `would_lose_records` 挡下，发布列表里那几条没有回滚的按钮**（见「从「头与正文走 syslog」的包升级到 OTLP 通道」一节的「回滚不会让一个池没有请求记录」）。
 
 **3. 每个池（一个一个来；先 `sfintl`，再 `ingress`，最后 Fabric 的 `wanbexpress`）。** 用新包的 `install/install.sh`，root：
 
@@ -631,6 +631,8 @@ grep -Eq '^ +otlp:' $ROOT/pool/config/config.yaml && echo '在跑的配置里有
 
 这条是第二阶段的次序所依据的：驱动是 `local` 而在跑的配置里没有 `otlp:`，就没有任何请求记录（2026-12-10 宿主机上入口池有过三分半钟这样的状态：发布失败，容器却已经换了驱动）。反方向相反：从 OTLP 退回 syslog 时先重建容器（驱动回 syslog），再发布不带 `otlp` 的配置。发布之前的预检：`install.sh <site.env> config` 之后，`start` 的发布自己会在一个临时容器里加载并核对摘要，失败就停在那里，容器没动。**发布也不会再因为网关列出的顺序不同而失败：** 网关把 `accessLog.remove` 当集合，同一份配置每次加载列出的顺序不一样（入口池的 `[http.path, url.query]`：14 次加载 9 次一种、5 次另一种），发布器比的摘要以前就会因此约一半的时候对不上（宿主机上两次 `FAILED`）；`gateway-control` 现在把它排序再算摘要（`tests/integration/bodies/run.py digest` 用宿主机的入口规格复现过）。升级用的 `layout` 先把新的 `gateway-control` 换进 `$ROOT/bin/`，`start` 用的就是它。
 
+**回滚不会让一个池没有请求记录（看守的口和命令行都查，ADR-0033「没演练过的几条路」F）。** 网关容器的驱动是 `local` 或 `none`（第二阶段）的池，请求记录只经在跑的配置里的 `otlp:`。发布历史里更早的发布没有它（更早的连记录字段都没有）：回到那样的一条，驱动还是 `local`，从那以后一条都不记，没有任何一处会说。所以**目标没有 `accessLog.otlp`、在用的配置有、网关容器的驱动不是 `syslog`（或读不到）的回滚被挡下**：控制台的回滚口答 422 `would_lose_records`（池没有被碰过，历史里没有多一条），`gateway-control rollback --to` 退出码 3，原因里写着先把容器换回 `syslog` 驱动、或回到一条有 `otlp:` 的发布。读不到驱动同样挡下：看守的口在页面背后，操作员看不见宿主机，宁可挡；命令行上的人看得见，所以命令行可以明说 `--allow-losing-records`（结果里有一句警告），并且要给 `--compose-project <池名>` 才读得到驱动（看守的单元本来就带它）。发布列表（`GET /v1/ops/releases`）多两个字段：`log_driver`，和每条的 `would_lose_records`；页面据此在那几条上不给「回滚到这一版」的按钮，只写「不能回到这一版」和为什么，不让人点了确认才失败。只有看守开了回滚、在用的那一条有 `otlp:`、驱动不是 `syslog` 时才有标记。**没有被守的：** 带 `--with-restart` 的命令行回滚（驱动是容器的创建参数，重启进程不换它，规则同样适用但没有接上）；Fabric 的发布（`gateway-fabric` 不知道驱动，它的 `pool-base.json` 带不带 `bodies_otlp` 由 `fabric` 步骤定；Fabric 的池也不开看守的回滚）；`install.sh start` 本来就按次序做：要去掉 `otlp:` 的池先重建成 syslog 驱动、再发布（演练：入口池和 SF 池从 `local` 切到 `RECORD_BODIES=0`，每 0.1 秒量一次容器的驱动和在跑的配置，没有一次是「驱动不是 syslog 而配置里没有 `otlp:`」）。
+
 **步骤。**
 
 0. 备份：三个 `site.env`、`ops.env`、`/etc/systemd/system/idp-gateway-*.service`、每个池的 `$ROOT/deploy/compose/.env` 和 `$ROOT/control/snapshots/pool.yaml`。记下每个池的发布历史。
@@ -638,7 +640,7 @@ grep -Eq '^ +otlp:' $ROOT/pool/config/config.yaml && echo '在跑的配置里有
 2. **每个池 `install.sh <site.env> layout`**：做 `$ROOT/secrets/otlp-token`（没有才做，0600）、`.env`；入口池把规格加上 `pool.bodies_otlp` 写进 `control/ingress-spec.json`（你写的规格文件不动）。**不碰容器。**
 3. **`install.sh <ops.env> ops`**：写 `$OPS_ROOT/otlp/tokens`（每个 OTLP 池一行 `池 令牌`，0400，属 logd 的账号），生成的 `idp-gateway-ops-logd.service` 多 `--otlp-listen … --otlp-tokens-file …` 和 `After=… docker.service`（接收口的地址要 docker 起来才有）。**换进去**：`install -m 0644 $OPS_ROOT/units/idp-gateway-ops-logd.service /etc/systemd/system/`；`systemctl daemon-reload`；`systemctl restart idp-gateway-ops-logd`。**logd 先于网关**：网关切过去之前接收口要在。验证：`ss -lnt | grep 4318`；`curl -s -o /dev/null -w '%{http_code}\n' -X POST http://172.17.0.1:4318/otlp/x/y` 是 404（口在，路径不认）；logd 的标准错误里有 `OTLP/HTTP on 172.17.0.1:4318 for pools …`。logd 重启的那 1 秒左右没有请求记录。
 4. **每个池，一个一个来（先出站、再入口）**，看守先停：`systemctl stop <POOL_NAME>-keep.service`；`install.sh <site.env> config`（入口池：编译器对带 OTLP 的规格编；出站池：编译器对包里的承运商规格加上本机的签发者、主机名和 OTLP 编，与手写文件逐项相同加 OTLP 段）；`NOTE='adr-0033 otlp' install.sh <site.env> start`（**次序保证没有一刻没有记录：** 在跑的网关配置里还没有 `otlp:` 时，`start` 先不重建网关容器，先热发布带 `otlp` 的配置（标准输出仍走 syslog，副本被 logd 按标记丢掉，记录经 OTLP 来），缺省（第一阶段）到此为止，容器一个都不重建；选了 `local`/`none` 才在**发布成功了**之后、最后重建网关容器换日志驱动与环境变量（并多等 OTLP 地址的出口规则放行和导出队列排空）；发布失败它在那里就停，容器没动、驱动没换，池还在原来的通道上。`confirm` 等一次性容器再跑一遍，历史多一条）；`install.sh <site.env> units <目录>` 并把 `<POOL_NAME>-keep.service` 换进 `/etc/systemd/system/`（文件列表多了 `logging-otlp.yml`、`otlp-env.yml`，看守的 `--compose-file` 要跟着变），`daemon-reload`，`systemctl start <POOL_NAME>-keep.service`。
-5. **Fabric 的池 `wanbexpress`：配置只在 Fabric 下一次发布时变，所以次序不同。** 先 `OTLP_STDOUT=syslog`（不换驱动）：`layout`；`install.sh <site.env> fabric`（重做 `pool-base.json`，多 `bodies_otlp`；要 `FABRIC_CLIENT_CSR` 还在，见上面「接上 gateway-fabric 的池」）；`systemctl restart <POOL_NAME>-fabric.service`；停看守、对着新的文件列表手工 `docker compose -p <POOL_NAME> $(…) up -d agentgateway`（`start` 对它拒绝）、重做单元、起看守。**配置里有了 `otlp:` 才能把驱动换成 `local`**（Fabric 发布一次之后：`grep -c 'otlp:' $ROOT/pool/config/config.yaml` 是 1），再把 `site.env` 的 `OTLP_STDOUT` 去掉（缺省 `local`）、`layout`、同样手工重建网关容器、重做单元。**换驱动在配置之前，这个池的请求就没有任何记录**（驱动是 `local`，logd 看不到标准输出，OTLP 的段还没发布）。这一半**没有演练**。
+5. **Fabric 的池 `wanbexpress`：配置只在 Fabric 下一次发布时变，所以次序不同，整套在 [下面「宿主机上万邦池接下来要做的」](#宿主机上万邦池接下来要做的) 里，演练过。** 要点：第一阶段（`OTLP_STDOUT` 缺省）不重建任何容器；`start` 对它拒绝（退出码 3），第二阶段换驱动用 `install.sh <site.env> gateway-recreate`；`fabric` 之前要先 `config`（不然 `fabric` 停在核对上，见下）；配置里有了 `otlp:` 才能换驱动，`gateway-recreate` 自己查（没有就拒绝，退出码 3）。
 6. **验证**（每个池）：`grep -c 'otlp:' $ROOT/pool/config/config.yaml` 是 1；发一个请求（放行的、令牌坏的各一个），几秒后 `tail -n1 $OPS_ROOT/logs/<池>/<今天>.jsonl` 有 `"req_id"`；`grep <req_id> …bodies.jsonl` 里正文是整个的（`body_truncated` 是 false，`body_size` 与正文字节数相符）；logd 的计数行里 `otlp_requests`、`otlp_records` 在涨，`otlp_rejected` 是 `{}`，`dropped` 里 `otlp_copy`（标准输出的副本，按标记丢掉）与请求数相当，`line_split` 不再涨；**空闲的池上 `otlp_records`、`line_split`、`not_wanted` 不会自己涨**（看守每分钟读一次配置，那一读不记，见下面「装机之后发现的」）。**令牌很长的请求（真的 Gatekeeper 令牌，头 96、载荷 520 个字符）在 `masked` 里是 `Bearer <头>.<载荷>.****`，整个看得见**（以前的 600 个字符的预算会把收尾的 `.****` 截掉，logd 的守卫随后写 `[redacted:bearer]`：控制台上看不到令牌里的 `sub`、`tenant_id`、`jti`；这一版 syslog 通道的预算也放宽到 1100 个字符，每个 JWT 的头与载荷分别设上限，超过的写 `...`，`.****` 总是在）。
 7. 控制台：`/ops/` 的请求详情读 `<日>.bodies.jsonl` 的一行，一行最多约 9 MB（两个 2 MiB 的正文加转义），控制台读一行的上限是 16 MiB，够。多 MB 的正文在页面里怎么显示要看控制台那一半（见 ADR）。
 
@@ -659,6 +661,7 @@ grep -Eq '^ +otlp:' $ROOT/pool/config/config.yaml && echo '在跑的配置里有
 **每一步的退回。**
 
 - **单个池回 syslog 通道：** 去掉 `site.env` 的 `OTLP_ADDR`（和 `OTLP_STDOUT`），停看守，`layout`、`config`、`start`（网关容器重建一次，约 1 到 1.5 秒 502），重做单元换进去，起看守。演练：出站池这样回去之后，同一个 logd 一边收 OTLP（入口池）一边收 syslog（出站池），每个请求各一条，元数据行同样的字段有值。
+- **第二阶段回第一阶段（接 Fabric 的池也一样）：** 去掉 `OTLP_STDOUT`，`layout`，停看守，`install.sh <site.env> gateway-recreate`（驱动回 syslog，`otlp:` 还在在用的配置里，不用守卫），接 Fabric 的池再 `fabric`（重做单元），手写发布的池 `units`，换单元、起看守。演练：见下面「宿主机上万邦池接下来要做的」（约 1.5 秒 502，旧容器收尾那几秒里的请求没有记录）。
 - **logd：** 不写 `OTLP_LISTEN` 重新跑 `ops`，换回单元，重启。**这时还在 OTLP 上的池的记录就没有人收了**（网关重试 3 次后丢）：先退池，再退 logd。
 - **令牌换新：** 删 `$ROOT/secrets/otlp-token`，`layout`、`config`、`start`（网关配置里的路径换了），`ops`，重启 logd；中间两边对不上的那段记录丢掉。
 
@@ -668,7 +671,7 @@ grep -Eq '^ +otlp:' $ROOT/pool/config/config.yaml && echo '在跑的配置里有
 - 入口池一个 1 MiB 的 JSON 请求（经桥到一个回显的应用）：请求与应答两个方向的正文都整个记下来（`body_truncated` false，大小一致）。出站池的 1 MiB 请求被签名器拒绝（413，它的上限是 1 MiB）：这一条没有记下的东西可看，不算。
 - 每个请求在天文件里一次（82 个 `req_id` 全不同，没有写两遍的）；无效令牌的签名段在 bodies 文件和天文件里 0 次。
 - 混合：一个池 OTLP、一个池 syslog，同一个 logd：入口池 4 行、出站池 3 行，各自的 `req_id` 都在；logd 计数行里 `otlp_copy` 是入口池标准输出的副本数。
-- 没有做：真机；systemd 与 root 下的单元；Fabric 的池（只在 Fabric 套件上量了「重启不重发」，OTLP 的切换没有走）；`ops` 脚本本身没有跑（单元和令牌文件的生成靠契约测试）；从容器里够到 `172.17.0.1:4318` 是演练里的网关容器做到的，没有另外在宿主机的防火墙下量。
+- 没有做：真机；systemd 与 root 下的单元；Fabric 的池的 OTLP 切换已经演练（`fabric_otlp_rehearsal.py`，见下面「宿主机上万邦池接下来要做的」）；`ops` 脚本本身没有跑（单元和令牌文件的生成靠契约测试）；从容器里够到 `172.17.0.1:4318` 是演练里的网关容器做到的，没有另外在宿主机的防火墙下量。
 
 ### 装机之后发现的：看守的回读被记了正文（ADR-0033 末尾那一节）
 
@@ -694,13 +697,61 @@ grep -Eq '^ +otlp:' $ROOT/pool/config/config.yaml && echo '在跑的配置里有
 
 **每一步重启什么：** 下面每种都是 `layout`、`config`、`start`（都在看守停着的时候），再 `units`、起看守，与 OTLP 一节的次序相同；`start` 的发布是热发布，网关不重启。只有第 3 种的第二阶段重建网关容器。
 
-1. **入口池。** `site.env` 加 `RECORD_BODIES=0`（规格文件里不要写 `record_bodies`，`layout` 拒绝两处都写）；`layout` 把它写进 `control/ingress-spec.json`，`config` 编，`start` 发布。没有容器被重建，没有 502。
+1. **入口池。** `site.env` 加 `RECORD_BODIES=0`（规格文件里不要写 `record_bodies`，`layout` 拒绝两处都写）；`layout` 把它写进 `control/ingress-spec.json`，`config` 编，`start` 发布。没有容器被重建，没有 502。演练（`otlp_switch_rehearsal.py --scenario d`，入口池，限流服务、桥、桥后面的替身应用，真的看守，每 0.25 秒一个探测）：完整的 `layout`、`config`、`start`（看守停着，之后 `units`、起看守）：**关**：62 个探测全是 200，没有容器被重建（只有一次性的 `confirm`、`egress`、`place` 重跑），发布历史多一条，快照没有 `req_id`、`req_body`、`otlp`、`filter:`，在用的配置里记录字段是 0，之后的请求在 bodies 文件里不多一行；**规格文件自己写了 `record_bodies` 时 `layout` 拒绝**（退出码 2，原因是「入口规格 … 里写了 record_bodies，请删掉它，只用 site.env 的 RECORD_BODIES」），`control/ingress-spec.json`、`.env`、快照一个字节没变；**再打开**（去掉键）：62 个探测全是 200，没有容器被重建，字段回来（syslog 通道），请求又记。
 2. **手写发布的出站池，syslog 通道。** 同上。演练（`tests/integration/bodies/record_bodies_rehearsal.py`，顺丰池，从 `2a3a289` 的包装起，每 0.25 秒一个探测）：切到不记 6.5 秒，56 个探测全是 200；发布历史多一条（`ACTIVE`，上一条 `SUPERSEDED`）；网关容器没有重建（只有一次性的 `confirm`、`egress`、`place`、`signer-egress` 重跑）；之后 3 个调用方请求在天文件里有行、没有 `req_id`、bodies 文件一行都没多，`docker logs` 里的网关行没有 `req_id`，最长 439 字节；看守 `IN_SYNC`。去掉键再来一遍就是打开：又一条历史，请求又有 `req_id` 与 bodies 行，56 个探测全是 200。
-3. **在 OTLP 上的出站池（或入口池）切到不记。** `site.env` 去掉 `OTLP_ADDR` 与 `OTLP_STDOUT`，加 `RECORD_BODIES=0`（`LOGD_ADDR` 留着：网关的行仍去 logd），`layout`、`config`、`start`。次序不用另想，`start` 已经是对的：驱动是 `local` 或 `none`（第二阶段）时，叠加文件换回 `logging.yml`，`start` 先重建网关容器（驱动回 syslog；这一刻在跑的配置里还有 `otlp:`，所以记录照旧经 OTLP 来，标准输出的副本被 logd 按标记丢掉），**然后**才发布不记的配置：没有哪一刻是 `local` 驱动而配置里没有 `otlp:`、也没有 syslog。代价是重建那一次的约 1 到 1.5 秒 502（演练：57 个探测里 6 个 502，都在重建那 1.5 秒；发布历史多一条；之后的请求没有 `req_id`，看守 `IN_SYNC`）。第一阶段（`OTLP_STDOUT=syslog`，没换过驱动）的池没有重建，只是热发布。之后可以再跑一次 `install.sh <ops.env> ops` 并重启 `idp-gateway-ops-logd`，把这个池从 `$OPS_ROOT/otlp/tokens` 里去掉（不做也不出错，logd 只是还认那个令牌）；`$ROOT/secrets/otlp-token` 留着，以后再切回 OTLP 沿用它。
-4. **接 Fabric 的池。** `site.env` 加 `RECORD_BODIES=0`；`layout`、`config`（重做手写快照，供 `fabric` 核对与 `fabric-rollback`）、`install.sh <site.env> fabric`（`pool-base.json` 里写 `record_bodies: false`，并核对「编出来的」与快照相同），重启 `gateway-fabric`。**网关配置要到 Fabric 的下一次发布意图才变**（`gateway-fabric` 重启不会重发）；这之前网关照旧记。控制台这段时间的样子：池清单（`ops` 重写之后）说「不记」，而这期间的新请求仍有 `req_id`，详情照常读得到（详情只看请求有没有 `req_id`：有就去读 bodies 文件，没有且池清单说不记才写「这个池不记」，没有且池清单说记才写「上线之前」）；发布之后的请求没有 `req_id`，写「这个池不记」。所以 **`ops` 要在 Fabric 发布之后再跑**，池清单与网关才同时说一样的话；先跑也只是页面比网关早说不记。
+3. **在 OTLP 上的出站池（或入口池）切到不记。** `site.env` 去掉 `OTLP_ADDR` 与 `OTLP_STDOUT`，加 `RECORD_BODIES=0`（`LOGD_ADDR` 留着：网关的行仍去 logd），`layout`、`config`、`start`。次序不用另想，`start` 已经是对的：驱动是 `local` 或 `none`（第二阶段）时，叠加文件换回 `logging.yml`，`start` 先重建网关容器（驱动回 syslog；这一刻在跑的配置里还有 `otlp:`，所以记录照旧经 OTLP 来，标准输出的副本被 logd 按标记丢掉），**然后**才发布不记的配置：没有哪一刻是 `local` 驱动而配置里没有 `otlp:`、也没有 syslog。代价是重建那一次的约 1 到 1.5 秒 502（演练：57 个探测里 6 个 502，都在重建那 1.5 秒；发布历史多一条；之后的请求没有 `req_id`，看守 `IN_SYNC`；`otlp_switch_rehearsal.py --scenario c` 对 SF 池又走了一遍，70 个探测 6 个 502，旧容器收尾那几秒里 64 个答 200 的探测有 16 个没有请求行，这是一次性的）。**整个过程中每 0.1 秒量一次网关容器的驱动和在用的配置里有没有 `otlp:`：没有一次是「驱动不是 syslog 而配置里没有 `otlp:`」**（入口池从 `local` 切到 `RECORD_BODIES=0` 也一样）。第一阶段（`OTLP_STDOUT=syslog`，没换过驱动）的池没有重建，只是热发布。之后可以再跑一次 `install.sh <ops.env> ops` 并重启 `idp-gateway-ops-logd`，把这个池从 `$OPS_ROOT/otlp/tokens` 里去掉（不做也不出错，logd 只是还认那个令牌）；`$ROOT/secrets/otlp-token` 留着，以后再切回 OTLP 沿用它。
+4. **接 Fabric 的池。** `site.env` 加 `RECORD_BODIES=0`；`layout`、`config`（重做手写快照，供 `fabric` 核对与 `fabric-rollback`）、`install.sh <site.env> fabric`（`pool-base.json` 里写 `record_bodies: false`，并核对「编出来的」与快照相同），重启 `gateway-fabric`。**网关配置要到 Fabric 的下一次发布意图才变**（`gateway-fabric` 重启不会重发）；这之前网关照旧记。整套演练过（`fabric_otlp_rehearsal.py --scenario b`，上面「宿主机上万邦池接下来要做的」的 D）。控制台这段时间的样子：池清单（`ops` 重写之后）说「不记」，而这期间的新请求仍有 `req_id`，详情照常读得到（详情只看请求有没有 `req_id`：有就去读 bodies 文件，没有且池清单说不记才写「这个池不记」，没有且池清单说记才写「上线之前」）；发布之后的请求没有 `req_id`，写「这个池不记」。所以 **`ops` 要在 Fabric 发布之后再跑**，池清单与网关才同时说一样的话；先跑也只是页面比网关早说不记。
 5. **控制台的池清单。** 每种都要 `install.sh <ops.env> ops`（重写 `pools.json`）、重启 `idp-gateway-ops-console`，页面才说「不记」；不跑它，网关不记了，页面还说记。
 
-**已经写下的文件：** `<池>/<日>.bodies.jsonl` 与天文件里的 `req_id` 不动，留到保留期（`--bodies-retention-days`、14 天）到期；控制台继续能读到这些旧的请求的头与正文。**退回（打开）：** 去掉 `RECORD_BODIES`（或写 `1`），同样的步骤；要回到 OTLP 就按上面「切到 OTLP 通道」的次序再加 `OTLP_ADDR`。
+**已经写下的文件：** `<池>/<日>.bodies.jsonl` 与天文件里的 `req_id` 不动，留到保留期（`--bodies-retention-days`、14 天）到期；控制台继续能读到这些旧的请求的头与正文。**退回（打开）：** 去掉 `RECORD_BODIES`（或写 `1`），同样的步骤；**要回到 OTLP（并回到第二阶段），在同一次 `start` 里一起做：去掉 `RECORD_BODIES`，加 `OTLP_ADDR` 和 `OTLP_STDOUT=local`，`layout`、`config`、`start`（看守停着）、`units`、起看守**：这条路演练过（SF 池，`--scenario c`）：在跑的网关里没有 `otlp:`，`start` 先不重建容器、先发布带 `otlp` 的配置（标准输出仍走 syslog 驱动），等出口规则放行 OTLP 地址、等 3 秒，才重建网关换成 `local` 驱动；85 个探测 6 个 502（1.5 秒），旧容器收尾那几秒里 79 个答 200 的探测有 20 个没有请求行；之后的请求一次、整个、经 OTLP，发布历史多一条，看守 `IN_SYNC`。只回第一阶段（不要第二阶段）就不写 `OTLP_STDOUT`：热发布，没有容器被重建，没有 502（入口池 63 个探测，每一个都有请求行）。
+
+### 宿主机上万邦池接下来要做的
+
+万邦池（`wanbexpress`）由 `gateway-fabric` 发布，在用的配置里还没有记录字段：Fabric 的池只在 Fabric 发布一条意图时才换配置。目标：所有者下一次触发 Fabric 发布，**这一次发布**就把池带到头与正文走 OTLP 的状态。下面每一步都在开发机上用真的安装脚本、真的 `gateway-fabric`（从生成的单元的 `ExecStart` 起）、真的看守、真的 docker 网关、一个按 Fabric 的做法发意图的替身 Fabric 走过（`tests/integration/bodies/fabric_otlp_rehearsal.py --scenario a`，和 `--scenario b` 管 `RECORD_BODIES=0`）。**不是验收**；没有碰宿主机；没有 root 和 systemd（单元用生成的文件里的命令行起，`ops` 在非 root 下跑过）；承运商、PDP、Fabric 是替身；开发机的 `127.0.0.1` 会丢超过 1472 字节的 UDP 数据报，演练里 logd 另听在 `::1`，宿主机不用（`udpcheck.py`）。数字是那一次的：probes 每 0.25 秒一个。
+
+**起点（宿主机现在的样子，演练里照着做的）：** 池由 8d9bd01 的包装起、Fabric 发布过两条意图（配置没有任何记录字段）；`layout`、`config`、`fabric` 已用当前 `main` 的包跑过，`gateway-fabric` 和看守在当前的二进制上；`gateway-logd` 已经在听 OTLP（别的池在用）。新包是带 `gateway-recreate` 和回滚检查的这一版。
+
+**A. 所有者触发 Fabric 发布之前，你可以先做的（第一阶段，不重建任何容器，请求路径不受影响）。** 每一步重启什么写在括号里。
+
+1. 备份 `site.env`、`$ROOT/deploy/compose/.env`、`$ROOT/control/snapshots/pool.yaml`、`$ROOT/fabric/pool-base.json`、`$ROOT/fabric/units/`、`$ROOT/pool/config/config.yaml`（演练里它的 sha 前后对照）。记下 `grep -c req_id $ROOT/pool/config/config.yaml`（现在是 0）、`docker ps` 里各容器的启动时间、`python3 <新包>/install/mkfabric.py open $ROOT/fabric/state/state.json`（要是 `0`：没有没结束的发布）。
+2. `site.env` 加一行 `OTLP_ADDR=<与 ops.env 的 OTLP_LISTEN 相同>`（`LOGD_ADDR` 本来就在；**不写 `OTLP_STDOUT`**：写了就是第二阶段）。别的池的 `OTLP_ADDR` 是什么，这个池就写什么。
+3. `install.sh <site.env> layout`（不碰容器：换 `$ROOT/bin/*`、做 `$ROOT/secrets/otlp-token`、整份重写 `.env`；演练 0.1 秒）。
+4. `install.sh <site.env> config`（**一定在 `fabric` 之前**：它重做手写快照，加上 OTLP 段；不发布、不动 Fabric 发的在用的配置。演练里先跑 `fabric` 再跑 `config`，`fabric` 停在「编出来的与池里在用的不同」，退出码非零，pool-base.json 已经被写成新的但池里什么都没动；所以顺序是 `config` 先）。
+5. `install.sh <ops.env> ops`（写 `$OPS_ROOT/otlp/tokens` 里这个池的一行；生成的 logd 单元带 `--otlp-listen`、`--otlp-tokens-file`，与现在装着的 `diff` 一下，应当相同）。然后 `systemctl restart idp-gateway-ops-logd`（**logd 先于网关**：令牌文件只在 logd 启动时读。logd 停的 0.8 秒里所有池的请求记录都没有：演练里 4 个探测没有行；挑安静的时候）。验证：`ss -lnt | grep <OTLP 端口>`；`curl -s -o /dev/null -w '%{http_code}\n' -X POST http://<OTLP_ADDR>/otlp/x/y` 是 404。
+6. `install.sh <site.env> fabric`（要 `FABRIC_CLIENT_CSR` 还在、PyYAML；重做 `$ROOT/fabric/pool-base.json`，多 `pool.bodies_otlp`，并核对「编出来的」与第 4 步的快照结构相同；池里什么都没动；演练 0.3 秒）。看 `grep -A2 bodies_otlp $ROOT/fabric/pool-base.json`：路径是 `/otlp/<LOG_POOL>/<令牌>`。
+7. `install.sh <site.env> units /tmp/units-check`（只生成，不装），与 `/etc/systemd/system/<POOL_NAME>*.service` `diff`：第一阶段两个单元（池、看守）**与现在装着的相同，不用换、看守不用重启**（演练：`identical`）。`$ROOT/fabric/units/<POOL_NAME>-fabric.service` 也应相同；不同就换它。
+8. `systemctl restart <POOL_NAME>-fabric.service`（第 1 步的 `open` 是 `0` 才做；`gateway-fabric` 停的 0.2 秒到几秒里 Fabric 的请求连不上，它会重试；**重启不重发**：它新读 `pool-base.json`，在用的配置一个字节不变）。`journalctl -u <POOL_NAME>-fabric.service` 没有错误。
+9. **验证什么都没变**（演练里逐项对过）：`sha256sum $ROOT/pool/config/config.yaml` 与第 1 步相同；`grep -c req_id` 还是 0、`grep -c 'otlp:'` 是 0；`state.json` 的代次没变；`docker ps` 各容器启动时间没变（网关容器没有被重建）；请求照常 200，也还照旧记（日志行没有 `req_id`，bodies 文件不增）；看守 `IN_SYNC`。演练里这一段有 0.25 秒一次的探测，全部 200。
+
+**B. Fabric 发布（所有者触发，任何一条意图，包括更新一条已有的）之后，马上验证：**
+
+- Fabric 一侧该意图是 `ACTIVE`；`$ROOT/fabric/state/state.json` 代次加一；`gateway-control releases --history-dir $ROOT/pool/history --pool <POOL_NAME> --config-dir $ROOT/pool/config` 多一条 `ACTIVE`（演练：从 POST 到 ACTIVE 3.0 秒）。
+- `grep -c req_id $ROOT/pool/config/config.yaml` 不是 0；`grep -Ec '^ +otlp:' …` 是 1；`grep -c 'filter:' …` 不是 0（回读的 `filter`）；`grep -c log_via …` 不是 0。整个池一起变（不是只有那一条路由）。网关容器没有重建（启动时间不变）。
+- 发一个放行的请求、一个令牌坏的请求，几秒后：`tail -n1 $OPS_ROOT/logs/wanbexpress/<今天>.jsonl` 有 `"req_id"`；`grep <req_id> …bodies.jsonl` 的正文是整个的（演练里 6000 个字符的请求正文，`body_truncated` 是 false，整个在；syslog 通道会截到 2000）；每个请求在天文件里一次、bodies 文件里一次。
+- logd 的计数行：`otlp_requests`、`otlp_records` 在涨，`otlp_rejected` 是 `{}`，`dropped.otlp_copy`（标准输出的副本被按标记丢掉）与请求数相当（演练：12 个请求，各一条记录，各一条被丢的副本；没有一个请求在天文件里两次）。
+- 看守 `IN_SYNC`（`journalctl -u <POOL_NAME>-keep` 或 `:<KEEPER_METRICS_LISTEN>/metrics`）。
+- 演练里发布前后每 0.25 秒一个探测：138 个全是 200；发布 2 秒之后的 28 个探测每一个都在天文件里有一行、都有 `req_id`（OTLP），没有丢。
+- 要是这个池 `site.env` 写了 `RECORD_BODIES=0`（见下面 D），`install.sh <ops.env> ops` 放到这一步之后再跑，页面与网关才同时说一样的话。
+
+**C. 要是它没有生效：**
+
+- **Fabric 的发布被挡下（422、409）或没有走到 ACTIVE：池原样不动。** 演练里（用 `tests/integration/fabric` 的 FB-04 那几种）：未知字段 `api_key`、不是目录里的上游、不对的 `target_id` 各答 422，过时的 `expected_generation` 答 409；之后配置、代次、`state.json` 的记录、发布历史、登记表、网关容器都与之前一样，池还在原来的通道上继续记（带 OTLP 的池：每个请求一次、整个、经 OTLP）。`UNKNOWN`、`PARTIAL`、`FAILED` 由 `gateway-fabric` 的对账收拾（Fabric ADR-0009），看 `journalctl -u <POOL_NAME>-fabric` 和 `state.json`。
+- **发布了，但记录没有来：** 先看 `grep -Ec '^ +otlp:'`（是 0：发布的不是新的 `pool-base`；回到第 6、8 步：`fabric`、重启 `gateway-fabric`，再让 Fabric 发一次）；再看 logd 的计数（`otlp_rejected` 里 `unknown_pool` 是令牌文件里没有这个池的一行：第 5 步没做或 logd 没重启）；再看网关容器到 `<OTLP_ADDR>` 通不通（`docker exec <网关容器> …` 没有 shell；看 `docker logs <网关容器>` 里 `Export.Failed`，和 `docker logs <POOL_NAME>-egress-watch-1` 里有没有 `pinned <OTLP_ADDR>`）。
+- **回到发布之前的通道：** `site.env` 去掉 `OTLP_ADDR`，`layout`、`config`、`fabric`、重启 `gateway-fabric`，再等 Fabric 的下一次发布（它从没有 `bodies_otlp` 的 `pool-base.json` 编，池回到 syslog 通道的记录；要完全不记再加 `RECORD_BODIES=0`，见 D）。立刻要回、不等 Fabric 的，只有 `start --force-hand-snapshot`（见「单一写入者的守卫」），不建议。Fabric 的池没有看守的回滚口（`KEEPER_OPS_ROLLBACK` 对它拒绝）。
+
+**D. 要是这个池不要记（`RECORD_BODIES=0`）：** `site.env` 加 `RECORD_BODIES=0`（与 `OTLP_ADDR` 不能一起，`install.sh` 拒绝）；`layout`、`config`、`fabric`（`pool-base.json` 写 `record_bodies: false`）、重启 `gateway-fabric`；Fabric 发布一次后，在用的配置**一个记录字段都没有**。演练：准备 5.8 秒，在用的配置不变；一次 Fabric 发布（1.7 秒到 ACTIVE）之后 `req_id`、回读的 `filter`、`otlp:` 都是 0，没有容器被重建，之后的请求不在 bodies 文件里多一行、天文件里没有 `req_id`；`install.sh <ops.env> ops` 之后池清单写 `record_bodies: false`。再打开（去掉这个键，同样的步骤，Fabric 再发布一次）：记录字段回来（syslog 通道，正文截到 2000 个字符），每个请求一次；再关一次（从在记的池关掉）：字段又全没有。三次发布 145 个探测全是 200，没有一次 5xx。
+
+**E. 第二阶段（可选，挑没有调用方的时候）：网关容器的日志驱动换成 `local`**（标准输出的副本不再进 syslog，logd 不再被几百个数据报淹，见上面「标准输出的那一份」）。**前提：在用的配置里已经有 `otlp:`（B 做完）**，因为驱动是 `local` 而配置里没有 `otlp:` 时没有任何请求记录。`install.sh start` 对 Fabric 的池拒绝，所以换驱动用 `gateway-recreate`，**不要手打 `docker compose … up -d agentgateway`**：它与 `gateway-recreate` 做的 `docker compose -p <池名> <文件列表> up -d agentgateway` 是同一条命令，但手打要自己拼文件列表（`site.env` 现在说的那一组叠加文件）、自己查在用的配置有没有 `otlp:`、自己等出口规则放行 OTLP 地址和导出队列排空；少一样就是「容器换了而记录没了」。
+
+1. `site.env` 加 `OTLP_STDOUT=local`（`none` 同理，但 `docker logs` 就读不到网关的行了）。
+2. `systemctl stop <POOL_NAME>-keep.service`（看守的 `--compose-file` 列表是旧的，容器一停它会按旧的起回来）。
+3. `install.sh <site.env> layout`（`.env` 不变，文件列表多 `logging-otlp.yml`、`otlp-env.yml`）。
+4. `install.sh <site.env> gateway-recreate`：先查在用的配置里有 `otlp:`（没有就拒绝，退出码 3，什么都没动），等出口规则放行 OTLP 地址、再等 3 秒让队列里的记录发出去，然后只重建网关的容器（`docker compose up -d agentgateway`：compose 看到创建参数变了才重建；`place`、`egress` 这两步一次性的容器随之重跑，`gateway-authz`、`pdp-mtls`、`front`、`netns` 不动），等回读口 200。演练：整步 11.0 秒，其中 502 有 4 到 5 个探测（约 1 到 1.25 秒），旧容器收尾的那几秒里答 200 的请求没有记录（演练：46 个答 200 的探测里 20 个，约 5 秒；这是网关导出器先关、副本又被 logd 丢掉的缘故，与「标准输出的那一份」里量过的一致，所以挑没有调用方的时候）。
+5. `install.sh <site.env> fabric`（重做 `$ROOT/fabric/units/`：池、看守的单元的文件列表带上新的两个叠加文件；它也核对一遍并重写 `pool-base.json`，没有害处），把 `$ROOT/fabric/units/<POOL_NAME>.service` 和 `<POOL_NAME>-keep.service` 换进 `/etc/systemd/system/`，`systemctl daemon-reload`，`systemctl start <POOL_NAME>-keep.service`。
+6. 验证：`docker inspect -f '{{.HostConfig.LogConfig.Type}}' <POOL_NAME>-agentgateway-1` 是 `local`；`docker logs <POOL_NAME>-egress-watch-1` 有 `pinned <OTLP_ADDR>`；发请求，一次、整个、经 OTLP；看守 `IN_SYNC`。演练里这之后又让 Fabric 发布了一次：`otlp:` 还在，驱动仍是 `local`，请求照记（`pool-base.json` 带着 `bodies_otlp`，Fabric 每次发布都从它编）。
+7. 退回：`site.env` 去掉 `OTLP_STDOUT`，`layout`，停看守，`gateway-recreate`（驱动回 syslog，`otlp:` 在配置里，不用守卫；演练：约 1.5 秒 502，旧容器收尾那几秒的记录没有），`fabric`，换单元，起看守。在这之后配置里的 `otlp:` 仍在，标准输出的副本被 logd 按标记丢掉。
+
+**这套演练没有走到的、要知道的：** 真机（root、systemd 的单元怎么重启、`systemctl restart` 的实际时间、容器到 `172.17.0.1:4318` 在宿主机防火墙下通不通）；真的 Fabric（替身用的是 mkpki 签的客户端证书、信封的形状照 `tests/integration/fabric`）；真的承运商（替身是池的 compose 网络里一个别名为 `carrier.rehearsal.example` 的容器，演练的包里承运商的名字与登记表里的上游换成了它，别的字节一样）；`ops` 在非 root 下跑过，账号和属主没有走；看守的回滚口不对 Fabric 的池开，所以回滚检查在入口池和 SF 池的演练里走（下面）。
 
 ### 大正文在控制台里（ADR-0033 工作包 4 的控制台一半）：宿主机上要手改的
 
