@@ -845,6 +845,49 @@ class CallersExport(unittest.TestCase):
         self.assertEqual([l for l in lines if l.startswith('Bind')], [f'BindReadOnlyPaths={self.key_file}'])
         self.assertFalse(re.search(r'^User=(?!root)', svc, re.M))
 
+    def test_a_key_file_root_cannot_read_as_owner_gets_one_capability_and_a_smaller_filesystem(self):
+        owner = 'uid 1002, mode 660'
+        done, plain = OpsSide.units_with(self, '--callers-file', UNIT_OUT, '--callers-export-admin-url', 'http://127.0.0.1:3000',
+                                         '--callers-export-key-file', '/root/idp/gk/.env', '--callers-export-tenants', 'a=A:internal')
+        done, capped = OpsSide.units_with(self, '--callers-file', UNIT_OUT, '--callers-export-admin-url', 'http://127.0.0.1:3000',
+                                          '--callers-export-key-file', '/root/idp/gk/.env', '--callers-export-tenants', 'a=A:internal', '--callers-export-key-owner', owner)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        before, after = plain[EXPORT_UNITS[0]], capped[EXPORT_UNITS[0]]
+        # 没有这一项：空集，与以前一字不差；有：恰好一项 capability，Ambient 仍是空的（root 起的服务不要它）。
+        self.assertIn('\nCapabilityBoundingSet=\n', before)
+        self.assertNotIn('CAP_', re.sub(r'#.*', '', before))
+        lines = [l for l in after.splitlines() if l and not l.startswith('#')]
+        self.assertEqual([l for l in lines if 'CAP_' in l], ['CapabilityBoundingSet=CAP_DAC_READ_SEARCH'])
+        self.assertIn('AmbientCapabilities=', lines)
+        self.assertIn('NoNewPrivileges=yes', lines)
+        # 原因写在单元里；换了属主之后的结果也写了。
+        self.assertIn(f'（{owner}）', after)
+        self.assertIn('再跑一遍 ops', after)
+        self.assertNotIn('uid 1002', before)
+        # 为这项 capability 收小的东西：shocker 用的两个系统调用、其它池所在的目录、几个只有 root 读的系统文件。
+        self.assertIn('SystemCallFilter=~open_by_handle_at name_to_handle_at', lines)
+        self.assertIn('TemporaryFileSystem=/opt/idp-gateway:ro', lines)
+        self.assertIn('BindReadOnlyPaths=/opt/idp-gateway/ops/bin', lines)
+        self.assertIn('BindPaths=/opt/idp-gateway/ops/etc', lines)
+        for d in ('/var', '/srv', '/mnt', '/media', '/boot'):
+            self.assertIn(f'TemporaryFileSystem={d}:ro', lines)
+        self.assertTrue([l for l in lines if l.startswith('InaccessiblePaths=') and '/etc/shadow' in l and '/etc/ssh' in l])
+        # 别的一行都没有变：去掉新增的行，就是没有它时的单元。
+        added = ('CapabilityBoundingSet=CAP_DAC_READ_SEARCH', 'SystemCallFilter=~open_by_handle_at name_to_handle_at', 'BindPaths=/opt/idp-gateway/ops/etc', 'BindReadOnlyPaths=/opt/idp-gateway/ops/bin')
+        rest = [l for l in after.splitlines() if not (l in added or l.startswith(('TemporaryFileSystem=', 'InaccessiblePaths=', '# 密钥文件在 ops', '# 它换了属主')))]
+        self.assertEqual(rest, [l for l in before.splitlines() if l != 'CapabilityBoundingSet='])
+        # 路径在 /var 下的 OPS_ROOT 或密钥文件：那个目录不换成空的。
+        done, under = OpsSide.units_with(self, '--callers-file', UNIT_OUT, '--callers-export-admin-url', 'http://127.0.0.1:3000',
+                                         '--callers-export-key-file', '/srv/gk/.env', '--callers-export-tenants', 'a=A:internal', '--callers-export-key-owner', owner)
+        self.assertNotIn('TemporaryFileSystem=/srv:ro', under[EXPORT_UNITS[0]])
+        analyze = shutil.which('systemd-analyze')
+        if analyze:
+            with tempfile.TemporaryDirectory() as tmp:
+                for name, text in capped.items():
+                    (Path(tmp) / name).write_text(text)
+                done = subprocess.run([analyze, 'verify', *[str(Path(tmp) / n) for n in EXPORT_UNITS]], capture_output=True, text=True)
+                self.assertEqual((done.returncode, done.stderr), (0, ''), done.stdout)
+
     def test_a_remote_gatekeeper_is_not_pinned_to_loopback(self):
         units, _ = self.unit_words(url='https://gk.example.test')
         self.assertNotIn('IPAddress', units[EXPORT_UNITS[0]])
@@ -1044,6 +1087,22 @@ class CallersExport(unittest.TestCase):
         done = subprocess.run([sys.executable, '-I', *words[2:]], capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(stat.S_IMODE(Path(words[words.index('--out') + 1]).stat().st_mode), 0o640)
+        # 密钥文件在 ops 这一步看来 root 不能以属主身份读它（不属 root，或属主没有读权限）：多一项 capability，原因写在单元里；root 的 0600 文件：空集。
+        self.assertNotIn(b'CAP_', re.sub(rb'#[^\n]*', b'', with_export[EXPORT_UNITS[0]]))  # 上面那个密钥文件在这台机器上不存在：不加
+        mine = self.tmp / 'owned-by-me.env'; mine.write_text('ADMIN_API_KEY=x\n'); mine.chmod(0o600)
+        done = ops(**{**export, 'CALLERS_EXPORT_KEY_FILE': str(mine)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        svc = (units_dir / EXPORT_UNITS[0]).read_text()
+        if os.getuid() == 0:
+            self.assertIn('\nCapabilityBoundingSet=\n', svc)
+        else:
+            self.assertIn('\nCapabilityBoundingSet=CAP_DAC_READ_SEARCH\n', svc)
+            self.assertIn(f'（uid {os.getuid()}, mode 600）', svc)
+            self.assertIn('CAP_DAC_READ_SEARCH', done.stderr)
+        mine.chmod(0o000)
+        done = ops(**{**export, 'CALLERS_EXPORT_KEY_FILE': str(mine)})
+        self.assertIn('\nCapabilityBoundingSet=CAP_DAC_READ_SEARCH\n', (units_dir / EXPORT_UNITS[0]).read_text())
+        mine.chmod(0o600)
         # 写了一部分、或没有 CALLERS_FILE：拒绝，不生成。
         for extra in ({'CALLERS_EXPORT_ADMIN_URL': 'http://127.0.0.1:3000'}, {**export, 'CALLERS_FILE': ''}, {**export, 'CALLERS_EXPORT_TENANTS': ''}):
             bad = ops(**extra)

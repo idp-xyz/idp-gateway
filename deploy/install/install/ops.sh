@@ -155,7 +155,18 @@ ops)
   # 名单的定时导出要的两个脚本：放在 $R/bin/（root 的），单元不指向安装包的目录（包可以删）。
   if [ -n "$CALLERS_EXPORT" ]; then
     install -m 0755 "$HERE/install/callers_export.py" "$HERE/gk/onboard_client.py" "$R/bin/"
-    [ -e "$CALLERS_EXPORT_KEY_FILE" ] || echo "ops: $CALLERS_EXPORT_KEY_FILE 在这台机器上还没有：导出单元起来时才读它（这里不读）" >&2
+    # 密钥文件 root 能以属主身份读（属 root、属主有读权限）：单元的 capability 集是空的。否则（别的项目的账号拥有它，例如 660 idp-vanity）：
+    # 单元只加 CAP_DAC_READ_SEARCH。这里只看属主和权限位，不读文件。之后文件的属主或权限变了：单元读不了，以同一句话失败，再跑一遍 ops。
+    CALLERS_EXPORT_KEY_OWNER=
+    if [ -e "$CALLERS_EXPORT_KEY_FILE" ]; then
+      read -r kuid kmode < <(stat -c '%u %a' "$CALLERS_EXPORT_KEY_FILE")
+      if [ "$kuid" != 0 ] || [ $(( 8#$kmode & 8#400 )) = 0 ]; then
+        CALLERS_EXPORT_KEY_OWNER="uid $kuid, mode $kmode"
+        echo "ops: $CALLERS_EXPORT_KEY_FILE 不属 root 或属主不可读（$CALLERS_EXPORT_KEY_OWNER）：导出单元多一项 CAP_DAC_READ_SEARCH（README「调用方名单」）" >&2
+      fi
+    else
+      echo "ops: $CALLERS_EXPORT_KEY_FILE 在这台机器上还没有：导出单元起来时才读它（这里不读）；它不是 root 的 0600 文件的话，文件放好之后再跑一遍 ops" >&2
+    fi
   fi
   rm -rf "$R/ui.new"; cp -r "$HERE/ops/ui" "$R/ui.new"; find "$R/ui.new" -type d -exec chmod 0755 {} +; find "$R/ui.new" -type f -exec chmod 0644 {} +
   rm -rf "$R/ui.old"; [ ! -e "$R/ui" ] || mv "$R/ui" "$R/ui.old"; mv "$R/ui.new" "$R/ui"; rm -rf "$R/ui.old"
@@ -258,7 +269,7 @@ ENV
     --console-user "$CONSOLE_USER" --console-group "$CONSOLE_GROUP" --logd-user "$LOGD_USER" --logd-group "$LOGD_GROUP" \
     --public-origin "$PUBLIC_ORIGIN" --issuer "$ISSUER" --audience "$AUDIENCE" --jwks-url "$JWKS_URL" --jwks-file "$JWKS_FILE" --jwks-user "$JWKS_USER" \
     --console-listen "$CONSOLE_LISTEN" --logd-listen "$LOGD_LISTEN" --pools "$(IFS=,; echo "${LOGPOOLS[*]}")" \
-    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${LOG_BODIES_RETENTION_DAYS:+--bodies-retention-days "$LOG_BODIES_RETENTION_DAYS"} ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"} ${CALLERS_EXPORT:+--callers-export-admin-url "$CALLERS_EXPORT_ADMIN_URL" --callers-export-key-file "$CALLERS_EXPORT_KEY_FILE" --callers-export-tenants "$CALLERS_EXPORT_TENANTS" ${CALLERS_EXPORT_ONCALENDAR:+--callers-export-oncalendar "$CALLERS_EXPORT_ONCALENDAR"}} ${OTLP_ARGS[@]+"${OTLP_ARGS[@]}"}
+    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${LOG_BODIES_RETENTION_DAYS:+--bodies-retention-days "$LOG_BODIES_RETENTION_DAYS"} ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"} ${CALLERS_EXPORT:+--callers-export-admin-url "$CALLERS_EXPORT_ADMIN_URL" --callers-export-key-file "$CALLERS_EXPORT_KEY_FILE" --callers-export-tenants "$CALLERS_EXPORT_TENANTS" ${CALLERS_EXPORT_KEY_OWNER:+--callers-export-key-owner "$CALLERS_EXPORT_KEY_OWNER"} ${CALLERS_EXPORT_ONCALENDAR:+--callers-export-oncalendar "$CALLERS_EXPORT_ONCALENDAR"}} ${OTLP_ARGS[@]+"${OTLP_ARGS[@]}"}
   chmod 0644 "$R"/units/*.service
   [ -z "$CALLERS_EXPORT" ] || chmod 0644 "$R"/units/idp-gateway-ops-callers-export.timer
   if [ -n "$CALLERS_EXPORT" ]; then

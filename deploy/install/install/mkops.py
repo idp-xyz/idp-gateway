@@ -303,11 +303,31 @@ def callers_export_units(a, root):
     net = 'IPAddressDeny=any\nIPAddressAllow=localhost\n' if loopback else ''
     harden = HARDEN.replace('ProtectHome=yes\n', 'ProtectHome=tmpfs\nBindReadOnlyPaths=' + a.callers_export_key_file + '\n')
     harden += 'RestrictSUIDSGID=yes\nProtectProc=invisible\nProcSubset=pid\nProtectHostname=yes\nSystemCallFilter=@system-service\nSystemCallFilter=~@privileged @resources\n'
+    key_note = a.callers_export_key_owner
+    if key_note:
+        # 密钥文件在 ops 这一步看来 root 不能以属主身份读它（别的项目的账号拥有它，例如 660 idp-vanity:idp-vanity）：给唯一一项 CAP_DAC_READ_SEARCH，
+        # 别的 capability 一个不给（root 起的服务，有效集就是边界集；AmbientCapabilities 对 root 服务没有用，仍然为空）。它让这个进程读得了、也进得了
+        # 它看得见的任何文件和目录，所以把看得见的东西收小：下面几行。
+        harden = harden.replace('CapabilityBoundingSet=\n', 'CapabilityBoundingSet=CAP_DAC_READ_SEARCH\n')
+        # open_by_handle_at 加这项 capability 能绕过挂载命名空间读底下整个文件系统（shocker），@system-service 里有它。
+        harden += 'SystemCallFilter=~open_by_handle_at name_to_handle_at\n'
+        hide = []
+        parent = os.path.dirname(root)
+        under = lambda path, base: path == base or path.startswith(base.rstrip('/') + '/')
+        # 其它池的私钥、各池的 secrets 在 OPS_ROOT 的上一级目录（缺省 /opt/idp-gateway）里：整个换成空的，只把要用的两个子目录绑回来。
+        if parent.count('/') >= 2 and not under(a.callers_export_key_file, parent):
+            hide.append(f'TemporaryFileSystem={parent}:ro\nBindReadOnlyPaths={root}/bin\nBindPaths={root}/etc\n')
+        for d in ('/var', '/srv', '/mnt', '/media', '/boot'):
+            if not under(root, d) and not under(a.callers_export_key_file, d) and not under(parent, d):
+                hide.append(f'TemporaryFileSystem={d}:ro\n')
+        harden += ''.join(hide) + 'InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow- -/etc/ssh -/etc/ssl/private -/etc/sudoers -/etc/sudoers.d\n'
+    cap_note = (f'# 密钥文件在 ops 这一步看来 root 不能以属主身份读它（{key_note}）：所以给了 CAP_DAC_READ_SEARCH 这一项 capability，别的没有（AmbientCapabilities 对 root 起的服务没有用，仍是空的）。\n'
+                '# 它换了属主或权限之后：单元读不了就以同一句话失败（cannot read the key file），旧名单原样在；再跑一遍 ops 重新决定。\n' if key_note else '')
     service = f'''# 调用方名单的导出（onboard_client.py export-callers，每天由 {CALLERS_EXPORT_UNIT}.timer 起；手动：systemctl start {CALLERS_EXPORT_UNIT}.service）。
 # 读生产 Gatekeeper 的管理接口（只 GET：每个租户的客户端列表），写 {a.callers_file}（root:{a.console_group}、0640，原子换文件）；Gatekeeper 那边什么也不写。
 # 管理密钥只从 {a.callers_export_key_file} 里取 ADMIN_API_KEY 那一行（callers_export.py），不用 EnvironmentFile=：那个文件里还有别的项目的密钥。
 # 任何一步失败：退出码不是 0，journal 里有一行原因，旧名单原样在（控制台继续用它）。
-
+{cap_note}
 [Unit]
 Description=IDP Gateway operations console: export the callers list from Gatekeeper (read-only)
 After=network.target
@@ -354,7 +374,7 @@ def main():
     u.add_argument('--bodies-retention-days', default='')
     u.add_argument('--jwks-file', default='')
     u.add_argument('--callers-file', default='')
-    for k in ('admin-url', 'key-file', 'tenants', 'oncalendar'):
+    for k in ('admin-url', 'key-file', 'tenants', 'oncalendar', 'key-owner'):
         u.add_argument('--callers-export-' + k, default='')
     u.add_argument('--otlp-listen', default='')
     u.add_argument('--otlp-tokens-file', default='')
