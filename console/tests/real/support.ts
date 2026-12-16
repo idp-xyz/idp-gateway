@@ -1,7 +1,7 @@
 // 「对着真的进程」那一组测试的共用件：控制口（架子的 tests/real/harness）、身份（代理按 cookie 选令牌）、
 // 一个测试一个会话（收集控制台报错与 CSP 违例，同 tests/helpers.ts 的 start，只是不连替身）。
 import { expect, type APIRequestContext, type BrowserContext, type Page } from "@playwright/test";
-import type { Session } from "../helpers";
+import { watchAssets, type Session } from "../helpers";
 
 export { expectClean, settled, waitContent } from "../helpers";
 
@@ -63,10 +63,7 @@ export async function begin(page: Page, context: BrowserContext, who: Who = "ope
     if (m.type() === "error" || m.type() === "warning") collected.console.push(`${m.type()}: ${m.text()}`);
   });
   page.on("pageerror", (e) => collected.errors.push(String(e)));
-  page.on("response", (r) => {
-    const u = new URL(r.url());
-    if (u.pathname.startsWith("/ops/") && !u.pathname.startsWith("/ops/v1/") && !u.pathname.startsWith("/ops/oauth2/") && r.status() >= 400) collected.failedAssets.push(`${r.status()} ${u.pathname}`);
-  });
+  watchAssets(page, collected);
   await page.addInitScript(() => {
     (window as unknown as { __csp: string[] }).__csp = [];
     document.addEventListener("securitypolicyviolation", (e) => {

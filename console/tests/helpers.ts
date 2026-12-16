@@ -27,6 +27,50 @@ export const SHOTS = path.resolve("test-results/screenshots");
 
 type Collected = { console: string[]; csp: string[]; errors: string[]; failedAssets: string[] };
 
+// 页面自己的静态文件（/ops/ 下、不是接口与登录代理）：每一个的结局（状态码或网络失败）按页面记下来，
+// 状态码 >= 400 和网络失败都算「静态文件没加载」。样式表没到的话，后面量出来的尺寸是浏览器默认的，要先说清这一点。
+const assetOutcomes = new WeakMap<Page, string[]>();
+export function watchAssets(page: Page, collected: { failedAssets: string[] }) {
+  const own = (url: string) => {
+    const u = new URL(url);
+    return u.pathname.startsWith("/ops/") && !u.pathname.startsWith("/ops/v1/") && !u.pathname.startsWith("/ops/oauth2/") ? u.pathname : null;
+  };
+  const outcomes: string[] = [];
+  assetOutcomes.set(page, outcomes);
+  page.on("response", (r) => {
+    const p = own(r.url());
+    if (!p) return;
+    outcomes.push(`${r.status()} ${p} ${r.headers()["content-type"] ?? "no content-type"} ${r.headers()["content-length"] ?? "no content-length"} bytes`);
+    if (r.status() >= 400) collected.failedAssets.push(`${r.status()} ${p}`);
+  });
+  page.on("requestfailed", (r) => {
+    const p = own(r.url());
+    if (!p) return;
+    const line = `failed ${p} (${r.failure()?.errorText ?? "unknown"})`;
+    outcomes.push(line);
+    collected.failedAssets.push(line);
+  });
+}
+
+// 量尺寸、量对比度之前先确认样式表真的生效了：没生效时每个控件都是浏览器默认大小，报出来的是一百多条「太小」，看不出原因。
+export async function requireStylesheet(page: Page) {
+  const state = await page.evaluate(() => {
+    const links = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'));
+    // 请求失败（连接被拒、被中止）的样式表没有规则；应答是 502 之类的也一样（它的内容不是样式）。
+    const rules = (l: HTMLLinkElement) => {
+      try {
+        return l.sheet?.cssRules.length ?? 0;
+      } catch {
+        return 0;
+      }
+    };
+    return { links: links.length, applied: links.filter((l) => rules(l) > 0).length };
+  });
+  if (state.links > 0 && state.applied === state.links) return;
+  const seen = (assetOutcomes.get(page) ?? []).filter((o) => o.includes(".css"));
+  throw new Error(`the page's stylesheet did not load: ${state.links === 0 ? "no stylesheet link in the document" : `${state.applied} of ${state.links} stylesheets have rules`}; requests seen: ${seen.length ? seen.join(", ") : "none for a .css file"}`);
+}
+
 // 一个测试一个会话：cookie 选情形并给出编号，替身后端按编号记这个测试发的 /v1 请求。
 export type Session = { page: Page; id: string; scenario: Scenario; collected: Collected };
 
@@ -38,10 +82,7 @@ export async function start(page: Page, context: BrowserContext, scenario: Scena
     if (m.type() === "error" || m.type() === "warning") collected.console.push(`${m.type()}: ${m.text()}`);
   });
   page.on("pageerror", (e) => collected.errors.push(String(e)));
-  page.on("response", (r) => {
-    const u = new URL(r.url());
-    if (u.pathname.startsWith("/ops/") && !u.pathname.startsWith("/ops/v1/") && !u.pathname.startsWith("/ops/oauth2/") && r.status() >= 400) collected.failedAssets.push(`${r.status()} ${u.pathname}`);
-  });
+  watchAssets(page, collected);
   // CSP 违例：浏览器拦下的内联样式、内联脚本、别的来源的字体都会在这里出现。
   await page.addInitScript(() => {
     (window as unknown as { __csp: string[] }).__csp = [];
@@ -179,6 +220,7 @@ export async function unnamedControls(page: Page): Promise<string[]> {
 // ---- 可点目标不小于 24×24 ----
 // 例外：正文里的行内链接（display: inline，WCAG 2.5.8 的行内例外）；看不见的（零尺寸、display:none）。
 export async function smallTargets(page: Page): Promise<string[]> {
+  await requireStylesheet(page);
   return page.evaluate(() => {
     const out: string[] = [];
     for (const el of Array.from(document.querySelectorAll<HTMLElement>("a[href], button, input:not([type=hidden]), select, textarea, summary, [role=tab]"))) {
@@ -195,6 +237,7 @@ export async function smallTargets(page: Page): Promise<string[]> {
 
 // ---- 渲染出来的文字对比度：每个有文字的元素，取它自己的字色与往上第一个不透明的底色 ----
 export async function lowContrastText(page: Page): Promise<string[]> {
+  await requireStylesheet(page);
   return page.evaluate(() => {
     const parse = (c: string): [number, number, number, number] => {
       const m = c.match(/rgba?\(([^)]+)\)/) ?? c.match(/color\(srgb ([^)]+)\)/);

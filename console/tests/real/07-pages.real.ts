@@ -34,3 +34,16 @@ test("the old bookmarks land on the new pages against the real console", async (
   }
   await expectClean(s);
 });
+
+// 样式表没到的页面：量出来的是浏览器默认尺寸（曾经在整套里出过一次，报了 108 个「太小」，看不出是样式没加载）。
+// 这里故意让样式表失败，两种方式都要说清楚是样式表的事、并带上状态或失败原因。
+for (const [how, expected] of [["answered 502", /stylesheet did not load.*502 \/ops\/assets\/.*\.css/], ["aborted", /stylesheet did not load.*failed \/ops\/assets\/.*\.css \(net::ERR_FAILED\)/]] as const) {
+  test(`the size check names a stylesheet that ${how}, instead of listing every control as small`, async ({ page, context }) => {
+    const s = await begin(page, context, "viewer");
+    await page.route("**/ops/assets/*.css", (route) => (how === "aborted" ? route.abort("failed") : route.fulfill({ status: 502, contentType: "text/plain", body: "bad gateway" })));
+    await visit(s, "#/requests");
+    await expect(page.locator("main h1")).toBeVisible();
+    await expect(smallTargets(page)).rejects.toThrow(expected);
+    await expect(lowContrastText(page)).rejects.toThrow(expected);
+  });
+}
