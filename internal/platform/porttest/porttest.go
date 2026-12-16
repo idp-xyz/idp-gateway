@@ -35,15 +35,17 @@ const (
 )
 
 var (
-	mu   sync.Mutex
-	held = map[int]*os.File{}
+	// lockDir is shared by every process on the machine (the Python suites use the same one); only this package's own test changes it.
+	lockDir = filepath.Join(os.TempDir(), "idp-gateway-porttest")
+	mu      sync.Mutex
+	held    = map[int]*os.File{}
 )
 
 // Reserve takes a port from [lo, hi) that is not in the kernel's ephemeral range, is not locked by another holder
 // (this or another process) and is bindable on loopback for both TCP and UDP right now. The returned release gives the
 // number back; a process that never calls it (a rig's main) keeps it until it exits, because the lock dies with it.
 func Reserve(lo, hi int) (port int, release func(), err error) {
-	dir := filepath.Join(os.TempDir(), "idp-gateway-porttest")
+	dir := lockDir
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return 0, nil, err
 	}

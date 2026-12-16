@@ -1,6 +1,7 @@
 package porttest
 
 import (
+	"math/rand"
 	"net"
 	"strconv"
 	"testing"
@@ -24,15 +25,20 @@ func TestAddressesAreDistinctOutsideTheEphemeralRangeAndFree(t *testing.T) {
 }
 
 func TestAReservedPortIsNotHandedOutAgainUntilReleased(t *testing.T) {
-	p, release, err := Reserve(30000, 30001)
+	// A lock directory of its own: two copies of this test running at once must not fight over the same port.
+	old := lockDir
+	lockDir = t.TempDir()
+	t.Cleanup(func() { lockDir = old })
+	base := Low + rand.Intn(High-Low-1)
+	p, release, err := Reserve(base, base+1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Reserve(30000, 30001); err == nil {
+	if _, _, err := Reserve(base, base+1); err == nil {
 		t.Fatal("the same port was handed out twice")
 	}
 	release()
-	p2, release2, err := Reserve(30000, 30001)
+	p2, release2, err := Reserve(base, base+1)
 	if err != nil || p2 != p {
 		t.Fatalf("after release: %d %v", p2, err)
 	}
