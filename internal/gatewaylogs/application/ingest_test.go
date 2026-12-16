@@ -269,3 +269,24 @@ func TestOTLPRecordsOfAnUnknownPoolAreNotWritten(t *testing.T) {
 		t.Fatalf("%+v", ingest.Stats())
 	}
 }
+
+// 还在用旧配置的池里，看守每分钟读的 /config_dump（一份 52 KB 的配置转储作 resp_body）仍会来：单独计 read_back，
+// 不算进 not_wanted、line_split 或 otlp_copy；后面真正的请求照常收。
+func TestReadBackLinesAreCountedByNameWhateverTheirSizeOrChannel(t *testing.T) {
+	store := &fakeStore{}
+	ingest := newIngest(t, store)
+	head := "2026-12-10T05:06:54.104545Z\tinfo\trequest gateway=default/default listener=read-back route=default/read-back http.method=GET http.path=/config_dump http.status=200 log_via=\"otlp\" resp_body=\""
+	// 一份 52 KB 的行，被切成 4 段
+	for _, chunk := range []string{head + strings.Repeat("x", domain.ChunkBytes-len(head)), strings.Repeat("y", domain.ChunkBytes), strings.Repeat("y", domain.ChunkBytes), strings.Repeat("z", 700) + `" resp_body_size=52708`} {
+		ingest.Handle(syslog("egress.agentgateway", chunk))
+	}
+	// 一份放得进一个数据报的（/api/runtime），没有标记（syslog 池）
+	ingest.Handle(syslog("egress.agentgateway", "2026-12-10T05:06:55.1Z\tinfo\trequest gateway=default/default listener=read-back route=default/read-back http.path=/api/runtime http.status=200 resp_body=\"{}\""))
+	// 同一个请求在 OTLP 上的那份
+	ingest.HandleOTLP("egress", []domain.OTLPRecord{otlpAttrs("listener", "read-back")})
+	ingest.Handle(syslog("egress.agentgateway", bodiesGatewayLine)) // the next real line is not swallowed
+	s := ingest.Stats()
+	if s.Dropped[domain.DropReadBack] != 6 || s.Dropped[domain.DropLineSplit] != 0 || s.Dropped[domain.DropNotWanted] != 0 || s.Dropped[domain.DropOTLPCopy] != 0 || s.Kept != 1 || len(store.entries) != 1 {
+		t.Fatalf("%+v", s)
+	}
+}

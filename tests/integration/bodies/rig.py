@@ -32,6 +32,32 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def free_ports(n: int) -> list[int]:
+    """n DIFFERENT ports nobody holds, for a child process that is handed port numbers. They come from 30000-32500, below the kernel's ephemeral range
+    (32768 and up, or 44620-48715 here): a port from `bind(0)` can be taken by another process's OUTGOING connection between the pick and the child's
+    bind (Address already in use under load), and n calls of free_port() can return the same port twice (a gateway whose listen and admin addresses are
+    equal does not start). All the sockets stay open until every port is chosen."""
+    import random
+    held, ports = [], []
+    try:
+        while len(ports) < n:
+            port = random.randint(30000, 32500)
+            if port in ports:
+                continue
+            s = socket.socket()
+            try:
+                s.bind(('127.0.0.1', port))
+            except OSError:
+                s.close()
+                continue
+            held.append(s)
+            ports.append(port)
+        return ports
+    finally:
+        for s in held:
+            s.close()
+
+
 def pinned_gateway() -> Path:
     lock = json.loads(LOCK.read_text())
     binary = Path.home() / '.local/opt/agentgateway' / lock['version'] / 'agentgateway'

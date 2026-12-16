@@ -2,7 +2,7 @@
 """Mutation controls for the credential masking (ADR-0033 decision 12): with each of these changes applied in turn to a COPY of the tree, the
 proofs (run.py proofs) must fail. A mutation that does not make them fail means the proofs cannot see that kind of leak.
 
-  python tests/integration/bodies/mutations.py            # all six; prints caught / NOT CAUGHT for each; exit 1 if any is not caught
+  python tests/integration/bodies/mutations.py            # all seven; prints caught / NOT CAUGHT for each; exit 1 if any is not caught
   python tests/integration/bodies/mutations.py NAME ...   # some of them
 
 The copy is made from `git ls-files` plus untracked files (so uncommitted work is tested), in a temporary directory; the tree under test is not touched.
@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 PY = sys.executable
 
-# name -> (file, old, new, how many times old must occur)
+# name -> (file, old, new, how many times old must occur, what it does)
 MUTATIONS = {
     'authorization-not-masked': (
         'internal/routecompile/domain/bodylog.go',
@@ -41,7 +41,15 @@ MUTATIONS = {
         'internal/gatewaylogs/domain/guard.go',
         'if carrierShape.MatchString(s) {', 'if false && carrierShape.MatchString(s) {', 1,
         'gateway-logd no longer replaces a Hc-OweDeveloper / Sf-OpenApi credential found in a body or header'),
+    # not a masking mutation: the keeper's read-backs are recorded again (the compiler writes no accessLog.filter); caught by the readback suite
+    'readback-filter-removed': (
+        'internal/routecompile/domain/bodylog.go',
+        'return ReadBackFilter(readbackPort)\n}', 'return ""\n}', 1,
+        'the compiler writes no accessLog.filter: the keeper\'s GET /config_dump and /api/runtime are recorded with their bodies again'),
 }
+
+# the suite that must catch a mutation (default: the credential proofs)
+SUITE = {'readback-filter-removed': 'readback'}
 
 
 def copy_tree(dest: Path) -> None:
@@ -73,7 +81,7 @@ def main() -> int:
                 print(f'{name}: the text to change occurs {source.count(old)} times, expected {count}: the mutation no longer applies')
                 return 2
             (tree / path).write_text(source.replace(old, new))
-            r = subprocess.run([PY, str(tree / 'tests/integration/bodies/run.py'), 'proofs', '--keep', str(Path(tmp) / 'work')],
+            r = subprocess.run([PY, str(tree / 'tests/integration/bodies/run.py'), SUITE.get(name, 'proofs'), '--keep', str(Path(tmp) / 'work')],
                                capture_output=True, text=True, cwd=tree)
             out = r.stdout + r.stderr
             failed = [l for l in out.splitlines() if l.startswith('FAIL:')]

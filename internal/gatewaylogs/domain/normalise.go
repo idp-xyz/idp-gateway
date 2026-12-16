@@ -83,7 +83,7 @@ func entryFromFields(at time.Time, level string, raws map[string]rawField, g *Gu
 	fields := decodedFields(raws)
 	// 回读口上的请求是发布器每 100 毫秒来读一次的，不是调用方；留下来只会盖住真请求。
 	if fields["listener"] == "read-back" {
-		return Entry{}, nil, ErrDropped{DropNotWanted}
+		return Entry{}, nil, ErrDropped{DropReadBack}
 	}
 	e := Entry{Ts: at.UTC().Format(time.RFC3339Nano), Event: EventRequest, Level: level}
 	e.Route = g.Text(fields["route"])

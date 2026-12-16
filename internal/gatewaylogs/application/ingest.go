@@ -44,6 +44,8 @@ type Ingest struct {
 	splitting map[string]bool
 	// otlpCopying：这个 tag 上一条消息是「另有 OTLP 记录」的那一行的一段，下一条若不像一行的开头就是它的后续。
 	otlpCopying map[string]bool
+	// readBacking：这个 tag 上一条消息是回读口请求那一行的一段，下一条若不像一行的开头就是它的后续。
+	readBacking map[string]bool
 }
 
 // Option 改 Ingest 的缺省。
@@ -71,7 +73,7 @@ func NewIngest(store ports.Store, pools []string, now func() time.Time, options 
 		known[p] = true
 	}
 	i := &Ingest{store: store, pools: known, now: now, stats: Stats{Dropped: map[domain.Dropped]uint64{}, BodiesDropped: map[domain.Dropped]uint64{}, OTLPRejected: map[string]uint64{}},
-		lastLine: map[string]time.Time{}, splitting: map[string]bool{}, otlpCopying: map[string]bool{}}
+		lastLine: map[string]time.Time{}, splitting: map[string]bool{}, otlpCopying: map[string]bool{}, readBacking: map[string]bool{}}
 	for _, o := range options {
 		o(i)
 	}
@@ -99,6 +101,9 @@ func (i *Ingest) Handle(datagram []byte) {
 func (i *Ingest) handle(datagram []byte, guard *domain.Guard, at time.Time) (bool, string, domain.Dropped) {
 	msg, err := domain.ParseSyslog(datagram)
 	if err == nil {
+		if i.readBack(msg) {
+			return false, "", domain.DropReadBack
+		}
 		if i.otlpCopy(msg) {
 			return false, "", domain.DropOTLPCopy
 		}
@@ -130,6 +135,28 @@ func (i *Ingest) persist(entry domain.Entry, bodies *domain.BodiesRecord, at tim
 	default:
 		return false, "", domain.DropWriteError
 	}
+}
+
+// readBack 说这条消息是回读口上请求的那一行（或它被 docker 切开之后的后续各段）：丢，计 read_back。
+// 在 otlpCopy 与 splitLine 之前看，所以一份配置转储（52 KB，被切成 4 个数据报）算 4 个 read_back，而不是 line_split。
+func (i *Ingest) readBack(msg domain.Message) bool {
+	if !strings.HasSuffix(msg.App, "."+string(domain.SourceGateway)) {
+		return false
+	}
+	if i.readBacking[msg.App] && !msg.StartsLine() {
+		i.readBacking[msg.App] = msg.IsFullChunk()
+		i.splitting[msg.App] = i.readBacking[msg.App]
+		i.otlpCopying[msg.App] = false
+		return true
+	}
+	i.readBacking[msg.App] = false
+	if !domain.IsReadBackHead(msg.Text) {
+		return false
+	}
+	i.readBacking[msg.App] = msg.IsFullChunk()
+	i.splitting[msg.App] = i.readBacking[msg.App]
+	i.otlpCopying[msg.App] = false
+	return true
 }
 
 // otlpCopy 说这条消息是标准输出里「同一个请求另有 OTLP 记录」的那一行（或它被 docker 切开之后的后续各段）：丢，计 otlp_copy。

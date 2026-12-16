@@ -155,7 +155,7 @@ func TestNormaliseDropsWhatItShouldNot(t *testing.T) {
 	}{
 		{"网关的启动行", "ingress.agentgateway", "2026-12-03T11:28:47.031332Z\tinfo\tagentgateway_app::commands::run\tversion: 1.7.0\t", DropNotWanted},
 		{"回读口上的请求", "ingress.agentgateway",
-			"2026-12-03T11:28:48.2Z\tinfo\trequest gateway=default/default listener=read-back route=default/read-back http.status=200 http.path=\"/config_dump\"", DropNotWanted},
+			"2026-12-03T11:28:48.2Z\tinfo\trequest gateway=default/default listener=read-back route=default/read-back http.status=200 http.path=\"/config_dump\"", DropReadBack},
 		{"网关行的时间读不成", "ingress.agentgateway", "yesterday\tinfo\trequest http.status=200", DropMalformed},
 		{"网关行的字段读不成", "ingress.agentgateway", "2026-12-03T11:28:48Z\tinfo\trequest garbage", DropMalformed},
 		{"引号没有闭合", "ingress.agentgateway", "2026-12-03T11:28:48Z\tinfo\trequest http.path=\"/a", DropMalformed},

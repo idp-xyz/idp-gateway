@@ -678,7 +678,7 @@ func ingressFrontend(spec IngressSpec) *ynode {
 		)),
 		// remove 去掉网关内置的 http.path（它带完整查询串），add 再写回不含查询串的同名字段：
 		// 调用方把令牌、签名和个人信息放在查询串里（2026-12-03 真机上看到）。出站与 AI 的日志不动。
-		yp("accessLog", accessLogNode(ingressAccessLogFields(spec), spec.Pool.BodiesOTLP, []string{"http.path"})),
+		yp("accessLog", accessLogNode(ingressAccessLogFields(spec), spec.Pool.BodiesOTLP, []string{"http.path"}, readBackFilterFor(spec.Pool.RecordBodies, spec.Pool.ReadbackPort))),
 	}
 	pairs = append(pairs, frontendLimitPairs(spec.Pool.FrontendLimits)...)
 	if spec.Pool.Tracing != nil {

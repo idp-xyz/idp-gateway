@@ -326,6 +326,26 @@ func bodyLogPairsBase(b BodyLogging) []ypair {
 	}
 }
 
+// ReadBackFilter 是访问日志的 filter：回读口上看守读配置的那两个 GET（200）不记。
+//
+// 看守每个周期（每个池约一分钟）经 read-back 监听读 GET /config_dump 与 GET /api/runtime；有了头与正文的字段，/config_dump 的整份配置
+// （约 52 KB，带池的 OTLP 路径令牌）成了一行访问日志的 resp_body：宿主机上每池每分钟一条 52 KB 的行，OTLP 池每分钟一条 logd 不要的记录，
+// syslog 通道把它切成 16 KB 的数据报并记 line_split。「全记」是调用方的请求，不是看守的管理读（ADR-0033 装机之后发现的那一节）。
+// filter 同时管标准输出与 OTLP（第 25 条），所以这两处都没有这一行。只排除确切的两个路径、GET、应答 200、在回读口上；
+// 回读口上别的请求（错路径、失败的读）照旧记。回读口上的 destination.port 就是监听端口（networkAuthorization 用的同一个变量）。
+func ReadBackFilter(readbackPort int) string {
+	return `!(destination.port == ` + strconv.Itoa(readbackPort) + ` && request.method == "GET" && ` +
+		`(request.path == "/config_dump" || request.path == "/api/runtime") && response.code == 200)`
+}
+
+// readBackFilterFor：池记头与正文时才写（没记时回读的行本来就是一行小行，配置与以前逐字相同）。
+func readBackFilterFor(record *bool, readbackPort int) string {
+	if !recordBodies(record) {
+		return ""
+	}
+	return ReadBackFilter(readbackPort)
+}
+
 // BodyLogFields 给测试与工具：每个字段名与它的 CEL 表达式。
 func BodyLogFields(b BodyLogging) map[string]string {
 	out := map[string]string{}

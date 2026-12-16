@@ -85,7 +85,7 @@ const (
 	DropMalformed     Dropped = "malformed"    // 不是 RFC 5424，或者内容读不懂
 	DropUnknownTag    Dropped = "unknown_tag"  // tag 不是 <池>.<服务>，或服务不是那三个
 	DropUnknownPool   Dropped = "unknown_pool" // 池不在 --pools 里
-	DropNotWanted     Dropped = "not_wanted"   // 认得来源，但不是要留的那几种行（启动、重读、回读口的请求）
+	DropNotWanted     Dropped = "not_wanted"   // 认得来源，但不是要留的那几种行（启动、重读）
 	DropOverCap       Dropped = "over_cap"     // 目录已满，当天的文件也腾不出地方
 	DropWriteError    Dropped = "write_error"  // 写盘失败
 	DropMessageTooBig Dropped = "message_too_big"
@@ -94,6 +94,9 @@ const (
 	DropLineSplit Dropped = "line_split"
 	// DropOTLPCopy：标准输出里那份「同一个请求另有 OTLP 记录」的副本（行里有 log_via="otlp"），不写，免得一个请求两行。
 	DropOTLPCopy Dropped = "otlp_copy"
+	// DropReadBack：回读口上看守读配置的请求（listener=read-back）。网关配置里的 filter 已经不让它们进访问日志（ADR-0033 装机之后发现的那一节），
+	// 这是第二道防线：还在用旧配置的池里它们仍会来，单独计数，不再算进 not_wanted 或 line_split，所以那两个数又只说真问题。
+	DropReadBack Dropped = "read_back"
 )
 
 // ErrDropped 带着原因。Normalise 返回它时那一行不落盘。

@@ -157,7 +157,7 @@ class Run:
         self.tap = rig.Tap(self.logd.otlp_port) if self.otlp_token else None
         cfg = self.config()
         (w / 'gateway.yaml').write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
-        gw_env = {'PATH': '/usr/bin:/bin'}
+        gw_env = {'PATH': '/usr/bin:/bin', **getattr(self, 'gw_env_extra', {})}
         import subprocess
         self.gateway = subprocess.Popen([str(rig.pinned_gateway()), '-f', str(w / 'gateway.yaml')], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=gw_env)
         self.procs.procs.append(self.gateway)
@@ -173,8 +173,7 @@ class Run:
             if self.tap:
                 spec['pool']['bodies_otlp'] = {'host': f'127.0.0.1:{self.tap.port}', 'path': f'/otlp/{TAG_POOL}/{self.otlp_token}'}
         cfg = rig.compile_config(self.bins, p, w, edit) if self.source == 'compiled' else rig.hand_written_config(p)
-        self.gw_port = free_port()
-        a, s, r = free_port(), free_port(), free_port()
+        self.gw_port, a, s, r = rig.free_ports(4)
         cfg['config'].update(adminAddr=f'127.0.0.1:{a}', statsAddr=f'127.0.0.1:{s}', readinessAddr=f'127.0.0.1:{r}')
         cfg['frontendPolicies'].pop('networkAuthorization')
         cfg['gateways'].pop('read-back')

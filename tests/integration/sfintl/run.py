@@ -238,7 +238,7 @@ RIG_VALUES = [
     ('  statsAddr: 127.0.0.1:15020\n', '  statsAddr: 127.0.0.1:27615\n', 1),
     ('  readinessAddr: 127.0.0.1:15021\n', '  readinessAddr: 127.0.0.1:27616\n', 1),
     ("destination.port == 8081'", "destination.port == 27611'", 1),
-    ('destination.port == 8443 &&', 'destination.port == 27619 &&', 1),
+    ('destination.port == 8443 &&', 'destination.port == 27619 &&', 2),  # the networkAuthorization rule and the access log's read-back filter (ADR-0033, the keeper's read-backs are not recorded)
     ('    port: 8443\n', '    port: 27619\n', 1),
     ('    port: 8081\n', '    port: 27611\n', 1),
     ('      host: gateway-authz:9443\n', '      host: 127.0.0.1:27613\n', 4),

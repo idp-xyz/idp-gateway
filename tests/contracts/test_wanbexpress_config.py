@@ -197,7 +197,11 @@ class AccessLogHeadersAndBodies(unittest.TestCase):
                     self.assertNotIn(expression, ('request.headers', 'response.headers', 'request.body', 'response.body'),
                                      f'{field} would log a raw map or body')
                 self.assertNotIn('url.query', json.dumps(added))  # ADR-0029: the query string stays out of the log
-                self.assertEqual(set(config['frontendPolicies']['accessLog']), {'add'})
+                self.assertEqual(set(config['frontendPolicies']['accessLog']), {'add', 'filter'})
+                # the keeper's own read-backs (GET /config_dump and /api/runtime, 200, on the read-back port) are not recorded: written by the compiler
+                # (bodylog.go ReadBackFilter), proved on the real gateway by tests/integration/bodies/run.py readback
+                self.assertEqual(config['frontendPolicies']['accessLog']['filter'],
+                                 '!(destination.port == 8443 && request.method == "GET" && (request.path == "/config_dump" || request.path == "/api/runtime") && response.code == 200)')
 
     def test_every_header_field_knows_the_credential_names_and_the_scheme_words(self):
         for name, config in self.FILES.items():

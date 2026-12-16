@@ -421,6 +421,16 @@ func IsOTLPCopyHead(text string) bool {
 	return strings.Contains(head, " "+otlpMarkerKey+`="`+otlpMarkerValue+`"`)
 }
 
+// IsReadBackHead 在整行解析之前先看一眼数据报的开头：回读口上的请求行（listener=read-back）。listener 紧跟在 gateway= 之后，
+// 在任何头与正文之前，调用方写不进这一段；只看前 512 字节，不为一条要丢的行读 52 KB（一份配置转储）。
+func IsReadBackHead(text string) bool {
+	head := text
+	if len(head) > 512 {
+		head = head[:512]
+	}
+	return strings.Contains(head, "\trequest ") && strings.Contains(head, " listener=read-back ")
+}
+
 // NormaliseOTLP 把一条 OTLP 记录变成与标准输出的行同样的东西：元数据行和（有 req_id 时）头与正文的记录。
 // pool 来自请求的路径（接收端按令牌认出），不是记录里的东西；at 是 logd 收到的时刻，记录没有时间时用。
 func NormaliseOTLP(pool string, rec OTLPRecord, at time.Time, g *Guard, opts NormaliseOptions) (Entry, *BodiesRecord, error) {
@@ -444,7 +454,7 @@ func NormaliseOTLP(pool string, rec OTLPRecord, at time.Time, g *Guard, opts Nor
 	// url.query 不进日志（ADR-0029）；网关配置里写了 remove 它就不会来，来了也不看：路径取 url.path，不含查询串。
 	delete(raws, "url.query")
 	if f, ok := raws["listener"]; ok && f.raw == "read-back" {
-		return Entry{}, nil, ErrDropped{DropNotWanted}
+		return Entry{}, nil, ErrDropped{DropReadBack}
 	}
 	if rec.Time.IsZero() {
 		rec.Time = at

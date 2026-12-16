@@ -82,8 +82,15 @@ func TestCompileIngressExample(t *testing.T) {
 			t.Fatalf("%s leaked\n%s", banned, text)
 		}
 	}
-	// request.path 原先不许出现（路径靠匹配，不靠表达式）；现在只许出现在访问日志的 http.path 一处。
-	if strings.Count(text, "request.path") != 1 || !strings.Contains(text, "http.path: 'request.path'") {
+	// request.path 原先不许出现（路径靠匹配，不靠表达式）；现在只许出现在访问日志的 http.path 一处，和回读的那两个读不记的 filter 里
+	// （filter 那一行单独检查，见 TestReadBackFilter）。
+	var withoutFilter []string
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "filter: ") {
+			withoutFilter = append(withoutFilter, line)
+		}
+	}
+	if only := strings.Join(withoutFilter, "\n"); strings.Count(only, "request.path") != 1 || !strings.Contains(only, "http.path: 'request.path'") {
 		t.Fatalf("request.path is used outside the access log's http.path\n%s", text)
 	}
 	var policy struct {

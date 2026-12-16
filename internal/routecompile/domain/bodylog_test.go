@@ -280,3 +280,62 @@ func TestIngressOTLPKeepsThePathRemovalAndAddsTheQueryRemoval(t *testing.T) {
 		t.Errorf("%s", text)
 	}
 }
+
+// 回读口上看守读配置的两个 GET 不进访问日志（也就不进 OTLP）：每个池每分钟一条的 /config_dump 整份配置不能成为一行访问日志的 resp_body
+// （装机之后在宿主机上发现，ADR-0033 末尾那一节）。filter 只在池记头与正文时写；编译器是唯一的出处，两份手写的承运商配置与它逐项相等。
+func TestReadBackFilter(t *testing.T) {
+	want := `!(destination.port == 8443 && request.method == "GET" && (request.path == "/config_dump" || request.path == "/api/runtime") && response.code == 200)`
+	if got := ReadBackFilter(8443); got != want {
+		t.Fatalf("filter\n got %s\nwant %s", got, want)
+	}
+	line := "    filter: '" + want + "'\n"
+	off := false
+	compilers := map[string]func(record *bool, otlp *BodiesOTLP) CompiledArtifacts{
+		"wanbexpress": func(record *bool, otlp *BodiesOTLP) CompiledArtifacts {
+			spec := wanbSpec()
+			spec.Pool.RecordBodies, spec.Pool.BodiesOTLP = record, otlp
+			art, err := Compile(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return art
+		},
+		"sfintl": func(record *bool, otlp *BodiesOTLP) CompiledArtifacts {
+			spec := sfSpec()
+			spec.Pool.RecordBodies, spec.Pool.BodiesOTLP = record, otlp
+			art, err := Compile(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return art
+		},
+		"ingress": func(record *bool, otlp *BodiesOTLP) CompiledArtifacts {
+			spec := loadIngressExample(t)
+			spec.Pool.RecordBodies, spec.Pool.BodiesOTLP = record, otlp
+			art, err := CompileIngress(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return art
+		},
+	}
+	for name, compile := range compilers {
+		for _, otlp := range []*BodiesOTLP{nil, otlpSpec()} {
+			text := string(compile(nil, otlp).GatewayYAML)
+			if strings.Count(text, "    filter: ") != 1 || !strings.Contains(text, line) {
+				t.Errorf("%s (otlp %v): the read-back filter is not written exactly once in the access log\n%s", name, otlp != nil, text)
+			}
+			// filter 在 add 之前，在 accessLog 里，不在别处
+			at := strings.Index(text, "  accessLog:\n")
+			if f, a := strings.Index(text, line), strings.Index(text[at:], "    add:\n")+at; at < 0 || f < at || f > a {
+				t.Errorf("%s: the filter is not inside accessLog before add", name)
+			}
+			if otlp != nil {
+				continue
+			}
+			if strings.Contains(string(compile(&off, nil).GatewayYAML), "filter:") {
+				t.Errorf("%s: record_bodies false must leave the access log as it was (no filter)", name)
+			}
+		}
+	}
+}
