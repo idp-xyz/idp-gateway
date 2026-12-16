@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand"
 	"net"
 	"net/http"
 	"os"
@@ -192,28 +193,11 @@ func TestBinaryStagingReapsWhenPortsAreFree(t *testing.T) {
 	if err := matchLock(binary, lockPath); err != nil {
 		t.Skip(err)
 	}
-	listen, readback, admin, stats, ready := freePort(t), freePort(t), freePort(t), freePort(t), freePort(t)
 	raw, err := os.ReadFile("../../deploy/providers/wanbexpress/compile-spec.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	base, err := domain.ParsePoolBase(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	base.Pool.ListenPort = listen
-	base.Pool.ReadbackPort = readback
-	base.Pool.AdminAddr = fmt.Sprintf("127.0.0.1:%d", admin)
-	base.Pool.StatsAddr = fmt.Sprintf("127.0.0.1:%d", stats)
-	base.Pool.ReadinessAddr = fmt.Sprintf("127.0.0.1:%d", ready)
-	base.Pool.ExtAuthz.Host = "127.0.0.1:9"
-	var spec bytes.Buffer
-	enc := json.NewEncoder(&spec)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(base); err != nil {
-		t.Fatal(err)
-	}
-	bundle, err := (compileAdapter{validator: okValidator{}, tlsDir: t.TempDir()}).ValidateAndCompile(context.Background(), spec.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,22 +218,55 @@ func TestBinaryStagingReapsWhenPortsAreFree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tlsDir, "jwks.json"), testJWKS(t), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	staging, err := newBinaryStaging(binary, lockPath, fmt.Sprintf("127.0.0.1:%d", readback), tlsDir, tlstest.ClientConfig(ca, "readback.idp.test", &publisher))
-	if err != nil {
-		t.Fatal(err)
-	}
-	staging.timeout = 15 * time.Second
-	snapshot, err := gdomain.NewSnapshot(bundle.GatewayYAML)
-	if err != nil {
-		t.Fatal(err)
-	}
-	parent := os.Getpid()
-	observed, err := staging.Load(context.Background(), snapshot)
-	if zombies := childZombies(parent); len(zombies) != 0 {
-		t.Fatalf("zombies left behind: %v", zombies)
-	}
-	if err != nil {
-		t.Fatal(err)
+	// 五个互不相同的端口要写进配置交给子进程去绑，所以只能先挑再绑：机器忙的时候别的进程会在中间拿走其中一个，
+	// 子进程起不来。整个「挑端口、编译、加载」重做几次；每次的零进程、端口放开检查照旧。
+	var (
+		observed gdomain.Observation
+		readback int
+	)
+	for attempt := 1; ; attempt++ {
+		ports := freePorts(t, 5)
+		listen, admin, stats, ready := ports[0], ports[2], ports[3], ports[4]
+		readback = ports[1]
+		base.Pool.ListenPort = listen
+		base.Pool.ReadbackPort = readback
+		base.Pool.AdminAddr = fmt.Sprintf("127.0.0.1:%d", admin)
+		base.Pool.StatsAddr = fmt.Sprintf("127.0.0.1:%d", stats)
+		base.Pool.ReadinessAddr = fmt.Sprintf("127.0.0.1:%d", ready)
+		base.Pool.ExtAuthz.Host = "127.0.0.1:9"
+		var spec bytes.Buffer
+		enc := json.NewEncoder(&spec)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(base); err != nil {
+			t.Fatal(err)
+		}
+		bundle, err := (compileAdapter{validator: okValidator{}, tlsDir: t.TempDir()}).ValidateAndCompile(context.Background(), spec.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		staging, err := newBinaryStaging(binary, lockPath, fmt.Sprintf("127.0.0.1:%d", readback), tlsDir, tlstest.ClientConfig(ca, "readback.idp.test", &publisher))
+		if err != nil {
+			t.Fatal(err)
+		}
+		staging.timeout = 15 * time.Second
+		snapshot, err := gdomain.NewSnapshot(bundle.GatewayYAML)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parent := os.Getpid()
+		observed, err = staging.Load(context.Background(), snapshot)
+		if zombies := childZombies(parent); len(zombies) != 0 {
+			t.Fatalf("zombies left behind: %v", zombies)
+		}
+		// 子进程说的「Address already in use」在错误文字被截短之后看不到了，所以不按文字判断：没起来就重来，最后一次的错误照实交出。
+		if err != nil && attempt < 5 {
+			t.Logf("attempt %d: %v", attempt, err)
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		break
 	}
 	if observed.Digest == "" || !observed.Synchronized || observed.StorageMode != gdomain.StorageReadOnly {
 		t.Fatalf("observation %+v", observed)
@@ -261,17 +278,34 @@ func TestBinaryStagingReapsWhenPortsAreFree(t *testing.T) {
 	ln.Close()
 }
 
-func freePort(t *testing.T) int {
+// freePorts 挑 n 个互不相同、此刻没人占的端口，交给子进程去绑。端口取自 20000 到 27000：内核给「端口 0」和别的进程的出站连接分配的是它的临时端口范围
+// （这台机器上是 44620 到 48715），所以别的进程的出站连接不会在挑和绑之间把它们占走（以前用端口 0 挑：机器忙的时候，子进程的
+// readiness 端口会被别的进程的出站连接占着，Address already in use）。挑完之前一个都不关。
+func freePorts(t *testing.T, n int) []int {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var held []net.Listener
+	var ports []int
+	seen := map[int]bool{}
+	for tries := 0; len(ports) < n; tries++ {
+		if tries > 1000 {
+			t.Fatal("no free port between 20000 and 27000")
+		}
+		port := 20000 + mathrand.Intn(7000)
+		if seen[port] {
+			continue
+		}
+		seen[port] = true
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			continue
+		}
+		held = append(held, ln)
+		ports = append(ports, port)
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	if err := ln.Close(); err != nil {
-		t.Fatal(err)
+	for _, ln := range held {
+		_ = ln.Close()
 	}
-	return port
+	return ports
 }
 
 func copyFile(t *testing.T, dst, src string) {

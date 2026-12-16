@@ -418,10 +418,25 @@ func TestRollbackPortRejectsBadRequestsBeforeTouchingAnything(t *testing.T) {
 // rollbackNote 是写进历史的备注（opsapi.BuildNote 的样子，这里独立写一遍：它是对外的格式）。
 func rollbackNote(by, reason string) string { return "ops-console (" + by + "): " + reason }
 
+// publishOnceTheKeeperHasLetGo：这个看守每 20 毫秒占一下池看一眼（Hold 不排队，被占着就是 ErrBusy），测试自己的命令行发布与它撞上时
+// 一次都没有开始（池和历史都没被碰），得到的是「another publication to this pool is in progress」。要等的是池的锁，不是时间：
+// 撞上了就重来，直到发布真的开始过；别的结果（包括这个发布自己的失败）原样交回。
+func (r *rollbackRig) publishOnceTheKeeperHasLetGo(content string) result {
+	r.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		out := r.publishH(content)
+		if !strings.Contains(out.stdout+out.stderr, "another publication to this pool is in progress") || time.Now().After(deadline) {
+			return out
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func TestRollbackPortRefusesWhatCannotBeRolledBackToAndLeavesThePoolAlone(t *testing.T) {
 	r := startRollbackKeeper(t, true, nil)
 	// 一条没有到过 ACTIVE 的发布：3 是 FAILED（池里加载不了）。
-	if failed := r.publishH(onlyOffline); failed.code != exitRestored {
+	if failed := r.publishOnceTheKeeperHasLetGo(onlyOffline); failed.code != exitRestored {
 		t.Fatalf("%d %s%s", failed.code, failed.stdout, failed.stderr)
 	}
 	// 现在在用的仍是 2。

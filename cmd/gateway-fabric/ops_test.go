@@ -110,7 +110,6 @@ func bootFabric(t *testing.T, extra func(opsCA *tlstest.CA, ops string) []string
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.ops = ""
 	args := []string{
 		"--listen", "127.0.0.1:0",
 		"--tls-cert", serverLeaf.CertFile, "--tls-key", serverLeaf.KeyFile, "--client-ca", ca.File(), "--fabric-identity", fabricCallID,
@@ -121,37 +120,47 @@ func bootFabric(t *testing.T, extra func(opsCA *tlstest.CA, ops string) []string
 		"--authz-policy-file", filepath.Join(root, "policy.json"), "--authz", "127.0.0.1:1", "--authz-name", "authz.idp.test",
 		"--staging-binary", script, "--staging-lock-file", lock, "--staging-listen", "127.0.0.1:1",
 	}
-	if extra != nil {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+	// 运维口的地址要在启动参数里给，所以只能先挑一个空闲端口再让服务去绑：机器忙的时候别的进程会在中间拿走它（address already in use）。
+	// 整个「挑、启动」重做几次，别的启动错误照旧当场失败。
+	for attempt := 1; ; attempt++ {
+		runArgs := args
+		f.ops = ""
+		if extra != nil {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.ops = listener.Addr().String()
+			_ = listener.Close()
+			runArgs = append(append([]string{}, args...), extra(opsCA, f.ops)...)
 		}
-		f.ops = listener.Addr().String()
-		_ = listener.Close()
-		args = append(args, extra(opsCA, f.ops)...)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	f.stop = cancel
-	addrCh := make(chan net.Addr, 1)
-	f.startError = make(chan error, 1)
-	go func() { f.startError <- run(ctx, args, io.Discard, func(addr net.Addr) { addrCh <- addr }) }()
-	t.Cleanup(func() {
-		cancel()
+		ctx, cancel := context.WithCancel(context.Background())
+		addrCh := make(chan net.Addr, 1)
+		startError := make(chan error, 1)
+		go func() { startError <- run(ctx, runArgs, io.Discard, func(addr net.Addr) { addrCh <- addr }) }()
 		select {
-		case <-f.startError:
-		case <-time.After(5 * time.Second):
-			t.Error("the service did not stop")
+		case addr := <-addrCh:
+			f.main, f.stop, f.startError = addr.String(), cancel, startError
+			t.Cleanup(func() {
+				cancel()
+				select {
+				case <-startError:
+				case <-time.After(5 * time.Second):
+					t.Error("the service did not stop")
+				}
+			})
+			return f
+		case err := <-startError:
+			cancel()
+			if extra != nil && attempt < 5 && strings.Contains(err.Error(), "address already in use") {
+				continue
+			}
+			t.Fatalf("the service did not start (attempt %d): %v", attempt, err)
+		case <-time.After(10 * time.Second):
+			cancel()
+			t.Fatal("the service did not start")
 		}
-	})
-	select {
-	case addr := <-addrCh:
-		f.main = addr.String()
-	case err := <-f.startError:
-		f.startError <- err
-	case <-time.After(10 * time.Second):
-		t.Fatal("the service did not start")
 	}
-	return f
 }
 
 func (f *fabricUnderTest) call(addr, peer, method, path string, body []byte) (int, string, error) {

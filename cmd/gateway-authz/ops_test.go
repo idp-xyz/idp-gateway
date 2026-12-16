@@ -3,9 +3,9 @@ package main
 import (
 	"context"
 	"io"
-	"net"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -30,21 +30,15 @@ type opsHarness struct {
 	opsPeer map[string]tlstest.Leaf
 }
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
-}
+// opsAddrIn 读服务启动时写的那一行里操作员口真正绑到的地址（--ops-listen 给 127.0.0.1:0，由系统分配）。
+// 以前测试先挑一个空闲端口、关掉、再让服务去绑：机器忙的时候别的进程会在中间拿走它（address already in use）。
+var opsAddrPattern = regexp.MustCompile(`"ops_addr":"([^"]+)"`)
 
 func newOpsHarness(t *testing.T, alsoRevoker bool) *opsHarness {
 	t.Helper()
 	h := newHarness(t)
 	opsCA := tlstest.NewCA(t, "ops console client CA")
-	o := &opsHarness{harness: h, opsCA: opsCA, opsAddr: freeAddr(t), opsPeer: map[string]tlstest.Leaf{
+	o := &opsHarness{harness: h, opsCA: opsCA, opsPeer: map[string]tlstest.Leaf{
 		"ops":       opsCA.Issue("ops", []string{opsID}),
 		"ops-other": opsCA.Issue("ops-other", []string{"spiffe://idp.xyz/someone-else"}),
 		// 同一个操作员身份，由池的 CA 签：只能被操作员 CA 之外的东西做出来，操作员口不认。
@@ -53,12 +47,23 @@ func newOpsHarness(t *testing.T, alsoRevoker bool) *opsHarness {
 		"gateway-from-ops-ca": opsCA.Issue("gateway-from-ops-ca", []string{gatewayID}),
 	}}
 	file := writePrivate(t, filepath.Join(t.TempDir(), "revocations.json"), nothingRevoked)
-	h.extra = append(h.extra, "--revocations", file, "--ops-listen", o.opsAddr, "--ops-client-ca", opsCA.File(), "--ops-identity", opsID)
+	h.extra = append(h.extra, "--revocations", file, "--ops-listen", "localhost:0", "--ops-client-ca", opsCA.File(), "--ops-identity", opsID)
 	if alsoRevoker {
 		h.extra = append(h.extra, "--revoker-identity", revokerID)
 	}
 	h.start()
+	o.readOpsAddr()
 	return o
+}
+
+// readOpsAddr 取最近一次启动时操作员口绑到的地址（--ops-listen localhost:0：与 --listen 的字面不同，端口由系统在绑的那一刻分配）。
+func (o *opsHarness) readOpsAddr() {
+	o.t.Helper()
+	all := opsAddrPattern.FindAllStringSubmatch(o.logs.String(), -1)
+	if len(all) == 0 {
+		o.t.Fatalf("the service did not say where its operator port is: %s", o.logs.String())
+	}
+	o.opsAddr = all[len(all)-1][1]
 }
 
 // opsDo 连操作员口。leaf 为空串不出示证书。peer 在 opsPeer 或 harness.peers 里找。
@@ -238,6 +243,7 @@ func TestOpsChangesSurviveARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.start()
+	o.readOpsAddr()
 	if a := o.blue(); a.status != http.StatusForbidden {
 		t.Fatalf("重启之后：%d %s", a.status, a.body)
 	}
@@ -277,7 +283,7 @@ func TestOpsFlagsAreCheckedTogether(t *testing.T) {
 	// 启动：操作员 CA 文件不存在就不启动。
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err := run(ctx, append(append([]string{}, base...), "--revocations", rev, "--ops-listen", freeAddr(t), "--ops-client-ca", filepath.Join(t.TempDir(), "nope.crt"), "--ops-identity", opsID), io.Discard, nil)
+	err := run(ctx, append(append([]string{}, base...), "--revocations", rev, "--ops-listen", "localhost:0", "--ops-client-ca", filepath.Join(t.TempDir(), "nope.crt"), "--ops-identity", opsID), io.Discard, nil)
 	if err == nil {
 		t.Error("操作员 CA 不存在，服务却启动了")
 	}

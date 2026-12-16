@@ -12,8 +12,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -465,10 +467,27 @@ func TestCarrierTimesOutWithoutARetry(t *testing.T) {
 }
 
 func TestCarrierRefusesTheConnection(t *testing.T) {
-	// 一个刚关掉的服务：它的端口没人听，连接被拒绝。
-	gone := httptest.NewServer(http.NotFoundHandler())
-	carrier := &fakeCarrier{t: t, server: gone}
-	gone.Close()
+	// 一个端口没人听，连接被拒绝。端口要一直是「没人听」：以前是起一个服务再关掉、指望端口空着，机器忙的时候别的进程（并行的测试）
+	// 会把刚放开的端口拿去监听，连接就成功了。这里的套接字绑了 127.0.0.1 的一个端口但不 listen，并且在测试结束前一直开着：
+	// 端口别人拿不走，连过来的 TCP 一定被拒绝（RST）。
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := net.JoinHostPort("127.0.0.1", strconv.Itoa(bound.(*syscall.SockaddrInet4).Port))
+	if c, err := net.DialTimeout("tcp", refused, time.Second); err == nil {
+		c.Close()
+		t.Fatalf("%s accepted a connection: the stand-in for a carrier that refuses is not refusing", refused)
+	}
+	carrier := &fakeCarrier{t: t, server: &httptest.Server{URL: "http://" + refused}}
 	h := newHarness(t, carrier).start()
 	a := h.post("/sfintl/v1/orders", oddBody(""), false)
 	fields := a.fields(t)
