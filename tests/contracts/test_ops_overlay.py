@@ -431,12 +431,14 @@ class SiteChecks(unittest.TestCase):
         self.passes(KEEPER_OPS_PORT='9651', KEEPER_OPS_ROLLBACK='1')
         self.passes(fabric=True, KEEPER_OPS_PORT='9651', FABRIC_OPS_PORT='29111')
 
-    def test_record_bodies_is_0_or_1_and_zero_is_for_ingress_pools_only(self):
+    def test_record_bodies_is_0_or_1_and_zero_is_for_every_pool_but_not_with_otlp(self):
         self.passes(RECORD_BODIES='1')
         self.refused('RECORD_BODIES', RECORD_BODIES='yes')
         self.refused('RECORD_BODIES', RECORD_BODIES='2')
-        # 出站池的网关配置是装机包里写好的：写 0 会让控制台说「不记」而网关还在记
-        self.refused('只给入口池', RECORD_BODIES='0')
+        # 出站池也能写 0（config 编一份不记的快照，tests/contracts/test_record_bodies_egress.py）；与 OTLP_ADDR 一起不行
+        self.passes(RECORD_BODIES='0')
+        self.passes(fabric=True, RECORD_BODIES='0')
+        self.refused('RECORD_BODIES=0 与 OTLP_ADDR 不能一起', RECORD_BODIES='0', LOGD_ADDR='127.0.0.1:5140', OTLP_ADDR='172.17.0.1:4318')
 
     def test_the_ingress_spec_gets_record_bodies_from_site_env_alone(self):
         sh = text('deploy/install/install/install.sh')

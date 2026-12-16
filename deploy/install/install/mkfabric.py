@@ -217,6 +217,7 @@ def main(argv=None):
     p = sub.add_parser('base'); p.add_argument('--spec', required=True); p.add_argument('--policy', required=True)
     p.add_argument('--issuer', required=True); p.add_argument('--caller-host', required=True); p.add_argument('--out', required=True)
     p.add_argument('--bodies-otlp-host', default=''); p.add_argument('--bodies-otlp-path', default='')
+    p.add_argument('--no-record-bodies', action='store_true')
     p = sub.add_parser('bindings'); p.add_argument('--spec', required=True); p.add_argument('--workload-id', required=True)
     p.add_argument('--signer-ref', default=''); p.add_argument('--out', required=True)
     p = sub.add_parser('check')
@@ -234,6 +235,9 @@ def main(argv=None):
             base = build_pool_base(_load(a.spec), _load(a.policy), a.issuer, a.caller_host)
             if a.bodies_otlp_host:
                 base['pool']['bodies_otlp'] = {'host': a.bodies_otlp_host, 'path': a.bodies_otlp_path}
+            if a.no_record_bodies:
+                assert not a.bodies_otlp_host, '--no-record-bodies and --bodies-otlp-host do not go together'
+                base['pool']['record_bodies'] = False
             _write(a.out, base)
             print('pool-base:', a.out)
         elif a.cmd == 'bindings':

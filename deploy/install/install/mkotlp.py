@@ -6,6 +6,8 @@
   mkotlp.py egress-spec <compile-spec> <spec-out> --issuer URL --caller-host NAME --addr HOST:PORT --pool NAME --token-file FILE
       the carrier's compile spec (the one deploy/providers/<carrier>/ has, which the golden test keeps equal to the hand-written file) with this
       machine's issuer and caller host name and bodies_otlp: compiled, it is the hand-written snapshot plus the OTLP channel
+  mkotlp.py egress-spec <compile-spec> <spec-out> --issuer URL --caller-host NAME --no-record
+      the same with record_bodies false and no OTLP: the pool that does not record (site.env RECORD_BODIES=0); compiled, it is the pre-ADR-0033 configuration
   mkotlp.py token <file>     make the pool's token file if it is not there (0600) and print nothing
 
 The token is the last part of the path the gateway posts to: /otlp/<pool>/<token>. gateway-logd's --otlp-tokens-file has the same line.
@@ -42,6 +44,7 @@ def main():
     p.add_argument('spec_in'); p.add_argument('spec_out')
     p = sub.add_parser('egress-spec')
     p.add_argument('spec_in'); p.add_argument('spec_out'); p.add_argument('--issuer', required=True); p.add_argument('--caller-host', required=True)
+    sub.choices['egress-spec'].add_argument('--no-record', action='store_true')
     for p in sub.choices.values():
         p.add_argument('--addr'); p.add_argument('--pool'); p.add_argument('--token-file')
     p = sub.add_parser('token'); p.add_argument('file')
@@ -53,7 +56,12 @@ def main():
                 f.write(secrets.token_urlsafe(24) + '\n')
         return
     doc = json.load(open(a.spec_in))
-    doc['pool']['bodies_otlp'] = path_for(a)
+    if a.cmd == 'egress-spec' and a.no_record:
+        # RECORD_BODIES=0: nothing is recorded, so nothing goes over OTLP (the compiler rejects bodies_otlp without record_bodies)
+        assert not a.addr, '--no-record and --addr do not go together'
+        doc['pool']['record_bodies'] = False
+    else:
+        doc['pool']['bodies_otlp'] = path_for(a)
     if a.cmd == 'egress-spec':
         doc['pool']['jwt_issuer'] = a.issuer
         doc['pool']['caller_hostname'] = a.caller_host

@@ -98,12 +98,11 @@ case "$KIND" in
   *) echo "site.env：KIND 是 egress（缺省）或 ingress" >&2; exit 2;;
 esac
 # 请求头与正文的记录（ADR-0033）：RECORD_BODIES 只能写 0 或 1（缺省 1）。同一个键 ops.sh 读进池清单（控制台据此说「这个池不记」），
-# 这里把它写进入口池的编译规格（record_bodies），所以两边不会说不一样的话。出站池的网关配置是装机包里写好的承运商配置，
-# 它一直在记：写 0 会让控制台说「不记」而网关还在记，所以拒绝（出站池关掉它要另给一份不带这些字段的承运商配置，还没有）。
+# 这里把它写进池的编译规格（record_bodies；入口池写进入口规格，出站池 config 编一份 record_bodies=false 的快照，Fabric 的池由 fabric 步骤写进 pool-base.json），
+# 所以网关与控制台说的是一回事。
 case "${RECORD_BODIES:-1}" in 0|1) ;; *) echo "site.env：RECORD_BODIES 只能写 0 或 1" >&2; exit 2;; esac
-if [ "${RECORD_BODIES:-1}" = 0 ] && [ "$KIND" = egress ]; then
-  echo "site.env：RECORD_BODIES=0 现在只给入口池：出站池的网关配置是装机包里的承运商配置，它一直记请求头与正文，写 0 会让控制台与网关说的不一样" >&2; exit 2
-fi
+# 出站池同样：RECORD_BODIES=0 时 config 不用装机包里的手写快照（它一直记），而是让编译器对承运商的规格编一份 record_bodies=false 的，
+# 它与 ADR-0033 之前的手写配置逐项相同（tests/contracts/test_record_bodies_egress.py 比过两家）；Fabric 的池由 fabric 步骤把同一个值写进 pool-base.json。
 # 日志开关：没写 LOGD_ADDR 就什么都不加（FILES、.env 都与没有这个开关时一样）。logging 的叠加文件排在 EXTRA_COMPOSE 之前、
 # 其余叠加文件之后：它们只往已有的服务上加 logging，不碰 command，先后无所谓，放在这里是让没有开关的池的文件列表保持原样。
 LOGGING=
@@ -127,11 +126,13 @@ if [ -n "${LOGD_ADDR:-}" ]; then
   TUNE=; [ -z "${OTLP_ADDR:-}" ] || [ "${OTLP_STDOUT:-syslog}" = syslog ] || TUNE=otlp-env.yml
   FILES="$FILES $GWLOG $TUNE $([ "$KIND" = ingress ] && echo logging-limiter.yml || echo logging-authz.yml)"
 fi
+RECORD_BODIES_OFF=; [ "${RECORD_BODIES:-1}" != 0 ] || RECORD_BODIES_OFF=1
 OTLP=
 if [ -n "${OTLP_ADDR:-}" ]; then
   [ -n "$LOGGING" ] || { echo "site.env：OTLP_ADDR 要同时写 LOGD_ADDR（OTLP 只换头与正文的通道，限流服务与 gateway-authz 的日志仍走 syslog）" >&2; exit 2; }
   [[ "$OTLP_ADDR" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{2,5}$ ]] || { echo "site.env：OTLP_ADDR 写成 IPv4:端口（池的网络够得着的本机地址，如 172.17.0.1:4318）" >&2; exit 2; }
   case "$OTLP_ADDR" in 127.*|0.*) echo "site.env：OTLP_ADDR 不能是回环或 0.0.0.0：池里的网关够不着宿主机的回环" >&2; exit 2;; esac
+  [ "${RECORD_BODIES:-1}" = 1 ] || { echo "site.env：RECORD_BODIES=0 与 OTLP_ADDR 不能一起：不记头与正文就没有东西要走 OTLP（编译器也拒绝没有 record_bodies 的 bodies_otlp）。把池切到不记：去掉 OTLP_ADDR 与 OTLP_STDOUT，再写 RECORD_BODIES=0，README「关掉与打开头与正文的记录」有次序" >&2; exit 2; }
   OTLP=1
 fi
 FILES="$FILES${EXTRA_COMPOSE:+ $EXTRA_COMPOSE}"
@@ -481,6 +482,14 @@ config)
     out="$(as_run "$ROOT/bin/gateway-control" compile --spec "$ROOT/control/ingress-spec.json" --output-gateway "$SNAPSHOT" \
            --output-policy "$ROOT/control/snapshots/pool.policy.json")" || { echo "config: compile 失败：$out" >&2; exit 1; }
     case "$out" in *'"outcome":"COMPILED"'*) echo "config: $out";; *) echo "config: compile 没有说 COMPILED：$out" >&2; exit 1;; esac
+  elif [ "${RECORD_BODIES:-1}" = 0 ]; then
+    # 不记头与正文的出站池：编译器对承运商的规格（record_bodies=false）加上这台机器的签发者和主机名；没有记录字段、没有 req_id、没有回读的 filter、没有 otlp，
+    # 与 ADR-0033 之前的手写配置逐项相同。mksnapshot 换的两样（签发者、调用方的主机名）在这里是同一对规格里的值。
+    python3 -I "$HERE/install/mkotlp.py" egress-spec "$HERE/providers/$CARRIER.compile-spec.json" "$ROOT/control/egress-spec.json" \
+      --issuer "$ISSUER" --caller-host "$CALLER_HOST" --no-record
+    out="$(as_run "$ROOT/bin/gateway-control" compile --spec "$ROOT/control/egress-spec.json" --output-gateway "$SNAPSHOT" \
+           --output-policy "$ROOT/control/snapshots/pool.policy.json")" || { echo "config: compile 失败：$out" >&2; exit 1; }
+    case "$out" in *'"outcome":"COMPILED"'*) echo "config: $out";; *) echo "config: compile 没有说 COMPILED：$out" >&2; exit 1;; esac
   elif [ -n "$OTLP" ]; then
     # OTLP 池的快照：编译器对承运商的规格（与手写文件逐项相同，golden 测试守着）加上这台机器的签发者、主机名和 OTLP 通道。
     python3 -I "$HERE/install/mkotlp.py" egress-spec "$HERE/providers/$CARRIER.compile-spec.json" "$ROOT/control/egress-otlp-spec.json" \
@@ -622,7 +631,7 @@ fabric)
     echo "fabric: agentgateway 取自 $GATEWAY_IMAGE，SHA-256 $got"
   fi
   # 2. pool-base 和绑定；3. 先编再比，不同就停在这里：到这一步池里什么都没有动。
-  python3 -I "$HERE/install/mkfabric.py" base --spec "$SPEC" --policy "$ROOT/authz/policy.json" --issuer "$ISSUER" --caller-host "$CALLER_HOST" ${OTLP:+--bodies-otlp-host "$OTLP_ADDR" --bodies-otlp-path "/otlp/$LOG_POOL/$(tr -d '\n' < "$ROOT/secrets/otlp-token")"} --out "$F/pool-base.json"
+  python3 -I "$HERE/install/mkfabric.py" base --spec "$SPEC" --policy "$ROOT/authz/policy.json" --issuer "$ISSUER" --caller-host "$CALLER_HOST" ${RECORD_BODIES_OFF:+--no-record-bodies} ${OTLP:+--bodies-otlp-host "$OTLP_ADDR" --bodies-otlp-path "/otlp/$LOG_POOL/$(tr -d '\n' < "$ROOT/secrets/otlp-token")"} --out "$F/pool-base.json"
   python3 -I "$HERE/install/mkfabric.py" bindings --spec "$SPEC" --workload-id spiffe://idp.test/egress/agentgateway ${SF:+--signer-ref "$FABRIC_SIGNER_REF"} --out "$F/bindings.json"
   chmod 0644 "$F/pool-base.json" "$F/bindings.json"
   install -d -m 0700 "$F/check"; own "$RUN_USER:" "$F/check"
