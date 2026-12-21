@@ -188,11 +188,13 @@ def nginx_conf(doc: dict) -> str:
 # 其余各项与 front.nginx.conf 相同：它们是池 front 的值，见那份文件的说明。
 
 worker_processes 1;
+# 每个转发的请求占两个连接（调用方的、去上游的），表 4096 约撑 2000 个并发请求；描述符的上限取表的两倍（ADR-0035）。
+worker_rlimit_nofile 8192;
 pid /tmp/nginx.pid;
 error_log stderr warn;
 
 events {{
-    worker_connections 256;
+    worker_connections 4096;
 }}
 
 http {{

@@ -7,9 +7,11 @@ import (
 )
 
 const (
-	// QuotaKeyCap 是协调器内存里配额键的上限。超过之后先丢掉闲置的，再丢掉最久没用的。
+	// QuotaKeyCap 是协调器内存里配额键的上限。超过之后先丢掉闲置的，再丢掉最久没用的，一次丢到 QuotaKeyLowWater。
 	// 丢掉的键下一次拿到满的新桶。重启也是满桶：配额不落盘。
 	QuotaKeyCap = 8192
+	// QuotaKeyLowWater 是越过上限之后一次回收到的个数（上限的 7/8），让回收的代价约每 QuotaKeyCap/8 个新键才付一次。
+	QuotaKeyLowWater = QuotaKeyCap / 8 * 7
 	// MaxQuotaRequests 把整数运算留在 int64 里。窗口仍是 1 到 86400 秒。
 	MaxQuotaRequests = 1_000_000_000
 	maxWindowSeconds = 86400

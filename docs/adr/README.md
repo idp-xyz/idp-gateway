@@ -39,6 +39,7 @@
 | [ADR-0032](ADR-0032.md) | 运维控制台第二版：按要办的事重排页面，补上流量数字、调用方、发布与路由，池回滚进控制台；状态 Proposed |
 | [ADR-0033](ADR-0033.md) | 请求与应答的正文和请求头进控制台：全记，带密钥的头在网关里缩短，个人信息默认局部遮住；状态 Proposed |
 | [ADR-0034](ADR-0034.md) | 第一个真应用接上入口之后定下的：超时只写一处（`route_timeout`，front 与桥等得更久），`Location` 按后端选，`Set-Cookie` 永远去掉，两处限制保持原样；状态 Proposed |
+| [ADR-0035](ADR-0035.md) | 入口池压测之后定下的：桥保持到应用的连接（闲置 1 秒，为什么是 1 秒），front 与桥的连接表 4096，限流桶表一次回收到上限的 7/8；状态 Proposed |
 
 2026-11-24，仓库所有者把 ADR-0018 和 ADR-0019 定为 Accepted。目前 ADR-0020 是 Proposed，不是仓库所有者的决定。2026-11-24，仓库所有者在 V1.0 实现、9/9 集成套件两遍通过与提交 `e726ec5` 的干净黑盒 97/97（证据 `02115f0`）通过后，把 ADR-0020 定为 Accepted。这不改变任何 `NOT_RUN` 门禁，`scope_freeze.ui_ux_expansion.state` 仍为 `FROZEN`。ADR-0021 是 Proposed。ADR-0022 是 Proposed。ADR-0023 是 Proposed。ADR-0024 是 Proposed，执笔的是 AI 编码助手，不是仓库所有者的决定。ADR-0025 是 Proposed：把出站池搬到 Kubernetes（kustomize、NetworkPolicy、协调器 PVC），执笔的是 AI 编码助手，不是仓库所有者的决定。ADR-0027 是 Proposed：入口池一期（路径模板、调用方身份、多后端、同机明文后端经桥），执笔的是 AI 编码助手，不是仓库所有者的决定；还没有改代码。ADR-0028 是 Proposed：入口池二期（限流分两层放进池里的限流服务、访问日志里的调用方、外部客户接入的脚本和流程），2026-12-02 仓库所有者说「继续」并选了四个问题的推荐项，那是开工的许可，不是决定；执笔的是 AI 编码助手；还没有改代码。编号 0026 有意空着：搁置的分支 `wip/publish-kubernetes` 的代码注释已经用「ADR-0026」指另一件事。
 

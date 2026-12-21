@@ -165,7 +165,16 @@ def nginx_conf(doc: dict) -> str:
     ssl_verify_client on;
 '''
     servers = []
+    upstreams = []
     for item in doc['backends']:
+        # key 只含小写字母、数字、连字符，且各不相同，所以 bridge_<key> 是合法且不重名的 upstream 名与 zone 名。
+        upstreams.append(f'''  upstream bridge_{item['key']} {{
+    zone bridge_{item['key']} 64k;
+    server {item['host']}:{item['port']} resolve max_fails=0;
+    keepalive 64;
+    keepalive_timeout 1s;
+  }}
+''')
         host_header = item['host_header'] or '$host'
         servers.append(f'''  # {item['key']}
   server {{
@@ -176,8 +185,7 @@ def nginx_conf(doc: dict) -> str:
     client_max_body_size 64m;
     location / {{
       if ($bridge_gateway = 0) {{ return 403; }}
-      set $bridge_upstream http://{item['host']}:{item['port']};
-      proxy_pass $bridge_upstream;
+      proxy_pass http://bridge_{item['key']};
       proxy_http_version 1.1;
       proxy_set_header Connection "";
       proxy_set_header Host {host_header};
@@ -192,7 +200,10 @@ def nginx_conf(doc: dict) -> str:
 worker_processes 1;
 pid /tmp/nginx.pid;
 error_log /dev/stderr warn;
-events {{ worker_connections 64; }}
+# 每个请求在桥上占两个连接（来自网关的、去应用的），所以 4096 的表约撑 2000 个并发请求；
+# 描述符的上限取表的两倍（一个连接一个描述符，余量给监听、日志和临时文件）（ADR-0035）。
+worker_rlimit_nofile 8192;
+events {{ worker_connections 4096; }}
 http {{
   log_format bridge '$remote_addr verify=$ssl_client_verify dn="$ssl_client_s_dn" sni=$ssl_server_name server=$server_name $request_method $uri -> $status';
   access_log /dev/stdout bridge;
@@ -202,13 +213,22 @@ http {{
   fastcgi_temp_path /tmp/fastcgi_temp;
   uwsgi_temp_path /tmp/uwsgi_temp;
   scgi_temp_path /tmp/scgi_temp;
-  # Docker 的解析器，proxy_pass 里用变量：应用的容器重启之后地址会变，不能只在启动时解析一次。
+  # Docker 的解析器。upstream 里的 server 写 resolve：应用的容器重启之后地址会变，不能只在启动时解析一次，
+  # 而 resolve 让 nginx 在运行中按解析器给的有效期（这里 5 秒）重新解析；启动时某个名字解析不了也不拦着桥起来
+  # （桥由所有后端共用，一个应用还没起不能让别的后端也起不来），那个后端在名字出现之前答 502，出现之后自己好。
   resolver 127.0.0.11 valid=5s;
+  # 桥保持到应用的连接（ADR-0035）：以前每个请求新开一条，关掉的连接在 TIME_WAIT 里停 60 秒，临时端口（28232 个）
+  # 约 470 请求/秒就耗尽。保持的连接闲置 1 秒就由桥关掉（keepalive_timeout 1s），这是故意的短：
+  # 桥不重放请求（proxy_next_upstream off，非幂等的写请求重放不得），保持的连接如果恰好被应用先关了，
+  # 这个请求就是 502。常见服务器的闲置超时是 gunicorn 2 秒、uvicorn 5 秒、Node 5 秒，1 秒在它们之下，
+  # 所以应用还没来得及关，桥先关了；后端忙的时候（这才是要复用的时候）连接来回用得上，后端闲着就开新连接，与以前一样。
+  # 应用的闲置超时若小于 1 秒，这个保证不成立，要么调大应用的，要么这里改小。
+  # max_fails=0：每个 upstream 只有一个 server，不要因为一次连不上就把它标成不可用。
   map $ssl_client_s_dn $bridge_gateway {{
     default 0;
     "CN=gateway" 1;
   }}
-{chr(10).join(servers)}  server {{
+{chr(10).join(upstreams)}{chr(10).join(servers)}  server {{
     listen {port} ssl default_server;
     server_name _;
 {tls}    location / {{ return 404; }}

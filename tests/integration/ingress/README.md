@@ -131,6 +131,7 @@
 | IN-62 | `response_location: PREFIX_PATH`（`direct`）：七种状态的路径形式得到 `/direct/<路径>`；五种合格的值（含根、查询串与片段与转义、4096 字节）；十七种被丢的形式（绝对地址含应用自己的名字、`//主机`、`/\主机`、相对写法、空值、空格、制表符、非 ASCII 两种、4097 字节……）状态不变、没有 `Location`；20000 字节 front 答 502；`0x01` 网关答 503；两个 `Location` 两种顺序；`Location` 里夹带 CR LF、`Set-Cookie` 和别的头 |
 | IN-63 | 没选的 `bridged`（`STRIP`）：七种形式、两个头、3000 字节，调用方都没有 `Location`，状态不变 |
 | IN-64 | `Set-Cookie` 在两个后端上、各种状态下（一个、三个，与 `Location` 同在）都到不了调用方 |
+| IN-65 | 桥的第三个后端 `later`，它的应用在套件开始时不存在（名字解析不了）：桥照常起来、另一个后端照常答 200，`later` 答 502 或 503，日志里没有 `host not found in upstream`；之后起一个名字是 `later-app` 的应用容器，桥不重启、30 秒内经桥得到它的 200（`upstream` 里 `server … resolve`，ADR-0035） |
 
 ## 对照
 
@@ -165,7 +166,7 @@
 
 - 完整运行两次，每次 34/34 个用例、229/229 项检查，墙钟约 37 秒，之后没有剩下容器、网络和端口。
 - 同日加 IN-35 和三把密钥的 JWKS、改了摘要（`internal/gatewayconfig/domain/digest.go` 的 `sortJWKSKeys` 也排路由级的 keys）之后，完整运行三次，每次 35/35 个用例、240/240 项检查，墙钟约 38 秒。IN-35：每次加载后各路由列出的顺序都不同（同一次加载里两条路由不同，重启之间也不同；一次运行里六种排列都见到过），reconcile 与再发布都通过，再发布的结局是 `ACTIVE`，reconcile 的结局是 `IN_SYNC`。把摘要的修改撤掉（在仓库的一份副本里，只撤 `digest.go`）再跑一次：第一次发布就是 `RESTORED`（IN-01 不通过），IN-35 的再发布也是 `RESTORED`、`/config_dump` 里没有业务路由，6/35 个用例通过。
-- IN-29：重启后应用的地址变了，桥没有重启；第一个请求撞上旧地址答 504（5.0 秒），8.0 秒时又是 200。桥的 `resolver 127.0.0.11 valid=5s` 起了作用，窗口是几秒，不是零。
+- IN-29：重启后应用的地址变了，桥没有重启；第一个请求撞上旧地址答 504（5.0 秒），8.0 秒时又是 200。桥的 `resolver 127.0.0.11 valid=5s` 起了作用，窗口是几秒，不是零。（这是 ADR-0035 之前的数；之后桥用 `upstream` 里的 `server … resolve`，同一个解析器和有效期，见下面 ADR-0035 一节。）
 - IN-26：不带证书是 400，发布器的证书是 403。IN-27：SNI 与 Host 是两个 server 的名字时，nginx 答 421。
 - IN-30：前缀之后的路径在网关访问日志里逐字节是调用方写的原文：`%41` 是 `/v1/items/%41`，查询串里的 `%20`、`%2F`、`../..` 原样，末尾斜杠原样；`a%2Fb`、`..`、`%2e%2e`、`//`、`%252f` 都是 404（`route not found`，`http.path` 是原文），与 IN-18 一致。
 - IN-31：`/direct/../bridged/v1/only-bridged` 在网关日志里是 Host `direct.ingress.example`、路径 `/../bridged/v1/only-bridged`、没有路由、404；`/bridged/../direct/…` 对称。带哪个令牌都一样，替身收到 0 次。

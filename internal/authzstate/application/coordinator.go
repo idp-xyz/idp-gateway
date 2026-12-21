@@ -220,7 +220,8 @@ func sameCharge(a, b domain.Charge) bool {
 	return a.MaxRequests == b.MaxRequests && a.WindowSeconds == b.WindowSeconds && a.Capacity == b.Capacity
 }
 
-// sweep 在键的数量超过上限时回收。先丢闲置超过两个最长窗口的，还多就丢最久没用的。
+// sweep 在键的数量超过上限时回收。先丢闲置超过两个最长窗口的，还多就丢最久没用的，一遍丢到 QuotaKeyLowWater。
+// 理由与 tokenbucket.Table.sweep 相同：丢到刚好上限的话，越过上限之后每个新键都要整表排一次序（持锁）。
 func (c *Coordinator) sweep(now time.Time) {
 	if len(c.buckets) <= domain.QuotaKeyCap {
 		return
@@ -252,7 +253,7 @@ func (c *Coordinator) sweep(now time.Time) {
 		}
 		return order[i].when.Before(order[j].when)
 	})
-	extra := len(c.buckets) - domain.QuotaKeyCap
+	extra := len(c.buckets) - domain.QuotaKeyLowWater
 	for i := 0; i < extra; i++ {
 		delete(c.buckets, order[i].key)
 	}

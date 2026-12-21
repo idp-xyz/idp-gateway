@@ -253,7 +253,7 @@ def build_bundle(E: Env) -> Path:
     dist.mkdir()
     (dist / 'index.html').write_text('<html></html>\n')
     out = E.work / 'bundle'
-    env = dict(E.sh_env(), CONSOLE_DIST=str(dist), BUNDLE_FROM_WORKTREE_PATHS='deploy/install', PATH=os.environ['PATH'] + ':/usr/local/go/bin')
+    env = dict(E.sh_env(), CONSOLE_DIST=str(dist), BUNDLE_FROM_WORKTREE_PATHS=os.environ.get('REHEARSAL_WORKTREE_PATHS', 'deploy/install'), PATH=os.environ['PATH'] + ':/usr/local/go/bin')
     sh(['bash', str(ROOT / 'deploy/install/make-bundle.sh'), str(out), 'HEAD'], env=env)
     return out
 

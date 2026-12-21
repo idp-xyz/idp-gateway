@@ -6,6 +6,10 @@
 //	GET /__stats                                          counters (JSON)
 //	POST /__reset                                         counters back to zero
 //
+// -idle-timeout <duration> closes a connection that has been idle that long (like gunicorn's 2 s keep-alive); 0 keeps it open. "accepted_connections"
+// in the stats is the number of connections the application accepted since the last reset: with keep-alive in the bridge it stays far below the
+// number of requests.
+//
 // What it counts (all since the last reset): requests by status, by method, bytes of request bodies received, the highest number of requests in
 // flight at once, and the requests per verified subject (the x-idp-verified-subject header the gateway adds), up to 2000 distinct subjects.
 package main
@@ -24,13 +28,13 @@ import (
 )
 
 var (
-	total, bytesIn, inflight, maxInflight, delayed atomic.Int64
-	byStatus                                       [600]atomic.Int64
-	mu                                             sync.Mutex
-	byMethod                                       = map[string]int64{}
-	bySubject                                      = map[string]int64{}
-	subjectsOverflow                               int64
-	pad                                            = make([]byte, 4<<20)
+	total, bytesIn, inflight, maxInflight, delayed, accepted atomic.Int64
+	byStatus                                                 [600]atomic.Int64
+	mu                                                       sync.Mutex
+	byMethod                                                 = map[string]int64{}
+	bySubject                                                = map[string]int64{}
+	subjectsOverflow                                         int64
+	pad                                                      = make([]byte, 4<<20)
 )
 
 func init() {
@@ -103,7 +107,7 @@ func stats(w http.ResponseWriter) {
 	}
 	mu.Lock()
 	out := map[string]any{"requests": total.Load(), "by_status": st, "by_method": byMethod, "request_body_bytes": bytesIn.Load(),
-		"max_in_flight": maxInflight.Load(), "in_flight_now": inflight.Load(), "delayed_requests": delayed.Load(),
+		"accepted_connections": accepted.Load(), "max_in_flight": maxInflight.Load(), "in_flight_now": inflight.Load(), "delayed_requests": delayed.Load(),
 		"subjects": len(bySubject), "subjects_overflow_requests": subjectsOverflow, "by_subject": bySubject}
 	body, _ := json.Marshal(out)
 	mu.Unlock()
@@ -116,6 +120,7 @@ func reset() {
 	bytesIn.Store(0)
 	maxInflight.Store(inflight.Load())
 	delayed.Store(0)
+	accepted.Store(0)
 	for i := range byStatus {
 		byStatus[i].Store(0)
 	}
@@ -126,11 +131,17 @@ func reset() {
 
 func main() {
 	addr := flag.String("listen", "0.0.0.0:8000", "listen address")
+	idle := flag.Duration("idle-timeout", 0, "close a connection idle for this long (0: never)")
 	flag.Parse()
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := &http.Server{Handler: http.HandlerFunc(handle), ReadHeaderTimeout: 30 * time.Second}
+	srv := &http.Server{Handler: http.HandlerFunc(handle), ReadHeaderTimeout: 30 * time.Second, IdleTimeout: *idle,
+		ConnState: func(_ net.Conn, st http.ConnState) {
+			if st == http.StateNew {
+				accepted.Add(1)
+			}
+		}}
 	log.Fatal(srv.Serve(ln))
 }

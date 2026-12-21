@@ -1,6 +1,7 @@
 package tokenbucket
 
 import (
+	"fmt"
 	"strconv"
 	"sync"
 	"testing"
@@ -151,5 +152,72 @@ func TestConcurrentChargesNeverExceedCapacity(t *testing.T) {
 	wg.Wait()
 	if granted != 50 {
 		t.Fatalf("放行了 %d 次，应为 50", granted)
+	}
+}
+
+// 超过上限后一次回收到低水位（KeyCap 的 7/8），不是每来一个新键都回收一遍。
+func TestSweepTrimsToTheLowWaterMarkInOnePass(t *testing.T) {
+	table := mustTable(t, Spec{ID: "a", MaxRequests: 1, WindowSeconds: 60})
+	for i := 0; i <= KeyCap; i++ { // KeyCap+1 个键，最后一个让表越过上限
+		table.Charge(t0.Add(time.Duration(i)*time.Microsecond), []Hit{{Rule: 0, Key: fmt.Sprintf("k%06d", i)}})
+	}
+	if n := table.Len(); n != KeyCap+1 {
+		t.Fatalf("还没回收过，桶应有 %d 只，实际 %d", KeyCap+1, n)
+	}
+	table.Charge(t0.Add(time.Second), []Hit{{Rule: 0, Key: "next"}})
+	if n := table.Len(); n != LowWater+1 {
+		t.Fatalf("回收后应是低水位 %d 加新来的一只，实际 %d", LowWater, n)
+	}
+	// 丢的是最久没用的：k000000 … 之后的都没了，最近用过的还在。
+	if _, ok := table.buckets["k000000"]; ok {
+		t.Fatal("最久没用的键应已被丢掉")
+	}
+	if _, ok := table.buckets[fmt.Sprintf("k%06d", KeyCap)]; !ok {
+		t.Fatal("最近用过的键应还在")
+	}
+}
+
+// 最后使用时间相同的键按键名定先后（键名小的先丢），结果与 map 遍历顺序无关。
+func TestSweepTieBreaksByKey(t *testing.T) {
+	table := mustTable(t, Spec{ID: "a", MaxRequests: 1, WindowSeconds: 60})
+	for i := 0; i <= KeyCap; i++ {
+		table.Charge(t0, []Hit{{Rule: 0, Key: fmt.Sprintf("k%06d", i)}})
+	}
+	table.Charge(t0, []Hit{{Rule: 0, Key: "z-next"}})
+	drop := KeyCap + 1 - LowWater
+	for i := 0; i < KeyCap+1; i++ {
+		_, ok := table.buckets[fmt.Sprintf("k%06d", i)]
+		if want := i >= drop; ok != want {
+			t.Fatalf("k%06d: 在表里=%v，应为 %v", i, ok, want)
+		}
+	}
+}
+
+// 回归：越过上限之后，每个新键都做一次整表排序，20 万个不同的键要几分钟。
+// 现在每约 KeyCap/8 个新键才回收一次。界取得很宽，只防数量级的回归（旧实现 2 万个键就要 13 秒、20 万个按比例约 200 秒，新实现 20 万个约 0.4 秒）。
+func TestManyDistinctKeysAreCheap(t *testing.T) {
+	const keys = 200_000
+	table := mustTable(t, Spec{ID: "a", MaxRequests: 1, WindowSeconds: 3600})
+	names := make([]string, keys)
+	for i := range names {
+		names[i] = fmt.Sprintf("k%07d", i)
+	}
+	start := time.Now()
+	for i, name := range names {
+		table.Charge(t0.Add(time.Duration(i)*time.Microsecond), []Hit{{Rule: 0, Key: name}})
+	}
+	elapsed := time.Since(start)
+	t.Logf("%d 个不同的键，用时 %v，桶 %d 只", keys, elapsed, table.Len())
+	if elapsed > 5*time.Second {
+		t.Fatalf("%d 个不同的键用了 %v", keys, elapsed)
+	}
+	if n := table.Len(); n > KeyCap+1 {
+		t.Fatalf("桶有 %d 只，上限是 %d", n, KeyCap)
+	}
+	// 最近用过的 LowWater 个键里，最后 1000 个一定还在。
+	for _, name := range names[keys-1000:] {
+		if _, ok := table.buckets[name]; !ok {
+			t.Fatalf("最近用过的键 %s 被丢了", name)
+		}
 	}
 }

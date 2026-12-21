@@ -2,6 +2,7 @@ package application
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -173,4 +174,41 @@ func repeat(fill byte) []byte {
 		b[i] = fill
 	}
 	return b
+}
+
+// 越过上限之后一次回收到低水位，并且 20 万个不同的键不会让每个新键都付一次整表排序
+// （旧实现约每个新键 1 毫秒，20 万个约 200 秒；新实现约 0.3 秒）。最近用过的键留下。
+func TestQuotaKeysAreTrimmedToTheLowWaterMark(t *testing.T) {
+	const keys = 200_000
+	tick := 0
+	coord, err := New(&memStore{}, func() time.Time {
+		tick++
+		return time.Unix(1_700_000_000, 0).Add(time.Duration(tick) * time.Microsecond)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, keys)
+	for i := range names {
+		names[i] = fmt.Sprintf("%064x", i)
+	}
+	start := time.Now()
+	for _, name := range names {
+		if ok, _, err := coord.Quota([]domain.Charge{{Key: name, MaxRequests: 1, WindowSeconds: 3600, Capacity: 1}}); err != nil || !ok {
+			t.Fatalf("%s: ok=%v err=%v", name, ok, err)
+		}
+	}
+	elapsed := time.Since(start)
+	t.Logf("%d 个不同的键，用时 %v，桶 %d 只", keys, elapsed, len(coord.buckets))
+	if elapsed > 5*time.Second {
+		t.Fatalf("%d 个不同的键用了 %v", keys, elapsed)
+	}
+	if n := len(coord.buckets); n < domain.QuotaKeyLowWater || n > domain.QuotaKeyCap+1 {
+		t.Fatalf("桶有 %d 只，应在 %d 与 %d 之间", n, domain.QuotaKeyLowWater, domain.QuotaKeyCap)
+	}
+	for _, name := range names[keys-1000:] {
+		if coord.buckets[name] == nil {
+			t.Fatalf("最近用过的键 %s 被丢了", name)
+		}
+	}
 }

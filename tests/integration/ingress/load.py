@@ -15,6 +15,8 @@ script to 9-11. So the pool and the generator together never use more than 12 co
 Scenarios: A capacity ladder with limits out of the way; B the limiter's own decision latency, and the application reached directly;
 C recording on / off, and bodies of 1 KB, 100 KB, 1 MiB; D the starter limits under overload; E 20,000 callers; F a slow application;
 G a ten minute soak; H the limiter container and then the gateway container killed under load.
+Not in the default list: E3 (the limiter's bucket table alone), K (the bridge's connections to the application: idle race against an application that
+closes idle connections after 2 s, with the control that forces the bridge's idle time longer; connection reuse and TIME_WAIT under sustained load).
 Everything is torn down at the end whether it passed or not. Docker names all contain `idp-gateway-load`.
 """
 from __future__ import annotations
@@ -599,12 +601,14 @@ QUIET_LOCK = '/tmp/claude-1000/s/716390578831/scratchpad/docker-suites.lock'
 
 
 class quiet:
-    """Holds the lock the other docker suites of this machine wait on (flock(2) on this file), so that the capacity and soak runs have the machine to themselves. Skipped if the directory is not there."""
+    """Holds the lock the other docker suites of this machine wait on (flock(2) on this file), so that the capacity and soak runs have the machine to themselves. Skipped if the directory is not there,
+    and if the caller already holds it: IDP_LOAD_LOCK_HELD=1 (`flock <lock> env IDP_LOAD_LOCK_HELD=1 load.py ...`). Without that, a run wrapped in flock on the same file waits for itself for ever:
+    flock(2) locks belong to the open file description, and this opens the file again."""
 
     def __enter__(self):
         import fcntl
         self.f = None
-        if os.path.isdir(os.path.dirname(QUIET_LOCK)):
+        if os.path.isdir(os.path.dirname(QUIET_LOCK)) and not os.environ.get('IDP_LOAD_LOCK_HELD'):
             self.f = open(QUIET_LOCK, 'a')
             note('waiting for the machine lock')
             fcntl.flock(self.f, fcntl.LOCK_EX)
@@ -673,11 +677,12 @@ def row(s: dict) -> dict:
     cores = {k: res[k]['cores_mean'] for k in ('agentgateway', 'front', 'backend-bridge', 'gateway-limiter', 'logd', 'app-myshop') if k in res}
     return {'offered': s['offered_per_s'], 'achieved': s['achieved_per_s'], 'ok': s['ok_per_s'], 'p50': lat.get('p50'), 'p90': lat.get('p90'), 'p99': lat.get('p99'), 'p999': lat.get('p999'), 'max': lat.get('max'),
             'status': s['status'], 'errors': s['errors'], 'time_wait_max': s.get('time_wait_max'), 'cores': cores, 'loadgen_cores': s['generator_cpu_cores_mean_all'],
-            'mem_mib_end': {k: v['mem_end_mib'] for k, v in res.items() if k in ('agentgateway', 'front', 'backend-bridge', 'gateway-limiter', 'logd', 'app-myshop')}}
+            'mem_mib_end': {k: v['mem_end_mib'] for k, v in res.items() if k in ('agentgateway', 'front', 'backend-bridge', 'gateway-limiter', 'logd', 'app-myshop')},
+            'app_requests': (s['apps'].get('myshop') or {}).get('requests'), 'app_accepted_connections': (s['apps'].get('myshop') or {}).get('accepted_connections')}
 
 
 def drain(S: Session, limit: float = 80.0) -> float:
-    """Wait until the bridge's network namespace holds few TIME_WAIT sockets (they last 60 s; the bridge opens a new connection to the application for every request), so one step of a ladder does not inherit the ports the step before used up. Returns the seconds waited."""
+    """Wait until the bridge's network namespace holds few TIME_WAIT sockets (they last 60 s; before ADR-0035 the bridge opened a new connection to the application for every request, now it keeps them), so one step of a ladder does not inherit the ports the step before used up. Returns the seconds waited."""
     t = time.time()
     while time.time() - t < limit:
         last = S.sampler.tw_rows[-1][1] if S.sampler.tw_rows else {}
@@ -798,10 +803,12 @@ def scenario_A_locked(a, sessions):
     S = main_session(a, sessions)
     toks = S.mint(abr.MYSHOP_AUD, 200, 'a')
     routes = small_gets(S)
-    ladder = [100, 250, 350, 425, 500, 700, 850, 1000, 2000, 3000, 4000, 5000, 6500, 8000, 10000, 13000]
+    ladder = [100, 250, 350, 425, 500, 700, 850, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6500, 8000, 10000, 13000]
     d = dur(a, 60)
     rows, bad_at = [], None
     t_a = time.time()
+    unclean_in_a_row = 0
+    clean = lambda r, bound: r['errors'] == {} and set(r['status']) <= {'200'} and r['achieved'] >= 0.98 * r['offered'] and r['p99'] <= bound
     for rate in ladder:
         s = run_load(S, f'A-{rate}', {'mode': 'rate', 'rate': rate, 'duration_s': d, 'warmup_s': warm(d), 'target': tgt(S), 'routes': routes}, toks)
         show(s)
@@ -810,9 +817,13 @@ def scenario_A_locked(a, sessions):
         if failing:
             bad_at = rate
             break
+        # the ladder goes on until two steps in a row show an error or a p99 above 50 ms (one noisy step on a shared machine does not end it)
+        unclean_in_a_row = unclean_in_a_row + 1 if not clean(rows[-1], 50) else 0
+        if unclean_in_a_row >= 2:
+            bad_at = rate
+            break
         rows[-1]['waited for TIME_WAIT to drain before the next step (s)'] = drain(S)
         time.sleep(2)
-    clean = lambda r, bound: r['errors'] == {} and set(r['status']) <= {'200'} and r['achieved'] >= 0.98 * r['offered'] and r['p99'] <= bound
     best50 = max([r['offered'] for r in rows if clean(r, 50)] or [0])
     best250 = max([r['offered'] for r in rows if clean(r, 250)] or [0])
     STATE['cap'] = best250 or best50 or 500
@@ -1035,22 +1046,51 @@ def set_floors(S: Session, floors: dict | None):
     return {'seconds': round(time.time() - t, 1), 'publish': next((l for l in steps[2]['stdout'].splitlines() if '"outcome"' in l), '').strip()[:200]}
 
 
-def f_run(a, S, label, slow_pct, toks, rate=300):
+def refusal_probe(S: Session, tok: str, seconds: float, store: dict):
+    """What a caller sees while the load runs: one fast GET every 50 ms through the front. Keeps counts and latency of every status, and the first few answers that are not 200 whole
+    (status, content-type, retry-after, body start, seconds), which is what a refused caller sees."""
+    def run(t0):
+        end = t0 + seconds
+        while time.time() < end:
+            r = S.E.front.call('GET', f'/myshop{abr.PLAIN_GET}?resp=512', tok, timeout=25)
+            key = str(r['status'])
+            store.setdefault('by_status', Counter())[key] += 1
+            store.setdefault('seconds_by_status', {}).setdefault(key, []).append(r['seconds'])
+            if key != '200' and len(store.setdefault('samples', [])) < 4 and key not in {x['status'] for x in store['samples']}:
+                store['samples'].append({'status': key, 'content-type': r['headers'].get('content-type'), 'retry-after': r['headers'].get('retry-after'),
+                                         'body': r['body'][:200].decode('utf-8', 'replace'), 'seconds': round(r['seconds'], 3)})
+            time.sleep(0.05)
+    return run
+
+
+def f_run(a, S, label, slow_pct, toks, rate=300, probe_refusals=False):
     fast = route(abr.PLAIN_GET, name='fast', query='resp=512', weight=100 - slow_pct)
     routes = [fast] + ([route(abr.PLAIN_GET, name='slow', query='resp=512&delay=2000', weight=slow_pct)] if slow_pct else [])
     d = dur(a, 40)
     base = {'mode': 'rate', 'duration_s': d, 'warmup_s': warm(d), 'target': tgt(S), 'timeout_ms': 20000}
     other = S.mint(abr.STANDIN_AUD, 20, 'fs')
+    seen: dict = {}
+    during = refusal_probe(S, S.mint(abr.MYSHOP_AUD, 201, 'a')[200], d, seen) if probe_refusals else None
     s = run_jobs(S, label, [{'name': 'myshop', 'cfg': {**base, 'rate': rate, 'routes': routes}, 'tokens': toks},
-                            {'name': 'standin (other backend, same bridge)', 'cfg': {**base, 'rate': 20, 'routes': [route('/v1/echo', name='standin echo', prefix='/standin', query='resp=256')]}, 'tokens': other}])
+                            {'name': 'standin (other backend, same bridge)', 'cfg': {**base, 'rate': 20, 'routes': [route('/v1/echo', name='standin echo', prefix='/standin', query='resp=256')]}, 'tokens': other}],
+                 during=during)
     show(s)
     j = s['jobs']['myshop']
     lat = j['latency_ms_2xx']
     r = {'offered': j['offered_per_s'], 'achieved': j['achieved_per_s'], 'ok': j['ok_per_s'], 'p50': lat.get('p50'), 'p99': lat.get('p99'), 'status': j['status'], 'errors': j['errors'],
+         'latency_ms_by_status': j['latency_ms_by_status'],
          'cores': {k: v['cores_mean'] for k, v in s['resources'].items() if k in ('agentgateway', 'front', 'backend-bridge', 'gateway-limiter', 'app-myshop')},
          'by_route': j['by_route'], 'other backend (standin, 20/s)': {k: s['jobs']['standin (other backend, same bridge)'][k] for k in ('status', 'errors', 'latency_ms_2xx')}}
     r['app max in flight'] = (s['apps']['myshop'] or {}).get('max_in_flight')
     r['generator max in flight'] = j['generator'].get('max_in_flight')
+    r['bridge TIME_WAIT max'] = s.get('time_wait_max', {}).get('backend-bridge')
+    r['app requests / accepted connections'] = [(s['apps']['myshop'] or {}).get('requests'), (s['apps']['myshop'] or {}).get('accepted_connections')]
+    if probe_refusals:
+        ms = {k: [round(x * 1000, 1) for x in v] for k, v in seen.get('seconds_by_status', {}).items()}
+        r['a fast caller probing every 50 ms during the run'] = {
+            'statuses': dict(seen.get('by_status', {})),
+            'ms p50/max by status': {k: [statistics.median(v), max(v)] for k, v in ms.items()},
+            'first answer of each non-200 status': seen.get('samples', [])}
     return r
 
 
@@ -1065,13 +1105,18 @@ def scenario_F(a, sessions):
     hi = min(1000, STATE.get('cap', 500))
     out[f'F3 step: 20% slow at {hi}/s, no floors'] = f_run(a, S, 'F3', 20, toks, rate=hi)
     time.sleep(6)
-    floors = {'max_concurrent_requests': 100, 'max_connections': 300}
-    out['floors installed'] = {'floors': floors, **set_floors(S, floors)}
-    out['F4 the same 20% slow at 300/s, floors 100 requests / 300 connections'] = f_run(a, S, 'F4', 20, toks)
-    time.sleep(4)
-    out[f'F5 20% slow at {hi}/s, floors 100 requests / 300 connections'] = f_run(a, S, 'F5', 20, toks, rate=hi)
-    time.sleep(6)
-    out[f'F6 no slow requests at {hi}/s, floors 100 requests / 300 connections'] = f_run(a, S, 'F6', 0, toks, rate=hi)
+    # The floors the pool can carry (frontend policies; measurement only, the product defaults are not changed). The load of F2 keeps about 120 slow requests in flight
+    # (60/s x 2 s) plus the fast ones; F3 about 400. Values below what the load reaches, so a floor refuses.
+    for tag, floors in (('floor of 60 concurrent requests', {'max_concurrent_requests': 60}),
+                        ('floor of 60 connections', {'max_connections': 60}),
+                        ('floors 100 requests / 300 connections (the values F4 and F5 used before ADR-0035)', {'max_concurrent_requests': 100, 'max_connections': 300})):
+        out[f'floors installed: {tag}'] = {'floors': floors, **set_floors(S, floors)}
+        out[f'F4 {tag}: 20% slow at 300/s'] = f_run(a, S, 'F4', 20, toks, probe_refusals=True)
+        time.sleep(4)
+        out[f'F5 {tag}: 20% slow at {hi}/s'] = f_run(a, S, 'F5', 20, toks, rate=hi, probe_refusals=True)
+        time.sleep(4)
+        out[f'F6 {tag}: no slow requests at {hi}/s'] = f_run(a, S, 'F6', 0, toks, rate=hi)
+        time.sleep(4)
     out['gateway log (not request lines) during F'] = gateway_log_events(S, t_f)
     out['front and bridge nginx logs during F'] = nginx_alerts(S, t_f)
     out['floors removed'] = set_floors(S, None)
@@ -1225,6 +1270,173 @@ def scenario_E3(a, sessions):
     say('E3 the limiter alone at 5000/s: table size, limits and cold start told apart', out)
 
 
+# ------------------------------------------------------------------------------------------------------------------------------ K
+def restart_myshop_app(S: Session, idle: str) -> dict:
+    """The application of the myshop backend again, with `-idle-timeout <idle>` (0: never closes). It comes back at another address; the bridge finds it by its name
+    (resolve, valid=5s), so wait until a request through the pool is answered again."""
+    E = S.E
+    docker('rm', '-f', MYSHOP_CT, check=False)
+    docker('run', '-d', '--name', MYSHOP_CT, '--network', MYSHOP_NET, '--network-alias', 'api', '-u', f'{os.getuid()}:{os.getgid()}', '-v', f'{E.apps}:/apps:ro',
+           '--cpuset-cpus', POOL_CORES, ur.TOOLS_IMAGE, '/apps/loadapp', '-listen', '0.0.0.0:8000', '-idle-timeout', idle)
+    time.sleep(1)
+    S.app_ip['myshop'] = abr.container_ip(MYSHOP_CT, MYSHOP_NET)
+    tok = S.mint(abr.MYSHOP_AUD, 1, 'kw')[0]
+    t = time.time()
+    while time.time() - t < 40:
+        if S.E.front.call('GET', f'/myshop{abr.PLAIN_GET}', tok, timeout=10)['status'] == 200:
+            return {'idle-timeout': idle, 'seconds until answered through the pool': round(time.time() - t, 1), 'address': S.app_ip['myshop']}
+        time.sleep(0.5)
+    raise RuntimeError('the application did not answer through the pool after the restart')
+
+
+def bridge_conf_path(S: Session) -> Path:
+    found = sorted(S.E.p.root.rglob('backend-bridge.nginx.conf'))
+    if not found:
+        raise RuntimeError('the pool has no backend-bridge.nginx.conf')
+    return found[0]
+
+
+def set_bridge_idle(S: Session, seconds: int) -> str:
+    """Rewrites the bridge's `keepalive_timeout` in every upstream (same inode: it is a single-file bind mount) and reloads nginx (SIGHUP). Returns what nginx reports it runs."""
+    path = bridge_conf_path(S)
+    text = path.read_text()
+    new = re.sub(r'keepalive_timeout \d+s;', f'keepalive_timeout {seconds}s;', text)
+    with open(path, 'r+') as f:
+        f.seek(0)
+        f.write(new)
+        f.truncate()
+    docker('kill', '-s', 'HUP', S.ct('backend-bridge'), check=False)
+    time.sleep(2)
+    shown = docker('exec', S.ct('backend-bridge'), 'nginx', '-T', '-c', '/etc/backend-bridge/nginx.conf', check=False)
+    return ' '.join(sorted(set(re.findall(r'keepalive_timeout \d+s;', shown.stdout + shown.stderr))))
+
+
+def idle_race(a, S: Session, label: str, lo: float, hi: float, workers: int, each: int) -> dict:
+    """`workers` callers, each sending `each` POSTs through the pool with a pause drawn uniformly from [lo, hi] seconds between one answer and the next request."""
+    import random
+    post = next(it for it in S.plan if it['method'] == 'POST' and it['body'] is not None and '{' not in it['path'])
+    path = '/myshop' + post['path']
+    body = post['body']
+    toks = S.mint(abr.MYSHOP_AUD, workers, 'k')
+    app_call(S.app_ip['myshop'], 'POST', '/__reset')
+    rows: list = []
+    lock = threading.Lock()
+
+    def work(k):
+        rng = random.Random(1000 + k)
+        for i in range(each):
+            gap = 0.0 if i == 0 else rng.uniform(lo, hi)
+            time.sleep(gap if i else rng.uniform(0, hi))
+            r = S.E.front.call('POST', path, toks[k], body=body, headers={'Content-Type': 'application/json'}, timeout=30)
+            with lock:
+                rows.append((time.time(), str(r['status']), r['seconds'], round(gap, 3), r['body'][:80].decode('utf-8', 'replace')))
+    t0 = time.time()
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    stats = app_call(S.app_ip['myshop'], 'GET', '/__stats') or {}
+    by = Counter(r[1] for r in rows)
+    bad = [{'at s': round(r[0] - t0, 1), 'status': r[1], 'gap before it (s)': r[3], 'seconds': round(r[2], 3), 'body': r[4]} for r in rows if r[1] != '200']
+    out = {'label': label, 'pause between requests': [lo, hi], 'callers': workers, 'requests sent': len(rows), 'status': dict(by), 'seconds': round(time.time() - t0),
+           'application: requests / accepted connections': [stats.get('requests'), stats.get('accepted_connections')], 'not 200 (first 8)': bad[:8]}
+    note(f'   {label}: {len(rows)} POSTs, pauses {lo}-{hi} s: {dict(by)}  (application saw {stats.get("requests")}, accepted {stats.get("accepted_connections")} connections)')
+    return out
+
+
+def scenario_K(a, sessions):
+    """What the bridge's connection reuse (ADR-0035) must and must not do.
+    1. The application closes a connection after 2 s idle. The bridge keeps one 1 s: POSTs (never replayed) at random pauses between 0.3 and 3 s all get the application's answer.
+       A second pass has the pauses around 2.0 s (1.9 to 2.1), where the race would be, and a control where the bridge's idle time is forced to 10 s, longer than the application's.
+    2. Under sustained load the connections to the application are reused and the bridge's TIME_WAIT stays far below the port range."""
+    with quiet():
+        S = main_session(a, sessions)
+        out = {}
+        t_k = time.time()
+        out['application restarted with -idle-timeout 2s'] = restart_myshop_app(S, '2s')
+        # one caller: with several, some request always arrives within a second of the last, the bridge's connection to the application never idles, and the race cannot happen
+        # (first try with 8 callers: 360 POSTs used 1 to 7 connections in all, 0 failures, with and without the control)
+        workers, each, each_edge = (1, 300, 150) if not a.quick else (1, 8, 6)
+        out['bridge keepalive_timeout in force'] = set_bridge_idle(S, 1)
+        out['1a idle time 1 s (as generated): pauses 0.3-3 s'] = idle_race(a, S, 'idle 1 s, pauses 0.3-3 s', 0.3, 3.0, workers, each)
+        out['1b idle time 1 s (as generated): pauses 1.9-2.1 s'] = idle_race(a, S, 'idle 1 s, pauses 1.9-2.1 s', 1.9, 2.1, workers, each_edge)
+        out['bridge nginx logs, idle 1 s'] = nginx_alerts(S, t_k)
+        t_c = time.time()
+        out['CONTROL bridge keepalive_timeout in force'] = set_bridge_idle(S, 10)
+        out['1c CONTROL idle time 10 s: pauses 0.3-3 s'] = idle_race(a, S, 'idle 10 s (control), pauses 0.3-3 s', 0.3, 3.0, workers, each)
+        out['1d CONTROL idle time 10 s: pauses 1.9-2.1 s'] = idle_race(a, S, 'idle 10 s (control), pauses 1.9-2.1 s', 1.9, 2.1, workers, each_edge)
+        out['bridge nginx logs, control'] = nginx_alerts(S, t_c)
+        out['bridge keepalive_timeout restored'] = set_bridge_idle(S, 1)
+        out['application restarted without an idle timeout'] = restart_myshop_app(S, '0')
+        toks = S.mint(abr.MYSHOP_AUD, 200, 'a')
+        d = dur(a, 60)
+        rate = 1000
+        drain(S)
+        s = run_load(S, f'K2-{rate}', {'mode': 'rate', 'rate': rate, 'duration_s': d, 'warmup_s': warm(d), 'target': tgt(S), 'routes': small_gets(S)}, toks)
+        show(s)
+        r = row(s)
+        n, c = r['app_requests'] or 0, r['app_accepted_connections'] or 0
+        r['connections the application accepted per 100 requests'] = round(100 * c / max(1, n), 2)
+        out[f'2 sustained {rate}/s for {d:.0f} s, small GETs, idle time 1 s'] = r
+        out['bridge nginx logs, sustained'] = nginx_alerts(S, s['t0'])
+        say('K the bridge keeps connections to the application (ADR-0035)', out)
+
+
+def scenario_Kedge(a, sessions):
+    """K's race again with the pauses squeezed to 1.994-2.006 s (the application closes at 2 s), as many times as it takes, first with the bridge's idle time forced to 10 s (the control), then as generated."""
+    with quiet():
+        S = main_session(a, sessions)
+        out = {'application restarted with -idle-timeout 2s': restart_myshop_app(S, '2s')}
+        n = 250 if not a.quick else 8
+        out['CONTROL bridge keepalive_timeout in force'] = set_bridge_idle(S, 10)
+        out['CONTROL idle 10 s, pauses 1.994-2.006 s'] = idle_race(a, S, 'idle 10 s (control), pauses 1.994-2.006 s', 1.994, 2.006, 1, n)
+        out['bridge keepalive_timeout as generated'] = set_bridge_idle(S, 1)
+        out['idle 1 s, pauses 1.994-2.006 s'] = idle_race(a, S, 'idle 1 s, pauses 1.994-2.006 s', 1.994, 2.006, 1, n)
+        out['bridge nginx logs'] = nginx_alerts(S, time.time() - 1500)
+        say('Kedge the idle race squeezed around the application\'s 2 s', out)
+
+def scenario_N(a, sessions):
+    """The connection tables (ADR-0035): the descriptor limits inside the front and the bridge, nginx's own warnings at start, and 1500 callers at once against a slow application (2 s per request)."""
+    S = main_session(a, sessions)
+    out = {}
+    for ct in ('front', 'backend-bridge'):
+        lim = docker('exec', S.ct(ct), 'sh', '-c', 'echo soft $(ulimit -Sn) hard $(ulimit -Hn); for p in /proc/[0-9]*; do n=$(cat $p/comm 2>/dev/null); [ "$n" = nginx ] && echo "pid ${p#/proc/} $(grep "Max open files" $p/limits)"; done', check=False)
+        logs = docker('logs', S.ct(ct), check=False)
+        bad = [l for l in (logs.stdout + logs.stderr).splitlines() if re.search(r'rlimit|setrlimit|exceed open file|worker_connections are not enough|\[alert\]|\[emerg\]', l)]
+        out[ct] = {'limits seen inside the container (shell, then every nginx process)': lim.stdout.strip().splitlines(), 'log lines about rlimit / alerts since the container started': bad[:5], 'count': len(bad)}
+    toks = S.mint(abr.MYSHOP_AUD, 200, 'a')
+    slow = [route(abr.PLAIN_GET, name='slow', query='resp=512&delay=2000')]
+    d = dur(a, 30)
+    t0 = time.time()
+    tcp = []
+
+    def sample(t_start):
+        """TCP states in the front's network namespace (shared with the gateway) every 3 s: by state, for the connections to the gateway's listener (port 8081) and the listener's queue."""
+        pid = S.sampler.cpids['front']
+        names = {'01': 'ESTAB', '02': 'SYN_SENT', '03': 'SYN_RECV', '06': 'TIME_WAIT', '08': 'CLOSE_WAIT', '0A': 'LISTEN'}
+        while time.time() < t_start + d + 5:
+            time.sleep(3)
+            try:
+                c, q = Counter(), 0
+                for line in Path(f'/proc/{pid}/net/tcp').read_text().splitlines()[1:]:
+                    f = line.split()
+                    if f[2].endswith(':1F91') or f[1].endswith(':1F91'):
+                        c[names.get(f[3], f[3])] += 1
+                        if f[3] == '0A' and f[1].endswith(':1F91'):
+                            q = int(f[4].split(':')[1], 16)
+                tcp.append({'at s': round(time.time() - t_start), 'states for port 8081': dict(c), 'accept queue now': q})
+            except OSError:
+                pass
+    s = run_jobs(S, 'N-1500', [{'name': 'g', 'cfg': {'mode': 'conc', 'concurrency': 1500, 'duration_s': d, 'warmup_s': 5, 'target': tgt(S), 'routes': slow, 'timeout_ms': 30000}, 'tokens': toks}], during=sample)
+    out['TCP states for the gateway listener (8081) in the front/gateway namespace during the run'] = tcp
+    show(s)
+    out['1500 callers at once, every request 2 s in the application'] = {**row(s), 'app max in flight': (s['apps']['myshop'] or {}).get('max_in_flight'),
+                                                                        'generator max in flight': s['generator'].get('max_in_flight'), 'latency_ms_by_status': s['latency_ms_by_status']}
+    out['front and bridge nginx logs during the run'] = nginx_alerts(S, t0 - 5)
+    out['connection counts inside the containers right after'] = {ct: docker('exec', S.ct(ct), 'sh', '-c', 'cat /proc/net/sockstat | head -2', check=False).stdout.strip() for ct in ('front', 'backend-bridge')}
+    say('N connection tables and descriptor limits (ADR-0035)', out)
+
 SCENARIOS['A'] = scenario_A
 SCENARIOS['B'] = scenario_B
 SCENARIOS['C'] = scenario_C
@@ -1235,7 +1447,10 @@ SCENARIOS['G'] = scenario_G
 SCENARIOS['H'] = scenario_H
 SCENARIOS['Coff'] = scenario_Coff
 SCENARIOS['E3'] = scenario_E3
-NOT_DEFAULT = {'E3'}
+SCENARIOS['K'] = scenario_K
+SCENARIOS['Kedge'] = scenario_Kedge
+SCENARIOS['N'] = scenario_N
+NOT_DEFAULT = {'E3', 'K', 'Kedge', 'N'}
 
 
 
@@ -1248,7 +1463,10 @@ def main() -> int:
     ap.add_argument('--scenarios', default='A,B,C,D,E,F,G,H')
     ap.add_argument('--quick', action='store_true', help='short steps (development of this script; the numbers are not the ones to report)')
     ap.add_argument('--keep', action='store_true')
+    ap.add_argument('--cap', type=int, help='the error-free rate A found, for a run of C, G, H or F without A before it (they take their rates from it)')
     a = ap.parse_args()
+    if a.cap:
+        STATE['cap'] = a.cap
     a.work = a.work.resolve()
     shutil.rmtree(a.work, ignore_errors=True)
     a.work.mkdir(parents=True)

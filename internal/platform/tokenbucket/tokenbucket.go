@@ -13,9 +13,14 @@ import (
 	"time"
 )
 
-// KeyCap 是进程内桶的个数上限。超过之后先丢掉闲置的，再丢掉最久没用的。
-// 被丢掉的键下一次请求会拿到满的新桶，所以这是内存上限，不是跨重启的精确配额。
+// KeyCap 是进程内桶的个数上限。超过之后先丢掉闲置的，还多就丢最久没用的，一次丢到 LowWater。
+// 被丢掉的键下一次请求会拿到满的新桶，所以这是内存上限，不是跨重启的精确配额；
+// 表的大小在 LowWater 与 KeyCap（加上一次请求新建的几只）之间。
 const KeyCap = 8192
+
+// LowWater 是越过 KeyCap 之后一次回收到的个数（KeyCap 的 7/8）。回收有代价（一遍扫描加一次排序，都在锁里），
+// 回收到上限正下方的话，之后每来一个新键都要再回收一次；回收到低水位，这个代价约每 KeyCap/8 个新键才付一次。
+const LowWater = KeyCap / 8 * 7
 
 // MaxWindowSeconds 是窗口的上限，一天。
 const MaxWindowSeconds = 86400
@@ -220,7 +225,9 @@ func retryAfter(tokens float64, rule *compiled) int {
 	return int(seconds)
 }
 
-// sweep 在桶的数量超过上限时回收。先丢闲置超过两个最长窗口的，还多就丢最久没用的。
+// sweep 在桶的数量超过上限时回收。先丢闲置超过两个最长窗口的，还多就丢最久没用的，一遍丢到 LowWater。
+// 不是丢到刚好 KeyCap：那样越过上限之后每个新键都要再扫一遍、再排一次序（都在锁里），实测每个新键约 1 毫秒，
+// 20 万个不同的键要几分钟。丢到低水位，这个代价约每 KeyCap/8 个新键才付一次。最后使用时间相同的按键名定先后，结果是确定的。
 func (t *Table) sweep(now time.Time) {
 	if len(t.buckets) <= KeyCap {
 		return
@@ -248,7 +255,7 @@ func (t *Table) sweep(now time.Time) {
 		}
 		return order[i].when.Before(order[j].when)
 	})
-	extra := len(t.buckets) - KeyCap
+	extra := len(t.buckets) - LowWater
 	for i := 0; i < extra; i++ {
 		delete(t.buckets, order[i].key)
 	}

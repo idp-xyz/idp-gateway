@@ -135,6 +135,8 @@
 
 **加后端、改请求体上限。** 改规格（和 `bridge.json`），停看守，`layout`、`config`、`start`，起看守。`start` 把在跑的桥和 front 换到新配置，因为两份 nginx 配置都是单文件挂载，`layout` 换入新文件之后在跑的容器仍看着旧的，`docker compose up -d` 又只在 compose 模型变了才重建：不处理，新前缀会得到 front 的 404、新后端到不了桥、改过的 `max_request_body` 不生效（2026-12-02 在开发机上量过）。做法是逐个比较容器里的文件与磁盘上的（桥另比服务端证书，nginx 只在启动时读它），**有不同才**用 `up -d --force-recreate --no-deps` 重建这一个服务；没变就什么都不动，重复跑 `layout`、`config`、`start` 不重建任何容器。次序：桥在 `egress forget` 之前、也在网关拿到引它的路由之前换（重建可能换了桥的地址，`forget` 就是为此跑的）；front 在发布之后换，这样新前缀一放进来网关就有它的路由；front 在网关的网络命名空间里，重建不换地址。重建一个服务有约 0.25 秒的中断（演练里每 0.25 秒打一次的调用方见到一个连接被重置，加上桥因新增的 docker 网络而重建时的一个 503）；front 停下时在途的请求靠 SIGQUIT 做完。看守在容器不在时跑 `docker compose up -d`，那时建出来的 front 或桥直接用磁盘上的新文件，所以看守自己重建的容器不会落后。出站池的 `front.nginx.conf` 同理：`layout` 里的 `install` 先删后建，换了包而这份文件变了，`start` 一样重建 front。
 
+**桥与 front 的连接（ADR-0035）。** 桥对每个后端保持到应用的连接（`keepalive_timeout 1s`：不重放请求，所以保持的连接要比应用的闲置超时先关；应用的闲置超时若小于 1 秒，这个保证不成立）；应用的名字在运行中重新解析（`resolve`，有效期 5 秒），启动时某个应用名解析不了不拦着桥起来。桥与 front 的 `worker_connections` 都是 4096，`worker_rlimit_nofile 8192`：宿主机上容器的描述符硬限制要不低于 8192，否则 nginx 启动时写 `setrlimit(RLIMIT_NOFILE) failed`（开发机的 docker 是软 1024 / 硬 1048576；宿主机入口池的 front 与桥容器里是软 1024 / 硬 524288，2026-12-21 只读看的）。数字与依据见 [`tests/integration/ingress/LOAD.md`](../../tests/integration/ingress/LOAD.md)。
+
 7. 宿主机 nginx：`nginx-site.example.http` 的 80 口取证书，再接 `nginx-site.ingress.example.https`，把名字和 `CALLERS_LISTEN` 的端口改成自己的。
 
 **为什么桥写 `--tend-pinned`，不写 `--tend`。** 网关按别名 `backend-bridge.idp.test` 连桥，不是按服务名；看守看的却是 compose 的服务名 `backend-bridge`：它列这个服务容器在项目网络上的地址，别名指向的就是同一个容器，所以地址对得上。出口规则按名字钉的是地址，桥的容器换了地址（容器被重建，原来的地址被别人占了）网关还连着旧地址；`--tend-pinned` 让看守发现新地址后先 `egress forget`，再停下 `front` 和网关、跑启动命令。只写 `--tend` 看守只管桥的容器在不在跑，不管地址换没换。本机演练里量过这条（见下）。`jwks` 不是网关连的服务，写 `--tend`。

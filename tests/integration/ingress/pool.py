@@ -95,6 +95,9 @@ BRIDGE_NAME = 'backend-bridge.idp.test'          # backend bridged: the bridge's
 BRIDGE_PORT = 9443
 BRIDGE_SNI = 'bridged.bridge.idp.test'           # upstream_sni of backend bridged = the bridge's server_name
 SPARE_SNI = 'spare.bridge.idp.test'              # a second server block on the bridge, to see selection by name
+LATER_SNI = 'later.bridge.idp.test'              # a third server block whose application does not exist when the bridge starts (IN-65)
+LATER_UPSTREAM = 'later-app:8000'
+LATER_CT = f'{PROJECT}-later-app'
 BRIDGE_HOST_HEADER = 'bridged-app.example'       # the Host the application behind the bridge is shown
 SPARE_HOST_HEADER = 'spare-app.example'
 APP_UPSTREAM = 'bridged-app:8000'
@@ -300,7 +303,7 @@ def sweep_project() -> None:
         docker('rm', '-f', '-v', *listed, timeout=60)
     for network in docker('network', 'ls', '-q', '--filter', f'label=com.docker.compose.project={PROJECT}').stdout.split():
         docker('network', 'rm', network, timeout=30)
-    docker('rm', '-f', SCRATCH, HOG, timeout=30)
+    docker('rm', '-f', SCRATCH, HOG, LATER_CT, timeout=30)
     docker('network', 'rm', APP_NETWORK, timeout=30)
 
 
@@ -467,7 +470,7 @@ def issue_material(control: str | None) -> tuple[Path, Path]:
         'gateway': leaf(ca_key, ca_cert, 'gateway', [GATEWAY_ID], [], False),
         'publisher': leaf(ca_key, ca_cert, 'publisher', [PUBLISHER_ID], [], False),
         'standin': leaf(ca_key, ca_cert, UPSTREAM_HOST, [], [UPSTREAM_HOST], True),
-        'bridge': leaf(ca_key, ca_cert, 'backend-bridge', [BRIDGE_ID], [BRIDGE_SNI, SPARE_SNI], True),
+        'bridge': leaf(ca_key, ca_cert, 'backend-bridge', [BRIDGE_ID], [BRIDGE_SNI, SPARE_SNI, LATER_SNI], True),
         'limiter': leaf(ca_key, ca_cert, 'gateway-limiter', [LIMITER_ID], [LIMITER_NAME], True),
         'console': leaf(ops_key, ops_cert, 'ops-console', [CONSOLE_ID], [], False),
     }
@@ -624,6 +627,8 @@ def bridge_document() -> dict:
              'host_header': BRIDGE_HOST_HEADER, 'network': APP_NETWORK},
             {'key': 'spare', 'server_name': SPARE_SNI, 'upstream': APP_UPSTREAM,
              'host_header': SPARE_HOST_HEADER, 'network': APP_NETWORK},
+            {'key': 'later', 'server_name': LATER_SNI, 'upstream': LATER_UPSTREAM,
+             'host_header': 'later-app.example', 'network': APP_NETWORK},
         ],
     }
 
@@ -644,7 +649,7 @@ def build_bridge(control: str | None) -> None:
     conf = out / 'backend-bridge.nginx.conf'
     text = conf.read_text(encoding='utf-8')
     if control == 'bridge-no-client-check':
-        if text.count(CN_CHECK) != 2:
+        if text.count(CN_CHECK) != len(bridge_document()['backends']):
             die('bridge-no-client-check: the generated config does not have the CN check this control removes')
         put(conf, text.replace(CN_CHECK, ''), 0o644)
         if 'bridge_gateway = 0' in conf.read_text(encoding='utf-8'):
@@ -1927,6 +1932,41 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
         answer, seen = exchange('bridged', 'GET', PATH['bridged'], bridged)
         check_success(results, 'bridged', answer, seen, PATH['bridged'], 'after the restart')
 
+
+    results.case('IN-65', 'a bridge backend whose application name does not resolve at start: the bridge starts and serves the others; when the application appears it is reached without a restart')
+    # 桥由所有后端共用：一个后端的应用名解析不了（还没起），不能让桥起不来，也不能拖别的后端。later 的应用在套件开始时不存在。
+    bridge_started = container('backend-bridge')
+    served = to_bridge('gateway', BRIDGE_SNI, BRIDGE_SNI)
+    unresolved = to_bridge('gateway', LATER_SNI, LATER_SNI)
+    bridge_log = log_text('backend-bridge')
+    results.note('another backend through the bridge', served)
+    results.note('the backend whose application does not exist yet', unresolved)
+    results.check('the bridge is running and its other backend is served while later-app does not resolve',
+                  bridge_started.get('running', True) is not False and served.get('status') == 200)
+    results.check('the backend with no application answers 502 or 503 (not a hang, not a 200)', unresolved.get('status') in (502, 503))
+    results.check('the bridge did not fail to start on the unresolved name (no "host not found in upstream")', 'host not found in upstream' not in bridge_log)
+    docker('rm', '-f', LATER_CT, timeout=30)
+    later = docker('run', '-d', '--name', LATER_CT, '--network', APP_NETWORK, '--network-alias', 'later-app', '--label', f'com.docker.compose.project={PROJECT}',
+                   '--user', f'{os.getuid()}:{os.getgid()}', '--read-only', '--tmpfs', '/tmp', '-v', f"{HERE / 'standin.py'}:/opt/standin.py:ro", TOOLS_IMAGE,
+                   'python', '-u', '/opt/standin.py', '--plain', '--bind', '0.0.0.0', '--port', '8000', '--records', '/tmp/later.jsonl', timeout=60)
+    t_later = time.monotonic()
+    first_later = None
+    trail = []
+    while time.monotonic() - t_later < 30:
+        reply = to_bridge('gateway', LATER_SNI, LATER_SNI)
+        trail.append((round(time.monotonic() - t_later, 1), reply.get('status') or reply.get('error')))
+        if reply.get('status') == 200:
+            first_later = round(time.monotonic() - t_later, 1)
+            break
+        time.sleep(1)
+    bridge_end = container('backend-bridge')
+    results.note('later-app started', later.returncode == 0)
+    results.note('status trail since the application started (seconds, status)', trail[:12])
+    results.note('seconds from the start of the application to the first 200 through the bridge', first_later)
+    results.check('the application was started', later.returncode == 0)
+    results.check('once it exists, the bridge reaches it within 30 seconds', first_later is not None)
+    results.check('the bridge container was not restarted', bridge_started.get('started') == bridge_end.get('started'))
+    docker('rm', '-f', LATER_CT, timeout=30)
 
     results.case('IN-30', 'the path after the prefix reaches the gateway byte for byte (its access log shows the raw remainder)')
     for label, backend, path, served in (

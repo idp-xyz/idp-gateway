@@ -1,8 +1,10 @@
 """deploy/install/install/mkfront.py、mkbridge.py、ingresscheck.py：超时与 Location（ADR-0034 决定 1、2）。
 
 OFFLINE。核对：
-- 已有的规格（route_timeout 不超过 9 秒，不写 response_location）生成的 front 与桥的配置与改动之前的一个字节不差
-  （GOLDEN 里的摘要是 10b3c9c 的脚本在同样输入上生成的文件的 SHA-256；不一样，已有池的容器就会在下一次 layout、start 时被重建）；
+- 已有的规格（route_timeout 不超过 9 秒，不写 response_location）生成的 front 与桥的配置与 ADR-0035 之后的一个字节不差
+  （GOLDEN 里的摘要是这一版脚本在同样输入上生成的文件的 SHA-256，两个 .yml 仍是 10b3c9c 的；不一样，已有池的容器就会在下一次 layout、start 时被重建）；
+- 桥对每个后端写一个带 keepalive 的 upstream（ADR-0035）：名字对任何 key 都合法且互不相同，server 写 resolve，闲置 1 秒，proxy_pass 不带 URI；
+  front 与桥的连接表是 4096、描述符上限是它的两倍，池里用的两份 front.nginx.conf 同样；
 - 超时只在规格里写一处：front 取 max(10 秒, route_timeout + 1 秒)，桥取 max(15 秒, route_timeout + 6 秒)，
   桥从规格取而不是从 bridge.json 取；网关的 route_timeout 永远是最短的；
 - ingresscheck.py 拒绝写不对的 route_timeout 与 response_location，并打印 front 等得最久的值；
@@ -60,22 +62,24 @@ def bridges():
                                      {'key': 'spare', 'server_name': 'spare.bridge.idp.test', 'upstream': 'spare:8000', 'network': 'b_default'}]}}
 
 
-# SHA-256 of what mkfront.py and mkbridge.py of commit 10b3c9c wrote for the specs() and bridges() above.
+# SHA-256 of what mkfront.py and mkbridge.py wrote for the specs() and bridges() above. The two .yml files are still those of commit 10b3c9c;
+# the two nginx.conf files of each are those of ADR-0035 (connection tables of 4096, descriptor limit, the bridge's upstream blocks with
+# keep-alive). Before that change they were c4f75a20.../a94196a7... (front) and fd24159c.../ca44f7fa... (bridge) of 10b3c9c.
 GOLDEN = {
     'host/ingress-front.nginx.conf':
-        'c4f75a20744a181e65a904b63570ee567d3b4072dbe1bbd96ce9550728309808',
+        '11c41e7ffebb198967c17f7dc19e01eb46d1344b00fa0dbe2e2cbbd220033bdf',
     'host/ingress-front.yml':
         '6b130598a9c1374ebd5b2d8ab74076d7a7bb86c15c71a96ca91d3cb8e41b2bb7',
     'host/backend-bridge.nginx.conf':
-        'fd24159cef27cce3e28992d48cf9cc537c268d0cf51b390a0fe772b13075ef68',
+        'baa692cb4227cff077b3d67b1045e53d49489745023e4883d9bc511090b19e9e',
     'host/backend-bridge.yml':
         'b97ba61f5dfa482b93857d3bc78fbe80dd6021b42b8ce45019d9ebc9453fcdc2',
     'several/ingress-front.nginx.conf':
-        'a94196a78fecbcf20e886927f97744cffefd364f6fcfe9683ef7176bd33876d0',
+        '77ad994eb9b53763f4cc126c93e57f4cbed312436ca96d68f9e41541cb041e71',
     'several/ingress-front.yml':
         '6b130598a9c1374ebd5b2d8ab74076d7a7bb86c15c71a96ca91d3cb8e41b2bb7',
     'several/backend-bridge.nginx.conf':
-        'ca44f7fad260e1e52679f6e8927e890fa269d87270e991f591efcf7d18ec57d4',
+        '362d25f949da7b335949f179cdf485988455361ed3b6768df5e0642b61a83184',
     'several/backend-bridge.yml':
         'dcec4f21ec6f08aef14b5ac6cbbf3c1d19ca4f27f751e8643acafd6ef8074cf9',
 }
@@ -123,6 +127,63 @@ class ByteIdentity(unittest.TestCase):
                 files = generate(specs()[name], bridges()[name], Path(tmp), with_spec_for_bridge=False)
             with self.subTest(spec=name):
                 self.assertEqual(digest(files['backend-bridge.nginx.conf']), GOLDEN[f'{name}/backend-bridge.nginx.conf'])
+
+
+class BridgeKeepalive(unittest.TestCase):
+    """ADR-0035 decision 1 and 2."""
+
+    def bridge(self, backends):
+        doc = {'listen_port': 9443, 'gateway_name': BRIDGE, 'backends': backends}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write(Path(tmp) / 'b.json', doc)
+            done = subprocess.run([sys.executable, str(INSTALL / 'mkbridge.py'), str(path), tmp], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return (Path(tmp) / 'backend-bridge.nginx.conf').read_text(encoding='utf-8')
+
+    def test_one_upstream_per_backend_whatever_the_key(self):
+        keys = ['ab', 'my-shop', 'a--b', 'shop-2', 'z' * 32, 'a0']
+        text = self.bridge([{'key': key, 'server_name': f'{key}.bridge.idp.test', 'upstream': f'{key[:20]}-app:8000', 'network': 'n_default'} for key in keys])
+        for key in keys:
+            with self.subTest(key=key):
+                self.assertEqual(text.count(f'upstream bridge_{key} {{'), 1)
+                self.assertIn(f'zone bridge_{key} 64k;', text)
+                self.assertIn(f'proxy_pass http://bridge_{key};', text)
+        names = re.findall(r'upstream (\S+) \{', text)
+        self.assertEqual(sorted(names), sorted(f'bridge_{key}' for key in keys))
+        zones = re.findall(r'zone (\S+) 64k;', text)
+        self.assertEqual(len(set(zones)), len(keys))
+
+    def test_each_upstream_resolves_while_running_and_keeps_connections_one_second(self):
+        text = self.bridge([{'key': 'shop', 'server_name': 'shop.bridge.idp.test', 'upstream': 'shop-api-1:8000', 'network': 'n_default'}])
+        block = text.split('upstream bridge_shop {')[1].split('}')[0]
+        self.assertIn('server shop-api-1:8000 resolve max_fails=0;', block)
+        self.assertIn('keepalive 64;', block)
+        self.assertIn('keepalive_timeout 1s;', block)
+        self.assertIn('resolver 127.0.0.11 valid=5s;', text)
+        # no variable in proxy_pass (that would resolve per request and keep nothing), no URI part, never a replay
+        self.assertNotIn('$bridge_upstream', text)
+        self.assertNotIn('proxy_pass $', text)
+        self.assertIn('proxy_next_upstream off;', text)
+        self.assertIn('proxy_set_header Connection "";', text)
+        self.assertIn('proxy_http_version 1.1;', text)
+
+    def test_connection_tables_and_descriptor_limits(self):
+        text = self.bridge([{'key': 'shop', 'server_name': 'shop.bridge.idp.test', 'upstream': 'shop-api-1:8000', 'network': 'n_default'}])
+        self.assertIn('events { worker_connections 4096; }', text)
+        self.assertIn('worker_rlimit_nofile 8192;', text)
+        self.assertIn('worker_processes 1;', text)
+        with tempfile.TemporaryDirectory() as tmp:
+            files = generate(specs()['host'], bridges()['host'], Path(tmp))
+        front = files['ingress-front.nginx.conf']
+        self.assertIn('worker_connections 4096;', front)
+        self.assertIn('worker_rlimit_nofile 8192;', front)
+        self.assertIn('worker_processes 1;', front)
+        # the two copies the egress pools use say the same, as their own comments claim
+        pools = [(R / 'deploy/compose/front.nginx.conf').read_text(encoding='utf-8'), (R / 'tests/acceptance/blackbox/front.nginx.conf').read_text(encoding='utf-8')]
+        for conf in pools:
+            self.assertIn('worker_connections 4096;', conf)
+            self.assertIn('worker_rlimit_nofile 8192;', conf)
+            self.assertIn('worker_processes 1;', conf)
 
 
 class Timeouts(unittest.TestCase):
