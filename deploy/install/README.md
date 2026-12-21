@@ -326,6 +326,15 @@ python3 install/mkroutes.py --openapi <openapi.json> --backend myshop \
 - **没有量到的**：加的过程中替身路由的调用方看到了什么。我放的探测因为替身凭证文件的形状（`client` 下一层）没有取到令牌，一行也没有写；演练里是一个 503 加一个连接重置。入口池那时没有真实流量。
 - 没有做的：任何写请求（建单、加购物车）；带路径参数的 28 个 GET；真的外部调用方；限额仍是起步值；压测。退回照上面第 4 节：应急回滚到第 15 号，做完的去掉是把两份 `*.before-myshop` 换回去再 `layout`、`config`、`start`。
 
+**真机换成包 `f1d3ad9`（2026-12-21 晚，仓库所有者说「修完后宿主机也换成新包」；不是验收通过）。** 接 myshop 时查出的三处修了之后（大路由表的原生校验分轮，[ADR-0016](../../docs/adr/ADR-0016.md) V1.5；超时只写一处、`Location` 按后端选，[ADR-0034](../../docs/adr/ADR-0034.md)），真机的包从 `a0024aa` 换成 `f1d3ad9`。
+
+- 与上一个包相比变了的只有 `gateway-control`、`gateway-fabric` 两个二进制和四个装机脚本（`install.sh`、`mkfront.py`、`mkbridge.py`、`ingresscheck.py`），多一个 `mkroutes.py`；logd、控制台和页面逐字节相同，没有跑 `ops`。
+- 做法：入口池和顺丰池各自停看守、`layout`、`config`、起看守；万邦池（由 Fabric 发布）停看守、`layout`、`config`、重启 `gateway-fabric`、起看守。没有跑 `start`。
+- 换之前和换之后比过：三个池 `deploy/`、`control/`、`pool/config`、`fabric/`、证书目录下的文件摘要逐个相同（新的 `mkfront.py`、`mkbridge.py` 对真机现在的规格写出的 front 和桥的配置与旧脚本写的一个字节不差，新编译器编出的快照摘要也相同）；23 个容器的编号和启动时间没变；没有新的发布；万邦的代次和在跑的配置没变；三个看守 `whole`、`IN_SYNC`。
+- 换完：入口九项冒烟、myshop 的读接口与三种拒绝、万邦和顺丰的冒烟都与以前一样。用新的 `gateway-control` 和机器上锁定的二进制对入口池现在的规格做原生校验：`COMPILED`、`native_validated: true`、`native_rounds: 7`、3.7 秒，摘要与在跑的快照相同。
+- 换完空闲 230 秒：logd 的 `otlp_records`、`kept`、`bodies_kept` 没有涨，没有 `otlp_rejected`，只有 `dropped.read_back` 涨了 8（万邦池旧配置每分钟两条）；三个看守仍是 `IN_SYNC`，池的状态与换之前仍然逐项相同。
+- 现在的两个入口后端都没有用到新字段（`route_timeout` 都是 9 秒，没有 `response_location`）。**把某个后端的 `route_timeout` 改到 10 秒以上时，宿主机站点 `api.idp.xyz` 的 `proxy_read_timeout`（现在 15 秒）要一起改到大于 `ingresscheck.py` 打印的值。**
+
 ## 接上 gateway-fabric 的池
 
 2026-12-03 决定：两个出站池的路由由 API Fabric 经 `gateway-fabric`（[ADR-0020](../../docs/adr/ADR-0020.md)）发布，先接万邦速达。网关一侧改的是宿主机的安装，Fabric 一侧只配置 Fabric。下面的步骤与数字在开发机上演练过（仓库外的程序，包用 `BUNDLE_FROM_WORKTREE_PATHS=deploy/install make-bundle.sh` 从工作区编；一个万邦形状的池和一个顺丰形状的池并排，承运商和 Gatekeeper 的 PDP 用替身，Fabric 的 worker 用一个在 docker 网络里的 Python 客户端），**不是验收**。
