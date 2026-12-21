@@ -33,6 +33,11 @@ type Result struct {
 // 取 24：离量到的界限差 18 条；就算以后每条 extAuthz 多引用一两个资源（24×5=120），仍在 128 以内。
 const MaxExtAuthzPerRun = 24
 
+// PinnedExtAuthzLimit 是锁定的 agentgateway 1.7.0 的 --validate-only 还能返回的带 extAuthz 路由数上限；
+// 多于它就不返回（量法见 ADR-0016 V1.5）。分轮的原因在这里，每轮的大小是 MaxExtAuthzPerRun。
+// binaryvalidator 的超时说明里写着同一个数，但适配器不引用 application 层，那里是字面量。
+const PinnedExtAuthzLimit = 42
+
 // Compile 编译出站规格。gatewayPath 或 policyPath 为空时不写对应的文件。
 func (c Compiler) Compile(ctx context.Context, spec domain.CompileSpec, gatewayPath, policyPath, tlsDir, jwksFile string) (Result, error) {
 	art, err := domain.Compile(spec)
@@ -101,8 +106,8 @@ func (c Compiler) validateRounds(ctx context.Context, art domain.CompiledArtifac
 			keep[i] = struct{}{}
 		}
 		if err := c.Validator.Validate(ctx, art.WithExtAuthz(keep), tlsDir, jwksFile); err != nil {
-			return k, fmt.Errorf("native validation round %d of %d (extAuthz kept on routes %d to %d of %d, %s to %s; the configuration is validated in rounds because 1.7.0 --validate-only does not return with more than %d extAuthz routes): %w",
-				k+1, rounds, first+1, last, total, art.ExtAuthzRoutes[first], art.ExtAuthzRoutes[last-1], MaxExtAuthzPerRun, err)
+			return k, fmt.Errorf("native validation round %d of %d (extAuthz kept on routes %d to %d of %d, %s to %s; the configuration is validated in rounds of at most %d extAuthz routes because 1.7.0 --validate-only does not return when more than %d routes carry extAuthz): %w",
+				k+1, rounds, first+1, last, total, art.ExtAuthzRoutes[first], art.ExtAuthzRoutes[last-1], MaxExtAuthzPerRun, PinnedExtAuthzLimit, err)
 		}
 	}
 	return rounds, nil

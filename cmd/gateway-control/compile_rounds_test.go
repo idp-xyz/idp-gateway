@@ -161,7 +161,8 @@ func TestNativeRoundsRefuseABadPolicyInALaterRound(t *testing.T) {
 	}
 	reason := refused.Issues[0].Reason
 	// 第 101 条路由在第 5 轮（第 97 到 120 条）；前 4 轮不带这条路由的 extAuthz，都过。
-	for _, want := range []string{"round 5 of 7", "routes 97 to 120", "99999"} {
+	for _, want := range []string{"round 5 of 7", "routes 97 to 120", "99999",
+		"rounds of at most 24 extAuthz routes", "does not return when more than 42 routes carry extAuthz"} {
 		if !strings.Contains(reason, want) {
 			t.Fatalf("reason lacks %q: %s", want, reason)
 		}

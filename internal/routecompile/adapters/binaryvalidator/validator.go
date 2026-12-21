@@ -51,8 +51,21 @@ func (v Validator) Validate(ctx context.Context, yamlBytes []byte, tlsDir string
 	if v.Binary == "" {
 		return errors.New("agentgateway binary path is empty")
 	}
+	// 命令在临时目录里跑，带路径分隔符的相对路径要先按当前工作目录解成绝对路径；
+	// 不带分隔符的名字交给 PATH 查找。锁文件在改目录之前读，不受影响。
+	binary := v.Binary
+	if strings.ContainsRune(binary, os.PathSeparator) || strings.ContainsRune(binary, '/') {
+		abs, err := filepath.Abs(binary)
+		if err != nil {
+			return fmt.Errorf("agentgateway binary %q: %w", v.Binary, err)
+		}
+		if _, err := os.Stat(abs); err != nil {
+			return fmt.Errorf("agentgateway binary %q: %w", v.Binary, err)
+		}
+		binary = abs
+	}
 	if v.LockFile != "" {
-		if err := checkLock(v.Binary, v.LockFile); err != nil {
+		if err := checkLock(binary, v.LockFile); err != nil {
 			return err
 		}
 	}
@@ -73,7 +86,8 @@ func (v Validator) Validate(ctx context.Context, yamlBytes []byte, tlsDir string
 	}
 	runCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, v.Binary, "--validate-only", "-f", "config.yaml")
+	// 42 同 application.PinnedExtAuthzLimit；适配器不引用 application 层，所以下面的说明里是字面量。
+	cmd := exec.CommandContext(runCtx, binary, "--validate-only", "-f", "config.yaml")
 	cmd.Dir = dir
 	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.CombinedOutput()

@@ -63,7 +63,7 @@ func TestBinaryThatDoesNotReturnIsReportedInWords(t *testing.T) {
 	if !errors.Is(err, ports.ErrRefused) {
 		t.Fatalf("not a refusal: %v", err)
 	}
-	for _, want := range []string{"did not return within 300ms", "deadlock", "extAuthz"} {
+	for _, want := range []string{"did not return within 300ms", "deadlock", "more than 42 routes carry extAuthz"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("message lacks %q: %v", want, err)
 		}
@@ -87,6 +87,49 @@ func TestCancelledContextIsNotTheBinaryDeadlock(t *testing.T) {
 	defer cancel()
 	err := (Validator{Binary: bin, RunTimeout: time.Minute}).Validate(ctx, []byte("config: {}\n"), "", "")
 	if err == nil || errors.Is(err, ports.ErrRefused) || strings.Contains(err.Error(), "deadlock") {
+		t.Fatal(err)
+	}
+}
+
+func TestRelativeBinaryPathIsResolvedAgainstTheWorkingDirectory(t *testing.T) {
+	bin := fakeBinary(t, "exit 0")
+	t.Chdir(filepath.Dir(bin))
+	for _, rel := range []string{"./agentgateway"} {
+		if err := (Validator{Binary: rel}).Validate(context.Background(), []byte("config: {}\n"), "", ""); err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+	}
+}
+
+func TestRelativeBinaryPathWithLockFile(t *testing.T) {
+	bin := fakeBinary(t, "exit 0")
+	data, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	lock := filepath.Join(filepath.Dir(bin), "lock.json")
+	if err := os.WriteFile(lock, []byte(`{"sha256":{"x":"`+hex.EncodeToString(sum[:])+`"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Dir(bin))
+	if err := (Validator{Binary: "./agentgateway", LockFile: "lock.json"}).Validate(context.Background(), []byte("config: {}\n"), "", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMissingRelativeBinaryNamesThePathGiven(t *testing.T) {
+	t.Chdir(t.TempDir())
+	err := (Validator{Binary: "some/relative/path"}).Validate(context.Background(), []byte("config: {}\n"), "", "")
+	if err == nil || !strings.Contains(err.Error(), `"some/relative/path"`) {
+		t.Fatalf("error does not name the given path: %v", err)
+	}
+}
+
+func TestBareBinaryNameIsFoundOnPath(t *testing.T) {
+	bin := fakeBinary(t, "exit 0")
+	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := (Validator{Binary: "agentgateway"}).Validate(context.Background(), []byte("config: {}\n"), "", ""); err != nil {
 		t.Fatal(err)
 	}
 }

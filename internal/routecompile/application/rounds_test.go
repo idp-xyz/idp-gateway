@@ -224,10 +224,14 @@ func TestRefusalInALaterRoundNamesTheRoundAndWritesNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			reason := refused.Issues[0].Reason
-			for _, want := range []string{"round 3 of 4", "routes 49 to 72", "routes[60].policies.extAuthz: bad thing"} {
+			for _, want := range []string{"round 3 of 4", "routes 49 to 72", "routes[60].policies.extAuthz: bad thing",
+				"rounds of at most 24 extAuthz routes", "does not return when more than 42 routes carry extAuthz"} {
 				if !strings.Contains(reason, want) {
 					t.Fatalf("reason lacks %q: %s", want, reason)
 				}
+			}
+			if MaxExtAuthzPerRun != 24 || PinnedExtAuthzLimit != 42 {
+				t.Fatal("the wording above is written for 24 and 42")
 			}
 			if len(v.calls) != 3 {
 				t.Fatalf("%d rounds ran after the refusal", len(v.calls))

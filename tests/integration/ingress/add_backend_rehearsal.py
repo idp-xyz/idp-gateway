@@ -812,7 +812,10 @@ def run(E: Env) -> None:
     # ---- 7. slow backend: wait for the two
     for th in slow['threads']:
         th.join(timeout=100)
-    say(f"slow backend: the caller's view (route_timeout of myshop is {E.a.route_timeout}; front: proxy_read_timeout 10s; bridge: 15s)", slow['out'])
+    # The same formulas as the generators (ADR-0034): front_wait in deploy/install/install/mkfront.py (max(10, route_timeout + 1)),
+    # bridge_wait in deploy/install/install/mkbridge.py (max(15, route_timeout + 6)).
+    rt_seconds = int(E.a.route_timeout[:-1])
+    say(f"slow backend: the caller's view (route_timeout of myshop is {E.a.route_timeout}; front waits {max(10, rt_seconds + 1)} s; bridge waits {max(15, rt_seconds + 6)} s)", slow['out'])
     myshop.read_new()
     time.sleep(6)
 
@@ -997,7 +1000,7 @@ def main() -> int:
     ap.add_argument('--openapi', required=True, type=Path)
     ap.add_argument('--work', required=True, type=Path)
     ap.add_argument('--bundle', type=Path)
-    ap.add_argument('--route-timeout', default='9s', help="myshop's route_timeout in the spec (the front cuts every request at 10 s whatever it says)")
+    ap.add_argument('--route-timeout', default='9s', help="myshop's route_timeout in the spec (the front and the bridge wait longer than it, so it is the gateway that answers 504 at this value)")
     ap.add_argument('--report', type=Path)
     ap.add_argument('--keep', action='store_true')
     a = ap.parse_args()
