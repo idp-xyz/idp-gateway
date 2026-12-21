@@ -272,10 +272,21 @@ func Compile(spec CompileSpec) (CompiledArtifacts, error) {
 		return CompiledArtifacts{}, &Refusal{Issues: []Issue{{Code: "SESSION_KEY", Reason: "compiled gateway config contains a session key"}}}
 	}
 	return CompiledArtifacts{
-		GatewayYAML:   gateway,
-		PolicyJSON:    policy,
-		GatewaySHA256: sha256Hex(gateway),
-		PolicySHA256:  sha256Hex(policy),
-		RouteCount:    len(spec.Routes),
+		GatewayYAML:    gateway,
+		PolicyJSON:     policy,
+		GatewaySHA256:  sha256Hex(gateway),
+		PolicySHA256:   sha256Hex(policy),
+		RouteCount:     len(spec.Routes),
+		ExtAuthzRoutes: egressExtAuthzRoutes(spec),
+		WithExtAuthz:   func(keep map[int]struct{}) []byte { return emitGatewayKeeping(spec, keep) },
 	}, nil
+}
+
+// egressExtAuthzRoutes：出站的每条业务路由都带 extAuthz。
+func egressExtAuthzRoutes(spec CompileSpec) []string {
+	names := make([]string, len(spec.Routes))
+	for i, route := range spec.Routes {
+		names[i] = route.RouteID
+	}
+	return names
 }

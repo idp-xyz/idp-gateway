@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"go.idp.xyz/idp-gateway/internal/routecompile/ports"
@@ -33,7 +34,12 @@ import (
 type Validator struct {
 	Binary   string
 	LockFile string
+	// RunTimeout 是一次 --validate-only 的时限；0 用 DefaultRunTimeout。
+	RunTimeout time.Duration
 }
+
+// DefaultRunTimeout：正常的 --validate-only 在 0.1 秒内返回（2000 条路由也不到 1.1 秒）。
+const DefaultRunTimeout = 30 * time.Second
 
 var (
 	resourceLine = regexp.MustCompile(`(?m)^[ \t]*(cert|key|root|file):[ \t]*(?:'([^']*)'|([^ \t#]+))`)
@@ -61,10 +67,23 @@ func (v Validator) Validate(ctx context.Context, yamlBytes []byte, tlsDir string
 	if err := materialize(dir, yamlBytes, tlsDir, jwksFile); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, v.Binary, "--validate-only", "-f", "config.yaml")
+	limit := v.RunTimeout
+	if limit <= 0 {
+		limit = DefaultRunTimeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, v.Binary, "--validate-only", "-f", "config.yaml")
 	cmd.Dir = dir
+	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%w: the agentgateway binary did not return within %s and was killed (a known deadlock of 1.7.0 --validate-only when more than 42 routes carry extAuthz)", ports.ErrRefused, limit)
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("agentgateway: %w", ctx.Err())
+		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			msg := strings.TrimSpace(string(out))
@@ -258,18 +277,31 @@ func mint(hosts []string) (caPEM, certPEM, keyPEM, jwks []byte, err error) {
 		return nil, nil, nil, nil, err
 	}
 	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := validationRSAKey()
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
 	jwks, err = json.Marshal(map[string]any{
 		"keys": []any{map[string]any{
 			"kty": "RSA", "kid": "routecompile", "use": "sig", "alg": "RS256",
-			"n": base64.RawURLEncoding.EncodeToString(rsaKey.N.Bytes()),
-			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaKey.E)).Bytes()),
+			"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
 		}},
 	})
 	return caPEM, certPEM, keyPEM, jwks, err
+}
+
+var (
+	rsaOnce sync.Once
+	rsaKey  *rsa.PrivateKey
+	rsaErr  error
+)
+
+// validationRSAKey：JWKS 里的公钥只为让 --validate-only 读得通，不签任何东西。
+// 分轮校验会调用很多次，2048 位的密钥生成每次要几百毫秒，所以一个进程里只生成一次。
+func validationRSAKey() (*rsa.PrivateKey, error) {
+	rsaOnce.Do(func() { rsaKey, rsaErr = rsa.GenerateKey(rand.Reader, 2048) })
+	return rsaKey, rsaErr
 }
 
 func serial() *big.Int {

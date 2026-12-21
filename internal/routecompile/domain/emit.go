@@ -45,10 +45,13 @@ func ym(pairs ...ypair) *ynode {
 func yq(items ...*ynode) *ynode       { return &ynode{kind: ySeq, items: items} }
 func yp(key string, val *ynode) ypair { return ypair{key: key, val: val} }
 
-func emitGateway(spec CompileSpec) []byte {
+func emitGateway(spec CompileSpec) []byte { return emitGatewayKeeping(spec, nil) }
+
+// emitGatewayKeeping 同 emitGateway；keep 非空时，下标不在 keep 里的业务路由不带 extAuthz。
+func emitGatewayKeeping(spec CompileSpec, keep map[int]struct{}) []byte {
 	routes := make([]*ynode, 0, len(spec.Routes)+1)
-	for _, route := range spec.Routes {
-		routes = append(routes, businessRoute(spec, route))
+	for i, route := range spec.Routes {
+		routes = append(routes, businessRoute(spec, route, keepExtAuthz(keep, i)))
 	}
 	routes = append(routes, readBackRoute(spec.Pool.AdminAddr))
 	root := ym(
@@ -151,17 +154,28 @@ func frontendLimitPairs(lim *FrontendLimit) []ypair {
 	return pairs
 }
 
-func businessRoute(spec CompileSpec, route RouteSpec) *ynode {
-	policies := []ypair{
-		yp("authorization", ym(yp("rules", yq(ym(yp("allow", ys(pathRule(route)))))))),
-		yp("extAuthz", extAuthz(spec, route)),
+// keepExtAuthz：keep 为空表示全部保留（正常编译）。
+func keepExtAuthz(keep map[int]struct{}, i int) bool {
+	if keep == nil {
+		return true
+	}
+	_, ok := keep[i]
+	return ok
+}
+
+func businessRoute(spec CompileSpec, route RouteSpec, withExtAuthz bool) *ynode {
+	policies := []ypair{yp("authorization", ym(yp("rules", yq(ym(yp("allow", ys(pathRule(route))))))))}
+	if withExtAuthz {
+		policies = append(policies, yp("extAuthz", extAuthz(spec, route)))
+	}
+	policies = append(policies,
 		yp("urlRewrite", ym(
 			yp("authority", ym(yp("full", ys(spec.Provider.RewriteAuthority)))),
 			yp("path", ym(yp("prefix", ys(route.RewritePathPrefix)))),
 		)),
 		yp("responseHeaderModifier", ym(yp("remove", stringSeq(removedResponseHeaders)))),
 		yp("timeout", ym(yp("requestTimeout", ys(spec.Provider.RouteTimeout)))),
-	}
+	)
 	if len(spec.Provider.LocalRateLimit) > 0 {
 		policies = append(policies, yp("localRateLimit", rateLimits(spec.Provider.LocalRateLimit)))
 	}

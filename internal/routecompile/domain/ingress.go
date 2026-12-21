@@ -217,11 +217,13 @@ func CompileIngress(spec IngressSpec) (CompiledArtifacts, error) {
 		return CompiledArtifacts{}, &Refusal{Issues: []Issue{{Code: "SESSION_KEY", Reason: "compiled gateway config contains a session key"}}}
 	}
 	return CompiledArtifacts{
-		GatewayYAML:   gateway,
-		PolicyJSON:    policy,
-		GatewaySHA256: sha256Hex(gateway),
-		PolicySHA256:  sha256Hex(policy),
-		RouteCount:    ingressRouteCount(spec),
+		GatewayYAML:    gateway,
+		PolicyJSON:     policy,
+		GatewaySHA256:  sha256Hex(gateway),
+		PolicySHA256:   sha256Hex(policy),
+		RouteCount:     ingressRouteCount(spec),
+		ExtAuthzRoutes: ingressExtAuthzRoutes(spec),
+		WithExtAuthz:   func(keep map[int]struct{}) []byte { return emitIngressGatewayKeeping(spec, keep) },
 	}, nil
 }
 
@@ -624,16 +626,33 @@ func ingressFilterExpr(names []string) string {
 	return "request.headers.filterKeys(k, k in [" + strings.Join(quoted, ", ") + "])"
 }
 
-func emitIngressGateway(spec IngressSpec) []byte {
+func emitIngressGateway(spec IngressSpec) []byte { return emitIngressGatewayKeeping(spec, nil) }
+
+// ingressExtAuthzRoutes 是带 extAuthz 的路由名，顺序与 emitIngressGateway 里一致；池没有限流服务时为空。
+func ingressExtAuthzRoutes(spec IngressSpec) []string {
+	if spec.Pool.Limiter == nil {
+		return nil
+	}
+	var names []string
+	for _, route := range spec.Routes {
+		names = append(names, ingressEmittedNames(route)...)
+	}
+	return names
+}
+
+// emitIngressGatewayKeeping 同 emitIngressGateway；keep 非空时，下标（ingressExtAuthzRoutes 的顺序）不在 keep 里的路由不带 extAuthz。
+func emitIngressGatewayKeeping(spec IngressSpec, keep map[int]struct{}) []byte {
 	backends := map[string]IngressBackend{}
 	for _, backend := range spec.Backends {
 		backends[backend.Key] = backend
 	}
 	var routes []*ynode
+	index := 0
 	for _, route := range spec.Routes {
 		names := ingressEmittedNames(route)
 		for i, method := range route.AllowedMethods {
-			routes = append(routes, ingressBusinessRoute(spec, backends[route.Backend], names[i], method, route))
+			routes = append(routes, ingressBusinessRoute(spec, backends[route.Backend], names[i], method, route, keepExtAuthz(keep, index)))
+			index++
 		}
 	}
 	routes = append(routes, readBackRoute(spec.Pool.AdminAddr))
@@ -734,7 +753,7 @@ func ingressExtAuthz(spec IngressSpec, backend IngressBackend, route IngressRout
 	)
 }
 
-func ingressBusinessRoute(spec IngressSpec, backend IngressBackend, name, method string, route IngressRoute) *ynode {
+func ingressBusinessRoute(spec IngressSpec, backend IngressBackend, name, method string, route IngressRoute, withExtAuthz bool) *ynode {
 	authority := ingressAuthority(backend)
 	matchKind, matchValue := ingressPathMatch(route.LogicalPath)
 	jwt := []ypair{
@@ -752,7 +771,7 @@ func ingressBusinessRoute(spec IngressSpec, backend IngressBackend, name, method
 		yp("jwtAuth", ym(jwt...)),
 		yp("authorization", ym(yp("rules", yq(ym(yp("allow", ys(ingressSubjectRule))))))),
 	}
-	if spec.Pool.Limiter != nil {
+	if spec.Pool.Limiter != nil && withExtAuthz {
 		policies = append(policies, yp("extAuthz", ingressExtAuthz(spec, backend, route)))
 	}
 	policies = append(policies,

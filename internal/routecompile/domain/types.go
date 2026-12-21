@@ -135,4 +135,10 @@ type CompiledArtifacts struct {
 	GatewaySHA256 string
 	PolicySHA256  string
 	RouteCount    int
+	// ExtAuthzRoutes 是带 extAuthz 的路由名，按它们在 GatewayYAML 里出现的顺序；没有时为空。
+	ExtAuthzRoutes []string
+	// WithExtAuthz 在 ExtAuthzRoutes 非空时给出，返回同一份配置、只在 keep 里的路由（ExtAuthzRoutes 的下标）上保留
+	// extAuthz，其余路由的 extAuthz 整块去掉，别的字节不动。keep 包含全部下标时与 GatewayYAML 逐字节相同。
+	// 只给原生校验分轮用，不写出（见 application.Compiler）。
+	WithExtAuthz func(keep map[int]struct{}) []byte
 }

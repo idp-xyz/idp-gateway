@@ -36,7 +36,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"go.idp.xyz/idp-gateway/internal/routecompile/adapters/binaryvalidator"
 	"go.idp.xyz/idp-gateway/internal/routecompile/application"
@@ -119,8 +118,8 @@ func runCompile(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if binary != "" {
 		compiler.Validator = binaryvalidator.Validator{Binary: binary, LockFile: lockFile}
 	}
-	vctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
+	// 原生校验的时限在校验器里，一次运行一个；整体不再套一个固定的 30 秒（分轮时会不够）。
+	vctx := ctx
 	var result application.Result
 	switch {
 	case domain.IngressDocument(data):
@@ -148,7 +147,7 @@ func runCompile(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	return writeJSONLine(stdout, stderr, compileLine{
 		Outcome: "COMPILED", Routes: result.Artifacts.RouteCount,
 		GatewaySHA256: result.Artifacts.GatewaySHA256, PolicySHA256: result.Artifacts.PolicySHA256,
-		NativeValidated: result.NativeValidated,
+		NativeValidated: result.NativeValidated, NativeRounds: result.NativeRounds,
 	})
 }
 
@@ -158,6 +157,7 @@ type compileLine struct {
 	GatewaySHA256   string         `json:"gateway_sha256,omitempty"`
 	PolicySHA256    string         `json:"policy_sha256,omitempty"`
 	NativeValidated bool           `json:"native_validated"`
+	NativeRounds    int            `json:"native_rounds,omitempty"`
 	Issues          []domain.Issue `json:"issues,omitempty"`
 }
 

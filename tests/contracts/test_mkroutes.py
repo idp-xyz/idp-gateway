@@ -2,7 +2,7 @@
 
 OFFLINE，用一份很小的合成 OpenAPI（不是任何真应用的文档）。核对：选择规则、确定性、id 在文档增删别的路径时不变、
 只换这个后端的 routes（其余字节不动）、表达不了的路径点名拒绝并区分退出码、输出过 schema 和 ingresscheck，
-有 go 和锁定的 agentgateway 二进制时过 `gateway-control compile` 的原生校验（路由少于 43 条：更多时 1.7.0 的 --validate-only 不返回，README「接真的应用」）。
+有 go 和锁定的 agentgateway 二进制时过 `gateway-control compile` 的原生校验（小表一次过；路由多于 42 条时 1.7.0 的 --validate-only 不返回，compile 分轮校验，大表另有一个用例，ADR-0016 V1.5）。
 """
 import copy
 import json
@@ -288,6 +288,29 @@ class Accepted(Tool):
         line = json.loads(c.stdout.strip().splitlines()[-1])
         self.assertEqual((line['outcome'], line['native_validated']), ('COMPILED', True))
         self.assertLess(line['routes'], 43)
+        self.assertEqual(line.get('native_rounds'), 1)     # 一次过，与分轮之前同样的字节
+
+    @unittest.skipUnless(os.path.exists(GO) and AGENTGATEWAY.exists(), 'needs go and the pinned agentgateway 1.7.0')
+    def test_gateway_control_compile_with_native_validation_large_table(self):
+        # 路由比 42 条多：1.7.0 的 --validate-only 对整张表不返回，compile 分轮校验，仍要 COMPILED 且 native_validated。
+        api = copy.deepcopy(OPENAPI)
+        for i in range(70):
+            api['paths']['/api/v2/things%03d/{id}' % i] = OPS('get', 'post')
+        r, _ = self.make(openapi=api, selection=['--include', '/api/v2'])
+        doc = self.routes_of(r)
+        self.assertGreater(len([x for x in doc['routes'] if x['backend'] == 'shop']), 60)
+        binary = self.dir / 'gateway-control'
+        env = {k: v for k, v in os.environ.items() if 'proxy' not in k.lower()}
+        b = subprocess.run([GO, 'build', '-o', str(binary), './cmd/gateway-control'], cwd=R, capture_output=True, text=True, env=env)
+        self.assertEqual(b.returncode, 0, b.stderr)
+        c = subprocess.run([str(binary), 'compile', '--spec', str(self.dir / 'out.json'), '--output-gateway', str(self.dir / 'g.yaml'), '--output-policy', str(self.dir / 'p.json'),
+                            '--agentgateway', str(AGENTGATEWAY), '--lock-file', str(R / 'deploy/agentgateway/agentgateway.lock.json')],
+                           capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+        line = json.loads(c.stdout.strip().splitlines()[-1])
+        self.assertEqual((line['outcome'], line['native_validated']), ('COMPILED', True))
+        self.assertGreater(line['routes'], 42)
+        self.assertGreater(line['native_rounds'], 1)
 
 
 if __name__ == '__main__':

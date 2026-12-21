@@ -3,8 +3,10 @@
 package application
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -21,7 +23,15 @@ type Compiler struct {
 type Result struct {
 	Artifacts       domain.CompiledArtifacts
 	NativeValidated bool
+	// NativeRounds 是原生校验跑了几轮（没校验为 0；extAuthz 路由不超过 MaxExtAuthzPerRun 时为 1）。
+	NativeRounds int
 }
+
+// MaxExtAuthzPerRun 是一次 --validate-only 里最多保留 extAuthz 的路由数。
+// 锁定的 agentgateway 1.7.0 在 43 条带 extAuthz 的路由（每条 extAuthz.backendTLS 引用 cert、key、root 三个文件，
+// 43×3=129 超过 128）起 --validate-only 不返回，42 条以内 0.1 秒就过（ADR-0016 V1.5 的量法）。
+// 取 24：离量到的界限差 18 条；就算以后每条 extAuthz 多引用一两个资源（24×5=120），仍在 128 以内。
+const MaxExtAuthzPerRun = 24
 
 // Compile 编译出站规格。gatewayPath 或 policyPath 为空时不写对应的文件。
 func (c Compiler) Compile(ctx context.Context, spec domain.CompileSpec, gatewayPath, policyPath, tlsDir, jwksFile string) (Result, error) {
@@ -46,19 +56,56 @@ func (c Compiler) finish(ctx context.Context, art domain.CompiledArtifacts, comp
 		return Result{}, compileErr
 	}
 	validated := false
+	rounds := 0
 	if c.Validator != nil {
-		if err := c.Validator.Validate(ctx, art.GatewayYAML, tlsDir, jwksFile); err != nil {
+		n, err := c.validateRounds(ctx, art, tlsDir, jwksFile)
+		if err != nil {
 			if errors.Is(err, ports.ErrRefused) {
 				return Result{}, &domain.Refusal{Issues: []domain.Issue{{Code: "NATIVE_VALIDATION_FAILED", Reason: err.Error()}}}
 			}
 			return Result{}, err
 		}
 		validated = true
+		rounds = n
 	}
 	if err := writeOutputs(gatewayPath, policyPath, art); err != nil {
 		return Result{}, err
 	}
-	return Result{Artifacts: art, NativeValidated: validated}, nil
+	return Result{Artifacts: art, NativeValidated: validated, NativeRounds: rounds}, nil
+}
+
+// validateRounds 把完整配置交给校验器。extAuthz 路由不超过 MaxExtAuthzPerRun 条时只跑一次、字节与写出的相同；
+// 超过时分轮：每轮仍是完整配置，extAuthz 只留在这一轮的那些路由上，每条路由的 extAuthz 恰好在一轮里出现。
+// 写出的文件始终是完整配置，与是否分轮无关。返回跑了几轮。
+func (c Compiler) validateRounds(ctx context.Context, art domain.CompiledArtifacts, tlsDir, jwksFile string) (int, error) {
+	total := len(art.ExtAuthzRoutes)
+	if total <= MaxExtAuthzPerRun || art.WithExtAuthz == nil {
+		return 1, c.Validator.Validate(ctx, art.GatewayYAML, tlsDir, jwksFile)
+	}
+	all := make(map[int]struct{}, total)
+	for i := 0; i < total; i++ {
+		all[i] = struct{}{}
+	}
+	if !bytes.Equal(art.WithExtAuthz(all), art.GatewayYAML) {
+		return 0, errors.New("internal: the full variant differs from the compiled gateway configuration")
+	}
+	rounds := (total + MaxExtAuthzPerRun - 1) / MaxExtAuthzPerRun
+	for k := 0; k < rounds; k++ {
+		first := k * MaxExtAuthzPerRun
+		last := first + MaxExtAuthzPerRun
+		if last > total {
+			last = total
+		}
+		keep := make(map[int]struct{}, last-first)
+		for i := first; i < last; i++ {
+			keep[i] = struct{}{}
+		}
+		if err := c.Validator.Validate(ctx, art.WithExtAuthz(keep), tlsDir, jwksFile); err != nil {
+			return k, fmt.Errorf("native validation round %d of %d (extAuthz kept on routes %d to %d of %d, %s to %s; the configuration is validated in rounds because 1.7.0 --validate-only does not return with more than %d extAuthz routes): %w",
+				k+1, rounds, first+1, last, total, art.ExtAuthzRoutes[first], art.ExtAuthzRoutes[last-1], MaxExtAuthzPerRun, err)
+		}
+	}
+	return rounds, nil
 }
 
 func writeOutputs(gatewayPath, policyPath string, art domain.CompiledArtifacts) error {
