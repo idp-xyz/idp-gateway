@@ -335,6 +335,8 @@ python3 install/mkroutes.py --openapi <openapi.json> --backend myshop \
 - 换完空闲 230 秒：logd 的 `otlp_records`、`kept`、`bodies_kept` 没有涨，没有 `otlp_rejected`，只有 `dropped.read_back` 涨了 8（万邦池旧配置每分钟两条）；三个看守仍是 `IN_SYNC`，池的状态与换之前仍然逐项相同。
 - 现在的两个入口后端都没有用到新字段（`route_timeout` 都是 9 秒，没有 `response_location`）。**把某个后端的 `route_timeout` 改到 10 秒以上时，宿主机站点 `api.idp.xyz` 的 `proxy_read_timeout`（现在 15 秒）要一起改到大于 `ingresscheck.py` 打印的值。**
 
+**真机再换成包 `9086a58`（同日夜里，仓库所有者说「三处小尾巴也改掉，不要遗留」「改完后宿主机也换成新包」）。** 与 `f1d3ad9` 相比只有 `gateway-control`、`gateway-fabric` 两个二进制不同：分轮校验被拒时报错里的数字写对了（每轮至多 24 条，原因是锁定的二进制超过 42 条不返回）；`compile --agentgateway` 给相对路径也找得到二进制（以前因为校验在临时目录里跑而找不到）。做法与上一次相同（三个池各自停看守、`layout`、`config`、起看守，万邦另重启 `gateway-fabric`，没有 `start`），换完文件摘要、容器、发布历史与换之前逐项相同，三个看守 `IN_SYNC`，四组冒烟与以前一样；在机器上用相对路径给锁定的二进制，对入口池现在的规格做原生校验：`COMPILED`、`native_validated: true`、7 轮，摘要与在跑的快照相同。换完空闲 230 秒：logd 的记录计数没有涨，只有 `dropped.read_back` 涨了 8（万邦池旧配置），池的状态仍与换之前逐项相同。
+
 ## 接上 gateway-fabric 的池
 
 2026-12-03 决定：两个出站池的路由由 API Fabric 经 `gateway-fabric`（[ADR-0020](../../docs/adr/ADR-0020.md)）发布，先接万邦速达。网关一侧改的是宿主机的安装，Fabric 一侧只配置 Fabric。下面的步骤与数字在开发机上演练过（仓库外的程序，包用 `BUNDLE_FROM_WORKTREE_PATHS=deploy/install make-bundle.sh` 从工作区编；一个万邦形状的池和一个顺丰形状的池并排，承运商和 Gatekeeper 的 PDP 用替身，Fabric 的 worker 用一个在 docker 网络里的 Python 客户端），**不是验收**。
