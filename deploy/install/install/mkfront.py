@@ -3,8 +3,8 @@
 
     mkfront.py <入口编译规格.json> <输出目录>
 
-读的就是编译器读的那一份规格，只取 traffic_class、pool.listen_port、backends[].key、backends[].hostname、backends[].max_request_body。
-其余字段（含未知字段）归编译器核，这里不管。
+读的就是编译器读的那一份规格，只取 traffic_class、pool.listen_port、backends[].key、backends[].hostname、backends[].max_request_body、
+backends[].route_timeout、backends[].response_location。其余字段（含未知字段）归编译器核，这里不管。
 
 输出（同样的输入得到同样的字节）：
   ingress-front.nginx.conf   对外只有一个域名：第一段路径是后端的 key，按请求行的原文切开，
@@ -19,6 +19,18 @@
 路径选的（上面说的那个理由，不能让它决定转给谁）。所以第一个 location 仍按原文的 key 选后端，然后用内部重定向
 （rewrite ... last）到那个后端自己的 location，上限和 proxy_pass 在那里。重定向的目标由 $ig_key 拼出，$ig_key 来自原文，
 所以「转给谁」与「用谁的上限」永远是同一个后端；外面的请求够不到那些内部 location（internal）。
+
+等多久也按后端定（ADR-0034 决定 1）：超时只在规格里写一处，就是后端的 route_timeout，由网关执行。front 要等得比它久，
+调用方看到的才是网关答的 504（正文是文字）和网关完整的记录，不是这里造出来的 HTML 504：每个后端的 proxy_read_timeout 与
+proxy_send_timeout 取 max(10 秒, route_timeout + 1 秒)。10 秒是以前写死的值，route_timeout 不超过 9 秒的规格（现在所有的）
+得到的是和以前一个字节不差的文件，已有池的容器不会因此重建；超过的才在那个后端自己的 location 里多两行。
+桥那一跳的同一件事在 mkbridge.py（它从同一份规格取 route_timeout）。
+
+应答里的 Location（ADR-0034 决定 2）：规格里后端的 response_location 不写或 STRIP，网关去掉它，这里什么也不写；
+PREFIX_PATH 时网关放行，这个后端的 location 里把应用送来的 Location 换成校验过的值再交给调用方：
+只收以单个 / 开头、其后全是可打印 ASCII（没有空格和反斜杠）、不超过 4096 字节的路径，加上 /<key> 再给；
+绝对地址、//主机、相对写法、非 ASCII、控制字符、空值一律丢掉，调用方得不到 Location。写不出站外的地址，
+因为给出的值永远以 /<key>/ 或 /<key> 开头。Set-Cookie 不在这里管，网关永远去掉它。
 """
 from __future__ import annotations
 
@@ -36,6 +48,31 @@ KEY = re.compile(rf'^{KEY_PATTERN}$')
 # 64m 的理由：网关不限也不缓冲请求体（量到 256 MiB 内存不涨），上限来自 front：它先把请求体收进 /tmp（tmpfs，占内存）再转。
 BODY_PATTERN = r'(?:[1-9][0-9]{0,2}k|(?:[1-9]|[1-5][0-9]|6[0-4])m)'
 BODY = re.compile(rf'^{BODY_PATTERN}$')
+
+
+# route_timeout 的写法在这里和编译规格 schema 的 backend.route_timeout、编译器的 ingressRouteTimeoutMax 各有一份（测试对着同一批取值守着）：
+# 1 秒到 300 秒，单位只有秒。上界的理由：front 和桥要等得比它久，宿主机站点的 proxy_read_timeout 也要超过它。
+TIMEOUT_PATTERN = r'(?:[1-9][0-9]?|[12][0-9]{2}|300)s'
+TIMEOUT = re.compile(rf'^{TIMEOUT_PATTERN}$')
+# 以前写死在 front 里的等待时间。route_timeout 不超过 9 秒时仍写这个值，生成的文件与以前一字不差。
+FRONT_FLOOR = 10
+FRONT_MARGIN = 1
+RESPONSE_LOCATIONS = ('STRIP', 'PREFIX_PATH')
+# Location 只收这一种：单个 / 开头（// 和 /\ 不收，浏览器把它们当成别的主机），其后是可打印 ASCII，没有空格（0x21 到 0x7e）和反斜杠，
+# 一共不超过 4096 字节。\x5c 是反斜杠，nginx 的引号字符串里不能直接写它。
+LOCATION_REGEX = r'^/(?![/\x5c])[\x21-\x5b\x5d-\x7e]{0,4095}$'
+# 带 Location 的应答头放得进 proxy_buffer_size：默认 4k 时 4000 字节的 Location 就让 front 答 502，4096 字节的上限放不进。
+# proxy_busy_buffers_size 不能小于它（默认是它的两倍，超过 proxy_buffers 总量减一块时 nginx -t 不过）。
+LOCATION_BUFFER = '16k'
+
+
+def timeout_seconds(value: str) -> int:
+    return int(value[:-1])
+
+
+def front_wait(route_timeout: int) -> int:
+    """front 等这个后端的秒数：比网关的 route_timeout 至少长 1 秒，且不短于以前写死的 10 秒。"""
+    return max(FRONT_FLOOR, route_timeout + FRONT_MARGIN)
 
 
 def body_bytes(size: str) -> int:
@@ -94,19 +131,50 @@ def load(path: str) -> dict:
         size = entry.get('max_request_body')
         if not isinstance(size, str) or not BODY.match(size):
             raise Invalid(f'{where}: max_request_body is required, 1k to 999k or 1m to 64m (no default): {size!r}')
-        clean.append((key, host, size))
+        timeout = entry.get('route_timeout')
+        if not isinstance(timeout, str) or not TIMEOUT.match(timeout):
+            raise Invalid(f'{where}: route_timeout is required, 1s to 300s: {timeout!r}')
+        location = entry.get('response_location', 'STRIP')
+        if location not in RESPONSE_LOCATIONS:
+            raise Invalid(f'{where}: response_location must be STRIP or PREFIX_PATH: {location!r}')
+        clean.append({'key': key, 'host': host, 'size': size, 'timeout': timeout_seconds(timeout), 'prefix_location': location == 'PREFIX_PATH'})
     return {'port': port, 'backends': clean}
 
 
 def nginx_conf(doc: dict) -> str:
-    entries = '\n'.join(f'        {key} {host};' for key, host, _size in doc['backends'])
+    entries = '\n'.join(f'        {item["key"]} {item["host"]};' for item in doc['backends'])
     # 每个后端一个内部 location：上限和转发写在这里。proxy_set_header Host 在 server 一层，这里不重复（有一条就会盖掉继承）。
-    backends = '\n'.join(f'''
-        location = /_ig/{key} {{
+    # 等待时间 10 秒是 server 一层的值；这个后端要更久时才在这里覆盖（route_timeout 不超过 9 秒的规格里一行都不多，与以前相同）。
+    # 带 Location 的后端：先收下应用的所有 Location 头不给调用方（proxy_hide_header），再由 $ig_location 校验过的那一个加上去。
+    parts = []
+    for item in doc['backends']:
+        wait = front_wait(item['timeout'])
+        timeouts = '' if wait == FRONT_FLOOR else f'''
+            proxy_read_timeout {wait}s;
+            proxy_send_timeout {wait}s;'''
+        location = f'''
+            proxy_buffer_size {LOCATION_BUFFER};
+            proxy_busy_buffers_size {LOCATION_BUFFER};
+            proxy_redirect off;
+            proxy_hide_header Location;
+            add_header Location $ig_location always;''' if item['prefix_location'] else ''
+        parts.append(f'''
+        location = /_ig/{item['key']} {{
             internal;
-            client_max_body_size {size};
+            client_max_body_size {item['size']};{timeouts}{location}
             proxy_pass http://127.0.0.1:{doc['port']}$ig_rest;
-        }}''' for key, _host, size in doc['backends'])
+        }}''')
+    backends = '\n'.join(parts)
+    # 校验过的 Location：只有选了 PREFIX_PATH 的后端才用到，没有这样的后端时这一段不写（文件与以前一字不差）。
+    # 值里的 $ig_key 是原文里的 key，内部 location 的名字也由它拼出，所以加上的前缀永远是这个后端自己的。
+    location_map = f'''
+    # 应用送来的 Location 变成给调用方的 Location（ADR-0034 决定 2）：合格的得到 /<key> 加原值，其余得到空串，空串的头 nginx 不发。
+    # 应用送来几个 Location 头，nginx 的 $upstream_http_location 只给第一个；其余的由 proxy_hide_header 挡下，到不了调用方。
+    map $upstream_http_location $ig_location {{
+        default "";
+        "~{LOCATION_REGEX}" "/$ig_key$upstream_http_location";
+    }}
+''' if any(item['prefix_location'] for item in doc['backends']) else ''
     return f'''# 入口池的 front：由 mkfront.py 从入口编译规格生成，不要手改。出站池的 front 仍是 front.nginx.conf。
 #
 # 对外一个域名：调用方请求 /<后端 key>/<后端自己的路径>。这里按请求行的原文取出第一段当 key，
@@ -151,7 +219,7 @@ http {{
         default "";
 {entries}
     }}
-
+{location_map}
     server {{
         # compose.yml 把本机上收业务请求的那个地址映射到这个端口。
         listen 8080;

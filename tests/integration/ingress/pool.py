@@ -58,6 +58,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/integration: portguard
 import portguard  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'deploy/install/install'))   # mkfront: LOCATION_REGEX, which the control location-unchecked loosens
+import mkfront  # noqa: E402
 import jwt
 import yaml
 from cryptography import x509
@@ -111,6 +113,10 @@ UPLOAD = {'direct': '/v1/uploads', 'bridged': '/v1/items'}   # 各后端上收 P
 # 请求体上限（max_request_body）：bridged 取 4m（真实里典型的是桥后面的同机应用），direct 取 1m。
 # 上限由 front 按规格定；桥只要不压低它（mkbridge.py 写 64m，对照 bridge-default-body 去掉那一行）。
 BODY_LIMIT = {'direct': '1m', 'bridged': '4m'}
+# route_timeout of bridged: above the 10 s front used to wait and above the 15 s the bridge used to wait, so that IN-61 sees both
+# derived waits (front 17 s, bridge 22 s). direct keeps 5 s.
+ROUTE_TIMEOUT_BRIDGED = '16s'
+ROUTE_TIMEOUT_DIRECT = '5s'
 READBACK_NAME = 'ingress-readback.test'
 ISSUER = 'https://issuer.example/ingress-pool'
 KID_SPARE = ('ingress-pool-spare-a', 'ingress-pool-spare-b')   # JWKS 里不签令牌的另两把
@@ -127,7 +133,8 @@ ALLOWED_HEADERS = {'host', 'accept', 'content-type', 'traceparent', *IDENTITY_HE
 FORBIDDEN_HEADERS = {'authorization', 'cookie', 'x-forwarded-for', 'x-not-registered', 'idempotency-key'}
 CONTROLS = ['no-readback-route', 'backend-untrusted-ca', 'loose-segment-class', 'shared-audience',
             'no-subject-rule', 'bridge-no-client-check', 'front-normalising', 'no-limiter-hop', 'limiter-fail-open',
-            'front-default-body', 'log-full-query', 'bridge-default-body', 'no-block-check', 'no-version-check']
+            'front-default-body', 'log-full-query', 'bridge-default-body', 'no-block-check', 'no-version-check',
+            'front-fixed-wait', 'bridge-fixed-wait', 'location-raw', 'location-unchecked', 'gateway-keeps-location', 'gateway-keeps-cookie']
 
 # 限额。前两条是整套套件的底：高到 35 个老用例（同一个主体、两个后端、几百个请求）碰不到。
 # 后四条只管专用的租户（match.tenant），所以只有专用主体的请求会碰到低限额，用例才是确定的：
@@ -571,8 +578,9 @@ def spec_document() -> dict:
                 'upstream_port': UPSTREAM_PORT,
                 'upstream_tls': 'VERIFY_REQUIRED',
                 'upstream_sni': UPSTREAM_HOST,
-                'route_timeout': '5s',
+                'route_timeout': ROUTE_TIMEOUT_DIRECT,
                 'max_request_body': BODY_LIMIT['direct'],
+                'response_location': 'PREFIX_PATH',     # ADR-0034: the one backend whose Location reaches the caller, rewritten by front
             },
             {
                 'key': 'bridged',
@@ -585,7 +593,7 @@ def spec_document() -> dict:
                 'upstream_port': BRIDGE_PORT,
                 'upstream_tls': 'VERIFY_REQUIRED',
                 'upstream_sni': BRIDGE_SNI,
-                'route_timeout': '5s',
+                'route_timeout': ROUTE_TIMEOUT_BRIDGED,   # above 10 s (ADR-0034 decision 1): IN-61
                 'max_request_body': BODY_LIMIT['bridged'],
             },
         ],
@@ -627,7 +635,9 @@ def build_bridge(control: str | None) -> None:
     out = WORK / 'bridge'
     out.mkdir(parents=True, exist_ok=True)
     put(out / 'bridge.json', json.dumps(bridge_document(), indent=2) + '\n', 0o644)
-    done = subprocess.run([sys.executable, str(MKBRIDGE), str(out / 'bridge.json'), str(out)],
+    # the spec is the one place the timeout is written (ADR-0034): the bridge takes its waits from it, as install.sh passes it
+    put(WORK / 'spec.json', json.dumps(spec_document(), indent=2) + '\n', 0o644)
+    done = subprocess.run([sys.executable, str(MKBRIDGE), str(out / 'bridge.json'), str(out), str(WORK / 'spec.json')],
                           capture_output=True, text=True, timeout=30)
     if done.returncode != 0:
         die('mkbridge.py failed: ' + (done.stderr or done.stdout)[-400:])
@@ -645,6 +655,12 @@ def build_bridge(control: str | None) -> None:
         if removed != len(bridge_document()['backends']) or 'client_max_body_size' in stripped:
             die('bridge-default-body did not remove the bridge size lines')
         put(conf, stripped, 0o644)
+    if control == 'bridge-fixed-wait':
+        # 回到桥以前写死的 15 秒（缺陷：桥比网关先放弃，调用方看到的是桥的 504）。
+        fixed, replaced = re.subn(r'proxy_(read|send)_timeout [0-9]+s;', r'proxy_\1_timeout 15s;', text)
+        if replaced != 2 * len(bridge_document()['backends']) or f'proxy_read_timeout {int(ROUTE_TIMEOUT_BRIDGED[:-1]) + 6}s;' not in text:
+            die('bridge-fixed-wait: the generated bridge does not have the waits this control restores')
+        put(conf, fixed, 0o644)
     nginx = docker('run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{conf}:/c.conf:ro',
                    '-v', f"{WORK / 'bridge-tls'}:/bridge-tls:ro", '--entrypoint', 'nginx', FRONT_IMAGE, '-t', '-c', '/c.conf', timeout=60)
     if nginx.returncode != 0:
@@ -682,6 +698,27 @@ def build_front(control: str | None) -> None:
         rewritten = conf.read_text(encoding='utf-8')
         if 'rewrite ^/direct(/.*)$ $1 break;' not in rewritten or 'location / {' in rewritten or 'proxy_pass http://127.0.0.1:8081$' in rewritten:
             die('front-normalising did not leave the rewrite form')
+    if control == 'front-fixed-wait':
+        # 回到 front 以前对每个后端写死的 10 秒（缺陷：front 先于网关放弃，调用方看到的是 front 的 HTML 504）。
+        text = conf.read_text(encoding='utf-8')
+        fixed, removed = re.subn(r'\n +proxy_(?:read|send)_timeout [0-9]+s;(?=\n(?: +[a-z_]+ .*;\n)* +proxy_pass)', '', text)
+        if removed != 2 or 'proxy_read_timeout 17s' in fixed or 'proxy_read_timeout 10s;' not in fixed:
+            die('front-fixed-wait did not leave only the server-level 10 s')
+        put(conf, fixed, 0o644)
+    if control == 'location-raw':
+        # 以为网关放行了 Location 就够了：front 不挡、不校验也不加前缀，应用送什么调用方收什么。
+        text = conf.read_text(encoding='utf-8')
+        raw = re.sub(r'\n +proxy_hide_header Location;\n +add_header Location \$ig_location always;', '', text)
+        if raw == text or 'add_header Location' in raw:
+            die('location-raw did not remove front\'s Location handling')
+        put(conf, raw, 0o644)
+    if control == 'location-unchecked':
+        # 加了前缀，但什么值都收（缺陷：绝对地址、//主机、相对写法、控制字符都被「修」成了别的东西，或照样送出去）。
+        text = conf.read_text(encoding='utf-8')
+        loose = text.replace(f'"~{mkfront.LOCATION_REGEX}"', '"~^.+$"')
+        if loose == text:
+            die('location-unchecked did not find the Location regex')
+        put(conf, loose, 0o644)
     if control == 'front-default-body':
         # 去掉每个后端自己的 client_max_body_size，回到 nginx 的默认 1m（缺陷：上限没人选过）。
         text = conf.read_text(encoding='utf-8')
@@ -738,7 +775,7 @@ CLASS_LOOSE = '[A-Za-z0-9._~-][A-Za-z0-9._~-]{0,127}'
 
 def mutate(original: bytes, control: str | None) -> bytes:
     if control not in ('no-readback-route', 'loose-segment-class', 'shared-audience', 'no-subject-rule',
-                       'no-limiter-hop', 'limiter-fail-open', 'log-full-query'):
+                       'no-limiter-hop', 'limiter-fail-open', 'log-full-query', 'gateway-keeps-location', 'gateway-keeps-cookie'):
         return original
     document = yaml.safe_load(original)
     business = [route for route in document['routes'] if route.get('name') != 'read-back']
@@ -756,6 +793,11 @@ def mutate(original: bytes, control: str | None) -> bytes:
     elif control == 'no-limiter-hop':
         for route in business:
             route['policies'].pop('extAuthz')
+    elif control in ('gateway-keeps-location', 'gateway-keeps-cookie'):
+        # 网关的移除名单少一项：留下 location（STRIP 的后端也会把应用的 Location 送出去）或 set-cookie。
+        left = ['set-cookie'] if control == 'gateway-keeps-location' else ['location']
+        for route in business:
+            route['policies']['responseHeaderModifier']['remove'] = left
     elif control == 'log-full-query':
         # 回到旧的日志字段：网关内置的 http.path 带完整查询串。
         log = document['frontendPolicies']['accessLog']
@@ -794,6 +836,10 @@ def mutate(original: bytes, control: str | None) -> bytes:
         if control == 'limiter-fail-open' and (not business or any(
                 (route['policies'].get('extAuthz') or {}).get('failureMode') != 'allow' for route in business)):
             die('limiter-fail-open did not change the failure mode')
+        if control in ('gateway-keeps-location', 'gateway-keeps-cookie') and (not business or any(
+                route['policies']['responseHeaderModifier']['remove'] != (['set-cookie'] if control == 'gateway-keeps-location' else ['location'])
+                for route in business)):
+            die(control + ' did not change the gateway\'s removal list')
         if control == 'log-full-query':
             log = check['frontendPolicies']['accessLog']
             if 'remove' in log or 'http.path' in log['add']:
@@ -1068,7 +1114,7 @@ def public_view(record: dict) -> dict:
 
 
 def call(method: str, path: str, token: str | None = None, host: str | None = None,
-         extra=None, body: bytes | None = None, backend: str | None = 'direct', chunked: bool = False) -> dict:
+         extra=None, body: bytes | None = None, backend: str | None = 'direct', chunked: bool = False, timeout: float = 12) -> dict:
     """Sends `path` to front as /<backend key><path> with the one public Host. With backend=None the
     path goes out exactly as given (it already holds the prefix or none). extra is a dict or a list of
     (name, value) pairs; a list lets one name go twice."""
@@ -1083,7 +1129,7 @@ def call(method: str, path: str, token: str | None = None, host: str | None = No
         pairs.append(('Transfer-Encoding', 'chunked') if chunked else ('Content-Length', str(len(body))))
     started = time.monotonic()
     try:
-        conn = http.client.HTTPConnection('127.0.0.1', PORT['front'], timeout=12)
+        conn = http.client.HTTPConnection('127.0.0.1', PORT['front'], timeout=timeout)
         conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
         for name, value in pairs:
             conn.putheader(name, value)
@@ -1109,12 +1155,12 @@ def call(method: str, path: str, token: str | None = None, host: str | None = No
 
 
 def exchange(backend: str | None, method: str, path: str, token: str | None = None, host: str | None = None,
-             extra=None, body: bytes | None = None, chunked: bool = False) -> tuple[dict, list]:
+             extra=None, body: bytes | None = None, chunked: bool = False, timeout: float = 12) -> tuple[dict, list]:
     """Sends through front under the prefix of `backend` (None: path as given) with the public Host unless
     host says otherwise. Returns the answer and
     every request either stand-in completed meanwhile, each marked with the stand-in it came from."""
     before = read_records()
-    answer = call(method, path, token, host, extra, body, backend, chunked)
+    answer = call(method, path, token, host, extra, body, backend, chunked, timeout)
     after = read_records()
     seen = after['direct'][len(before['direct']):] + after['bridged'][len(before['bridged']):]
     return answer, seen
@@ -1557,7 +1603,7 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     answer, seen = exchange('direct', 'GET', PATH['direct'], direct, host='other.ingress.example')
     check_success(results, 'direct', answer, seen, PATH['direct'], 'Host other.ingress.example')
 
-    results.case('IN-10', 'Location and Set-Cookie from either backend do not reach the caller')
+    results.case('IN-10', 'the default Location (an absolute URL) and Set-Cookie from either backend do not reach the caller (IN-62 to IN-64 go through the other forms)')
     for backend in both:
         answer, seen = exchange(backend, 'GET', PATH[backend], TOKENS[backend])
         names = answer['header_names']
@@ -2029,6 +2075,7 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
 
     run_limit_cases(results)
     run_body_and_log_cases(results)
+    run_timeout_and_location_cases(results)
     run_block_cases(results)
 
 
@@ -2443,6 +2490,147 @@ def run_body_and_log_cases(results: Results) -> None:
     time.sleep(1.0)
     results.note('NOTE: occurrences of a marker put in the query of a 413 request, in front\'s log (nginx writes the request line to its error log on 413)',
                  log_text('front').count(marker_413))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# ADR-0034：超时只在规格里写一处（决定 1），Location 按后端选（决定 2），Set-Cookie 永远不过（决定 3）。
+# ---------------------------------------------------------------------------------------------------------------------
+def b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip('=')
+
+
+def probe(backend: str, status: int, locations=(), cookies=(), llen: int | None = None, sleep: float | None = None, timeout: float = 12):
+    """One GET of the backend's registered path; the stand-in answers with `status` and exactly these Location and
+    Set-Cookie headers (raw bytes). Returns the answer, what the stand-in recorded, and the Location values the caller got."""
+    query = f'status={status}' + ''.join('&loc=' + b64(item) for item in locations) + ''.join('&cookie=' + b64(item) for item in cookies)
+    if llen is not None:
+        query += f'&llen={llen}'
+    if sleep is not None:
+        query += f'&sleep={sleep}'
+    path = PATH[backend] + '?' + query
+    answer, seen = exchange(backend, 'GET', path, TOKENS[backend], timeout=timeout)
+    return answer, seen, [answer['headers'].get('location')] * answer['header_names'].count('location')
+
+
+def run_timeout_and_location_cases(results: Results) -> None:
+    results.case('IN-61', 'route_timeout above 10 s: a response slower than 10 s and faster than the timeout is 200; a slower one gets the gateway\'s own 504 at about the timeout, and that request\'s record has a status')
+    bridged_seconds = int(ROUTE_TIMEOUT_BRIDGED[:-1])
+    results.note('route_timeout of bridged', ROUTE_TIMEOUT_BRIDGED)
+    results.note('what the generated front and bridge wait for it',
+                 {'front': re.findall(r'location = /_ig/bridged \{[^}]*?proxy_read_timeout (\d+)s', (WORK / 'front/ingress-front.nginx.conf').read_text(encoding='utf-8'), re.S),
+                  'bridge': sorted(set(re.findall(r'proxy_read_timeout (\d+)s', (WORK / 'bridge/backend-bridge.nginx.conf').read_text(encoding='utf-8'))))})
+    # slower than 10 s (front's old wait) and than 15 s (the bridge's old wait), faster than the timeout
+    answer, seen, _ = probe('bridged', 200, sleep=15.5, timeout=bridged_seconds + 12)
+    results.note('bridged, the application takes 15.5 s: status, body, ms', [answer['status'], answer['body'][:60].decode('latin1'), answer['ms']])
+    results.check('bridged, 15.5 s with route_timeout 16s: 200 and the stand-in\'s body', answer['status'] == 200 and answer['body'] == BODY)
+    results.check('bridged, 15.5 s: the answer came after the application finished (15.5 to 17 s)', 15500 <= answer['ms'] <= 17000)
+    results.check('bridged, 15.5 s: the stand-in received one request', len(seen) == 1)
+    # slower than the timeout
+    before = len(access_lines())
+    answer, seen, _ = probe('bridged', 200, sleep=bridged_seconds + 14, timeout=bridged_seconds + 14)
+    new = logged_since(before)
+    results.note(f'bridged, the application takes {bridged_seconds + 14} s: status, body, ms', [answer['status'], answer['body'][:80].decode('latin1'), answer['ms']])
+    results.note('bridged, slower than the timeout: the gateway\'s access line', new)
+    results.check('bridged, slower than the timeout: 504 with the gateway\'s own text "request timeout"', answer['status'] == 504 and answer['body'].strip() == b'request timeout')
+    results.check('bridged, slower than the timeout: not front\'s or the bridge\'s page', b'nginx' not in answer['body'] and b'<html' not in answer['body'].lower())
+    results.check(f'bridged, slower than the timeout: the 504 came at about route_timeout ({bridged_seconds} s, between {bridged_seconds - 0.5} and {bridged_seconds + 1.5})',
+                  (bridged_seconds - 0.5) * 1000 <= answer['ms'] <= (bridged_seconds + 1.5) * 1000)
+    results.check('bridged, slower than the timeout: the gateway\'s record of the request has status 504 and its path',
+                  len(new) == 1 and new[0].get('http.status') == '504' and new[0].get('http.path') == PATH['bridged'])
+    # direct keeps its 5 s: 504 from the gateway there as well (nothing to do with the bridge)
+    before = len(access_lines())
+    answer, seen, _ = probe('direct', 200, sleep=9, timeout=20)
+    new = logged_since(before)
+    results.note('direct (route_timeout 5s), the application takes 9 s: status, body, ms', [answer['status'], answer['body'][:80].decode('latin1'), answer['ms']])
+    results.check('direct, 9 s with route_timeout 5s: the gateway\'s 504 "request timeout" at about 5 s, and its record has status 504',
+                  answer['status'] == 504 and answer['body'].strip() == b'request timeout' and 4500 <= answer['ms'] <= 6500
+                  and len(new) == 1 and new[0].get('http.status') == '504')
+
+    own = '/direct'
+    ok_cases = [
+        ('a path', b'/v1/shipments/42', own + '/v1/shipments/42'),
+        ('the root', b'/', own + '/'),
+        ('a query, a fragment and escapes', b'/a%20b/c?x=1&y=%2F#f', own + '/a%20b/c?x=1&y=%2F#f'),
+        ('escaped CR LF stay escaped', b'/a%0d%0ab', own + '/a%0d%0ab'),
+        ('4096 bytes, the longest allowed', b'/' + b'a' * 4095, own + '/' + 'a' * 4095),
+    ]
+    dropped = [
+        ('an absolute URL of the application\'s own name', b'https://stand-in.ingress.example/moved'),
+        ('an absolute URL of another host', b'http://evil.example/x'),
+        ('an absolute URL with the user-info trick', b'https://stand-in.ingress.example@evil.example/'),
+        ('a scheme-relative reference //host', b'//evil.example/x'),
+        ('/ and a backslash (browsers read it as //)', b'/\\evil.example'),
+        ('a backslash inside the path', b'/a\\b'),
+        ('a relative reference', b'x/y'),
+        ('a relative reference with dots', b'../x'),
+        ('a query only', b'?q=1'),
+        ('a fragment only', b'#f'),
+        ('a javascript: URL', b'javascript:alert(1)'),
+        ('an empty value', b''),
+        ('a space', b'/a b'),
+        ('a tab', b'/a\tb'),
+        ('non-ASCII bytes (UTF-8)', '/café'.encode()),
+        ('non-ASCII bytes (Latin-1)', b'/caf\xe9'),
+        ('4097 bytes, one over the limit', b'/' + b'a' * 4096),
+    ]
+
+    results.case('IN-62', 'response_location PREFIX_PATH (direct): a Location that is a path reaches the caller as /direct/<path>; every other form is dropped, whatever the status')
+    for status in (200, 201, 301, 302, 303, 307, 308):
+        answer, seen, got = probe('direct', status, [b'/v1/shipments/42'])
+        results.check(f'{status} with Location /v1/shipments/42: the caller gets status {status} and exactly one Location, /direct/v1/shipments/42',
+                      answer['status'] == status and got == ['/direct/v1/shipments/42'] and len(seen) == 1)
+    for label, value, want in ok_cases:
+        answer, seen, got = probe('direct', 302, [value])
+        results.note(f'302, {label}: the caller\'s Location', got)
+        results.check(f'302, {label}: Location {want if len(want) < 60 else want[:40] + "..."}', answer['status'] == 302 and got == [want])
+    for label, value in dropped:
+        answer, seen, got = probe('direct', 302, [value])
+        results.note(f'302, {label}: status and the caller\'s Location', [answer['status'], got])
+        results.check(f'302, {label}: no Location reaches the caller, the 302 itself does', answer['status'] == 302 and got == [] and len(seen) == 1)
+    answer, seen, got = probe('direct', 302, llen=20000)
+    results.note('302, a Location of 20000 bytes: status and the caller\'s Location', [answer['status'], got])
+    results.check('302, a Location of 20000 bytes (the response head does not fit front\'s buffer): no Location reaches the caller', got == [] and answer['status'] in (302, 502))
+    answer, seen, got = probe('direct', 302, [b'/a\x01b'])
+    results.note('302, a Location with a control character: status and the caller\'s Location', [answer['status'], got])
+    results.check('302, a Location with a control character (0x01): no Location reaches the caller (the gateway refuses the response)', got == [] and answer['status'] in (302, 502, 503))
+    # two Location headers: only the first is looked at; a second one never reaches the caller
+    answer, seen, got = probe('direct', 302, [b'/one', b'//evil.example/x'])
+    results.note('two Locations, valid then off-site: the caller\'s Location', got)
+    results.check('two Locations, /one then //evil.example/x: one Location, /direct/one', got == ['/direct/one'])
+    answer, seen, got = probe('direct', 302, [b'//evil.example/x', b'/one'])
+    results.note('two Locations, off-site then valid: the caller\'s Location', got)
+    results.check('two Locations, //evil.example/x then /one: none (the first is the one looked at)', got == [])
+    # a value with CR LF in it makes the application send a second header; that header is not the caller's
+    answer, seen, got = probe('direct', 302, [b'/ok\r\nSet-Cookie: pwn=1\r\nX-Injected: 1'])
+    results.note('Location with CR LF and a Set-Cookie: the caller\'s header names', answer['header_names'])
+    results.check('Location "/ok" followed by an injected Set-Cookie and X-Injected: Location /direct/ok, and the caller gets no Set-Cookie',
+                  got == ['/direct/ok'] and 'set-cookie' not in answer['header_names'])
+    results.check('the injected X-Injected header is the application\'s own header and passes like any other (it is not a Location)', 'x-injected' in answer['header_names'])
+    # nothing in the answers points off-site, collected over every request of this case
+    results.check('the stand-in\'s own default Location (an absolute URL) is dropped on a plain 200 as well', 'location' not in exchange('direct', 'GET', PATH['direct'], TOKENS['direct'])[0]['header_names'])
+
+    results.case('IN-63', 'a backend that did not opt in (bridged, STRIP): no Location reaches the caller in any form, the response does')
+    forms = [(200, b'/v1/items/7'), (201, b'/v1/items/7'), (301, b'https://bridged-app.example/v1/items/'), (302, b'/x'), (307, b'//evil.example/x'),
+             (308, b'/v1/items/7?a=1'), (302, b'')]
+    for status, value in forms:
+        answer, seen, got = probe('bridged', status, [value])
+        results.note(f'{status}, Location {value[:40]!r}: status and the caller\'s Location', [answer['status'], got])
+        results.check(f'{status}, Location {value[:40]!r}: status {status} and no Location', answer['status'] == status and got == [] and len(seen) == 1)
+    answer, seen, got = probe('bridged', 302, [b'/one', b'/two'])
+    results.check('two Locations: none', answer['status'] == 302 and got == [])
+    answer, seen, got = probe('bridged', 302, llen=3000)
+    results.check('a Location of 3000 bytes: none', answer['status'] == 302 and got == [])
+
+    results.case('IN-64', 'Set-Cookie never reaches the caller, on the backend that passes Location and on the one that does not, whatever the status')
+    for backend in ('direct', 'bridged'):
+        for status in (200, 201, 302):
+            answer, seen, got = probe(backend, status, [b'/v1/x'], cookies=[b'sid=abc; Path=/; HttpOnly'])
+            results.check(f'{backend}, {status}, one cookie: status {status} and no Set-Cookie', answer['status'] == status and 'set-cookie' not in answer['header_names'] and len(seen) == 1)
+        answer, seen, got = probe(backend, 200, cookies=[b'a=1', b'b=2; Domain=.example', b'c=3; Path=/other'])
+        results.check(f'{backend}, three cookies: no Set-Cookie', answer['status'] == 200 and 'set-cookie' not in answer['header_names'])
+        answer, seen, got = probe(backend, 200, [b'/x'], cookies=[b'SID=1; Path=/'])
+        results.note(f'{backend}: the caller\'s header names for a response with Location and Set-Cookie', answer['header_names'])
+        results.check(f'{backend}: Set-Cookie is gone from a response that also carries a Location', 'set-cookie' not in answer['header_names'])
 
 
 # ---------------------------------------------------------------------------------------------------------------------

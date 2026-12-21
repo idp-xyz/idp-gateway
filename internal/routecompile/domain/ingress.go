@@ -73,8 +73,28 @@ var ingressRefusedForwardHeaders = map[string]struct{}{
 	"transfer-encoding": {}, "upgrade": {}, "content-length": {}, "forwarded": {},
 }
 
-// 应答里去掉的头。入口没有判定编号可删。location 防止把调用方带去上游，set-cookie 不透传。
+// 入口规格的 route_timeout 上限（ADR-0034）：front 和桥要等得比它久，所以它得有个上界；
+// 300 秒是宿主机站点的 proxy_read_timeout 要超过的最大值的数量级，写得再大没有一个应用要这样的接口。
+const ingressRouteTimeoutMax = 300 * time.Second
+
+// response_location 的两个取值（ADR-0034 决定 2）。缺省 STRIP：网关去掉应答里的 Location。
+// PREFIX_PATH：网关放行 Location，由 front 只留以 / 开头的路径并加上 /<key>，其余丢掉（mkfront.py）。
+const (
+	responseLocationStrip      = "STRIP"
+	responseLocationPrefixPath = "PREFIX_PATH"
+)
+
+// 应答里去掉的头。入口没有判定编号可删。set-cookie 永远不透传（ADR-0034 决定 3：公网只有一个域名，
+// 一个应用设的 cookie 会被送给别的应用）；location 默认也去掉（防止把调用方带去上游），
+// 后端在规格里选了 PREFIX_PATH 才放行，见 ingressRemovedHeaders。
 var ingressRemovedResponseHeaders = []string{"location", "set-cookie"}
+
+func ingressRemovedHeaders(backend IngressBackend) []string {
+	if backend.ResponseLocation == responseLocationPrefixPath {
+		return []string{"set-cookie"}
+	}
+	return ingressRemovedResponseHeaders
+}
 
 // IngressSpec 是入口编译的输入。主机名、签发者、受众和后端都在这份文档里，编译器不写死。
 type IngressSpec struct {
@@ -139,6 +159,9 @@ type IngressBackend struct {
 	// 编译器不用它（网关没有自己的请求体上限，量到的），它写进 front 的 client_max_body_size（mkfront.py）
 	// 并由 ingresscheck.py 核对；放在这份规格里，是因为它按后端定，而规格是后端清单的唯一出处。
 	MaxRequestBody string `json:"max_request_body"`
+	// ResponseLocation：应答里的 Location 怎么办（ADR-0034 决定 2）。不写或 STRIP 是网关去掉它；
+	// PREFIX_PATH 是网关放行，front 只把以 / 开头的路径加上 /<key> 交给调用方，别的形式一律丢掉（mkfront.py）。
+	ResponseLocation string `json:"response_location,omitempty"`
 }
 
 // IngressRoute 是一条入口路由。公开主机名不在这里，它跟着 backend 指名的那个后端。
@@ -417,6 +440,11 @@ func ingressBackendIssues(backend IngressBackend) []Issue {
 	}
 	if !reIngressRouteTimeout.MatchString(backend.RouteTimeout) {
 		add("ROUTE_TIMEOUT", "route_timeout must match ^[1-9][0-9]*s$")
+	} else if d, err := time.ParseDuration(backend.RouteTimeout); err != nil || d > ingressRouteTimeoutMax {
+		add("ROUTE_TIMEOUT", "route_timeout is at most 300s: front and the bridge wait longer than it")
+	}
+	if backend.ResponseLocation != "" && backend.ResponseLocation != responseLocationStrip && backend.ResponseLocation != responseLocationPrefixPath {
+		add("RESPONSE_LOCATION", "response_location must be STRIP or PREFIX_PATH")
 	}
 	if !reIngressMaxRequestBody.MatchString(backend.MaxRequestBody) {
 		add("MAX_REQUEST_BODY", "max_request_body is required and must be 1k to 999k or 1m to 64m")
@@ -778,7 +806,7 @@ func ingressBusinessRoute(spec IngressSpec, backend IngressBackend, name, method
 		yp("urlRewrite", ym(
 			yp("authority", ym(yp("full", ys(authority)))),
 		)),
-		yp("responseHeaderModifier", ym(yp("remove", stringSeq(ingressRemovedResponseHeaders)))),
+		yp("responseHeaderModifier", ym(yp("remove", stringSeq(ingressRemovedHeaders(backend))))),
 		yp("timeout", ym(yp("requestTimeout", ys(backend.RouteTimeout)))),
 	)
 	return ym(

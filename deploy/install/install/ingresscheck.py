@@ -6,6 +6,9 @@
 
 每个后端要有 max_request_body（写法与上限归 mkfront.py）；核对通过时把其中最大的一个写到标准输出：宿主机 nginx 站点的
 client_max_body_size 要不小于它，否则那个后端的大请求先在站点那一层被拒（站点文件不在这里，这里看不见它，README「入口池」）。
+每个后端要有 route_timeout（1 秒到 300 秒，ADR-0034 决定 1），也把 front 等得最久的那个值写到标准输出：宿主机站点的 proxy_read_timeout 要大于它
+（front 等 max(10 秒, route_timeout + 1 秒)，桥等 max(15 秒, route_timeout + 6 秒)，都由 mkfront.py、mkbridge.py 从规格算出，
+网关的 route_timeout 最短，所以出了超时答的总是网关；站点短于它，调用方得到的是站点自己的 504）。response_location 只收 STRIP 或 PREFIX_PATH。
 只核对规格里别处核不到的那几处：compose.yml 和 front 把端口写死了，mkpki.sh 把发布器的身份写死了，桥的名字和端口在 bridge.json 里。
 其余字段（受众、路由、超时……）归 gateway-control compile，这里不管。
 入口池必须带限流服务（ADR-0031 决策 5：封禁表在限流服务里，没有它就没有封禁，也没有按调用方的限额）：规格要有 pool.limiter
@@ -84,6 +87,12 @@ def problems(spec, bridge):
         size = backend.get('max_request_body')
         if not isinstance(size, str) or not mkfront.BODY.match(size):
             out.append(f'{where} 没有合格的 max_request_body（1k 到 999k 或 1m 到 64m，必填，没有默认值）：{size!r}')
+        timeout = backend.get('route_timeout')
+        if not isinstance(timeout, str) or not mkfront.TIMEOUT.match(timeout):
+            out.append(f'{where} 没有合格的 route_timeout（1s 到 300s，必填）：{timeout!r}')
+        location = backend.get('response_location', 'STRIP')
+        if location not in mkfront.RESPONSE_LOCATIONS:
+            out.append(f'{where} 的 response_location 是 {location!r}，只收 STRIP 或 PREFIX_PATH')
         host = backend.get('upstream_host')
         if bridge is None:
             if host == default_name:
@@ -105,6 +114,11 @@ def largest_body(spec):
                key=lambda pair: mkfront.body_bytes(pair[0]))
 
 
+def longest_wait(spec):
+    """front 等得最久的秒数和它的后端；规格已经核过没有问题才调用。宿主机站点的 proxy_read_timeout 要大于它。"""
+    return max(((mkfront.front_wait(mkfront.timeout_seconds(item['route_timeout'])), item['key']) for item in spec['backends']))
+
+
 def main(argv):
     if len(argv) == 3 and argv[1] == '--bridge-names':
         print(','.join(item['server_name'] for item in bridge_doc(argv[2])['backends']))
@@ -121,6 +135,8 @@ def main(argv):
         return 2
     size, key = largest_body(spec)
     print(f'ingresscheck: 最大的 max_request_body 是 {size}（后端 {key}）：宿主机 nginx 站点的 client_max_body_size 要不小于它')
+    wait, key = longest_wait(spec)
+    print(f'ingresscheck: front 等得最久的是 {wait}s（后端 {key}，route_timeout 加 1 秒，不足 10 秒按 10 秒）：宿主机 nginx 站点的 proxy_read_timeout 和 proxy_send_timeout 要大于它')
     return 0
 
 

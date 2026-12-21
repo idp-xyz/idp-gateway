@@ -356,7 +356,7 @@ PY
     if [ -n "${BRIDGE_SPEC:-}" ]; then
       install -d -m 0700 "$ROOT/bridge-tls"
       install -m 0644 "$BRIDGE_SPEC" "$ROOT/control/bridge.json"
-      python3 -I "$HERE/install/mkbridge.py" "$ROOT/control/bridge.json" "$C"
+      python3 -I "$HERE/install/mkbridge.py" "$ROOT/control/bridge.json" "$C" "$ROOT/control/ingress-spec.json"
       # 桥的服务端证书：每个后端一个名字；身份和名字都没变就不重签（mkpki.sh）。
       "$HERE/install/mkpki.sh" "$ROOT/pki" --server-leaf backend-bridge spiffe://idp.test/ingress/backend-bridge \
         "$(python3 -I "$HERE/install/ingresscheck.py" --bridge-names "$ROOT/control/bridge.json")"

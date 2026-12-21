@@ -775,3 +775,65 @@ func TestParseIngressSpecRefusesUnknownLimiterFields(t *testing.T) {
 		}
 	}
 }
+
+// route_timeout：1s 到 300s（ADR-0034 决定 1）；front 与桥要等得比它久，所以有上界。
+func TestIngressRouteTimeoutBounds(t *testing.T) {
+	for _, good := range []string{"1s", "9s", "10s", "30s", "99s", "100s", "299s", "300s"} {
+		spec := loadIngressExample(t)
+		spec.Backends[0].RouteTimeout = good
+		if _, err := CompileIngress(spec); err != nil {
+			t.Errorf("%q refused: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"", "0s", "301s", "1000s", "99999s", "5", "5m", "1.5s", "05s", " 5s"} {
+		spec := loadIngressExample(t)
+		spec.Backends[0].RouteTimeout = bad
+		if _, err := CompileIngress(spec); !refusalHas(err, "ROUTE_TIMEOUT") {
+			t.Errorf("%q was not refused with ROUTE_TIMEOUT: %v", bad, err)
+		}
+	}
+}
+
+// response_location（ADR-0034 决定 2）：不写与 STRIP 的编译结果一个字节不差，也就是与改动之前一样；
+// PREFIX_PATH 只让这个后端各路由的移除名单少一项 location，set-cookie 仍在，别的后端不动。
+func TestIngressResponseLocation(t *testing.T) {
+	plain := compileIngressText(t, nil)
+	strip := compileIngressText(t, func(s *IngressSpec) { s.Backends[0].ResponseLocation = "STRIP" })
+	if plain != strip {
+		t.Fatal("an explicit STRIP changes the compiled file")
+	}
+	removeBoth := "    responseHeaderModifier:\n      remove:\n      - 'location'\n      - 'set-cookie'\n"
+	removeCookie := "    responseHeaderModifier:\n      remove:\n      - 'set-cookie'\n"
+	spec := loadIngressExample(t)
+	perBackend := map[string]int{}
+	for _, route := range spec.Routes {
+		perBackend[route.Backend] += len(route.AllowedMethods)
+	}
+	if strings.Count(plain, removeBoth) != spec.countBusinessRoutes() || strings.Contains(plain, removeCookie) {
+		t.Fatal("by default every business route removes location and set-cookie")
+	}
+	opted := compileIngressText(t, func(s *IngressSpec) { s.Backends[0].ResponseLocation = "PREFIX_PATH" })
+	first := perBackend[spec.Backends[0].Key]
+	if strings.Count(opted, removeCookie) != first || strings.Count(opted, removeBoth) != spec.countBusinessRoutes()-first {
+		t.Fatalf("PREFIX_PATH must change exactly the %d routes of backend %s: cookie-only %d, both %d",
+			first, spec.Backends[0].Key, strings.Count(opted, removeCookie), strings.Count(opted, removeBoth))
+	}
+	if strings.Count(opted, "'set-cookie'") != strings.Count(plain, "'set-cookie'") {
+		t.Fatal("set-cookie must stay removed on every route, whatever response_location says")
+	}
+	for _, bad := range []string{"KEEP", "prefix_path", "PASS"} {
+		spec := loadIngressExample(t)
+		spec.Backends[0].ResponseLocation = bad
+		if _, err := CompileIngress(spec); !refusalHas(err, "RESPONSE_LOCATION") {
+			t.Errorf("%q was not refused with RESPONSE_LOCATION: %v", bad, err)
+		}
+	}
+}
+
+func (s IngressSpec) countBusinessRoutes() int {
+	total := 0
+	for _, route := range s.Routes {
+		total += len(route.AllowedMethods)
+	}
+	return total
+}

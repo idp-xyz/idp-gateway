@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """同机明文 HTTP 后端的桥：由 bridge.json 生成 nginx 配置和 compose 叠加文件。
 
-    mkbridge.py <bridge.json> <输出目录>
+    mkbridge.py <bridge.json> <输出目录> [<入口编译规格.json>]
 
 输入（未知字段一律拒绝，至少一个 backends）：
 
@@ -14,6 +14,12 @@
 输出（同样的输入得到同样的字节）：
   backend-bridge.nginx.conf   每个后端一个 server，按 server_name 选；其余名字答 404
   backend-bridge.yml          compose 叠加文件，一个服务 backend-bridge
+
+等多久（ADR-0034 决定 1）：超时只在入口编译规格里写一处，就是后端的 route_timeout，由网关执行；桥要等得比它久，
+网关答的才是 504。给了第三个参数（install.sh 总是给），桥的每个后端按规格里指向它的后端（upstream_host 是 gateway_name、
+upstream_sni 是它的 server_name，ingresscheck.py 也是这样对的）里最大的 route_timeout 取 max(15 秒, route_timeout + 6 秒)；
+没有规格指向的后端和没给规格时是 15 秒。15 秒是以前写死的值，route_timeout 不超过 9 秒的规格得到的文件与以前一字不差。
+桥的 bridge.json 里没有这一项：同一个数字不写两处。front 那一跳的同一件事在 mkfront.py。
 
 为什么有 gateway_name：入口编译器只收带点的 upstream_host（schema 的 pattern 与 reHostname），
 服务名 backend-bridge 没有点，不能直接写进入口规格。叠加文件在项目网络上给桥加这个别名，规格写它。
@@ -35,6 +41,37 @@ IP_LITERAL = re.compile(r'^[0-9.]+$')
 TOP_FIELDS = {'listen_port', 'gateway_name', 'backends'}
 BACKEND_FIELDS = {'key', 'server_name', 'upstream', 'host_header', 'network'}
 DEFAULT_GATEWAY_NAME = 'backend-bridge.idp.test'
+# 以前写死的等待时间。route_timeout 不超过 9 秒时仍写这个值；超过时比网关多等 6 秒（front 只多等 1 秒：它与网关在同一台机器同一个网络里，
+# 桥后面还有一跳应用，网关的 504 要先于桥的）。
+BRIDGE_FLOOR = 15
+BRIDGE_MARGIN = 6
+ROUTE_TIMEOUT = re.compile(r'^(?:[1-9][0-9]?|[12][0-9]{2}|300)s$')
+
+
+def bridge_wait(route_timeout: int) -> int:
+    return max(BRIDGE_FLOOR, route_timeout + BRIDGE_MARGIN)
+
+
+def route_timeouts(path: str, gateway_name: str) -> dict:
+    """server_name -> 指向它的后端里最大的 route_timeout（秒）。只读 upstream_host、upstream_sni、route_timeout。"""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            spec = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise Invalid(f'cannot read {path}: {exc}')
+    backends = spec.get('backends') if isinstance(spec, dict) else None
+    if not isinstance(backends, list):
+        raise Invalid(f'{path}: backends must be a list')
+    found: dict = {}
+    for index, entry in enumerate(backends):
+        if not isinstance(entry, dict) or entry.get('upstream_host') != gateway_name:
+            continue
+        timeout = entry.get('route_timeout')
+        if not isinstance(timeout, str) or not ROUTE_TIMEOUT.match(timeout):
+            raise Invalid(f'{path}: backends[{index}].route_timeout is required, 1s to 300s: {timeout!r}')
+        name = entry.get('upstream_sni')
+        found[name] = max(found.get(name, 0), int(timeout[:-1]))
+    return found
 
 
 class Invalid(Exception):
@@ -58,7 +95,7 @@ def upstream(value, what: str) -> tuple[str, int]:
     return name, int(port)
 
 
-def load(path: str) -> dict:
+def load(path: str, spec_path: str | None = None) -> dict:
     try:
         with open(path, encoding='utf-8') as handle:
             doc = json.load(handle)
@@ -109,6 +146,13 @@ def load(path: str) -> dict:
             raise Invalid(f'{where}: network is not a docker network name: {network!r}')
         clean.append({'key': key, 'server_name': server_name, 'host': host, 'port': host_port,
                       'host_header': header, 'network': network})
+    if spec_path is not None:
+        timeouts = route_timeouts(spec_path, gateway_name)
+        for item in clean:
+            item['wait'] = bridge_wait(timeouts[item['server_name']]) if item['server_name'] in timeouts else BRIDGE_FLOOR
+    else:
+        for item in clean:
+            item['wait'] = BRIDGE_FLOOR
     return {'listen_port': port, 'gateway_name': gateway_name, 'backends': clean}
 
 
@@ -139,8 +183,8 @@ def nginx_conf(doc: dict) -> str:
       proxy_set_header Host {host_header};
       proxy_next_upstream off;
       proxy_connect_timeout 2s;
-      proxy_read_timeout 15s;
-      proxy_send_timeout 15s;
+      proxy_read_timeout {item['wait']}s;
+      proxy_send_timeout {item['wait']}s;
     }}
   }}
 ''')
@@ -221,11 +265,11 @@ def write_atomic(directory: str, name: str, text: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
-        print('usage: mkbridge.py <bridge.json> <output dir>', file=sys.stderr)
+    if len(argv) not in (3, 4):
+        print('usage: mkbridge.py <bridge.json> <output dir> [<ingress compile spec.json>]', file=sys.stderr)
         return 2
     try:
-        doc = load(argv[1])
+        doc = load(argv[1], argv[3] if len(argv) == 4 else None)
     except Invalid as exc:
         print(f'mkbridge: {exc}', file=sys.stderr)
         return 1

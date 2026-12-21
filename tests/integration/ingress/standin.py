@@ -21,6 +21,8 @@ import os
 import socket
 import ssl
 import threading
+import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BODY = b'stand-in-ok\n'
@@ -30,6 +32,18 @@ PLAIN = False
 LOCATION = 'https://stand-in.ingress.example/moved'
 COOKIE = 'standin=1; Path=/'
 KEEP = 1 << 16     # 记录里原样留下的请求体前缀
+# Behaviours the cases ask for in the query string (the application's own business; the gateway and front pass it on untouched):
+#   sleep=<seconds>      answer after this long (the request is recorded first)
+#   status=<n>           the status of the answer (default 200)
+#   loc=<base64url>      one raw Location header with exactly these bytes; repeat for several; the bytes may hold CR, LF or controls
+#   llen=<n>             one Location header: "/" followed by n-1 letters
+#   cookie=<base64url>   one raw Set-Cookie header; repeat for several
+# Without any of the last four the answer is the fixed one below (Location and Set-Cookie of the constants above).
+SPECIAL = ('status', 'loc', 'llen', 'cookie')
+
+
+def unb64(value: str) -> bytes:
+    return base64.urlsafe_b64decode(value + '=' * (-len(value) % 4))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -86,6 +100,19 @@ class Handler(BaseHTTPRequestHandler):
             hasher.update(chunk)
             seen += len(chunk)
         self._record(body, seen, hasher.hexdigest())
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        delay = float(query.get('sleep', ['0'])[0] or 0)
+        if delay > 0:
+            time.sleep(delay)
+        if any(name in query for name in SPECIAL):
+            lines = [b'Content-Type: text/plain', b'Content-Length: %d' % (0 if self.command == 'HEAD' else len(BODY))]
+            lines += [b'Location: ' + unb64(value) for value in query.get('loc', [])]
+            lines += [b'Location: /' + b'a' * (int(value) - 1) for value in query.get('llen', [])]
+            lines += [b'Set-Cookie: ' + unb64(value) for value in query.get('cookie', [])]
+            status = int(query.get('status', ['200'])[0])
+            self.wfile.write(b'HTTP/1.1 %d X\r\n' % status + b'\r\n'.join(lines) + b'\r\n\r\n' + (b'' if self.command == 'HEAD' else BODY))
+            self.wfile.flush()
+            return
         payload = b'' if self.command == 'HEAD' else BODY
         self.send_response(200)
         self.send_header('Content-Type', 'text/plain')

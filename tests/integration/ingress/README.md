@@ -30,6 +30,12 @@
 .venv/bin/python tests/integration/ingress/pool.py --control bridge-default-body
 .venv/bin/python tests/integration/ingress/pool.py --control no-block-check
 .venv/bin/python tests/integration/ingress/pool.py --control no-version-check
+.venv/bin/python tests/integration/ingress/pool.py --control front-fixed-wait
+.venv/bin/python tests/integration/ingress/pool.py --control bridge-fixed-wait
+.venv/bin/python tests/integration/ingress/pool.py --control location-raw
+.venv/bin/python tests/integration/ingress/pool.py --control location-unchecked
+.venv/bin/python tests/integration/ingress/pool.py --control gateway-keeps-location
+.venv/bin/python tests/integration/ingress/pool.py --control gateway-keeps-cookie
 ```
 
 要 docker、`/usr/local/go/bin/go`、锁定的 agentgateway 1.7.0 二进制，以及仓库的 `.venv`（PyJWT、cryptography、PyYAML）。`--evidence` 把这一次运行记到 `evidence/pool-standin.json`，与万邦、顺丰的池套件同一个做法：先提交代码，从干净的工作区跑，证据单独提交，文件里的 `commit` 指向被测的那份代码。它不能和 `--control` 一起用：对照不是这份配置的证据。
@@ -121,6 +127,10 @@
 | IN-58 | 非法的拒绝，文件一个字节没变（内容、inode、修改时间都一样，也不是「写了同样的内容」）：数字越界、窗口超过一天、`burst` 超过 `max_requests`、不认识的维度、没有维度、`replaces` 指向不存在的规则、没有 `match` 的 `replaces`、维度不同的 `replaces`、取代自己、取代一条带 `match` 的规则（链）、删掉一条正被取代的共用规则（单条没错、整份不成立，422）都是 422，带 `invalid_rules` 与说明；规则里有不认识的字段、`match` 里写空串、没有理由、没有操作者、没有 `expected_version`、不是 JSON 是 400，文本类型是 415，过时的版本是 409（写出此刻的版本），删不存在的规则是 404；`changes.jsonl` 没有新行，目录里没有留下临时文件 |
 | IN-59 | `replaces`：共用规则是每个（后端、主体）3 个，一个客户（租户）在 `bridged` 上用一条 `replaces` 它的规则得到 8 个（它名下每个主体各 8 个，429 是取代它的那条拒绝的）；同一个客户在 `direct` 上仍是 3 个（共用规则拒绝）；别的租户在两个后端都是 3 个；同一个主体名放在别的租户下仍是 3 个（取代跟着 `match`，不跟名字）；共用规则在被取代时删不掉（422）；先删取代它的再删共用的，表回到原来的六条 |
 | IN-60 | `install.sh`：用本次编的二进制和仓库里的 `install/`、`compose/` 拼出装机包（不是 `make-bundle.sh`），在临时的 `ROOT` 上跑 `layout`：建好 `limiter/limits.json`、空的 0600 `blocks.json`、限流服务的证书和操作员 CA 的公开证书 `pki/ops-ca.crt`（`site.env` 的 `OPS_CA_FILE`；池里不再有 `ops-console` 的证书和私钥），`.env` 有管理身份、端口、状态目录和 `GATEWAY_OPS_CA`；没变时再跑不碰生效的文件（inode 与时间不变）；`LIMITS_FILE` 变了、生效的文件没被控制台改过时照常换；`gateway-limiter check` 不过的 `LIMITS_FILE` 是退出码 2、什么也没换。然后在宿主机上用 `ROOT/limiter`、池的证书和 `mkpki.sh --ops-ca` 做的控制台证书起限流服务进程（`--admin-client-ca` 是操作员 CA），控制台的证书改一条规则（`console-1`）：`layout` 拒绝（退出码 3，提到 `console-1`、`limits-export`、`LAYOUT_FORCE_LIMITS=1`），生效的文件和 `LIMITS_FILE` 一个字节没动；`limits-export` 把生效的整份写回 `LIMITS_FILE`（保留它的 0640），再 `layout` 退出码 0、不碰生效的文件；第二次改过之后 `layout` 又拒绝，`LAYOUT_FORCE_LIMITS=1` 覆盖；没有 `LIMITS_FILE`、没有 `LIMITER_ADMIN_PORT`、规格没有 `pool.limiter` 都是退出码 2 并说明为什么 |
+| IN-61 | `route_timeout` 超过 10 秒（ADR-0034 决定 1）：`bridged` 是 16 秒（front 等 17 秒、桥 22 秒）。应用睡 15.5 秒（比 front 以前写死的 10 秒和桥的 15 秒都久、比超时短）是 200，15.5 秒到；睡 30 秒，网关在 16 秒答自己的 `504`、正文 `request timeout`（不是 nginx 的页面），网关的访问行 `http.status` 是 504；`direct`（5 秒）睡 9 秒，5 秒的 `504`、记录有状态 |
+| IN-62 | `response_location: PREFIX_PATH`（`direct`）：七种状态的路径形式得到 `/direct/<路径>`；五种合格的值（含根、查询串与片段与转义、4096 字节）；十七种被丢的形式（绝对地址含应用自己的名字、`//主机`、`/\主机`、相对写法、空值、空格、制表符、非 ASCII 两种、4097 字节……）状态不变、没有 `Location`；20000 字节 front 答 502；`0x01` 网关答 503；两个 `Location` 两种顺序；`Location` 里夹带 CR LF、`Set-Cookie` 和别的头 |
+| IN-63 | 没选的 `bridged`（`STRIP`）：七种形式、两个头、3000 字节，调用方都没有 `Location`，状态不变 |
+| IN-64 | `Set-Cookie` 在两个后端上、各种状态下（一个、三个，与 `Location` 同在）都到不了调用方 |
 
 ## 对照
 
@@ -142,6 +152,12 @@
 | `front-normalising` | 生成的 `front` 换成 `rewrite … break` 加不带 URI 的 `proxy_pass`、每个后端一个 `location /<key>/`（ADR-0027 否掉的那种去前缀写法）。只改本次运行生成的文件 | IN-30：编码的斜杠、`..`、`//` 到网关时已被 nginx 规范化，日志里的 `http.path` 不是原文 |
 | `no-block-check` | 把限流服务里查封禁表的那一步拿掉（在 `WORK` 里的一份源码拷贝里，把 `Decide` 里那个条件改成永远不成立，再编；仓库里的文件不动） | 封禁用例：IN-50（三种范围各有 403 的检查）、IN-51（被封的请求是 200）、IN-52（重启之后）、IN-53（运行中沿用上一份）、IN-55（到期之前的 403）。别的用例不受影响 |
 | `no-version-check` | 把管理接口里 `expected_version` 的比较拿掉（同样是源码拷贝里改一行） | IN-57（并发的 upsert 都是 200）、IN-58（过时的版本不再是 409，另一条被拒的写成了），以及 IN-56 之后表里多出的规则造成的后续检查 |
+| `front-fixed-wait` | 生成的 `front` 去掉各后端自己的等待时间，回到写死的 10 秒 | IN-61 里 `bridged` 的 6 项（15.5 秒的 200 变成 front 的 504，30 秒的 504 在 10 秒、是 nginx 的页面、网关的记录没有状态） |
+| `bridge-fixed-wait` | 生成的桥回到写死的 15 秒 | IN-61 里 5 项（15.5 秒的请求被桥在 15 秒答 504） |
+| `location-raw` | front 不挡也不校验 `Location`（去掉 `proxy_hide_header` 和 `add_header`） | IN-10、IN-62（绝对地址、`//主机` 原样到调用方，合格的路径也没有前缀） |
+| `location-unchecked` | front 加前缀，但校验的正则换成什么都收 | IN-10、IN-62（绝对地址变成 `/direct` 加地址，相对写法、控制字符、非 ASCII 都被「修」成了东西） |
+| `gateway-keeps-location` | 网关的移除名单只剩 `set-cookie`（所有后端） | IN-10、IN-63（没选的后端把应用的 `Location` 送出去） |
+| `gateway-keeps-cookie` | 网关的移除名单只剩 `location` | IN-10、IN-62、IN-64（`Set-Cookie` 到了调用方） |
 
 ## 结果（2026-12-02，未提交的工作树）
 

@@ -1,0 +1,300 @@
+"""deploy/install/install/mkfront.py、mkbridge.py、ingresscheck.py：超时与 Location（ADR-0034 决定 1、2）。
+
+OFFLINE。核对：
+- 已有的规格（route_timeout 不超过 9 秒，不写 response_location）生成的 front 与桥的配置与改动之前的一个字节不差
+  （GOLDEN 里的摘要是 10b3c9c 的脚本在同样输入上生成的文件的 SHA-256；不一样，已有池的容器就会在下一次 layout、start 时被重建）；
+- 超时只在规格里写一处：front 取 max(10 秒, route_timeout + 1 秒)，桥取 max(15 秒, route_timeout + 6 秒)，
+  桥从规格取而不是从 bridge.json 取；网关的 route_timeout 永远是最短的；
+- ingresscheck.py 拒绝写不对的 route_timeout 与 response_location，并打印 front 等得最久的值；
+- 规格的 schema、编译器、mkfront.py 对 route_timeout 和 response_location 取同一批好坏值；
+- PREFIX_PATH 的 front 配置里有校验、隐藏应用的 Location、前缀是这个后端自己的 key；没选的后端一行都不多。
+"""
+import copy
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+
+R = Path(__file__).resolve().parents[2]
+INSTALL = R / 'deploy/install/install'
+sys.path.insert(0, str(INSTALL))
+import mkbridge  # noqa: E402
+import mkfront  # noqa: E402
+
+SCHEMA = json.loads((R / 'contracts/gateway/ingress-compile-spec.schema.json').read_text(encoding='utf-8'))
+HOST_SPEC = json.loads((R / 'tests/integration/bodies/testdata/host-ingress-spec.json').read_text(encoding='utf-8'))
+BACKEND_SCHEMA = SCHEMA['$defs']['backend']['properties']
+BRIDGE = 'backend-bridge.idp.test'
+
+
+def backend(key, timeout, host=BRIDGE, sni=None, size='1m', **extra):
+    return {'key': key, 'backend_service_ref': f'service:idp-gateway/{key}', 'hostname': f'{key}.ingress.idp.test', 'audiences': [key],
+            'caller_token': 'STRIP', 'upstream_host': host, 'upstream_port': 9443, 'upstream_tls': 'VERIFY_REQUIRED',
+            'upstream_sni': sni or f'{key}.bridge.idp.test', 'route_timeout': timeout, 'max_request_body': size, **extra}
+
+
+def specs():
+    """Specs that work today: route_timeout 9s or less, no response_location."""
+    host = copy.deepcopy(HOST_SPEC)
+    several = copy.deepcopy(HOST_SPEC)
+    several['backends'] = [backend('standin', '9s'), backend('shop', '5s', size='16m'), backend('mine', '1s', size='512k'),
+                           backend('direct', '7s', host='stand-in.ingress.example', sni='stand-in.ingress.example', size='64m')]
+    return {'host': host, 'several': several}
+
+
+def bridges():
+    return {'host': {'listen_port': 9443, 'gateway_name': BRIDGE,
+                     'backends': [{'key': 'standin', 'server_name': 'standin.bridge.idp.test', 'upstream': 'standin-app:8000',
+                                   'host_header': 'standin.example', 'network': 'standin_default'}]},
+            'several': {'listen_port': 9443, 'gateway_name': BRIDGE,
+                        'backends': [{'key': 'standin', 'server_name': 'standin.bridge.idp.test', 'upstream': 'standin-app:8000', 'network': 'a_default'},
+                                     {'key': 'shop', 'server_name': 'shop.bridge.idp.test', 'upstream': 'shop-api-1:8000',
+                                      'host_header': 'shop.example', 'network': 'b_default'},
+                                     {'key': 'mine', 'server_name': 'mine.bridge.idp.test', 'upstream': 'mine:8000', 'network': 'b_default'},
+                                     {'key': 'spare', 'server_name': 'spare.bridge.idp.test', 'upstream': 'spare:8000', 'network': 'b_default'}]}}
+
+
+# SHA-256 of what mkfront.py and mkbridge.py of commit 10b3c9c wrote for the specs() and bridges() above.
+GOLDEN = {
+    'host/ingress-front.nginx.conf':
+        'c4f75a20744a181e65a904b63570ee567d3b4072dbe1bbd96ce9550728309808',
+    'host/ingress-front.yml':
+        '6b130598a9c1374ebd5b2d8ab74076d7a7bb86c15c71a96ca91d3cb8e41b2bb7',
+    'host/backend-bridge.nginx.conf':
+        'fd24159cef27cce3e28992d48cf9cc537c268d0cf51b390a0fe772b13075ef68',
+    'host/backend-bridge.yml':
+        'b97ba61f5dfa482b93857d3bc78fbe80dd6021b42b8ce45019d9ebc9453fcdc2',
+    'several/ingress-front.nginx.conf':
+        'a94196a78fecbcf20e886927f97744cffefd364f6fcfe9683ef7176bd33876d0',
+    'several/ingress-front.yml':
+        '6b130598a9c1374ebd5b2d8ab74076d7a7bb86c15c71a96ca91d3cb8e41b2bb7',
+    'several/backend-bridge.nginx.conf':
+        'ca44f7fad260e1e52679f6e8927e890fa269d87270e991f591efcf7d18ec57d4',
+    'several/backend-bridge.yml':
+        'dcec4f21ec6f08aef14b5ac6cbbf3c1d19ca4f27f751e8643acafd6ef8074cf9',
+}
+
+
+def write(path: Path, doc) -> Path:
+    path.write_text(json.dumps(doc), encoding='utf-8')
+    return path
+
+
+def generate(spec, bridge, directory: Path, with_spec_for_bridge=True) -> dict:
+    """What install.sh does: mkfront.py then mkbridge.py (given the spec). Returns file name -> text."""
+    spec_path = write(directory / 'spec.json', spec)
+    bridge_path = write(directory / 'bridge.json', bridge)
+    out = directory / 'out'
+    out.mkdir()
+    front = subprocess.run([sys.executable, str(INSTALL / 'mkfront.py'), str(spec_path), str(out)], capture_output=True, text=True)
+    assert front.returncode == 0, front.stderr
+    argv = [sys.executable, str(INSTALL / 'mkbridge.py'), str(bridge_path), str(out)] + ([str(spec_path)] if with_spec_for_bridge else [])
+    done = subprocess.run(argv, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return {path.name: path.read_text(encoding='utf-8') for path in out.iterdir()}
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def timeouts_in(text: str) -> list:
+    return re.findall(r'proxy_read_timeout (\d+)s;', text)
+
+
+class ByteIdentity(unittest.TestCase):
+    def test_existing_specs_generate_the_same_files_as_before(self):
+        for name, spec in specs().items():
+            with tempfile.TemporaryDirectory() as tmp:
+                files = generate(spec, bridges()[name], Path(tmp))
+            for file, text in files.items():
+                with self.subTest(spec=name, file=file):
+                    self.assertEqual(digest(text), GOLDEN[f'{name}/{file}'])
+
+    def test_the_bridge_without_a_spec_writes_what_it_always_wrote(self):
+        for name in specs():
+            with tempfile.TemporaryDirectory() as tmp:
+                files = generate(specs()[name], bridges()[name], Path(tmp), with_spec_for_bridge=False)
+            with self.subTest(spec=name):
+                self.assertEqual(digest(files['backend-bridge.nginx.conf']), GOLDEN[f'{name}/backend-bridge.nginx.conf'])
+
+
+class Timeouts(unittest.TestCase):
+    def test_front_and_bridge_wait_longer_than_the_gateway(self):
+        for seconds in (1, 5, 9, 10, 11, 15, 30, 100, 300):
+            with self.subTest(route_timeout=seconds):
+                spec = copy.deepcopy(HOST_SPEC)
+                spec['backends'][0]['route_timeout'] = f'{seconds}s'
+                with tempfile.TemporaryDirectory() as tmp:
+                    files = generate(spec, bridges()['host'], Path(tmp))
+                front = files['ingress-front.nginx.conf']
+                bridge = files['backend-bridge.nginx.conf']
+                want_front = max(10, seconds + 1)
+                want_bridge = max(15, seconds + 6)
+                # server level: 10 s; a backend that needs more overrides it in its own location
+                location = front.split('location = /_ig/standin {')[1].split('}')[0]
+                self.assertEqual(timeouts_in(location), [str(want_front)] if want_front > 10 else [])
+                self.assertEqual(re.findall(r'proxy_send_timeout (\d+)s;', location), [str(want_front)] if want_front > 10 else [])
+                self.assertEqual(timeouts_in(bridge.split('# standin')[1]), [str(want_bridge)])
+                self.assertGreater(want_front, seconds)
+                self.assertGreater(want_bridge, seconds)
+
+    def test_each_backend_has_its_own_wait_and_the_bridge_follows_the_spec(self):
+        spec = specs()['several']
+        spec['backends'][1]['route_timeout'] = '30s'   # shop, behind the bridge
+        spec['backends'][3]['route_timeout'] = '120s'  # direct: no bridge
+        with tempfile.TemporaryDirectory() as tmp:
+            files = generate(spec, bridges()['several'], Path(tmp))
+        front, bridge = files['ingress-front.nginx.conf'], files['backend-bridge.nginx.conf']
+        block = lambda text, name: text.split(f'location = /_ig/{name} {{')[1].split('\n        }')[0]
+        self.assertEqual(timeouts_in(block(front, 'shop')), ['31'])
+        self.assertEqual(timeouts_in(block(front, 'direct')), ['121'])
+        self.assertEqual(timeouts_in(block(front, 'standin')), [])
+        self.assertEqual(timeouts_in(block(front, 'mine')), [])
+        servers = {name: timeouts_in(bridge.split(f'# {name}\n')[1].split('\n  }\n')[0]) for name in ('standin', 'shop', 'mine')}
+        self.assertEqual(servers, {'standin': ['15'], 'shop': ['36'], 'mine': ['15']})
+        # the bridge server that no spec backend points at keeps the old value
+        self.assertEqual(bridge.count('proxy_read_timeout 15s;'), 3)   # standin, mine and spare
+
+    def test_two_spec_backends_behind_one_bridge_server_use_the_longer(self):
+        spec = specs()['host']
+        spec['backends'].append(backend('twin', '40s', sni='standin.bridge.idp.test'))
+        spec['backends'][1]['hostname'] = 'twin.ingress.idp.test'
+        with tempfile.TemporaryDirectory() as tmp:
+            files = generate(spec, bridges()['host'], Path(tmp))
+        self.assertEqual(timeouts_in(files['backend-bridge.nginx.conf']), ['46'])
+
+    def test_refused_values(self):
+        for bad in ('0s', '301s', '1000s', '10', '5m', '1.5s', '', None, 9):
+            spec = copy.deepcopy(HOST_SPEC)
+            spec['backends'][0]['route_timeout'] = bad
+            with self.subTest(route_timeout=bad), tempfile.TemporaryDirectory() as tmp:
+                path = write(Path(tmp) / 's.json', spec)
+                done = subprocess.run([sys.executable, str(INSTALL / 'mkfront.py'), str(path), tmp], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn('route_timeout', done.stderr)
+                bridge = write(Path(tmp) / 'b.json', bridges()['host'])
+                done = subprocess.run([sys.executable, str(INSTALL / 'mkbridge.py'), str(bridge), tmp, str(path)], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 1)
+        spec = copy.deepcopy(HOST_SPEC)
+        del spec['backends'][0]['route_timeout']
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run([sys.executable, str(INSTALL / 'mkfront.py'), str(write(Path(tmp) / 's.json', spec)), tmp], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1)
+
+    def test_schema_compiler_and_generators_agree_on_the_values(self):
+        validator = Draft202012Validator(BACKEND_SCHEMA['route_timeout'])
+        good = ['1s', '9s', '10s', '99s', '100s', '299s', '300s']
+        bad = ['0s', '01s', '301s', '999s', '1000s', '5', '5m', '1.5s', '', ' 5s']
+        for value in good:
+            self.assertTrue(validator.is_valid(value), value)
+            self.assertTrue(mkfront.TIMEOUT.match(value), value)
+            self.assertTrue(mkbridge.ROUTE_TIMEOUT.match(value), value)
+        for value in bad:
+            self.assertFalse(validator.is_valid(value), value)
+            self.assertFalse(mkfront.TIMEOUT.match(value), value)
+            self.assertFalse(mkbridge.ROUTE_TIMEOUT.match(value), value)
+        # the compiler's own copy (internal/routecompile/domain/ingress.go ingressRouteTimeoutMax)
+        source = (R / 'internal/routecompile/domain/ingress.go').read_text(encoding='utf-8')
+        self.assertIn('const ingressRouteTimeoutMax = 300 * time.Second', source)
+
+
+class IngressCheck(unittest.TestCase):
+    def run_check(self, spec, bridge):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec_path = write(Path(tmp) / 's.json', spec)
+            bridge_path = write(Path(tmp) / 'b.json', bridge)
+            done = subprocess.run([sys.executable, str(INSTALL / 'ingresscheck.py'), str(spec_path), str(bridge_path)], capture_output=True, text=True)
+        return done
+
+    def valid(self):
+        spec = copy.deepcopy(HOST_SPEC)
+        return spec, bridges()['host']
+
+    def test_prints_the_longest_front_wait(self):
+        spec, bridge = self.valid()
+        done = self.run_check(spec, bridge)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('front 等得最久的是 10s（后端 standin', done.stdout)
+        self.assertIn('proxy_read_timeout', done.stdout)
+        spec['backends'][0]['route_timeout'] = '30s'
+        done = self.run_check(spec, bridge)
+        self.assertIn('front 等得最久的是 31s（后端 standin', done.stdout)
+        self.assertIn('client_max_body_size', done.stdout)
+
+    def test_refuses_what_cannot_hold(self):
+        for field, value, word in (('route_timeout', '301s', 'route_timeout'), ('route_timeout', None, 'route_timeout'),
+                                   ('response_location', 'KEEP', 'response_location'), ('response_location', 'prefix_path', 'response_location')):
+            spec, bridge = self.valid()
+            if value is None:
+                del spec['backends'][0][field]
+            else:
+                spec['backends'][0][field] = value
+            with self.subTest(field=field, value=value):
+                done = self.run_check(spec, bridge)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn(word, done.stderr)
+        spec, bridge = self.valid()
+        spec['backends'][0]['response_location'] = 'PREFIX_PATH'
+        self.assertEqual(self.run_check(spec, bridge).returncode, 0)
+
+
+class LocationFront(unittest.TestCase):
+    def conf(self, **extra):
+        spec = specs()['several']
+        for item in spec['backends']:
+            item.update(extra.get(item['key'], {}))
+        with tempfile.TemporaryDirectory() as tmp:
+            return generate(spec, bridges()['several'], Path(tmp))['ingress-front.nginx.conf']
+
+    def test_no_backend_opts_in_nothing_is_written(self):
+        text = self.conf()
+        for word in ('Location', 'ig_location', 'proxy_hide_header', 'proxy_buffer_size', 'proxy_redirect'):
+            self.assertNotIn(word, text)
+
+    def test_only_the_backend_that_opted_in_gets_the_rule(self):
+        text = self.conf(shop={'response_location': 'PREFIX_PATH'})
+        block = lambda name: text.split(f'location = /_ig/{name} {{')[1].split('\n        }')[0]
+        for name in ('standin', 'mine', 'direct'):
+            self.assertNotIn('Location', block(name))
+        shop = block('shop')
+        for line in ('proxy_hide_header Location;', 'add_header Location $ig_location always;', 'proxy_redirect off;',
+                     f'proxy_buffer_size {mkfront.LOCATION_BUFFER};', f'proxy_busy_buffers_size {mkfront.LOCATION_BUFFER};'):
+            self.assertIn(line, shop)
+        self.assertEqual(text.count('map $upstream_http_location $ig_location {'), 1)
+        # the prefix is the key of the request line, which is also what chose the location
+        self.assertIn('"/$ig_key$upstream_http_location"', text)
+
+    def test_the_regex_in_the_file_is_the_one_in_the_script(self):
+        text = self.conf(shop={'response_location': 'PREFIX_PATH'})
+        self.assertIn(f'"~{mkfront.LOCATION_REGEX}"', text)
+        # what it accepts and what it drops, in Python's flavour of the same regex
+        rx = re.compile(mkfront.LOCATION_REGEX.replace(r'\x5c', r'\\'))
+        for ok in ('/', '/a', '/a/b?x=1&y=%20#frag', '/a%5Cb', '/a,b', '/' + 'a' * 4095):
+            self.assertTrue(rx.match(ok), ok)
+        for dropped in ('', 'x/y', '//evil.example/x', '/\\evil.example', 'http://evil.example/x', 'https://x', '/a b', '/a\tb', '/a\r\nSet-Cookie: x=1',
+                        '/caf\u00e9', '/a\x00b', '/' + 'a' * 4096, '\\\\evil', 'javascript:alert(1)', '/a\\b'):
+            self.assertFalse(rx.match(dropped), repr(dropped))
+
+    def test_response_location_values(self):
+        validator = Draft202012Validator(BACKEND_SCHEMA['response_location'])
+        for value in ('STRIP', 'PREFIX_PATH'):
+            self.assertTrue(validator.is_valid(value))
+        for value in ('KEEP', 'prefix_path', '', 'PASS', None):
+            self.assertFalse(validator.is_valid(value), value)
+        spec = copy.deepcopy(HOST_SPEC)
+        spec['backends'][0]['response_location'] = 'KEEP'
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run([sys.executable, str(INSTALL / 'mkfront.py'), str(write(Path(tmp) / 's.json', spec)), tmp], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('response_location', done.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

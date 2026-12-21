@@ -321,7 +321,7 @@ flowchart TD
 - **P2-b 访问日志里的调用方。** 每行访问日志里有验过的 subject、tenant、后端，手段已量过（ADR-0028 第 6 条）。依赖 P1-b，可以和 P2-a 一起做。
 - **P2-c 外部客户接入。** 一个脚本（建客户端、只登记允许的受众、凭证写进 0600 文件不打印，另有 `rotate`、`revoke`）加 `deploy/install/README.md` 里的流程；每次运行都是对生产 Gatekeeper 的写，要仓库所有者同意；凭证怎么交给客户由仓库所有者定。只对着本机的 Gatekeeper 栈开发。依赖 Gatekeeper，不依赖 P2-a。
 - **P2-d API key：这一期不做。** `apiKey` 的 key 要写进发布的配置，而快照里不放秘密；身份的权威是 Gatekeeper。有客户用不了令牌时再设计。
-- **P2-e 应答头 `Location`：这一期不做。** 第一个应用需要它时再定。
+- **P2-e 应答头 `Location`：** 二期不做；第一个真应用（myshop）接上入口之后定了（2026-12-21，ADR-0034 决定 2、3）：`Set-Cookie` 永远去掉；`Location` 按后端选，规格里 `response_location` 不写是网关去掉，`PREFIX_PATH` 是 front 只放行以 `/` 开头的路径并加上 `/<key>`，别的形式丢掉。myshop 自己不设 `Location`，没有选它。
 - **P2-f CORS：这一期不做。** 还没有浏览器直接调入口。
 
 ### 7.3 第三期：收尾
