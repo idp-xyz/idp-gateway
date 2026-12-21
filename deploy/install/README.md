@@ -308,6 +308,17 @@ python3 install/mkroutes.py --openapi <openapi.json> --backend myshop \
 
 **没有验证的。** 真的 myshop（它的令牌的样子、角色与租户的取法、真实的接口行为）；真机上的任何一步（包括 `myshop_default` 网络和别名是否像上面说的、桥接入第二个应用网络时宿主机的情况）；路径参数的特殊值和 CORS 预检（上面）；真机上的 nginx 站点对大请求体和长请求的限制；加和去掉时的 503 与连接重置在真机上的数；`mkroutes.py` 对别的应用的文档（只用了 myshop 的文档和一份合成的小文档）；回滚时 `--compose-project` 之外的 `--with-restart`；网关内存的几个数字为什么每遍不同；把 `myshop` 以外的第二个应用接上。
 
+**真机上（2026-12-21，仓库所有者同意后做的；不是验收通过）。** 入口池接上了 myshop 的业务接口：129 条路径、158 个操作（不开管理接口、`/api/v1/users`、本地登录 `/auth/*`、健康检查），公网地址 `https://api.idp.xyz/myshop/<myshop 自己的路径>`。myshop 的容器、它的站点 `myshop.bonciel.cn` 和它的配置一处没动。
+
+- 做法：规格用开发机上的 `mkroutes.py` 从真机取来的 OpenAPI 文档生成（与上面第 1 节同一条命令），后端项和 `bridge.json` 按上面「真机上要与演练不同的三处」写；装机包没有换（仍是 `a0024aa`，`install.sh` 没有变）。备份 `/root/backup-before-myshop-20261221-165344.tgz`，两份输入另留了 `*.before-myshop`。停看守，`layout` 0.7 秒、`config` 0.1 秒（`COMPILED`，162 条路由）、`start` 13.4 秒，起看守。发布第 16 号 `ACTIVE`；重建的只有桥（多接了 `myshop_default`）和 front，网关容器没有重启；看守 `whole`、`IN_SYNC`；网关容器内存 17 MiB 变成 36 MiB。
+- 调用方：生产 Gatekeeper 的沙箱租户下建了 `myshop-check-caller`（只登记受众 `myshop-api`，所有者对这一次写点了头；凭证在机器上 `secrets/gk-client-myshop-check.json`）。它的令牌带的是沙箱租户，在 myshop 里是一个空租户。
+- 只用读请求核对：41 个不带路径参数的 GET，先直连 myshop（`127.0.0.1:8099`）再经 `https://api.idp.xyz/myshop`，**状态码 41 个逐个相同**（200 三十个、400 四个、403 两个、404 两个、500 三个），其中 30 个正文逐字节相同，另 11 个是长度相同的错误正文（带各自的请求号）。myshop 认这枚 M2M 令牌：`/api/v1/auth/me` 答的 id 就是客户端 id。那三个 500（`/api/v1/workspace/recents`、`saved-views`、`watchlist`）直连也是 500，是 myshop 对这种调用方的行为，不是网关的。经网关的中位用时 34 毫秒（含公网 TLS），直连 10 毫秒。
+- 拒绝：没有令牌 401；替身受众的令牌打 `/myshop/…` 401；myshop 受众的令牌打 `/standin/…` 401；管理路径、`/health`、带斜杠的路径去掉斜杠都是 404 `route not found`。替身的九项冒烟（`smoke_ingress.py`）与以前一样。
+- 记录：这 46 个请求在天文件里各一行，`bodies` 文件里各恰好一条；记下的 `Authorization` 都以 `.****` 结尾，明文头里没有它；当天的记录文件和入口池七个容器最近三小时的日志里，完整的三段令牌 0 个。限流服务的判定里 `backend` 是 `myshop`（42 条）。
+- 装完空闲 230 秒：logd 的 `otlp_records`、`otlp_requests`、`kept`、`bodies_kept` 都没有涨，只有 `dropped.read_back` 涨了 8（万邦池旧配置每分钟两条）；也就是配置变成 1.31 MB 之后，看守每分钟的回读仍然没有被记。看守 `whole`、`IN_SYNC`，网关容器 34 MiB。
+- **没有量到的**：加的过程中替身路由的调用方看到了什么。我放的探测因为替身凭证文件的形状（`client` 下一层）没有取到令牌，一行也没有写；演练里是一个 503 加一个连接重置。入口池那时没有真实流量。
+- 没有做的：任何写请求（建单、加购物车）；带路径参数的 28 个 GET；真的外部调用方；限额仍是起步值；压测。退回照上面第 4 节：应急回滚到第 15 号，做完的去掉是把两份 `*.before-myshop` 换回去再 `layout`、`config`、`start`。
+
 ## 接上 gateway-fabric 的池
 
 2026-12-03 决定：两个出站池的路由由 API Fabric 经 `gateway-fabric`（[ADR-0020](../../docs/adr/ADR-0020.md)）发布，先接万邦速达。网关一侧改的是宿主机的安装，Fabric 一侧只配置 Fabric。下面的步骤与数字在开发机上演练过（仓库外的程序，包用 `BUNDLE_FROM_WORKTREE_PATHS=deploy/install make-bundle.sh` 从工作区编；一个万邦形状的池和一个顺丰形状的池并排，承运商和 Gatekeeper 的 PDP 用替身，Fabric 的 worker 用一个在 docker 网络里的 Python 客户端），**不是验收**。
