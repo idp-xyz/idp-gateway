@@ -1,0 +1,22 @@
+# tests/integration/bodies
+
+ADR-0033（记头与正文）的套件（`run.py`、`proofs.py` 等），以及对着真的安装脚本和两个包演练宿主机升级的脚本。后者都是开发机上的演练，**不是验收**；用 docker 的都要在仓库的锁里跑：`flock <锁文件> python3 <脚本> …`。
+
+| 脚本 | 演练什么 |
+|---|---|
+| `upgrade_rehearsal.py` | 从 `8d9bd01` 的包升级到记头与正文这一版（`--mode otlp`：再到 OTLP 通道）：入口池和顺丰池，`layout`、`config`、`start` |
+| `fabric_upgrade_rehearsal.py` | 同一次升级里由 gateway-fabric 发布的万邦池（Fabric 的本机套件，不是 `install.sh` 装出来的池） |
+| `fabric_otlp_rehearsal.py` | 由替身 Fabric 发布的万邦池（`fabric_pool.py` 用 `install.sh` 装出来的）切到 OTLP 通道、关记录 |
+| `otlp_switch_rehearsal.py`、`record_bodies_rehearsal.py` | 顺丰池在 OTLP 第二阶段与 `RECORD_BODIES=0` 之间来回；`RECORD_BODIES` 的开关 |
+| `capacity_upgrade_rehearsal.py` | 从 `9086a58` 的包升级到 ADR-0035 这一版：包里变的是 front 与桥的 nginx 文件、`gateway-limiter`、`gateway-authz` 的二进制，而 `install.sh start` 不比较二进制。对三种池（`--kind ingress｜sfintl｜fabric`）各用几种办法（`--method`，说明在脚本开头）把在跑的容器换到新文件上，每 0.25 秒一个探测，量出：重建或重启了哪些容器、地址变没变、探测看到什么、发布历史、在跑的进程是不是新二进制（容器里 `/proc/1/exe` 的摘要）、nginx 的 `worker_connections`、封禁表和撤销表留没留下；`--back` 再退回旧包。步骤和量到的数字在 [deploy/install/README.md](../../../deploy/install/README.md)「从 `9086a58` 的包升级到这一版（ADR-0035）」 |
+
+`capacity_upgrade_rehearsal.py` 用法：
+
+```
+CONSOLE_DIST=<有 index.html 的目录> deploy/install/make-bundle.sh <目录> 9086a58     # 旧包
+CONSOLE_DIST=<有 index.html 的目录> deploy/install/make-bundle.sh <目录> 376ffe2     # 新包
+flock <锁文件> python3 tests/integration/bodies/capacity_upgrade_rehearsal.py --kind ingress --method restart-all \
+    --old <旧包> --new <新包> --work <临时目录> --back
+```
+
+docker 项目和网络都叫 `idp-gateway-up-*`，跑完自己清掉；`--keep` 留着。报告写在 `<临时目录>/report.json`。`--method patched-start` 用的是新包的一份拷贝，里面的 `install.sh` 的 `start` 多比较二进制（`install.sh.patch` 写在工作目录里）；仓库里的 `install.sh` 没有动。

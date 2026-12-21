@@ -877,6 +877,117 @@ OTLP 池的正文每个方向可以到 2 MiB。控制台这一边不让它整个
 
 **已装的宿主机不用手改任何东西**：`/ops/` 的指令、`oauth2-proxy.yaml` 的 120 秒、控制台的单元都够用；新的是控制台二进制与页面（`ops` 再跑一遍、重启控制台）。没有开 gzip（也不要为了这个开：应答里有个人信息的片段，压缩加 TLS 是 BREACH 的条件，2.4 MB 在回环到 nginx 之后的那一跳上不算大）。
 
+### 从 `9086a58` 的包升级到这一版（ADR-0035）
+
+这一版是入口池压测之后的修正（[ADR-0035](../../docs/adr/ADR-0035.md)，状态 Proposed：装到宿主机要所有者当次同意）：桥保持到应用的连接，front 与桥的连接表 4096，限流桶表一次回收到上限的 7/8。下面是对着这样一台机器写的：`9086a58` 的包装了三个池，入口池 `ingress`（两个后端、限流服务、OTLP 第二阶段 `OTLP_STDOUT=local`、控制台叠加文件、看守），出站池 `sfintl`（手写发布，`gateway-authz`、`pdp-mtls`、`provider-signer`、OTLP、看守），出站池 `wanbexpress`（由 `gateway-fabric` 发布，没有 `start`）。数字都是 2026-12-21 在开发机上量的（`tests/integration/bodies/capacity_upgrade_rehearsal.py`，真的 `install.sh`、真的 docker、真的看守，应用、承运商、PDP 是替身），**不是验收**，也不是宿主机的数字。
+
+**这一版的包和 `9086a58` 的差别**（两个包各自 `make-bundle.sh` 出来，对每个文件算 SHA-256 比过）。变了的只有：
+
+| 文件 | 影响 |
+|---|---|
+| `bin/gateway-limiter`（`18a654d2…` → `9c60b55f…`） | 入口池的限流服务：桶表回收到 7/8。**只改内存里的回收方式，不改判定的含义**；要用上就得让在跑的限流服务换二进制 |
+| `bin/gateway-authz`（`5318f29e…` → `ea7b11cb…`） | 出站池的 `gateway-authz`：配额表同样的回收。同上 |
+| `compose/front.nginx.conf` | 出站池的 front：`worker_connections` 256 → 4096，加 `worker_rlimit_nofile 8192` |
+| `install/mkfront.py` | 入口池的 front，同样的两处 |
+| `install/mkbridge.py` | 入口池的桥：`worker_connections` 64 → 4096、`worker_rlimit_nofile 8192`，每个后端一个 `upstream`（`keepalive 64`、`keepalive_timeout 1s`、`resolve`） |
+
+**别的都逐字节相同**：`gateway-control`、`gateway-fabric`、`provider-signer`、`gateway-logd`、`gateway-console`、页面、`install.sh`、`ops.sh`、`mkunits.py`、所有 compose 叠加文件。所以：没有单元要换，`gateway-fabric` 不用重启，`gateway-logd` 与控制台不用动，快照和发布出去的网关配置与旧的相同（`config` 编出来的与旧快照一字不差）。
+
+**先知道这两条**（都在开发机上量过）。
+
+1. **`install.sh start` 只把 front 和桥的 nginx 文件换到在跑的容器里，不换 `gateway-limiter`、`gateway-authz` 的二进制。** `layout` 把新二进制换进 `$ROOT/bin/`（新 inode），而容器里挂的是单文件，在跑的进程还是旧的：只跑 `layout`、`config`、`start` 之后，限流服务容器里 `/proc/1/exe` 的摘要仍是 `18a654d2…`（演练：入口池 `start-only`）。`start` 每次还会**发布一次手写快照，发布历史多一条**（内容相同，上一条变 `SUPERSEDED`）。
+2. **`docker compose restart <服务>` 就够了：它重启的是同一个容器，挂载的路径重新解析，新的二进制和新的 nginx 文件随即生效**（容器编号不变，`/proc/1/exe` 与 `nginx -T` 都是新的；演练里每次都是）。比 `up -d --force-recreate` 短（0.5–0.7 秒对 1.0–1.3 秒），而且**地址不变**：重启 8 轮（三个一起、一个一个各 8 轮；入口池、`sfintl` 池各一遍）没有一轮换地址；重建三个一起 8 轮里有 4 轮入口池的限流服务和桥换了地址，一个一个地重建与出站池都是 0 轮。地址一换：网关钉住的出口规则和它自己的解析还是旧的，入口池所有调用方 503，只做 `egress forget` 时演练里持续约 9 秒（量了两次：整段 9.8 秒、11.3 秒）；`forget` 之后再重启网关容器就 0.5 秒左右恢复（看守的 `forget+stop+start` 就是这个）。
+
+所以步骤是：**换文件（`layout`、`config`），然后 `docker compose restart` 那几个容器，再 `egress forget`，不跑 `start`**。三个池都一样，只是服务名不同。
+
+**次序和每一步的中断**（每个池各 0.25 秒一个探测，数字是探测看到的）：
+
+| 池 | 重启哪几个 | 命令用时 | 调用方看到的 |
+|---|---|---|---|
+| `ingress` | `front`、`backend-bridge`、`gateway-limiter` | 0.67–0.73 秒 | 每个后端 2 个探测不是 200（一个 503，一个连接被重置），共 0.5 秒；5 次里有 1 次（看守没停的那次）只有 1 个 503。限流服务停着，入口失败即拒绝：带有效令牌的请求 503，后端什么也收不到 |
+| `sfintl` | `front`、`gateway-authz` | 0.49–0.52 秒 | 1 到 2 个探测不是 200（503），0.25–0.5 秒 |
+| `wanbexpress` | `front`、`gateway-authz` | 0.64–0.70 秒 | 2 个 503（0.5 秒） |
+
+只重启一个服务时：限流服务 0.52 秒，2 个 503；`gateway-authz` 0.50 秒，2 个 503。每个池 `egress forget` 约 0.5 秒，没有可见的影响（没有地址变时它只是把同样的地址再钉一遍）。三个池各做一遍，先 `sfintl`，再 `wanbexpress`，最后 `ingress`；池之间互不相干，不用排在同一个窗口里。
+
+**0. 备份、预检。**
+
+- 新包解开在旧包旁边（旧包留着），`sha256sum -c SHA256SUMS`，`cat SOURCE` 要是包含这一版的提交。`layout` 前后 `$ROOT/bin/` 与 `$ROOT/deploy/compose/` 的备份（退回用，也可以直接用旧包重跑 `layout`）。
+- **容器的描述符硬限制要不低于 8192**（新的 `worker_rlimit_nofile 8192`；低了 nginx 起不来，`setrlimit(RLIMIT_NOFILE) failed`，那个 front 或桥就起不来）：`docker exec <POOL_NAME>-front-1 sh -c 'ulimit -Hn'`（入口池再看 `<POOL_NAME>-backend-bridge-1`），要 ≥ 8192。开发机是 1048576；宿主机入口池的 front 与桥容器里 2026-12-21 只读看过是 524288，**出站池的 front 动手前照这条再查一遍**。
+- 记下换之前的样子，退回和核对要用：
+  ```
+  cd $ROOT/deploy/compose
+  FILES=$(systemctl cat <POOL_NAME>-keep.service | grep -v '^ *#' | grep -o -- '--compose-file [^ ]*' | awk '{print "-f " $2}' | tr '\n' ' ')
+  DC() { runuser -u <RUN_USER> -- docker compose -p <POOL_NAME> $FILES "$@"; }
+  docker ps -q --filter label=com.docker.compose.project=<POOL_NAME> | xargs docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}} {{.Id}} {{.State.StartedAt}} {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' | sort > /root/<POOL_NAME>.before
+  $ROOT/bin/gateway-control releases --history-dir $ROOT/pool/history --pool <POOL_NAME> --config-dir $ROOT/pool/config
+  ```
+  `FILES` 取自看守的单元（与 `install.sh` 的文件列表一致，`units` 生成的单元里 `--compose-file` 就是它）；Fabric 的池装的是 `$ROOT/fabric/units/` 里那一份，`systemctl cat` 看到的就是装进去的。
+- Fabric 的池另查：`python3 <新包>/install/mkfabric.py open $ROOT/fabric/state/state.json` 是 `0`（`gateway-authz` 重启的半秒里 Fabric 的发布会等不到它）。
+
+**1. 手写发布的池：`sfintl`（出站）和 `ingress`。** 每个池一遍，root，新包的 `install/install.sh`：
+
+```
+systemctl stop <POOL_NAME>-keep.service
+install.sh <site.env> layout
+install.sh <site.env> config
+# 上面「0」里的 FILES、DC
+DC restart front gateway-authz                                  # ingress：DC restart front backend-bridge gateway-limiter
+DC run --rm --no-deps egress forget
+systemctl start <POOL_NAME>-keep.service
+```
+
+- `layout`：把新包的 `bin/*` 换进 `$ROOT/bin/`，整份重写 `.env`、front（和桥）的配置、`compose/` 下的文件。**不碰容器。** 入口池若控制台改过限额，`layout` 拒绝（退出码 3，什么也没动）：先 `limits-export`，见「限流服务」。
+- `config`：重做快照，**内容与旧的相同**（`sha256sum $ROOT/control/snapshots/pool.yaml` 前后一样）；不发布。
+- `restart`：见上面的表。**不建新容器、不改地址、不发布，发布历史不多。**看守可以不停（演练里留着它重启，它没有出手：对账一分钟一次，半秒的窗口它没碰到），但停着更可预期，停的这几十秒错过一次对账无所谓。
+- `egress forget`：丢掉钉住的地址，按现在的解析重新钉。
+- **核对：容器编号没变、地址没变**：同样的命令再存一份，`diff /root/<POOL_NAME>.before /root/<POOL_NAME>.after` 只应在启动时间一栏有差别；**地址一栏有差别**就是上面第二条说的情形：`DC run --rm --no-deps egress forget` 之后 **再 `DC restart agentgateway`**（约 0.2 秒，网关起回来带的是最后确认的配置），这时请求会有一两个 502 或连接被重置，随后恢复。
+- 核对新文件真的在用：
+  1. 在跑的进程是新二进制：`docker exec <POOL_NAME>-gateway-limiter-1 sha256sum /proc/1/exe`（`gateway-authz` 同理）等于 `sha256sum <新包>/bin/gateway-limiter` 与 `$ROOT/bin/gateway-limiter`。**看 `/proc/1/exe`，不看挂载的路径：路径永远是磁盘上的新文件，进程不一定。**
+  2. nginx：`docker exec <POOL_NAME>-front-1 nginx -T -c /etc/front/nginx.conf | grep -E 'worker_connections|worker_rlimit_nofile'` 是 4096、8192（入口池的桥：`-c /etc/backend-bridge/nginx.conf`，另有两条 `keepalive`）；`docker exec <POOL_NAME>-front-1 cat /etc/front/nginx.conf | cmp - $ROOT/deploy/compose/<ingress-front.nginx.conf 或 front.nginx.conf>` 没有输出。
+  3. 看守：`curl -s http://127.0.0.1:<KEEPER_METRICS_LISTEN>/metrics | grep -E 'condition|outcome="IN_SYNC"'` 是 `whole` 1、`IN_SYNC` 1（看守起来之后的第一次对账）。
+  4. 发布历史（`gateway-control releases …`）与换之前一样多的条目、最后一条仍 `ACTIVE`。
+  5. 池在服务：入口池 `install/smoke_ingress.py`（或各后端一个 200、没有令牌 401、短时间内连发超限 429）；出站池 `install/smoke_sf.py`。
+- **限流服务重启之后（入口池）：** 封禁表还在（状态目录 `$ROOT/limiter/`：演练里封了一个调用方，重启前后它的请求都是 403，`GET /v1/ops/blocks` 里还有）；限额文件的 `version` 不变；**桶清空，各自从满的开始**（演练：重启前 51 个桶，之后 5 个，是重启之后的请求新建的；这是期望的，被回收的键本来就是这样）。
+- **`gateway-authz` 重启之后：** 撤销表与封禁表在状态目录 `$ROOT/authz/state/`（写了 `OPS_AUTHZ_PORT` 的池）：演练里封了一个操作、撤销了一个账户，重启前后表里都在，撤销的账户重启之后仍被拒（403），文件 `revocations.json` 的摘要重启前后相同；配额桶是内存里的，重启清空。
+
+**2. Fabric 的池 `wanbexpress`。** `install.sh start` 对它**拒绝**（退出码 3：状态文件 `$ROOT/fabric/state/state.json` 在；演练里什么也没动），所以这里没有 `start` 可跑，步骤与上面相同：
+
+```
+systemctl stop <POOL_NAME>-keep.service
+install.sh <site.env> layout
+install.sh <site.env> config
+DC restart front gateway-authz
+DC run --rm --no-deps egress forget
+systemctl start <POOL_NAME>-keep.service
+```
+
+- `gateway-fabric` **不用重启**（二进制没变）；Fabric 发布的在跑的配置、登记表（`authz/policy/policy.json`，在宿主机上，`gateway-authz` 起来读的就是它）、状态文件、发布历史**都不动**（演练：配置摘要、`generation`、记录数重启前后相同；重启之后 Fabric 的下一条意图照常 `ACTIVE`，代次 +1，历史多一条，那是那条意图自己的）。
+- **不要用 `start --force-hand-snapshot` 来「顺手」换 front：** 它发布手写快照，盖掉 Fabric 发的配置（演练：路由从 Fabric 编的 3 条变成手写的 5 条），登记表和状态文件不动，三处不一致；它也**不换 `gateway-authz` 的二进制**（演练后进程仍是旧的）。要换 front 与 `gateway-authz`，只有上面的 `restart`。
+- 核对同上；另外 Fabric 一侧不需要做任何事。`restart` 的半秒里 Fabric 若恰好在发布，那一次会等不到登记表的版本而按它自己的间隔重试；所以先查 `mkfabric.py open` 是 `0`。
+
+**每一步的退回。** 同一套步骤，换成旧包：`systemctl stop <POOL_NAME>-keep.service`，旧包的 `install.sh <site.env> layout`、`config`，`DC restart <同样几个服务>`，`egress forget`，起看守。演练（三种池各一遍）：容器里的进程回到旧二进制（`/proc/1/exe` 的摘要回到 `18a654d2…` / `5318f29e…`），front 与桥回到 256 与 64，入口池的应用接受的连接数回到每个请求一条；调用方看到的与前进时一样（入口池 2 个探测 0.5 秒，`sfintl` 2 个，`wanbexpress` 2 个）；封禁表、撤销表还在；没有发布，历史不多。**一旦 `start` 跑过**（手写发布的池），发布历史里多了一条内容相同的 `ACTIVE`，不用管它，也不用回滚到它前面。
+
+**量到的。**（开发机，非 root，没有 systemd；旧包 `9086a58` 装三种池，看守是用生成的单元的 `ExecStart` 直接起的进程；入口池跑在 `OTLP_STDOUT=local`，一个真的 `gateway-logd` 听着。）
+
+- 应用接受的连接数（入口池，16 个调用方连发 6 秒，限额让约 700 个请求到达应用）：旧包 700 个请求 700 条连接（每 100 个请求 100 条）；新包 700 个请求 15 条连接（每 100 个请求 2.1 条）。`nginx -T`：front 与桥 `worker_connections` 4096、`worker_rlimit_nofile` 8192，桥有两条 `keepalive`（两个后端）。
+- 各种办法的中断（入口池，每个后端的探测流；一次一遍，`restart` 是多遍）：
+
+  | 办法 | 命令用时 | 不是 200 的探测 | 发布历史 | 在跑的是新二进制 |
+  |---|---|---|---|---|
+  | `start` 一个命令 | 9.3 秒 | 2（一个 503，一个连接被重置） | +1 | **否** |
+  | `start`，再 `restart` 限流服务 | 9.4 + 0.5 秒 | 3–4 | +1 | 是 |
+  | `start`，再 `up -d --force-recreate` 限流服务 | 9.4 + 0.8 秒 | 4 | +1 | 是 |
+  | **`restart` 三个，再 `egress forget`（上面的步骤）** | **0.7 + 0.5 秒** | **2（0.5 秒）** | **0** | **是** |
+  | `up -d --force-recreate` 三个一起，再 `forget` | 1.1–1.3 秒 | 3–4；**1 次换了地址：39 个探测、9.8 秒** | 0 | 是 |
+  | 加了比较二进制的 `start`（见下） | 10.3–10.4 秒 | 3–4 | +1 | 是 |
+
+  `sfintl`（`front`、`gateway-authz`）：`start` 5.5 秒、1 个探测，二进制不换，+1；`restart` 0.5 秒、1–2 个探测，0；`up -d --force-recreate` 1.0 秒、3 个探测，0；加了比较的 `start` 6.5 秒、3 个探测，+1。`wanbexpress`：`restart` 0.64–0.70 秒、2 个探测；`up -d --force-recreate` 1.2 秒、4 个探测（1.0 秒）；`start --force-hand-snapshot` 6.5 秒、2 个探测，盖掉 Fabric 的配置。
+- 换地址之后怎么收拾（入口池，重建三个一起直到限流服务与桥换了地址）：只 `egress forget`：持续 11.3 秒；`forget` 再重启网关容器：约 0.5 秒恢复；什么也不做、看守开着：看守下一次对账（至多 60 秒）做 `forget+stop+start`，量到一次，请求在约 3 秒后恢复（这次看守的对账恰好很快；它一分钟一次）。
+- 看守没停、`restart` 的半秒里：它没有出手（三种池各一遍）。
+
+**没有验的。** 真机（root、账号与属主、`systemctl cat`、容器的描述符硬限制、`runuser` 下的 `docker compose`；宿主机的 docker 是 29.1.3，compose 版本没有看；开发机是 docker compose 5.5.1，「`restart` 重新解析单文件挂载」是 docker 引擎的行为，没有在别的版本上量）；`restart` 的半秒里恰好有一个很大的在途请求（front 重启时在途请求靠 SIGQUIT 做完，这里没有量大请求）；应用的闲置超时小于 1 秒的后端（ADR-0035 的前提；宿主机上的 myshop 从启动命令看是 uvicorn 的缺省 5 秒，没有发请求验过）；入口池的 OTLP 记录在换文件前后有没有断（网关容器没动，没有逐条核对）；每种办法大多只跑了一遍，`restart` 在入口池 5 遍（前进 4、退回 1），`sfintl` 池 4 遍（前进 3、退回 1），万邦池 4 遍（前进 3、退回 1）。
+
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 
 - 控制台自己验访问令牌：RS256、签发者、受众 `idp-ops-console`（`ops.env` 的 `AUDIENCE`）、`exp`；取 `sub`。令牌放在 oauth2-proxy 发给上游的 `X-Forwarded-Access-Token` 里（`oauth2-proxy.yaml` 的 `injectRequestHeaders`：用 alpha 配置时 `--pass-access-token` **不起作用**，上游收到的头是空的）。控制台不读任何身份头。
