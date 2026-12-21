@@ -21,6 +21,7 @@
 | `nginx-site.example.http`、`nginx-site.example.https` | 宿主机 nginx 的站点：先只有 80 口（certbot 的 webroot 验证和跳转），证书有了之后再接上 443 的那一段；443 这一段一个公网名字，按路径前缀 `/providers/wanbexpress/`、`/providers/sfintl/` 分给两个池的 front |
 | `install/install.sh` | `layout`、`config`、`start`、`status` 四步，另有 `units <输出目录>`（由 `site.env` 生成这个池的两个 systemd 单元，叠加文件与 `--tend` 都对得上 `FILES`），接 gateway-fabric 的出站池另有 `fabric`、`fabric-rollback`（见「接上 gateway-fabric 的池」）；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME`、`KIND` 和（出站池的）`CARRIER` 定是哪一个 |
 | `install/ingresscheck.py` | 入口池装之前核对入口编译规格和桥的 `bridge.json`：端口、目录、发布器身份、桥的名字、SNI 和端口都对得上才往下走；入口池必须带限流服务（ADR-0031 决策 5），规格必须有 `pool.limiter` 且三项对得上；每个后端要有 `max_request_body`，核对通过时打印其中最大的；另给桥的证书取 `server_name` 的列表 |
+| `install/mkroutes.py` | 从应用的 OpenAPI 3.x 文档生成入口规格里**一个后端**的 `routes`（只写这一项，别的后端和规格的其余字节不动）：按前缀、段名、正则选路径，编译器表达不了的点名拒绝或逐条列出；说明在它自己的开头，用法和量过的东西见下面「接上第一个真的应用」 |
 | `install/mkfront.py`、`mkbridge.py` | 入口池的 front 和同机明文后端前面的桥：从规格和 `bridge.json` 生成 nginx 配置和 compose 叠加文件（两个脚本的说明在各自开头）；front 的请求体上限按后端取自规格的 `max_request_body` |
 | `nginx-site.ingress.example.https`、`bridge.example.json` | 入口池的宿主机 nginx 站点（一个公网名字，整个转给 front）和 `bridge.json` 的样子；入口编译规格的样子见 `contracts/gateway/ingress-compile-spec.example.json` |
 | `install/mkpki.sh` | 这个池自己的 CA 和各跳的证书（openssl）；入口池 `--ingress --limiter` 另做限流服务的服务端证书；`--ops-ca`（整机一份，`ops.sh` 用）做运维控制台客户端 CA 和控制台的客户端证书（`ops-console`） |
@@ -225,6 +226,87 @@
 - 真的 systemd 下的看守：杀掉限流服务的容器，1.0 秒时请求是 503，4.1 秒时又是 200（一次）。
 - 经公网 `https://api.idp.xyz` 的 `smoke_ingress.py` 九项与启用之前一样。
 - 没有做：每个后端的总量在真机上没有打到（要一百个以上的并发调用方）；`match` 规则、运行中换限额文件在真机上没有做（开发机上做了）；限流服务换了地址之后的恢复在真机上没有做；重启那台机器；任何产品应用。退回不带限流服务的做法写在那台机器的 `README.md` 里，没有试过。
+
+### 接上第一个真的应用（OpenAPI 生成路由、加到在跑的池、退回）
+
+2026-12-21 在开发机上演练过，**这不是验收通过**，也没有碰真机。要回答的是：一张真应用大小的路由表（377 条路径、472 个操作的 OpenAPI 文档，选出其中 129 条路径、158 个操作）以前只被编译过，从来没有发布到真的二进制上、也没有经 front 服务过；现在发布了、服务了。演练是 `tests/integration/ingress/add_backend_rehearsal.py --openapi <文档> --work <目录> [--route-timeout 30s]`：用本工作树编的包，按上面的步骤装一个像真机那样的池（一个 `standin` 后端 STRIP、限流服务带 `limits.example.json`、签发者的 JWKS 三把密钥、请求头与正文走 OTLP 第二阶段且 `gateway-logd` 在跑、看守用 `mkunits.py` 生成的命令行直接跑），每 0.25 秒打一次 `standin` 的路由，再加后端 `myshop`（`PRESERVE`，受众 `myshop-api`），量，回退，去掉。应用的替身是 `tests/integration/ingress/myshop_standin.py`：明文 HTTP、自己的 docker 网络、只有桥够得着；它自己验令牌（RS256、签发者、受众 `myshop-api`，不对答 401 JSON），按 FastAPI 的规矩答 404、405，和「注册时带斜杠、请求时不带」的 307（`Location` 取自 `Host`）；另有一条路径答几 MiB 的 JSON、一条答 `Set-Cookie` 与 `Location`、一条按请求睡几秒。OpenAPI 文档是别的项目的文件，只读，不在仓库里。跑了三遍：第一遍脚本自己的三项检查没过（看守的计数方式、回滚输出的解析，都是脚本的错，已改）；后两遍（`--route-timeout` 缺省的 9s 和 30s）31 项检查全过。下面的数字取这三遍的范围。
+
+**1. 生成路由：`install/mkroutes.py`。**
+
+```bash
+python3 install/mkroutes.py --openapi <openapi.json> --backend myshop \
+    --spec $INGRESS_SPEC --out $INGRESS_SPEC.new \
+    --include /api/v1 --exclude-prefix /api/v1/admin --exclude-prefix /api/v1/users --exclude-segment admin \
+    --report /tmp/myshop-routes-report.json
+```
+
+- 后端 `myshop` 要先写在规格的 `backends` 里（脚本只写它的 `routes`，不发明后端的任何字段，没有就退出码 2）。它的 `routes` 整批换成新生成的，别的后端的路由和规格的其余部分一个字节不动（演练里用测试核对过）；规格的写法（缩进 1/2/4、结尾换行）要能被原样复现，否则拒绝、不替人重排整份文件（`--reformat` 明说同意）。结果写到 `--out`，要原地改就指向同一个文件（先备份）。
+- 选择：`--include`、`--exclude-prefix` 按段匹配（`/api/v1/ord` 不是 `/api/v1/orders` 的前缀），`--exclude-segment admin` 去掉任何一段是 `admin` 的路径（`/api/v1/membership/admin/tiers` 也在内），`--exclude-regex` 兜底。myshop 的文档按上面这条命令选出 129 条路径、158 个操作（225 条在 `/api/v1/admin` 下、3 条在 `/api/v1/users` 下、7 条中间有 `/admin/`、13 条不在 `/api/v1` 下：`/`、`/ping`、`/health`、`/media/files/{key}`、9 条 `/auth/…`）。
+- 路由字段：`intent_id`、`route_id` 由后端 key、路径名字和路径原文 SHA-256 的前 8 位确定地得出，只取决于这一条路径：文档里增删别的路径不改它（测试核对），两条路径撞了前 8 位就拒绝；`allowed_methods` 是这条路径上 OpenAPI 写了的、编译器收的方法，固定顺序；`--api-asset-ref`（缺省 `apiasset:idp-gateway/<key>/v1`）、`--authz-profile`（`public-oidc-jwt-v1`）、`--approval-ref`（缺省 `APPROVAL-PENDING-<KEY>`，和规格里已有的占位同一个写法，真的审批号要所有者给）、`--policy-bundle-ref`（`policy:ingress-standard-v1`）、`--transport` 可改。同样的输入得到同样的字节，路由按 `logical_path` 排序。
+- 表达不了的路径：根路径 `/`、空段、模板不是整段（`{a}.json`）、字面段里有 `[A-Za-z0-9._~-]` 之外的字符、同一后端同一方法下形状相同的两条（只留排序在前的）。默认被选中的路径里只要有一条这样的，**一条都不写**，退出码 3，每条写明路径和原因；`--skip-inexpressible` 把它们跳过、逐条列出，写其余的。被选择规则排除的按规则分组数出来，`--report` 里逐条有。编译器不收的方法（`TRACE`）跳过并列出。模板名按编译器的 `[a-z][a-z0-9_]{0,31}` 规整（`{itemId}` 写成 `{itemid}`），只发生在规格里，不改调用方发的路径。退出码：0 写了，2 输入有问题，3 没写。
+- 全部 377 条路径都选（不排除任何东西，`--skip-inexpressible`）：只有 `/` 被拒，其余 376 条路径、471 个操作写出来，`compile` 与 `ingresscheck.py` 都过。
+- 这张表里**不要期待**的东西：调用方的路径参数值只能是 `[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,127}` 一段（编译器的模板段）：含 `@`、空格、百分号编码、斜杠的值得到网关的 404（`route not found`），**这一条对真的 myshop 没有试**（演练的参数值是 `42`、`rehearsal-<n>`）；`/media/files/{key}` 这样的路径如果 `key` 可以带斜杠就走不通。OpenAPI 里没有写的方法没有登记：浏览器的 CORS 预检（`OPTIONS`）如果由应用的中间件应答，OpenAPI 里不会有它，经网关得 404，**没有试**。
+
+**编译、原生校验。** 同一份规格（从池里 `control/ingress-spec.json` 那份出发，带 OTLP 段）：业务 API 一选（158 个操作）`gateway-control compile` 用时 0.02 秒，写 162 条路由（每个方法一条，加 `standin` 的 4 条）、快照 319 KB；全选（471 个操作）0.04 秒、475 条、927 KB。`install.sh config` 不带 `--agentgateway`，所以没有原生校验（本来如此），发布时由真的网关去读。**`gateway-control compile --agentgateway <二进制>`（原生校验）对这张表不能用：锁定的 1.7.0 的 `--validate-only` 在配置有 43 条以上带 `extAuthz` 的路由时不返回（进程睡着、不占 CPU），compile 的 30 秒超时把它杀掉，得到 `REFUSED / NATIVE_VALIDATION_FAILED / signal: killed`；42 条以内 0.04 秒就过。** 同一份配置交给真的网关启动（不是 `--validate-only`）是好的，就绪口立刻 200，发布也成功（下面）。把 `extAuthz` 从路由上拿掉，`--validate-only` 就不挂。所以大路由表只有「编译（无原生校验）加真的发布」这一条路；`tests/contracts/test_mkroutes.py` 的原生校验用例用 42 条以内的小表。`gateway-fabric` 对出站池的 `fabric` 步骤带原生校验，出站池的路由远不到这个数，没有量。
+
+**2. 规格里写的后端和 `bridge.json`。** 演练用的（myshop 真机上是 `myshop-api-1`，网络 `myshop_default`，别名 `api`，容器端口 8000；这里的值是要所有者核对的，不是我对真机的了解）：
+
+```json
+{ "key": "myshop", "backend_service_ref": "service:idp-gateway/myshop", "hostname": "myshop.ingress.idp.test",
+  "audiences": ["myshop-api"], "caller_token": "PRESERVE", "upstream_host": "backend-bridge.idp.test", "upstream_port": 9443,
+  "upstream_tls": "VERIFY_REQUIRED", "upstream_sni": "myshop.bridge.idp.test", "route_timeout": "9s", "max_request_body": "16m" }
+```
+
+```json
+{ "key": "myshop", "server_name": "myshop.bridge.idp.test", "upstream": "api:8000", "host_header": "myshop.example", "network": "myshop_default" }
+```
+
+**真机上要与演练不同的三处**（2026-12-21 只读地看过真机和 myshop 镜像里的代码之后定的）：
+
+- `bridge.json` 的 `upstream` 写容器名 `myshop-api-1:8000`，不写别名 `api:8000`：桥会接进每个应用的网络，Docker 的解析器在桥所在的所有网络里找名字，`api` 这样的 compose 服务别名在第二个应用接上时多半重名；容器名在整台机器上唯一。
+- 后端加 `"forward_request_headers": ["x-idempotency-key", "x-request-id"]`：myshop 的幂等中间件读的是 `X-Idempotency-Key`（不是默认名单里的 `idempotency-key`），请求号读 `X-Request-ID`；不加，带幂等键的写请求到了应用就没有键。`X-Tenant-ID` 不放：myshop 的租户取自令牌，头与令牌不一致它答 403。
+- `host_header` 写公网名字 `api.idp.xyz`：myshop 只在匿名请求上按 `Host` 映射租户，经网关的请求都带令牌；写一个不在它映射表里的真名字即可。
+
+`max_request_body` 的 `16m` 是演练里的取值，不是 myshop 的需要（只开业务接口时没有上传，真机上写 `2m`，与站点的 `client_max_body_size 2m` 一致）；宿主机 nginx 站点的 `client_max_body_size` 要不小于所有后端里最大的（`ingresscheck.py` 会打印）。**`route_timeout` 超过 10 秒没有用：** front 对每个后端写死 `proxy_read_timeout 10s`，桥 15 秒（`mkfront.py`、`mkbridge.py`），所以演练里 `route_timeout: 30s` 的后端，睡 12 秒的请求在 10.0 秒得到 front 的 HTML `504 Gateway Time-out`；`route_timeout: 9s` 时同一个请求在 9.0 秒得到网关的 `504`、正文 `request timeout`；睡 5 秒的两种都是 5.0 到 5.1 秒的 200。规格里的 `route_timeout` 要写 9s 以下，才是网关自己答（正文是文字，不是 front 的页面）；应用有要跑 10 秒以上的接口，这是要先定的事，不是配置能解决的。
+
+**3. 在宿主机上加（与「加后端、改请求体上限」同一条路，要所有者同意的步骤另说）。**
+
+1. 备份 `$INGRESS_SPEC`、`bridge.json`、`site.env`；`docker network ls` 里要有应用的网络，应用容器要在上面、带上 `bridge.json` 写的别名；记下 `gateway-control releases --history-dir $ROOT/pool/history --pool <POOL_NAME> --config-dir $ROOT/pool/config` 的最后一个编号（回退要用）。
+2. 在规格里加 `myshop` 的后端项，`bridge.json` 加它的一项；跑第 1 节的 `mkroutes.py`，把 `.new` 换成 `$INGRESS_SPEC`；`install/ingresscheck.py $INGRESS_SPEC bridge.json` 要过。
+3. `systemctl stop <POOL_NAME>-keep`；`install.sh <site.env> layout`、`config`、`start`；`systemctl start <POOL_NAME>-keep`。单元不用重做（叠加文件的文件名没变）。
+4. 之后核对：发布结局 `ACTIVE` 且历史多一条；`docker compose ps` 里原有的容器都在，重建的只有桥和 front；看守几个看都是 `whole`、最近一次对账 `IN_SYNC`（`curl http://127.0.0.1:<KEEPER_METRICS_LISTEN>/metrics`）；经 front 用有效令牌打 `/myshop/…` 的几条路由，用 `standin` 的令牌打 `/myshop/…` 得 401；`standin` 的路由照常 200；限流服务的日志里 `backend` 是 `myshop`。
+
+**4. 退回。** 两种，不是一回事。
+
+1. 退回到加之前的那一条发布（要快、网关马上不再服务 myshop 的路由；看守先停）：
+
+   ```bash
+   $ROOT/bin/gateway-control rollback --history-dir $ROOT/pool/history --pool <POOL_NAME> --to <加之前的编号> \
+       --config-dir $ROOT/pool/config --read-back 127.0.0.1:<READBACK_PORT> --read-back-name egress-gateway.idp.test \
+       --tls-cert $ROOT/pki/publisher.crt --tls-key $ROOT/pki/publisher.key --tls-ca $ROOT/pki/ca.crt --note 'back before myshop' \
+       --image <GATEWAY_IMAGE> --staging-name <POOL_NAME>-scratch --staging-publish 127.0.0.1:<STAGING_PORT> --staging-container-port 8443 \
+       --staging-tls-dir $ROOT/control/tls --staging-work-dir $ROOT/control/work --compose-project <POOL_NAME>
+   ```
+
+   它只换网关里的配置，不动盘上的规格、快照、`bridge.json`，也不动 front 和桥：`/myshop/…` 得到网关的 404。**所以它是应急的，不是做完的**：盘上还是带 `myshop` 的，下一次 `layout`、`config`、`start` 会把它发布回去；接着要做第 2 条。
+2. 去掉后端（做完）：规格和 `bridge.json` 换回加之前的备份（或删掉 `myshop` 的后端项、路由和桥的那一项），看守停着，`layout`、`config`、`start`，起看守。桥不再接应用的网络、证书里没有 `myshop` 的名字，`/myshop/…` 得到 front 的 404。应用的容器、网络和历史发布不动，不在这里删。
+
+**在开发机上量到的**（三遍的范围；`start` 是 `install.sh start` 全部用时，含重建桥和 front）：
+
+- 加：`layout` 0.23–0.26 秒、`config` 0.05 秒、`start` 10.5–11.2 秒（没有 myshop 时池第一次 `start` 是 10.3–10.6 秒）；发布 `ACTIVE`，历史多一条（第 2 号）；重建了桥（多接了应用的网络）和 front，`confirm`、`egress`、`place` 是一次性容器，重新跑了一遍，别的没动。**每 0.25 秒打 `standin` 路由的调用方：一个 503（桥重建，开始后 0.7–0.9 秒）、一个连接被重置（front 重建，开始后约 8.7–9.4 秒），其余都是 200**（每遍 64–67 个探测）。和「加后端」那一段的说法一致。
+- 发布后：`/config_dump` 1.31 MB，经回读口读一次 0.012–0.015 秒；发布器的摘要（`PublishedDigest`）连读 10 次一样，三把密钥的 JWKS 也一样（有三把密钥是过去出过错的条件）。网关容器内存：加之前 19–20 MiB，发布完 39–72 MiB，一轮请求之后稳定在 57–88 MiB（每遍不同，没有查为什么）；杀掉容器、看守起回来之后 45–48 MiB。看守从加完到杀容器之前的 80 秒里，每 5 秒读一次它的 `/metrics`（17 个样本）：池 `whole`、最近一次对账 `IN_SYNC`、没有一次「看」失败，没有例外。看守每 5 秒看一次、每 60 秒对一次账（`idp_gateway_keeper_reconcile_interval_seconds`），没有对账次数的计数，所以这里只能说「每个样本上最近一次对账都是 `IN_SYNC`」，说不出对了几次账；看守的日志只在状态变化时写一行，不是每个周期。
+- 杀掉网关容器：看守把它起回来，经 front 打 `/myshop/…` 从杀到再得到 200 用了 3.0、4.5、6.2 秒（其间 502）；起回来的配置是同一份（摘要相同，1.31 MB）；容器没有重建，是重启。
+- 经 front 打 `/myshop/…`，用有效令牌（受众 `myshop-api`，三把密钥都签过，请求用不同的 `sub` 和三个租户）：158 个操作每个一次，**全部 200**，应用收到的：路径是去掉 `/myshop` 的原样（查询串 `?rehearsal=<n>&tag=a%20b` 一字不差）、`Authorization` 的 SHA-256 与调用方送的字节一致（应用自己验了签名，所以没被改）、Host 是桥设的 `myshop.example`、`x-idp-verified-subject` 与 `x-idp-verified-tenant` 是令牌里的、请求体长度和 SHA-256 一致（JSON 请求体带中文；没有别的内容类型的操作）。没带令牌、`standin` 受众的令牌、别的密钥签的令牌：都是 401（`authentication failed`），应用什么也没收到；`rk1`（三把里的第一把）签的令牌 200。管理路径（`/api/v1/admin/history/recent`）、`POST /auth/login`、`GET /health`、`GET /myshop/`、没登记的方法（对只登记了 GET 的路径发 DELETE）、带斜杠的路径去掉斜杠（`/myshop/api/v1/addresses`）：都是 404，正文 `route not found`，应用什么也没收到。
+- 应用答的 `Set-Cookie` 和 `Location`：**调用方都收不到**（网关的 `responseHeaderModifier` 去掉它们，`standin` 的路由本来就这样）。依赖 `Set-Cookie` 的登录、依赖 `Location` 的 201 或重定向，经网关就不通。
+- 4 MiB（3.76 MiB）的 JSON 应答：0.03 秒，到调用方时一字节不差（SHA-256 对）。
+- 限流：限流服务的判定日志里这批请求的 `backend` 全是 `myshop`（161 条 `ALLOW`；`standin` 探测的另算）。同一个调用方不停顿连发 60 个：21–22 个 200、38–39 个 429（`Retry-After: 1`，正文 `RATE_LIMITED`），用时 0.2 秒，应用只收到那 21–22 个；另一个调用方紧接着 200。与限额文件写的（突发 20，每秒补 10）一致。
+- 记录：这段时间里经 front 发的 `/myshop/…` 请求（474 个，含被拒的、429 的、被 front 或网关掐掉超时的）每个在天文件里一行、在 `bodies` 文件里恰好一行（`req_id` 各不相同）；front 在 10 秒掐掉的两个请求，天文件里那一行没有 `status`（网关写它时调用方已经走了）。Authorization 在记录里是头和载荷原样、签名换成 `****`（ADR-0033 的设计）：473 行如此，没带令牌的一行没有；明文头里没有 Authorization。约 1130 个演练里签的令牌的签名段，在池目录、`gateway-logd` 的目录、看守日志、所有容器日志里一次都没出现（79 个文件、11 个容器日志）。
+- 加的开销：200 个顺序 GET（持久连接，间隔 12 毫秒，避开每个后端每秒 100 个的总量限额；令牌每个请求不同，避开每个调用方的限额），直连替身对经 front：`standin` p50 3.2–3.6 毫秒对 5.6 毫秒、p99 5.4–6.3 对 8.2–9.0；`myshop` p50 3.5–3.7 对 5.8–6.3、p99 5.0–6.2 对 8.3–10.0；多出 p50 2.0–2.9 毫秒、p99 2.0–5.0 毫秒。这一段含限流服务那一跳。第一遍的这一项作废：替身写头和正文是两次写、持久连接上等 40 毫秒的延迟确认，已经给两个替身设了 `TCP_NODELAY`。
+- 慢的后端：见上，10 秒（front）或 `route_timeout`（网关）截断；5 秒的 200。
+- 回退到加之前的那一条（下面第 4 节第 1 条的命令，看守停着）：1.8–1.9 秒，历史多一条 `rollback`（第 3 号）为 `ACTIVE`，容器一个没动；之后 `/myshop/…` 得 404（`route not found`，是网关答的；front 里的前缀和桥里的 `myshop` 还在），`standin` 200。再起看守：15 秒后 `/myshop/…` 仍是 404，看守的对账是 `IN_SYNC`：看守跟的是 `$ROOT/pool/config` 里在用的配置，不是 `control/snapshots/pool.yaml`，所以回滚不会被看守撤销；但盘上的规格、快照、`bridge.json` 还是带 `myshop` 的，下一次 `layout`、`config`、`start` 会把它再发布出去。
+- 去掉后端（规格和 `bridge.json` 换回加之前的字节，`layout`、`config`、`start`）：`start` 9.1–9.2 秒，发布 `ACTIVE`（第 4 号）；重建桥和 front，别的没动；桥现在只接 `standin` 的网络；桥的服务端证书的名字里 `myshop.bridge.idp.test` 没了；`/myshop/…` 得 404，是 front 的 nginx 页面（前缀没登记）；`standin` 的调用方又是一个到两个 503 加一个连接重置。历史、`bridge-tls/` 里的文件、应用自己的容器和网络都还在，没有删除 myshop 的东西；盘上没有 myshop 的证书文件（`bridge-tls/` 只有 `ca.crt`、`server.crt`、`server.key`）。
+
+**没有验证的。** 真的 myshop（它的令牌的样子、角色与租户的取法、真实的接口行为）；真机上的任何一步（包括 `myshop_default` 网络和别名是否像上面说的、桥接入第二个应用网络时宿主机的情况）；路径参数的特殊值和 CORS 预检（上面）；真机上的 nginx 站点对大请求体和长请求的限制；加和去掉时的 503 与连接重置在真机上的数；`mkroutes.py` 对别的应用的文档（只用了 myshop 的文档和一份合成的小文档）；回滚时 `--compose-project` 之外的 `--with-restart`；网关内存的几个数字为什么每遍不同；把 `myshop` 以外的第二个应用接上。
 
 ## 接上 gateway-fabric 的池
 

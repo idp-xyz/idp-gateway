@@ -18,6 +18,7 @@ import base64
 import hashlib
 import json
 import os
+import socket
 import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,6 +34,11 @@ KEEP = 1 << 16     # 记录里原样留下的请求体前缀
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+
+    def setup(self):
+        super().setup()
+        # headers and body are two writes: without this a kept-alive client waits for the delayed ACK (40 ms) before the body goes out
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
     def log_message(self, fmt, *args):
         return
