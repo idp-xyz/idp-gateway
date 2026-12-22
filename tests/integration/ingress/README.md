@@ -132,6 +132,7 @@
 | IN-63 | 没选的 `bridged`（`STRIP`）：七种形式、两个头、3000 字节，调用方都没有 `Location`，状态不变 |
 | IN-64 | `Set-Cookie` 在两个后端上、各种状态下（一个、三个，与 `Location` 同在）都到不了调用方 |
 | IN-65 | 桥的第三个后端 `later`，它的应用在套件开始时不存在（名字解析不了）：桥照常起来、另一个后端照常答 200，`later` 答 502 或 503，日志里没有 `host not found in upstream`；之后起一个名字是 `later-app` 的应用容器，桥不重启、30 秒内经桥得到它的 200（`upstream` 里 `server … resolve`，ADR-0035） |
+| IN-66 | `docker stop` 限流服务的容器（停止信号是 nginx 镜像里设的 SIGQUIT）：它以 0 退出，日志里说停下了、没有 goroutine 堆栈；再起来池照常服务 |
 
 ## 对照
 

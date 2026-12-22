@@ -65,6 +65,7 @@ tests/integration/gatekeeper/stack.sh up                                   # 本
 | SF-13 | 只在替身。(a) `/admin/tokens/void`：下一个请求 HTTP 200，承运商的 `apiResultCode` 500 原样过来；接着几次仍然失败的次数只记不判。然后按 `gateway-authz` 要的办法（旁边写新文件，再改名盖上去）把 blue 的 `key_version` 改掉：下一个请求做成，替身只见到一次新的取令牌，进程还是同一个，green 的令牌没有再取。(b) `/admin/token-lifetime?seconds=5`，再改一次 `key_version`，做成一个请求；等到这个令牌过了寿命，下一个请求用的是新令牌（又一次取令牌，dispatch 没有被拒）。寿命放回 7200，`key_version` 放回。(c) 换成一份读不成的文件（多一个不认识的成员）：下一个请求仍用最后一份读得成的；第一份放回去，又能做成 |
 | SF-14 | 只在替身。`slow` 11 秒：调用方得到签名器自己的 504 `carrier_timeout`，用时在签名器的 8 秒附近（不是网关的 9 秒），承运商恰好一个创建 dispatch，订单在；同一份再创建答 `123052` 和同一个运单号；一共两个创建 dispatch；取消。`cut`：调用方得到签名器的 502（哪一种记在备注里），一个 dispatch，订单在，同样再创建。`status` 503 → 502 `carrier_status`，`carrier_status` 是 503。`garbage` → 502 `carrier_answer_unreadable`。`undecryptable` → 502 `carrier_answer_unreadable`，订单在，取消掉。这些应答都没有 `Set-Cookie` 和 `X-Mock-Provider` |
 | SF-15 | 直接打 27618，不经网关，两种跑法都做。没有客户端证书：握手或请求失败。`rogue-gateway`（另一个 CA）：失败。`business-app`（CA 对、身份不对）：403 `caller_not_allowed`。`gateway` 的证书、不带 `Authorization`：403 `credential_malformed`。调用方按名字 `provider-signer.idp.test` 核对。每一项承运商都没有 dispatch |
+| SF-16 | 只在单机池上：`docker stop` `gateway-authz` 与签名器的容器（停止信号是 nginx 镜像里设的 SIGQUIT）：都以 0 退出，日志里说停下了、没有 goroutine 堆栈；再起来，经 `front` 的一次查询照常 200 |
 
 创建答了运单号的单都记在 `CREATED` 里，不管检查过没过，结束前都取消。剩下的按上面的办法报出来。
 
@@ -78,6 +79,7 @@ tests/integration/gatekeeper/stack.sh up                                   # 本
 | SF-09 | 做 | 做；最后那个看承运商收到了谁的 `appKey` 的对照跳过 | 整个跳过：池里跑的是产品构建 |
 | SF-12 | 做 | 做；撤销前确认 blue 能通的那一次、以及 green 不受影响，跳过 | 整个跳过：池里的 `gateway-authz` 不带 `--revocations` |
 | SF-11 | 不做 | 不做 | 做 |
+| SF-16 | 不做 | 不做 | 做 |
 
 ### SF-09：放行却没给凭证
 

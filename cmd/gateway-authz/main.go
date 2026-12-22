@@ -54,9 +54,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"go.idp.xyz/idp-gateway/internal/egressauthz/adapters/authzstate"
@@ -70,11 +68,12 @@ import (
 	"go.idp.xyz/idp-gateway/internal/egressauthz/ports"
 	"go.idp.xyz/idp-gateway/internal/platform/audit"
 	"go.idp.xyz/idp-gateway/internal/platform/otlp"
+	"go.idp.xyz/idp-gateway/internal/platform/stopsignal"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls"
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := stopsignal.NotifyContext(context.Background())
 	defer stop()
 	err := run(ctx, os.Args[1:], os.Stderr, nil)
 	switch {

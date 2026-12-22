@@ -14,7 +14,8 @@ The cases are those of run.py, imported and used as they are, with these differe
 gateway-authz for the acceptance build, which the pool does not run); SF-12 is skipped (gateway-authz.yml does not
 pass --revocations, and this overlay only adds the SF OpenAPI arguments); what the gateway, gateway-authz and the
 signer logged is read from the containers; SF-15 calls the signer on a loopback port this file publishes (the deploy
-overlay does not); and SF-11 is added: the egress rules. The pool is a compose project of its own (PROJECT), on
+overlay does not); and SF-11 (the egress rules) and SF-16 (docker stop of gateway-authz and the
+signer) are added. The pool is a compose project of its own (PROJECT), on
 ports 27641-27645 (27610-27623 are the rig, the black-box suite, Gatekeeper and the compose suite; 27630 is
 egressnet; 27631-27634 are the WanbExpress pool). It is taken down with its volumes, and the temporary directory
 removed, however the run ends. Only this project and the Gatekeeper stack are touched.
@@ -428,6 +429,36 @@ def egress_case(r: sf.Results, sandbox: bool):
     r.check('from the gateway\'s namespace IPv6 loopback is refused by the rule', seen_gateway.get('[::1]:9') == REFUSED_BY_RULE_V6)
 
 
+def stop_signal_case(r: sf.Results, tok: str, signer_errno):
+    """gateway-authz and the signer run in the nginx image, whose stop signal is SIGQUIT: each must end as it does on SIGTERM."""
+    sf.STATE['label'] = 'SF-16'
+    r.case('SF-16', 'docker stop of gateway-authz and of the signer (the image\'s stop signal, SIGQUIT): each exits 0 and dumps no goroutines; started again, the pool serves')
+
+    def log_of(service: str) -> str:
+        done = compose('logs', '--no-color', '--no-log-prefix', service)
+        return done.stdout + done.stderr
+
+    for service, stopped_line in (('gateway-authz', '"gateway-authz stopped"'), ('signer', '"provider-signer stopped"')):
+        info = container(service)
+        signal_name = docker('inspect', '-f', '{{.Config.StopSignal}}', info.get('id', '')).stdout.strip()
+        before = log_of(service).count(stopped_line)
+        done = docker('stop', info.get('id', ''))
+        ended, log = container(service), log_of(service)
+        r.note(f'{service}: stop signal, docker stop exit, the program\'s exit code', [signal_name, done.returncode, ended.get('exit')])
+        r.check(f'{service}: the stop signal is SIGQUIT and the program exits 0',
+                signal_name == 'SIGQUIT' and done.returncode == 0 and not ended.get('running') and ended.get('exit') == 0)
+        r.check(f'{service}: it said it stopped, and its log has no goroutine dump',
+                log.count(stopped_line) == before + 1 and 'goroutine ' not in log and 'SIGQUIT:' not in log)
+        docker('start', info.get('id', ''))
+
+    def served() -> bool:
+        answer = sf.req('POST', sf.QUERIES, tok, body=sf.query_body(sf.new_order_no(), 'SF000000000000'))
+        return answer['status'] == 200
+
+    r.check('started again, the signer\'s port opens from the gateway\'s namespace and a query through front is served',
+            bool(wait_for(lambda: signer_errno() == 0, 30)) and bool(wait_for(served, 30, 1.0)))
+
+
 def without_signer_name(snapshot: str, other: str) -> str:
     """The published configuration no longer names provider-signer. The backend host becomes another container of this machine, on 9444, where nothing listens."""
     old = '  - host: provider-signer:9444\n'
@@ -595,6 +626,7 @@ def run(args, made: dict, sandbox: bool, reported: dict) -> int:
     try:
         sf.run_cases(results, state, made, sandbox)
         egress_case(results, sandbox)
+        stop_signal_case(results, tok, signer_errno)
     except BaseException as caught:
         failure = caught
     finally:

@@ -996,7 +996,7 @@ systemctl start <POOL_NAME>-keep.service
 - `sfintl`：`gateway-authz` 重启丢掉了内存里的顺丰令牌，第一个请求要现领，顺丰沙箱超过 800 毫秒没有应答，那一个请求得 503 `CREDENTIAL_UNAVAILABLE`；下一个请求领到了（274 毫秒），200。
 - `wanbexpress`：每 0.2 秒一个的无令牌探测里 1 个 502，其余照常；代次 4、在跑的配置、登记表都没变。
 
-另外看到：`gateway-authz` 停下时收到的是 SIGQUIT（nginx 镜像里设的停止信号），程序只处理 SIGTERM/SIGINT，于是打印堆栈直接退出，不等在途的请求；限流服务用同一个镜像，应当也一样。没有改。
+另外看到：`gateway-authz` 停下时收到的是 SIGQUIT（nginx 镜像里设的停止信号），程序只处理 SIGTERM/SIGINT，于是打印堆栈直接退出，不等在途的请求；限流服务用同一个镜像，应当也一样。当时没有改。**之后改了**（`internal/platform/stopsignal`）：这个镜像里跑的 Go 程序都接 SIGQUIT，收到后停止接受新连接，等在途的请求做完再以 0 退出；`provider-signer` 的停止时限改成 12 秒。装上带这个改动的包之后才生效；停止时限写在容器上，`restart` 不换它，`signer` 要重建过才是 12 秒。
 
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 

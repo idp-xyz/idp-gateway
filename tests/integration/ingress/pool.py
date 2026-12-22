@@ -2117,6 +2117,29 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     run_body_and_log_cases(results)
     run_timeout_and_location_cases(results)
     run_block_cases(results)
+    run_stop_case(results)
+
+
+def run_stop_case(results: Results) -> None:
+    """The limiter runs in the nginx image, whose stop signal is SIGQUIT: it must end as it does on SIGTERM."""
+    results.case('IN-66', 'docker stop of the limiter (the image\'s stop signal, SIGQUIT): it exits 0 and dumps no goroutines; started again, the pool serves')
+    token = limit_token('bridged', 'stop-signal-s', LIMIT_TENANT['header'])
+    info = container('gateway-limiter')
+    signal_name = docker('inspect', '-f', '{{.Config.StopSignal}}', info.get('id', '')).stdout.strip()
+    stopped_lines = log_text('gateway-limiter').count('"gateway-limiter stopped"')
+    done = docker('stop', info.get('id', ''), timeout=60)
+    ended = container('gateway-limiter')
+    log = log_text('gateway-limiter')
+    results.note('the container\'s stop signal; docker stop exit; the limiter\'s exit code', [signal_name, done.returncode, ended.get('exit')])
+    results.note('the limiter\'s last line', (log.strip().splitlines() or [''])[-1][:200])
+    results.check('the stop signal is SIGQUIT (what this case is about)', signal_name == 'SIGQUIT')
+    results.check('docker stop succeeds and the limiter exits 0', done.returncode == 0 and not ended.get('running') and ended.get('exit') == 0)
+    results.check('it said it stopped, and its log has no goroutine dump',
+                  log.count('"gateway-limiter stopped"') == stopped_lines + 1 and 'goroutine ' not in log and 'SIGQUIT' not in log)
+    docker('start', info.get('id', ''), timeout=60)
+    how = serves_again(token)
+    results.note('served again', how)
+    results.check('started again, the pool serves', bool(how))
 
 
 def served_now_for(token: str):

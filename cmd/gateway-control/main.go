@@ -83,7 +83,7 @@
 //	   只是历史里的 ACTIVE 那一行没有写进去；池没有问题。标准错误里说历史停在哪一步；再跑一次同样的 publish
 //	   是安全的（它补全历史），reconcile 也会补。7 是撤销命令的
 //
-// 途中收到 SIGINT、SIGTERM 或 SIGHUP 时它不立刻退出：还没碰过池的，以退出码 1 结束；
+// 途中收到 SIGINT、SIGTERM、SIGQUIT 或 SIGHUP 时它不立刻退出：还没碰过池的，以退出码 1 结束；
 // 已经换上文件的，先把上一份放回去，结局是 RESTORED 或 UNKNOWN。重启一旦开始就做完。
 // 被强行杀掉时它来不及收拾，留下的由下一次 reconcile 或 place 收拾。
 //
@@ -114,7 +114,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"slices"
 	"strings"
 	"syscall"
@@ -128,6 +127,7 @@ import (
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/application"
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/domain"
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/ports"
+	"go.idp.xyz/idp-gateway/internal/platform/stopsignal"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls"
 )
 
@@ -161,7 +161,7 @@ type dockerRunner = func(ctx context.Context, env []string, argv ...string) (str
 func main() {
 	// 被叫停时不立刻退出：文件已经换上去的，先把上一份放回去再返回。终端断了（SIGHUP）也算，
 	// 不然留在池里的就是一份没有确认过的文件。
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := stopsignal.NotifyContext(context.Background(), syscall.SIGHUP)
 	defer stop()
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr, nil))
 }

@@ -30,14 +30,13 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"go.idp.xyz/idp-gateway/internal/ingresslimit/adapters/filestore"
 	"go.idp.xyz/idp-gateway/internal/ingresslimit/adapters/httpapi"
 	"go.idp.xyz/idp-gateway/internal/ingresslimit/application"
+	"go.idp.xyz/idp-gateway/internal/platform/stopsignal"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls"
 )
 
@@ -45,7 +44,7 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "check" {
 		os.Exit(check(os.Args[2:], os.Stdout, os.Stderr))
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := stopsignal.NotifyContext(context.Background())
 	defer stop()
 	err := run(ctx, os.Args[1:], os.Stderr, nil)
 	switch {

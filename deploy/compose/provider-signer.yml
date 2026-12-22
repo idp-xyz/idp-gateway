@@ -94,7 +94,9 @@ services:
         condition: service_started
       signer-egress:
         condition: service_completed_successfully
-    stop_grace_period: 5s
+    # One exchange with the carrier may take 8 s (--carrier-timeout) and the program waits up to 10 s for requests in
+    # flight before it gives up; docker must not kill it before that.
+    stop_grace_period: 12s
 
   # The whole command of gateway-authz.yml, then the two arguments this carrier needs. Compose replaces the list.
   gateway-authz:

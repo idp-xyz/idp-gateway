@@ -20,11 +20,10 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
+	"go.idp.xyz/idp-gateway/internal/platform/stopsignal"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls"
 	"go.idp.xyz/idp-gateway/internal/sflease/adapters/filestore"
 	"go.idp.xyz/idp-gateway/internal/sflease/adapters/httpapi"
@@ -32,7 +31,7 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := stopsignal.NotifyContext(context.Background())
 	defer stop()
 	err := run(ctx, os.Args[1:], os.Stderr, nil)
 	switch {

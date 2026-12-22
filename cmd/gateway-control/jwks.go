@@ -12,7 +12,7 @@ package main
 //
 // --once 只做一轮，往标准输出写一行 JSON，然后退出。常驻时启动就做一轮，之后按 --interval 重复；
 // 只在状态变化时写一行（更新了、取失败了、过期了、从失败里恢复了），安稳的时候不出声，和 keep 一样。
-// 收到 SIGINT、SIGTERM 或 SIGHUP（main 里已经挂上了这三个）时，进行中的这一轮结束之后以 0 退出。
+// 收到 SIGINT、SIGTERM、SIGQUIT 或 SIGHUP（main 里已经挂上了这四个）时，进行中的这一轮结束之后以 0 退出。
 //
 // 结局和退出码：
 //
@@ -161,7 +161,7 @@ Standard output is one JSON object per line. outcome (exit code with --once):
   FETCH_FAILED (1)    the fetch or the document failed; within --max-stale the file is left as it was
   STALE_EXPIRED (1)   the fetch failed and the last success is older than --max-stale;
                       with --empty-on-stale the file is replaced by {"keys":[]} and "cleared" is true
-Without --once the process keeps going and exits 0 on SIGINT, SIGTERM or SIGHUP.
+Without --once the process keeps going and exits 0 on SIGINT, SIGTERM, SIGQUIT or SIGHUP.
 Exit 1 before any JSON: a file could not be read, or --metrics-listen could not be bound.
 Exit 2: the command line is wrong.
 `
