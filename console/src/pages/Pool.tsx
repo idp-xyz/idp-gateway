@@ -1,12 +1,12 @@
 // 池页（ADR-0032 工作包 1 的状态，工作包 5 的路由、发布历史与 Fabric）：用现在读得到的数据。上游好不好的表、版本这一轮没有数据，不显示。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getOverview, type Failure, type Overview as OverviewData, type PoolOverview } from "../api";
 import { hrefOf } from "../router";
 import { buildChecks, CHECK_TEXT, CHECK_TONE, certTone } from "../poolinfo";
-import { attentionText, CERT_USE, heaviest, poolState, POOL_STATE_TEXT, type PoolState } from "../wording";
+import { attentionLink, attentionText, CERT_USE, heaviest, poolState, POOL_STATE_TEXT, type PoolState } from "../wording";
 import { FabricPanel } from "./pool/Fabric";
 import { PoolReleasesPanels } from "./pool/Releases";
-import { Badge, LoadError, Loading, PoolSelect, TechDetails, Time, Trunc, ago, usePoolChoice, type Ctx, type Tone } from "../ui";
+import { Badge, LoadError, Loading, PoolScope, TechDetails, Time, Trunc, ago, usePoolChoice, type Ctx, type Tone } from "../ui";
 
 const STATE_TONE: Record<PoolState, Tone> = { ok: "ok", watch: "warn", action: "alarm", unreadable: "unknown" };
 
@@ -32,13 +32,23 @@ export function Pool({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
   }, [load]);
 
   const pool = data?.pools.find((p) => p.name === name);
+  // 从别的页直接到发布历史（at=history）：第一次读到之后滚过去；它上面的几块都是和总览一起到的，不会再把它推走
+  const at = useRef(params.get("at"));
+  useEffect(() => {
+    if (!pool || !at.current) return;
+    document.querySelector(`[data-block="${at.current === "history" ? "history" : "routes"}"]`)?.scrollIntoView();
+    at.current = null;
+  }, [pool]);
   return (
     <div className="stack">
       <div className="toolbar">
-        <div className="form-grid"><PoolSelect pools={pools} value={name} onChange={setName} /></div>
+        <PoolScope pools={pools} value={name} onChange={setName} />
         <button type="button" className="btn" onClick={() => void load()}>
           立即刷新
         </button>
+        {name ? <a className="link-inline" href={hrefOf("overview", { sel: `pool:${name}` })}>在图上看</a> : null}
+        {name ? <a className="link-inline" href={hrefOf("requests", { pool: name })}>看它的请求</a> : null}
+        {name ? <a className="link-inline" href={hrefOf("changes", { pool: name })}>看它的修改记录</a> : null}
       </div>
       {ctx.pools && pools.length === 0 ? <p className="empty">池清单是空的。</p> : null}
       <LoadError what="池的状态" error={error} onRetry={() => void load()} />
@@ -62,13 +72,24 @@ function PoolStatus({ pool, data, rev, canWrite, sub }: { pool: PoolOverview; da
       : state === "ok"
         ? "没有需要处理的事"
         : "看守的状态不是「健康」，见下面的逐项检查";
+  // 去处就是这一页的不再给链接
+  const target = top ? attentionLink(top, pool.kind === "ingress") : null;
+  const link = target && target.page !== "pool" ? target : null;
   const k = pool.keeper;
+  // 有证书快到期、过期或读不出时证书排到前面；都好就在最下面
+  const expiring = !!pool.certificates_error || pool.certificates.some((c) => c.error || certTone(c.days_left) !== "ok");
+  const boxes = (
+    <div className="pool-grid">
+      <Certificates pool={pool} expiring={expiring} />
+      {pool.kind === "ingress" ? <LimiterPanel pool={pool} /> : null}
+    </div>
+  );
   return (
     <>
       <section className="panel pool-head" aria-label="现状">
         <Badge tone={STATE_TONE[state]}>{POOL_STATE_TEXT[state]}</Badge>
         <div>
-          <div className="attn-title">{headline}</div>
+          <div className="attn-title">{headline}{link ? <> <a className="link-inline" href={hrefOf(link.page, link.params)}>{link.label}</a></> : null}</div>
           <div className="muted">
             {pool.kind === "ingress" ? "入口池" : "出站池"}。逐项检查 {checks.length} 项，{bad} 项坏{unsure ? `，${unsure} 项不知道` : ""}。
           </div>
@@ -91,12 +112,10 @@ function PoolStatus({ pool, data, rev, canWrite, sub }: { pool: PoolOverview; da
           ))}
         </ul>
       </section>
-      <div className="pool-grid">
-        <Certificates pool={pool} />
-        {pool.kind === "ingress" ? <LimiterPanel pool={pool} /> : null}
-      </div>
+      {expiring ? boxes : null}
       <PoolReleasesPanels key={`releases-${pool.name}`} pool={pool} rev={rev} canWrite={canWrite} sub={sub} />
       {pool.kind === "egress" ? <FabricPanel key={`fabric-${pool.name}`} pool={pool} rev={rev} /> : null}
+      {expiring ? null : boxes}
       {pool.keeper_error ? <TechDetails>{pool.keeper_error}</TechDetails> : null}
       <details className="tech">
         <summary>原始记录</summary>
@@ -106,7 +125,7 @@ function PoolStatus({ pool, data, rev, canWrite, sub }: { pool: PoolOverview; da
   );
 }
 
-function Certificates({ pool }: { pool: PoolOverview }) {
+function Certificates({ pool, expiring }: { pool: PoolOverview; expiring: boolean }) {
   return (
     <section aria-labelledby="cert-h" className="panel panel-flush">
       <div className="panel-title"><h2 id="cert-h">证书</h2></div>
@@ -149,6 +168,23 @@ function Certificates({ pool }: { pool: PoolOverview }) {
           </table>
         </div>
       )}
+      {pool.certificates.length > 0 ? (
+        <div className="panel-note muted" data-block="renew">
+          <p>证书没有东西会自动去续，控制台也续不了，要在服务器上重签。</p>
+          {expiring ? (
+            <details className="how">
+              <summary>怎么重签一张</summary>
+              <ol className="how-to">
+                <li>把池的 <span className="mono">pki/</span> 目录里那一张 <span className="mono">.crt</span> 挪到别处（留着，不要删）。还在的证书不会被重签，快到期的也不会。</li>
+                <li>重跑这个池的 <span className="mono">install.sh &lt;site.env&gt; layout</span>：缺哪张补哪张，私钥一起重做。<span className="mono">gateway-fabric.crt</span> 是 <span className="mono">fabric</span> 那一步签的。</li>
+                <li>重启用这张证书的服务，它才会换上新的。重启的那一刻，经过它的请求会失败。</li>
+              </ol>
+              <p><span className="mono">ca.crt</span> 和 <span className="mono">ops-ca.crt</span> 不能这样做：换了它们，下面签的证书要全部重做。</p>
+              <p><strong>这几步是按安装脚本写的，还没有在真机上做过。</strong>第一次做请先在一张不要紧的证书上试。</p>
+            </details>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
 }

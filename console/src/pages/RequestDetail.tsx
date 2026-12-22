@@ -7,7 +7,10 @@ import { fieldsOf, journeyOf, markOf, pick, verdictOf, type PoolKind, type Tone 
 import type { useCallerNames } from "../names";
 import { lookup } from "../wording";
 import { Badge, CodeText, CopyButton, Time } from "../ui";
+import { requestHref } from "../lookup";
+import type { Actions } from "./limits/actions";
 import { RequestBodies } from "./RequestBodies";
+import { blockFor, denyOf, Remedy, useGate } from "./requests/Remedy";
 
 const rowId = (r: RequestRow) => `${r.at}|${r.gateway?.req_id ?? ""}`;
 const DOT: Record<Tone, string> = { ok: "✓", warn: "!", alarm: "✕", unknown: "○" };
@@ -16,10 +19,15 @@ export const RequestDetail = forwardRef<HTMLElement, {
   row: RequestRow | null;
   kind: PoolKind;
   pool: string;
-  canBlock: boolean;
+  canWrite: boolean;
+  act: Actions;
+  // 封禁、额度或停用改过之后加一：重读「现在是什么在拦着它」
+  rev: number;
+  onReread: () => void;
   names: ReturnType<typeof useCallerNames>;
   onSearch: (q: string) => void;
-}>(function RequestDetail({ row, kind, pool, canBlock, names, onSearch }, ref) {
+}>(function RequestDetail({ row, kind, pool, canWrite, act, rev, onReread, names, onSearch }, ref) {
+  const gate = useGate(pool, kind, row, rev);
   // 没选中时不占地方：整个列表宽度留给路径
   if (!row) return null;
   const mark = markOf(row, kind);
@@ -32,6 +40,13 @@ export const RequestDetail = forwardRef<HTMLElement, {
   // 入口池的调用方在名单里就多一行名字（编号那一行照旧，能复制）
   const named = kind === "ingress" ? names.find(subject) : undefined;
   const backend = pick(row, "backend");
+  const nameOf = (id: string) => (kind === "ingress" ? names.find(id)?.name : undefined) ?? id;
+  // 图上的「调用方」：入口是调用方，出站是账户
+  const onMap = kind === "egress" ? pick(row, "account") : subject;
+  // 封禁表读到（或读不到）之后才给「封禁」还是「解封」：先给一个再换掉，手快的人会点错
+  const block = gate.blocks.kind === "ok" ? blockFor(gate.blocks.data, row) : undefined;
+  const settled = gate.blocks.kind === "ok" || gate.blocks.kind === "error";
+  const link = new URL(requestHref(pool, row), window.location.href).href;
   return (
     <aside id="request-detail" ref={ref} className="panel req-detail" aria-label="请求详情" tabIndex={0}>
       <div className="req-detail-head">
@@ -56,6 +71,8 @@ export const RequestDetail = forwardRef<HTMLElement, {
           </>
         ) : null}
       </p>
+
+      <Remedy row={row} pool={pool} gate={gate} canWrite={canWrite} nameOf={nameOf} start={act.start} retry={onReread} />
 
       <section aria-labelledby="journey-h">
         <h3 id="journey-h">这个请求经过了什么</h3>
@@ -103,10 +120,16 @@ export const RequestDetail = forwardRef<HTMLElement, {
         {subject ? <button type="button" className="btn btn-sm" onClick={() => onSearch(subject)}>只看这个调用方</button> : null}
         {backend ? <button type="button" className="btn btn-sm" onClick={() => onSearch(backend)}>只看这个后端</button> : null}
         {row.trace_id ? <button type="button" className="btn btn-sm" onClick={() => onSearch(row.trace_id ?? "")}>按 trace id 找</button> : null}
-        {canBlock && subject ? (
-          <a className="btn btn-sm" href={hrefOf("limits", { pool, tab: "blocks", kind: "subject", value: subject })}>封禁此调用方…</a>
+        {onMap ? <a className="btn btn-sm" href={hrefOf("overview", { sel: `caller:${pool}:${onMap}` })}>在图上看</a> : null}
+        <button type="button" className="btn btn-sm" onClick={() => act.copy(link)}>复制这条的链接</button>
+        {canWrite && kind === "ingress" && subject && settled && !block ? (
+          <button type="button" className="btn btn-sm" onClick={() => act.start({ type: "block", target: { pool, id: subject, name: nameOf(subject), backend: "", backends: backend ? [backend] : [], recent: null } })}>封禁此调用方…</button>
+        ) : null}
+        {canWrite && block && denyOf(row)?.reason !== "CALLER_BLOCKED" ? (
+          <button type="button" className="btn btn-sm" onClick={() => act.start({ type: "unblock", pool, block })}>解封…</button>
         ) : null}
       </div>
+      {block && denyOf(row)?.reason !== "CALLER_BLOCKED" ? <p className="muted">{Date.parse(block.at) > Date.parse(row.at) ? "这条请求之后，它被封禁了" : "它现在封禁着"}：{block.reason}</p> : null}
 
       <details className="raw">
         <summary>原始记录（JSON）</summary>

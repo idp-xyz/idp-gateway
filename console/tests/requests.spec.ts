@@ -363,7 +363,7 @@ test("detail: an egress request refused by gateway-authz, with account, operatio
   await expect(d.locator(".fields")).toContainText("p-17");
   expect(await d.locator(".fields dt").allInnerTexts()).not.toContain("trace id");
   await expect(d.getByRole("button", { name: "按 trace id 找" })).toHaveCount(0);
-  await expect(d.getByRole("link", { name: /封禁此调用方/ })).toHaveCount(0); // 出站池没有按调用方封禁
+  await expect(d.getByRole("button", { name: /封禁此调用方/ })).toHaveCount(0); // 出站池没有按调用方封禁
   await shot(page, "requests-egress-denied", "light", 1440, "normal");
 });
 
@@ -378,7 +378,7 @@ test("detail: egress, allowed with a trace id; 'find by trace id' searches for i
   await expect(page).toHaveURL(/q=4bf92f3577b34da6a3ce929d0e0e4736/);
   await expect(rows(page)).toHaveCount(1);
   expect((await queries(s)).at(-1)!.query.q).toBe("4bf92f3577b34da6a3ce929d0e0e4736");
-  await expect(detail(page)).toHaveCount(0); // 条件变了，选中清掉
+  await expect(detail(page)).toBeVisible(); // 按编号找、只有一条：直接打开它
   // 504，写操作
   await page.getByLabel("搜索", { exact: true }).fill("");
   await page.getByLabel("搜索", { exact: true }).press("Enter");
@@ -428,7 +428,7 @@ test("detail: the actions search for this caller or backend, and the raw records
   await pick(page, /429 被限流/);
   const d = detail(page);
   await expect(d.getByRole("button", { name: "只看这个调用方" })).toBeVisible();
-  await expect(d.getByRole("link", { name: "封禁此调用方…" })).toHaveAttribute("href", /#\/limits\?.*kind=subject.*value=b0b4c5d2/);
+  await expect(d.getByRole("link", { name: "在图上看" })).toHaveAttribute("href", /#\/overview\?sel=caller%3Aingress%3Ab0b4c5d2/);
   // 原始记录：折叠着，展开是网关行和判定行的原样
   await expect(d.locator("details.raw pre")).toBeHidden();
   await d.getByText("原始记录（JSON）").click();
@@ -541,13 +541,14 @@ test("a condition that has no rows after a click clears the selected row and the
   await expect(detail(page)).toHaveCount(0);
 });
 
-test("the filter bar is one row at 1440 (pool, search, range, query) and the custom range adds a row only when chosen; 1280 and an open detail do not scroll sideways", async ({ page, context }) => {
+test("the filter bar is one row at 1440 (search, range, query; the pool is in the top bar) and the custom range adds a row only when chosen; 1280 and an open detail do not scroll sideways", async ({ page, context }) => {
   await open(page, context, INGRESS);
   const form = page.getByRole("form", { name: "请求筛选" });
   const box = await form.boundingBox();
   expect(box!.height).toBeLessThan(140);
-  const ys = await Promise.all([page.getByLabel("池", { exact: true }), page.getByLabel("搜索", { exact: true }), page.getByRole("button", { name: "查询", exact: true })].map(async (l) => (await l.boundingBox())!.y));
+  const ys = await Promise.all([page.getByLabel("搜索", { exact: true }), page.getByRole("button", { name: "查询", exact: true })].map(async (l) => (await l.boundingBox())!.y));
   expect(Math.max(...ys) - Math.min(...ys)).toBeLessThan(8);
+  await expect(page.locator(".topbar").getByLabel("池", { exact: true })).toBeVisible();
   await expect(page.getByLabel("开始（本地时间）")).toHaveCount(0);
   await page.getByRole("radio", { name: "自定义" }).check();
   await expect(page.getByLabel("开始（本地时间）")).toBeVisible();

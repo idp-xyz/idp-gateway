@@ -611,7 +611,7 @@ func TestEveryPoolKindIsOnceAndKindsMatchTheList(t *testing.T) {
 		}
 		seen[k] = true
 	}
-	if len(seen) != 17 {
+	if len(seen) != 18 {
 		t.Fatalf("%d kinds", len(seen))
 	}
 }

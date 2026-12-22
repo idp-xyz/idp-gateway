@@ -143,3 +143,70 @@ func TestTwoCollectorsTwoItems(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// cell 是一个后端在一分钟里：转过去 ok 个成了、bad 个出错，另有 blocked 个被拦下（不转发，网关答 503 时也计进 E5xx）。
+func cell(backend string, ok, bad, blocked int64) domain.BackendCell {
+	c := domain.BackendCell{Backend: backend, N: ok + bad + blocked, Classes: [5]int64{ok, blocked, bad, 0, 0}, E5xx: bad + blocked, Hist: make([]int64, 14)}
+	c.Hist[4] = ok + bad
+	return c
+}
+
+func errorEnv(t *testing.T, minutes ...domain.MinuteCell) (*env, *statsStub) {
+	t.Helper()
+	stub := &statsStub{alive: map[string]domain.AliveInfo{"/logs": {Present: true, At: t0}}, err: map[string]error{}, pools: map[string]domain.PoolStats{"wan": {Minutes: minutes}}}
+	return statsEnv(t, stub, domain.Pool{Name: "wan", Kind: domain.KindEgress, KeeperMetricsURL: "http://k", LogRoot: "/logs"}), stub
+}
+
+// 后端出错：不到 20 个不判断；5% 起要留意，20% 起要处理；恰好在线上的算过线。
+func TestBackendErrorsThresholds(t *testing.T) {
+	at := func(b ...domain.BackendCell) domain.MinuteCell {
+		return domain.MinuteCell{Minute: t0.Add(-5 * time.Minute), Backends: b}
+	}
+	for name, c := range map[string]struct {
+		cell domain.BackendCell
+		want application.Severity
+	}{
+		"19 forwarded, all of them failed":              {cell("a", 0, 19, 0), ""},
+		"20 forwarded, one failed is 5%":                {cell("a", 19, 1, 0), application.SeverityWatch},
+		"just under 5%":                                 {cell("a", 96, 4, 0), ""},
+		"just under 20%":                                {cell("a", 81, 19, 0), application.SeverityWatch},
+		"20% needs handling":                            {cell("a", 80, 20, 0), application.SeverityAction},
+		"refused requests are not the backend's errors": {cell("a", 100, 0, 500), ""},
+		"nothing at all":                                {cell("a", 0, 0, 0), ""},
+	} {
+		e, _ := errorEnv(t, at(c.cell))
+		items := e.at(0)
+		if c.want == "" {
+			if len(items) != 0 {
+				t.Errorf("%s: %+v", name, items)
+			}
+			continue
+		}
+		if len(items) != 1 || items[0].Kind != application.KindBackendErrors || items[0].Severity != c.want || items[0].Pool != "wan" {
+			t.Errorf("%s: %+v", name, items)
+		}
+	}
+}
+
+// 几个后端合成一项，重的在前，级别取最重的；窗口之外的分钟不算；没有后端的那一项不算。
+func TestBackendErrorsIsOneItemPerPoolOverTheWindow(t *testing.T) {
+	none := cell("", 0, 90, 0)
+	none.NoBackend = true
+	e, stub := errorEnv(t,
+		domain.MinuteCell{Minute: t0.Add(-16 * time.Minute), Backends: []domain.BackendCell{cell("old", 0, 500, 0)}},
+		domain.MinuteCell{Minute: t0.Add(-15 * time.Minute), Backends: []domain.BackendCell{cell("slow", 45, 5, 0), cell("fine", 100, 0, 0)}},
+		domain.MinuteCell{Minute: t0.Add(-time.Minute), Backends: []domain.BackendCell{cell("slow", 45, 5, 0), cell("down", 10, 30, 0), none}},
+	)
+	items := e.at(0)
+	wantKinds(t, items, "backend_errors@wan")
+	want := []map[string]any{
+		{"backend": "down", "forwarded": int64(40), "errors": int64(30), "ratio": 0.75},
+		{"backend": "slow", "forwarded": int64(100), "errors": int64(10), "ratio": 0.1},
+	}
+	if items[0].Severity != application.SeverityAction || !reflect.DeepEqual(items[0].Facts["backends"], want) || items[0].Facts["window_seconds"] != 900 || items[0].Facts["min_requests"] != 20 {
+		t.Fatalf("%+v", items[0])
+	}
+	// 日志收集停了：数是旧的，不拿它说后端的事；那件事由 log_collection_down 说
+	stub.alive["/logs"] = domain.AliveInfo{Present: true, At: t0.Add(-10 * time.Minute)}
+	wantKinds(t, e.at(0), "log_collection_down@")
+}

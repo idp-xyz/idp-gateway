@@ -22,7 +22,7 @@ test.afterEach(async ({ request }) => {
 
 test("healthy: nothing to attend to, the pool table reads the real exporter's text, the shell shows the label and the sign-out link", async ({ page, context, request }) => {
   const s = await begin(page, context);
-  await visit(s, "/overview");
+  await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   await expect(page.getByText("现在没有需要处理的事。")).toBeVisible();
   await expect(page.locator("li.attn")).toHaveCount(0);
@@ -47,7 +47,7 @@ test("keeper unreachable: not reported while the 1 minute has not passed; after 
   await setKeeper(request, "ingress", "unreachable");
   // 刚出现：控制台看见好的、后来坏的，不足一分钟，规则 for: 1m 还没到，不报；总览的池表已经写读不到
   expect(kinds(await attention(request))).not.toContain("ingress:keeper_down");
-  await visit(s, "/overview");
+  await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   await expect(page.getByRole("row", { name: /^ingress/ })).toContainText("读不到");
   await expect(page.locator('li.attn[data-kind="keeper_down"]')).toHaveCount(0);
@@ -126,7 +126,7 @@ test("keeper stale and stalled: reported at once (no for:), the pool page says '
   let items = await attention(request);
   expect(kinds(items)).toContain("ingress:keeper_stale");
   expect(kinds(items)).not.toContain("ingress:keeper_stalled");
-  await visit(s, "/overview");
+  await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   await expect(page.locator('li.attn[data-kind="keeper_stale"]')).toContainText("ingress");
   await expect(page.getByRole("row", { name: /^ingress/ })).toContainText("要留意");
@@ -138,7 +138,7 @@ test("keeper stale and stalled: reported at once (no for:), the pool page says '
   items = await attention(request);
   expect(kinds(items)).toContain("ingress:keeper_stalled");
   expect(items.find((i) => i.kind === "keeper_stalled")!.severity).toBe("action");
-  await visit(s, "/overview");
+  await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   const stalled = page.locator('li.attn[data-kind="keeper_stalled"]');
   await expect(stalled).toHaveCount(1);

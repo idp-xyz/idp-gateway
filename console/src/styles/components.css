@@ -103,6 +103,10 @@ button:disabled { opacity: 0.6; cursor: default; }
 .notice-text { flex: 1 1 18rem; min-width: 0; overflow-wrap: anywhere; }
 .notice .btn { background: var(--c-panel); color: var(--tone); border-color: var(--tone); }
 .notice-icon { font-weight: 700; }
+/* 刚才做了什么：贴在顶栏下面，滚到哪里都看得见，看完可以关掉 */
+.write-result { position: sticky; top: 3.75rem; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); max-height: 50vh; overflow-y: auto; border-radius: var(--r-md); background: var(--c-panel); box-shadow: 0 4px 16px rgb(0 0 0 / 0.14); padding-right: var(--s-3); }
+.write-result > .notice { flex: 1 1 20rem; }
+@media (max-width: 56rem) { .write-result { top: 0; } }
 .tech { font-size: var(--fs-sm); color: var(--c-text-2); }
 .tech > summary { display: flex; align-items: center; min-height: var(--target-min); cursor: pointer; width: fit-content; }
 .tech pre { margin-top: var(--s-1); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -157,7 +161,7 @@ meter, progress { width: 100%; max-width: 16rem; height: 0.625rem; accent-color:
 .split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); align-items: start; }
 .split > * { min-width: 0; }
 @media (min-width: 90rem) { .split { grid-template-columns: minmax(0, 1fr) 20rem; } }
-@media (min-width: 70rem) { .split.split-rule { grid-template-columns: minmax(0, 1fr) 22rem; } .rule-aside { position: sticky; top: var(--s-4); } }
+@media (min-width: 70rem) { .split.split-rule { grid-template-columns: minmax(0, 1fr) 22rem; } .rule-aside { position: sticky; top: 4.25rem; } }
 @media (min-width: 70rem) and (max-width: 89.99rem) { .split:not(.split-rule) { grid-template-columns: minmax(0, 1fr); } }
 
 /* 「点下去会发生什么」 */
@@ -178,6 +182,7 @@ dialog.modal::backdrop { background: rgba(10, 12, 16, 0.55); }
 .pool-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); }
 .pool-head > div:nth-child(2) { flex: 1 1 18rem; min-width: 0; }
 .checks { list-style: none; margin: 0; padding: 0; }
+@media (min-width: 80rem) { .checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .check-row { display: grid; grid-template-columns: 5.5rem 7rem minmax(0, 1fr); gap: var(--s-1) var(--s-3); align-items: start; padding: var(--s-2) 1.125rem; border-top: 1px solid var(--c-line-soft); }
 .check-name { font-weight: 600; }
 .check-text { overflow-wrap: anywhere; }
@@ -236,13 +241,12 @@ tr.missing-row td, tr.missing-row:hover td { background: var(--c-warn-bg); color
 /* 列表加详情：宽屏时详情在右边并跟着滚动，窄屏时在列表下面 */
 .req-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); align-items: start; }
 .req-filter { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s-3) var(--s-4); }
-.req-filter > .field:first-child { flex: 0 1 14rem; }
 .req-search { flex: 1 1 18rem; }
 .field-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--s-2); }
 .req-split > * { min-width: 0; }
 @media (min-width: 90rem) {
   .req-split.has-detail { grid-template-columns: minmax(0, 1fr) 24rem; }
-  .req-detail { position: sticky; top: var(--s-4); max-height: calc(100vh - 2rem); overflow-y: auto; }
+  .req-detail { position: sticky; top: 4.25rem; max-height: calc(100vh - 5.25rem); overflow-y: auto; }
 }
 .req-detail { display: flex; flex-direction: column; gap: var(--s-3); }
 .req-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); color: var(--c-text-2); }
@@ -260,6 +264,12 @@ tr.missing-row td, tr.missing-row:hover td { background: var(--c-warn-bg); color
 .fields dt { color: var(--c-text-2); }
 .fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1); }
 .req-actions { gap: var(--s-2); }
+/* 拦下它的是哪一条、能做什么：紧跟在结论后面 */
+.remedy { display: flex; flex-direction: column; gap: var(--s-1); padding: var(--s-3); border: 1px solid var(--c-line-strong); border-left: 3px solid var(--c-blocked); border-radius: var(--r-md); overflow-wrap: anywhere; }
+.remedy .row { gap: var(--s-2); margin-top: var(--s-1); }
+.cell-links { display: flex; flex-wrap: wrap; gap: 0 var(--s-3); }
+.found-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-1); }
+.found-list li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); overflow-wrap: anywhere; }
 
 /* ---- 池页：路由、发布历史、Fabric（ADR-0032 工作包 5） ---- */
 /* 路径、名字、后端这类长值在表里折行，不省略也不横向滚：要读全 */
@@ -378,3 +388,30 @@ dialog.modal:has(.bd-wide) { width: min(64rem, calc(100vw - 2rem)); }
 .bd-partline > p { flex: 1 1 14rem; min-width: 0; margin: 0; }
 .bd-sentinel { display: block; height: 1px; }
 .bd-copy-note { margin: 0; }
+
+/* 能排的列头：整个格子是按钮；没在排的那几列箭头淡一些 */
+.th-sort { display: inline-flex; align-items: center; gap: var(--s-1); min-height: var(--target-min); padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; font: inherit; }
+.th-sort:hover { color: var(--c-text); text-decoration: underline; }
+th[aria-sort] .th-sort { color: var(--c-text); font-weight: 600; }
+.th-arrow { color: var(--c-text-2); }
+.how > summary { width: fit-content; min-height: var(--target-min); line-height: var(--target-min); cursor: pointer; color: var(--c-accent); }
+.how-to { margin: var(--s-2) 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: var(--s-1); max-width: 44rem; }
+.req-status { font-size: var(--fs-md); }
+.form-more { font-size: var(--fs-sm); }
+.event-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s-4); }
+.event-foot > .raw[open] { flex: 1 0 100%; min-width: 0; }
+
+/* ---- 手机 ---- */
+table.requests.is-narrow { min-width: 0; }
+.is-narrow col.c-result { width: 7.5rem; }
+.is-narrow .req-more { padding-left: var(--s-1); font-variant-numeric: tabular-nums; }
+@media (max-width: 40rem) {
+  .seg { padding: 0 0.5rem; }
+  .chips { gap: 0.375rem; }
+  .chip { padding: 0 var(--s-2); font-size: var(--fs-sm); }
+  .chip-count { margin-left: var(--s-1); }
+  .field-head .hint { display: none; }
+  .req-search { flex: 1 1 60%; }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2); }
+  table.callers td:first-child { max-width: 10rem; }
+}

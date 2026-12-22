@@ -13,8 +13,9 @@ test("loading: the frame and a skeleton come first, then the data replaces it", 
   await expect(page.locator(".side-nav")).toBeVisible({ timeout: 6000 });
   await expect(page.locator("[aria-busy=true] .skeleton").first()).toBeVisible();
   await shot(page, "overview", "light", 1440, "slow-overview");
-  await expect(page.locator("[aria-busy=true]")).toHaveCount(0, { timeout: 6000 });
-  await expect(page.getByRole("link", { name: "wanbexpress" })).toBeVisible();
+  // 池先出来，图上的细节（封禁、发布、在用的路由）再一批批到：路由要等发布列表
+  await expect(page.locator("[aria-busy=true]")).toHaveCount(0, { timeout: 12_000 });
+  await expect(page.getByRole("button", { name: "wanbexpress", exact: true })).toBeVisible();
   await expectClean(s);
 });
 
@@ -43,7 +44,7 @@ test("empty: every page says there is nothing, in words", async ({ page, context
 test("poolDown: the unreachable pool says so once at the top, its cells say 'not readable', the others carry on; the raw text is in the technical details", async ({ page, context }) => {
   const s = await start(page, context, "poolDown");
   await page.setViewportSize({ width: 1440, height: 900 });
-  await visit(s, "/overview");
+  await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   // 同一件事只说一遍：「需要处理」里有一项「看守读不到」，所以没有另一条总的提示
   await expect(page.getByText("sfintl 的看守读不到")).toHaveCount(1);
@@ -81,7 +82,7 @@ test("poolDown: the unreachable pool says so once at the top, its cells say 'not
 
 test("poolDown, just started: no 'keeper down' item yet, so the one sentence is a notice above the table", async ({ page, context }) => {
   const s = await start(page, context, "poolDownFresh");
-  await visit(s, "/overview");
+  await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   await expect(page.getByText(/读不到 sfintl 的状态/)).toHaveCount(1);
   await expect(page.getByText("sfintl 的看守读不到")).toHaveCount(0);
@@ -90,7 +91,7 @@ test("poolDown, just started: no 'keeper down' item yet, so the one sentence is 
 
 test("limiterDown: the limiter's pages say what is unreadable and offer a retry", async ({ page, context }) => {
   const s = await start(page, context, "limiterDown");
-  await visit(s, "/overview");
+  await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   await expect(page.getByText("ingress 的限流服务读不到")).toHaveCount(1);
   await expect(page.getByRole("row", { name: /ingress/ }).getByText("读不到")).toHaveCount(1);
@@ -140,7 +141,7 @@ test("backend goes away while the page is open: said once at the top, the blocks
   await context.addCookies([{ name: "idp_stub", value: `normal.${s.id}`, url: "http://127.0.0.1:19290" }]);
   await page.getByRole("alert").getByRole("button", { name: "重试" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "wanbexpress" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "wanbexpress", exact: true })).toBeVisible();
   await expectClean(s, { networkNoise: true });
 });
 

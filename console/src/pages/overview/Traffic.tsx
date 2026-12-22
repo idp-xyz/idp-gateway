@@ -4,12 +4,12 @@ import { useId } from "react";
 import type { Failure, StatsReport } from "../../api";
 import { hrefOf } from "../../router";
 import { useCallerNames } from "../../names";
-import { Loading, LoadError, Notice, Segmented, Time, fmtClock, fmtShort } from "../../ui";
-import { RANGES, availability, barTitle, barsOf, blockedLine, dataUntil, gapRuns, granularityText, n0, niceMax, pct, ticksOf, type Bar, type RangeId } from "./traffic";
+import { Loading, LoadError, Notice, Time, fmtClock, fmtShort } from "../../ui";
+import { availability, barTitle, barsOf, blockedLine, dataUntil, gapRuns, granularityText, n0, niceMax, pct, ticksOf, type Bar } from "./traffic";
 
 export type TrafficState = { stats: StatsReport | null; error: Failure | null };
 
-export function Traffic({ state, range, onRange, onRetry }: { state: TrafficState; range: RangeId; onRange: (r: RangeId) => void; onRetry: () => void }) {
+export function Traffic({ state, onRetry }: { state: TrafficState; onRetry: () => void }) {
   const { stats, error } = state;
   // 控制台没有配流量读口（404）：一句话，不是出错。
   if (error && error.status === 404 && !stats) {
@@ -22,10 +22,7 @@ export function Traffic({ state, range, onRange, onRetry }: { state: TrafficStat
   }
   return (
     <section className="stack" aria-labelledby="traffic-h">
-      <div className="panel-title traffic-head">
-        <h2 id="traffic-h">流量</h2>
-        <Segmented legend="时间范围" name="traffic-range" value={range} onChange={onRange} options={RANGES.map((r) => ({ id: r.id, label: r.label }))} />
-      </div>
+      <h2 id="traffic-h">流量</h2>
       {error && !stats ? <LoadError what="流量数字" error={error} onRetry={onRetry} /> : null}
       {error && stats ? <p className="muted" role="status">流量数字这一次没刷新成功，下面是上一次读到的。<button type="button" className="btn btn-link" onClick={onRetry}>重试</button></p> : null}
       {!stats && !error ? <Loading label="正在读取流量数字" lines={3} /> : null}
@@ -71,6 +68,8 @@ function Kpis({ s, avail, reason, until }: { s: StatsReport; avail: boolean; rea
   );
   const blocked = sum.classes ? sum.classes.blocked + sum.classes.unauthenticated : 0;
   const forwardedNone = sum.forwarded === 0;
+  // 图上的「停下」是所有没转给后端的；这里只数判定拒绝和令牌没过的。差的那些写出来，两个数才对得上
+  const unrouted = Math.max(0, (sum.requests ?? 0) - (sum.forwarded ?? 0) - blocked);
   const p95 = sum.latency.p95_ms;
   const tile = (id: string, label: string, value: string | null, sub: string, hint?: string) => (
     <div className="kpi" data-kpi={id}>
@@ -97,7 +96,7 @@ function Kpis({ s, avail, reason, until }: { s: StatsReport; avail: boolean; rea
         reqs === null ? null : forwardedNone || p95 === null ? "—" : sum.latency.p95_capped ? "超过 10 秒" : `${n0(Math.round(p95))} ms`,
         forwardedNone || p95 === null ? "没有转给后端的请求" : `只算转给后端的请求${sum.latency.p50_ms !== null ? `；P50 ${n0(Math.round(sum.latency.p50_ms))} ms` : ""}`,
       )}
-      {tile("blocked", "被拦下的", reqs === null ? null : n0(blocked), blocked === 0 ? "没有被拦下的请求" : blockedLine(s) || "限流、封禁、授权拒绝、令牌没过")}
+      {tile("blocked", "被拦下的", reqs === null ? null : n0(blocked), blocked === 0 ? "没有被拦下的请求" : blockedLine(s) || "限流、封禁、授权拒绝、令牌没过", unrouted > 0 ? `另有 ${n0(unrouted)} 个没匹配到路由之类，也没转给后端；图上的「停下」把它们也算在内` : undefined)}
     </div>
   );
 }

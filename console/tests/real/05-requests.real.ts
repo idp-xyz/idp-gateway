@@ -63,6 +63,13 @@ async function search(page: Page, q: string) {
   await expect(page).toHaveURL(new RegExp(`q=${encodeURIComponent(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
 }
 
+// 按编号搜、只有一条时页面自己就打开了它；再点一下会收起来
+async function openFirst(page: Page) {
+  const first = rowsOf(page).first().locator(".req-pick");
+  await expect(first).toBeVisible();
+  if ((await first.getAttribute("aria-pressed")) !== "true") await first.click();
+}
+
 test("the real judgements, all of them, are found by opening the page, in words: no 'not catalogued' mark, no raw code, in the rows or in the detail", async ({ page, context, request }) => {
   judged = await generate(request);
   console.log("real decisions: " + JSON.stringify(Object.fromEntries(Object.entries(judged).map(([k, v]) => [k, `${v.status} ${v.reason || "-"}`]))));
@@ -166,7 +173,7 @@ test("a real rate-limited request: the words, the steps and the fields are the o
   await search(page, judged["ingress limited"].decision_id);
   await expect(rowsOf(page)).toHaveCount(1);
   await expect(rowsOf(page).first()).toContainText("429 被限流");
-  await rowsOf(page).first().locator(".req-pick").click();
+  await openFirst(page);
   const d = detailOf(page);
   await expect(d.locator(".verdict")).toContainText(/^被限流：超过了额度规则「.+」的上限，限流服务拒绝了请求（429）。请求没有转给后端。$/);
   expect(await stepTitles(page)).toEqual(["网关收到请求", "限流判定：拒绝", "没有转给后端", "总共 3 毫秒"]);
@@ -175,7 +182,8 @@ test("a real rate-limited request: the words, the steps and the fields are the o
   await expect(d.locator(".fields")).toContainText(judged["ingress limited"].decision_id);
   await d.getByText("原始记录（JSON）").click();
   await expect(d.locator("pre")).toContainText('"result": "DENY"');
-  await expect(d.getByRole("link", { name: "封禁此调用方…" })).toBeVisible(); // 操作员
+  await expect(d.getByRole("button", { name: "封禁此调用方…" })).toBeVisible(); // 操作员
+  await expect(d.getByRole("region", { name: "限流的规则" })).toContainText(/每(秒|分钟|小时| \d+ 秒)/); // 真的规则，写成话
   await expectClean(s);
 });
 
@@ -185,19 +193,20 @@ test("a real request refused by gateway-authz: the words, the steps, account and
   await waitContent(page, "requests");
   await search(page, judged["egress account revoked"].decision_id);
   await expect(rowsOf(page)).toHaveCount(1);
-  await rowsOf(page).first().locator(".req-pick").click();
+  await openFirst(page);
   let d = detailOf(page);
   await expect(d.locator(".verdict")).toHaveText("出站被拒绝：账户已被停用。请求没有转给承运商。");
   expect(await stepTitles(page)).toEqual(["网关收到请求", "授权判定：拒绝", "没有转给承运商", "总共 7 毫秒"]);
   await expect(d.locator('[data-step="decision-0"]')).toContainText("账户已被停用");
   await expect(d.locator(".fields")).toContainText("acct-2");
   await expect(d.locator(".fields")).toContainText("tracking.get");
-  await expect(d.getByRole("link", { name: /封禁此调用方/ })).toHaveCount(0);
+  await expect(d.getByRole("button", { name: /封禁此调用方/ })).toHaveCount(0);
   // 带 trace id 的：按 trace id 找，找得到它自己和另一个带着同一个 trace id 的请求
   await page.getByLabel("搜索", { exact: true }).fill("");
   await page.getByLabel("搜索", { exact: true }).press("Enter");
   await search(page, judged["egress allow"].decision_id);
-  await rowsOf(page).first().locator(".req-pick").click();
+  await expect(rowsOf(page)).toHaveCount(1);
+  await openFirst(page);
   d = detailOf(page);
   await expect(d.locator(".fields")).toContainText(TRACE);
   await d.getByRole("button", { name: "按 trace id 找" }).click();
@@ -219,16 +228,17 @@ test("a request that matched no route has a gateway line and no decision; a deci
   expect(await stepTitles(page)).toEqual(["网关收到请求", "有没有转给后端：不知道", "总共 1 毫秒"]);
   await search(page, "dec-no-gateway-line");
   await expect(rowsOf(page)).toHaveCount(1);
-  await rowsOf(page).first().locator(".req-pick").click();
+  await openFirst(page);
   expect(await stepTitles(page)).toEqual(["没有对应的网关行", "限流判定：拒绝", "没有转给后端"]);
   await expect(detailOf(page).locator(".verdict")).toContainText("被封禁：");
   await search(page, "dec-workload");
   await expect(rowsOf(page)).toHaveCount(1);
   await expect(rowsOf(page).first()).toContainText("网关身份没过");
-  await rowsOf(page).first().locator(".req-pick").click();
+  await openFirst(page);
   await expect(detailOf(page).locator(".verdict")).toContainText("来问限流服务的不是网关");
   await search(page, "dec-real-502");
-  await rowsOf(page).first().locator(".req-pick").click();
+  await expect(rowsOf(page)).toHaveCount(1);
+  await openFirst(page);
   await expect(detailOf(page).locator(".verdict")).toContainText("这是写操作（PUT），结果未知");
   expect(await detailOf(page).locator(".step-title").allInnerTexts()).toEqual(["网关收到请求", "限流判定：放行", "已转给后端", "总共 9 毫秒"]);
   await expect(page.locator("table.requests").getByText("未收录")).toHaveCount(0);
@@ -243,7 +253,7 @@ test("the old audit bookmark finds a real gateway-authz decision by its id on th
   await expect(page).toHaveURL(/#\/requests\?.*pool=wanbexpress/);
   await expect(page).toHaveURL(/class=blocked/);
   await expect(rowsOf(page)).toHaveCount(1);
-  await rowsOf(page).first().locator(".req-pick").click();
+  await openFirst(page);
   await expect(detailOf(page).locator(".verdict")).toHaveText("出站被拒绝：这个租户没有被授权。请求没有转给承运商。");
   await expectClean(s);
 });

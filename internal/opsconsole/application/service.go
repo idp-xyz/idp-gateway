@@ -160,7 +160,7 @@ type OverviewReport struct {
 // Report 看一遍所有池，并算出「需要处理」。这一次对看守的抓取也记进样本（history.go）。
 func (s *Service) Report(ctx context.Context) OverviewReport {
 	pools := s.Overview(ctx)
-	return OverviewReport{Pools: pools, Attention: s.Attention(pools, s.Clock.Now())}
+	return OverviewReport{Pools: pools, Attention: s.Attention(ctx, pools, s.Clock.Now())}
 }
 
 // SampleKeepers 只抓各池的看守并记下样本，不读证书和限流服务。cmd/gateway-console 隔一阵叫它一次，

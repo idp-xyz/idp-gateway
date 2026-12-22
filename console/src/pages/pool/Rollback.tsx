@@ -4,6 +4,7 @@
 import { FormEvent, useRef, useState } from "react";
 import { getReleaseDiff, rollbackPool, type PoolOverview, type ReleaseDiff, type ReleaseView } from "../../api";
 import { Field, Modal, Notice, Time, Trunc } from "../../ui";
+import { ExpiredNotice } from "../../writeui";
 import { DiffLists, diffTotal } from "./Diff";
 import { ReadFailed, Skeleton, useRead } from "./read";
 import { classifyRollback, noteBytes, NOTE_MAX_BYTES, reasonBytes, reasonRoom, type RollbackOutcome } from "./rollbackwords";
@@ -42,6 +43,7 @@ function RollbackForm({ pool, target, current, sub, busy, setBusy, onClose, onOu
   const [diff, retry] = useRead<ReleaseDiff>(() => getReleaseDiff(pool, target.number, current.number), [pool, target.number, current.number]);
   const [reason, setReason] = useState("");
   const [blank, setBlank] = useState(false);
+  const [expired, setExpired] = useState(false);
   const input = useRef<HTMLInputElement>(null);
 
   const trimmed = reason.trim();
@@ -60,6 +62,8 @@ function RollbackForm({ pool, target, current, sub, busy, setBusy, onClose, onOu
     setBusy(true);
     const r = await rollbackPool({ pool, to: target.number, expect_current: current.number, reason: trimmed });
     setBusy(false);
+    setExpired(!r.ok && r.status === 401);
+    if (!r.ok && r.status === 401) return;
     onOutcome(classifyRollback(r, target.number));
   }
 
@@ -114,6 +118,7 @@ function RollbackForm({ pool, target, current, sub, busy, setBusy, onClose, onOu
       </Field>
       {tooLong ? <Notice tone="alarm">理由太长：加上你的名字之后写不进发布历史的备注，超出 {over} 个字节。请缩短。</Notice> : null}
       {blank ? <Notice tone="alarm">要写理由。它会记进发布历史和修改记录。</Notice> : null}
+      <ExpiredNotice show={expired} again="确认回滚" />
       {busy ? (
         <p role="status" data-rollback="waiting">正在回滚：看守在换上去并等网关报告，通常要几秒，最多约一分半。请不要关掉这个页面。</p>
       ) : null}

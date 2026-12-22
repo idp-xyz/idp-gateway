@@ -65,7 +65,7 @@ export function classifyWrite(f: Failure, what: string): WriteProblem {
       todo: "去列表里看一眼再决定要不要重做。",
     };
   }
-  if (f.status === 401) return { kind: "expired", tone: "alarm", reread: false, title: "登录已过期", text: "刷新页面重新登录之后再试；这次没有改。" };
+  if (f.status === 401) return { kind: "expired", tone: "alarm", reread: false, title: "登录已过期", text: "这次没有改，填的内容还在。重新登录之后回到这里再点一次。" };
   if (f.status === 403) return { kind: "forbidden", tone: "alarm", reread: false, title: "没有权限", text: lookup("console_error", error || "forbidden").text + "。这次没有改。" };
   if (f.status === 409) {
     if (error === "version_conflict") {

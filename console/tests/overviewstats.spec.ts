@@ -28,7 +28,7 @@ async function open(page: Page, context: Parameters<typeof start>[1], scenario: 
 }
 
 test("normal: four numbers, a chart with its table, the backends and the busiest callers - and they add up", async ({ page, context }) => {
-  const s = await open(page, context, "normal");
+  const s = await open(page, context, "normal", "/overview?view=table");
   // 请求数：有数；成功的比例注明按 HTTP 状态算；P95 只算转给后端的；被拦下的下面一行拆开
   const total = nums(await kpi(page, "requests").locator(".kpi-value").innerText());
   expect(total).toBeGreaterThan(1000);
@@ -36,8 +36,10 @@ test("normal: four numbers, a chart with its table, the backends and the busiest
   await expect(kpi(page, "success")).toContainText("按 HTTP 状态算");
   await expect(kpi(page, "p95").locator(".kpi-value")).toHaveText(/^\d[\d,]* ms$/);
   await expect(kpi(page, "p95")).toContainText("只算转给后端的请求");
-  await expect(kpi(page, "blocked").locator(".kpi-sub")).toContainText("被限流");
-  await expect(kpi(page, "blocked").locator(".kpi-sub")).not.toContainText("RATE_LIMITED");
+  await expect(kpi(page, "blocked").locator(".kpi-sub").first()).toContainText("被限流");
+  await expect(kpi(page, "blocked")).not.toContainText("RATE_LIMITED");
+  // 与图上「停下」的差多少、为什么，写在这里
+  await expect(kpi(page, "blocked").locator(".kpi-sub").nth(1)).toContainText("图上的「停下」把它们也算在内");
   // 每个数下面「数据到 HH:MM」，最近几分钟还会变
   for (const id of ["requests", "success", "p95", "blocked"]) await expect(kpi(page, id).locator(".kpi-note")).toHaveText(/数据到 \d\d:\d\d，最近几分钟还会变/);
   // 图：每根柱有 <title>；柱子的数加起来是请求数；表格里同样的数
@@ -168,7 +170,7 @@ test("empty: listening but nothing came is a real 0, with 'no requests', not 'no
 test("the stats read path answers 404 (the console was started without it): one sentence, no error, the rest of the page is as usual", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await page.route("**/ops/v1/stats*", (r) => r.fulfill({ status: 404, contentType: "application/json", body: '{"error":"not_found"}' }));
-  await visit(s, "/overview");
+  await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   await expect(page.locator('[data-state="not-configured"]')).toContainText("没有配置流量数字");
   await expect(page.getByRole("alert")).toHaveCount(0);
@@ -181,7 +183,7 @@ test("the stats read path fails: one sentence with a retry, the rest of the page
   const s = await start(page, context, "normal");
   let fail = true;
   await page.route("**/ops/v1/stats*", (r) => (fail ? r.fulfill({ status: 502, contentType: "application/json", body: '{"error":"downstream_unreachable"}' }) : r.fallback()));
-  await visit(s, "/overview");
+  await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   const alert = page.getByRole("alert").filter({ hasText: "读不到流量数字" });
   await expect(alert).toBeVisible();

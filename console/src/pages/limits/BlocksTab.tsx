@@ -1,19 +1,20 @@
 // 封禁标签：左边是正在拦截的，右边（窄屏时在下面）是新增封禁；解封是一个确认框。照 docs/design/console-v2-prototype/Limits.dc.html。
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { addBlock, getBlocks, getStats, removeBlock, type Block, type Failure } from "../../api";
 import { useCallerNames } from "../../names";
+import { hrefOf } from "../../router";
 import { availability, n0 } from "../overview/traffic";
 import { fmtClock } from "../../time";
 import { lookup } from "../../wording";
 import { classifyWrite, type WriteProblem } from "../../writes";
-import { WriteResult } from "../../writeui";
+import { ExpiredNotice, WriteResult } from "../../writeui";
 import { Badge, Field, LoadError, Loading, Modal, Notice, Segmented, Time, Trunc, ago, fromLocalInput, toLocalInput, until, type Ctx } from "../../ui";
 
-const KIND_WORD = { subject: "调用方", tenant: "租户" } as const;
+export const KIND_WORD = { subject: "调用方", tenant: "租户" } as const;
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 
-type Preset = "1h" | "24h" | "7d" | "never" | "custom";
-const PRESETS: { id: Preset; label: string; ms?: number; line: string }[] = [
+export type Preset = "1h" | "24h" | "7d" | "never" | "custom";
+export const PRESETS: { id: Preset; label: string; ms?: number; line: string }[] = [
   { id: "1h", label: "1 小时", ms: 3600_000, line: "1 小时后自动解封" },
   { id: "24h", label: "24 小时", ms: 24 * 3600_000, line: "24 小时后自动解封" },
   { id: "7d", label: "7 天", ms: 7 * 24 * 3600_000, line: "7 天后自动解封" },
@@ -47,6 +48,9 @@ export function BlocksTab({ ctx, pool, params }: { ctx: Ctx; pool: string; param
     setProblem(p);
     if (!p || p.reread) void load();
   }
+  // 表单等封禁表第一次有了结果再出现：窄一点的屏上它在表下面，先出来会被表推下去。出现过就一直在，重读的时候填到一半的不丢
+  const settled = useRef(false);
+  if (blocks || error) settled.current = true;
 
   return (
     <>
@@ -59,16 +63,17 @@ export function BlocksTab({ ctx, pool, params }: { ctx: Ctx; pool: string; param
           {blocks === null ? null : blocks.length === 0 ? (
             <p className="empty">{pool} 上没有封禁。</p>
           ) : (
-            <BlockTable blocks={blocks} canWrite={ctx.canWrite} onRemove={setRemoving} />
+            <BlockTable pool={pool} blocks={blocks} canWrite={ctx.canWrite} onRemove={setRemoving} />
           )}
           {blocks && blocks.some((b) => !b.expired && Date.now() - new Date(b.at).getTime() > WEEK_MS) ? (
             <p className="muted">封了超过 7 天的会标出来，提醒回头看一眼还要不要封。</p>
           ) : null}
         </section>
-        {ctx.canWrite ? (
+        {ctx.canWrite && settled.current ? (
           <AddForm
             key={params.toString() + pool}
             pool={pool}
+            blocks={blocks ?? []}
             initial={{ kind: params.get("kind") === "tenant" ? "tenant" : "subject", value: params.get("value") ?? "", backend: params.get("backend") ?? "" }}
             onStart={() => {
               setDone("");
@@ -91,7 +96,7 @@ export function BlocksTab({ ctx, pool, params }: { ctx: Ctx; pool: string; param
   );
 }
 
-function BlockTable({ blocks, canWrite, onRemove }: { blocks: Block[]; canWrite: boolean; onRemove: (b: Block) => void }) {
+function BlockTable({ pool, blocks, canWrite, onRemove }: { pool: string; blocks: Block[]; canWrite: boolean; onRemove: (b: Block) => void }) {
   const names = useCallerNames();
   return (
     <div className="panel panel-flush table-wrap">
@@ -126,6 +131,10 @@ function BlockTable({ blocks, canWrite, onRemove }: { blocks: Block[]; canWrite:
                     <Trunc value={b.value} size="md" copy label="对象" />
                   )}
                   <span className="cell-sub">{KIND_WORD[b.kind] ?? b.kind} · {b.backend ? `只封后端 ${b.backend}` : "所有后端"}</span>
+                  <span className="cell-sub cell-links">
+                    <a className="link-inline" href={hrefOf("requests", { pool, q: b.value, class: "blocked", range: "24h" })}>被拦下的请求<span className="sr-only">：{named?.name ?? b.value}</span></a>
+                    {b.kind === "subject" ? <a className="link-inline" href={hrefOf("overview", { sel: `caller:${pool}:${b.value}` })}>在图上看<span className="sr-only">：{named?.name ?? b.value}</span></a> : null}
+                  </span>
                 </td>
                 <td>
                   <Trunc value={b.reason} size="md" />
@@ -165,7 +174,7 @@ function BlockTable({ blocks, canWrite, onRemove }: { blocks: Block[]; canWrite:
   );
 }
 
-function AddForm({ pool, initial, onStart, onFinished }: { pool: string; initial: { kind: "subject" | "tenant"; value: string; backend: string }; onStart: () => void; onFinished: (text: string, p: WriteProblem | null) => void }) {
+function AddForm({ pool, blocks, initial, onStart, onFinished }: { pool: string; blocks: Block[]; initial: { kind: "subject" | "tenant"; value: string; backend: string }; onStart: () => void; onFinished: (text: string, p: WriteProblem | null) => void }) {
   const [kind, setKind] = useState<"subject" | "tenant">(initial.kind);
   const [value, setValue] = useState(initial.value);
   const [scope, setScope] = useState<"all" | "one">(initial.backend ? "one" : "all");
@@ -203,6 +212,8 @@ function AddForm({ pool, initial, onStart, onFinished }: { pool: string; initial
   const target = value.trim() ? `${word} ${value.trim()}` : `这个${word}`;
   const only = scope === "one" && backend.trim() ? backend.trim() : "";
   const p = PRESETS.find((x) => x.id === preset)!;
+  // 已经封着（所有后端的，或同一个后端的）：再封一次会被拒绝，先说出来
+  const already = blocks.find((b) => !b.expired && b.kind === kind && b.value === value.trim() && (!b.backend || b.backend === only));
   const customAt = fromLocalInput(custom);
   const expiryLine = preset === "custom" ? (customAt ? `${customAt.getMonth() + 1} 月 ${customAt.getDate()} 日 ${toLocalInput(customAt).slice(11)} 自动解封` : "还没有选解封的时间") : p.line;
 
@@ -277,6 +288,11 @@ function AddForm({ pool, initial, onStart, onFinished }: { pool: string; initial
             <li>{expiryLine}。</li>
           </ul>
         </div>
+        {already ? (
+          <Notice tone="warn">
+            <strong>{target} 已经封着了：</strong>{already.backend ? `只封后端 ${already.backend}` : "所有后端"}，{already.by} 在 <Time iso={already.at} short /> 封的，理由是「{already.reason}」。要改期限或理由，先解封再封。
+          </Notice>
+        ) : null}
         {formError ? <Notice tone="alarm">{formError}</Notice> : null}
         <div className="form-actions">
           <button type="submit" className="btn btn-primary">
@@ -312,11 +328,13 @@ function AddForm({ pool, initial, onStart, onFinished }: { pool: string; initial
   );
 }
 
-function RemoveDialog({ pool, block, onClose, onFinished }: { pool: string; block: Block | null; onClose: () => void; onFinished: (text: string, p: WriteProblem | null) => void }) {
+export function RemoveDialog({ pool, block, onClose, onFinished }: { pool: string; block: Block | null; onClose: () => void; onFinished: (text: string, p: WriteProblem | null) => void }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [expired, setExpired] = useState(false);
   useEffect(() => {
     setReason("");
+    setExpired(false);
   }, [block?.id]);
 
   async function send(e: FormEvent) {
@@ -325,6 +343,8 @@ function RemoveDialog({ pool, block, onClose, onFinished }: { pool: string; bloc
     setBusy(true);
     const r = await removeBlock({ pool, id: block.id, reason: reason.trim() });
     setBusy(false);
+    setExpired(!r.ok && r.status === 401);
+    if (!r.ok && r.status === 401) return;
     if (!r.ok) return onFinished("", classifyWrite(r, "解封"));
     onFinished(`已解封${KIND_WORD[block.kind]} ${block.value}，从下一个请求起不再被拦截。`, null);
   }
@@ -341,6 +361,7 @@ function RemoveDialog({ pool, block, onClose, onFinished }: { pool: string; bloc
           <Field label="理由（必填，会记进修改记录）">
             <input value={reason} maxLength={512} required data-autofocus="true" onChange={(e) => setReason(e.target.value)} />
           </Field>
+          <ExpiredNotice show={expired} again="确认解封" />
           <div className="form-actions">
             <button type="button" className="btn" disabled={busy} onClick={onClose}>
               取消

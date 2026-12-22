@@ -166,7 +166,7 @@ test("the changes filters are in the address: kind, pool, who, count", async ({ 
   await expect(page).toHaveURL(/who=ops-check/);
   await page.getByLabel("池", { exact: true }).selectOption("ingress");
   await expect(page).toHaveURL(/pool=ingress/);
-  await page.getByLabel("最多几条").selectOption("20");
+  await page.getByLabel("最多读几条").selectOption("20");
   await expect(page).toHaveURL(/limit=20/);
   await page.getByRole("radio", { name: "池回滚", exact: true }).check();
   await expect(page).toHaveURL(/kind=rollback/);
@@ -176,7 +176,7 @@ test("the changes filters are in the address: kind, pool, who, count", async ({ 
   await expect(page.getByRole("radio", { name: "封禁", exact: true })).toBeChecked();
   await expect(page.getByLabel("池", { exact: true })).toHaveValue("ingress");
   await expect(page.getByLabel("谁", { exact: true })).toHaveValue("ops-check");
-  await expect(page.getByLabel("最多几条")).toHaveValue("20");
+  await expect(page.getByLabel("最多读几条")).toHaveValue("20");
 });
 
 // 出站审计并进了请求页：旧书签落到第一个出站池，旧参数变成搜索词和结果类别，对不上的丢掉。
@@ -227,14 +227,16 @@ test("old #/requests bookmarks with subject, backend, decision_id and status sti
   await expect(page.getByRole("button", { name: "继续加载更早的" })).toBeVisible();
 });
 
-test("'block this caller' in the detail of a request opens the limits page with the form filled in", async ({ page, context }) => {
+test("a link to the block form fills it in, and says so when the caller is already blocked", async ({ page, context }) => {
   const s = await start(page, context, "normal");
-  await visit(s, "/requests?pool=ingress");
-  await waitContent(page, "requests");
-  await page.getByRole("row", { name: /压测脚本/ }).locator(".req-pick").click();
-  await page.getByRole("link", { name: "封禁此调用方…" }).click();
+  await visit(s, "/limits?pool=ingress&tab=blocks&kind=subject&value=load-test-client");
   await settledHeading(page, "限流与封禁");
   await expect(page.getByRole("tab", { name: "封禁" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByLabel("调用方的 id")).toHaveValue("load-test-client");
   await expect(page.getByRole("radio", { name: "不自动解封" })).toBeChecked();
+  await expect(page.getByRole("alert")).toContainText("调用方 load-test-client 已经封着了");
+  await expect(page.getByRole("alert")).toContainText("压测结束后忘记停");
+  // 只封一个后端的那条，不算「已经全封了」
+  await page.getByLabel("调用方的 id").fill("b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab");
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });

@@ -63,7 +63,8 @@ export type AttentionKind =
   | "limiter_unreachable"
   | "limiter_limits_load_failed"
   | "blocks_stale"
-  | "log_collection_down";
+  | "log_collection_down"
+  | "backend_errors";
 // action：要处理；watch：要留意。
 export type Severity = "action" | "watch";
 export type AttentionItem = {

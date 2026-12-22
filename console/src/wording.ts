@@ -1,5 +1,5 @@
 // 对照表和写话的纯函数（ADR-0032 决策 2、5、12）。不依赖 React 与浏览器接口：单元测试（tests/wording.spec.ts）直接引用它。
-// 码到话的几张表在 wording.json，「需要处理」的十七种在下面的 ATTENTION；tests/contracts/test_console_wording.py 从 Go 源码里找出
+// 码到话的几张表在 wording.json，「需要处理」的十八种在下面的 ATTENTION；tests/contracts/test_console_wording.py 从 Go 源码里找出
 // 这些码，核对每一个在这里都有一句话。对照表里没有的码原样显示并带「未收录」标记（CodeText，见 ui.tsx），不悄悄吞掉。
 import table from "./wording.json" with { type: "json" };
 import type { AttentionItem, AttentionKind, ChangeEvent, Dimension, LimitRule, PoolOverview } from "./api";
@@ -66,13 +66,25 @@ export function whoText(rule: Pick<LimitRule, "key_dimensions" | "match">): stri
   return `${fixed.join("、")} 的${head}` + extra(each.slice(1));
 }
 
-// ---- 「需要处理」：十七种 ----
+// ---- 「需要处理」：十八种 ----
 
 export type AttentionText = { title: string; consequence?: string; detail?: string; list?: string[] };
 
 const num = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+// backend_errors 里过了阈值的后端，后端给的次序：出错比例高的在前。图上的后端也用它标记，和「需要处理」是同一份判断。
+export type ErringBackend = { backend: string; forwarded: number; errors: number; ratio: number };
+export function erringBackends(i: AttentionItem): ErringBackend[] {
+  if (i.kind !== "backend_errors" || !Array.isArray(i.facts.backends)) return [];
+  return (i.facts.backends as Record<string, unknown>[]).map((b) => ({ backend: str(b.backend) ?? "?", forwarded: num(b.forwarded) ?? 0, errors: num(b.errors) ?? 0, ratio: num(b.ratio) ?? 0 }));
+}
+// 出错比例到多少算什么：与后端 attention.go 的 backendErrors* 相同（所有者 2026-12-22 定的）。样本不够时不判断。
+export const ERROR_MIN = 20;
+export type ErrorLevel = "" | "watch" | "action";
+export const errorLevel = (forwarded: number, ratio: number): ErrorLevel => (forwarded < ERROR_MIN ? "" : ratio >= 0.2 ? "action" : ratio >= 0.05 ? "watch" : "");
+const percent = (v: number) => `${(v * 100).toFixed(v < 0.1 ? 1 : 0)}%`;
 
 const KEEPER_STOPS = "这期间池里的容器死了没有谁起回来，也没有谁对账。";
 
@@ -229,6 +241,17 @@ export const ATTENTION: Record<AttentionKind, (i: AttentionItem) => AttentionTex
             : "它的存活标记读不了，权限不对或者文件坏了。",
     };
   },
+  backend_errors: (i) => {
+    const bad = erringBackends(i);
+    const minutes = Math.round((num(i.facts.window_seconds) ?? 900) / 60);
+    const line = (b: ErringBackend) => `${percent(b.ratio)} 出错或超时（转给它 ${b.forwarded.toLocaleString("en-US")} 个，${b.errors.toLocaleString("en-US")} 个没成）`;
+    return {
+      title: bad.length === 1 ? `${i.pool} 的后端 ${bad[0].backend} ${percent(bad[0].ratio)} 的请求出错` : `${i.pool} 有 ${bad.length} 个后端在出错`,
+      consequence: "请求放行了，也转过去了，是后端自己答不上来或太慢。网关这边没有拦。",
+      list: bad.length > 1 ? bad.map((b) => `${b.backend}：${line(b)}。`) : undefined,
+      detail: `最近 ${minutes} 分钟${bad.length === 1 ? `：${line(bad[0])}` : ""}。`,
+    };
+  },
 };
 // END ATTENTION
 
@@ -239,7 +262,12 @@ export function attentionText(i: AttentionItem): AttentionText {
 export const KNOWN_ATTENTION_KINDS = (): string[] => Object.keys(ATTENTION);
 
 // 一件事该去哪看：池页，或限流与封禁。
-export function attentionLink(i: AttentionItem): { label: string; page: "pool" | "limits"; params: Record<string, string> } {
+// inbound：这一项的池是不是入口池（请求页按后端筛只对入口池有用：出站的行里写的是承运商，不是后端）。
+export function attentionLink(i: AttentionItem, inbound = false): { label: string; page: "pool" | "limits" | "requests"; params: Record<string, string> } {
+  if (i.kind === "backend_errors") {
+    const bad = erringBackends(i);
+    return { label: "看出错的请求", page: "requests", params: { pool: i.pool, class: "upstream_error", range: "15m", ...(inbound && bad.length === 1 ? { backend: bad[0].backend } : {}) } };
+  }
   if (i.kind === "blocks_stale") return { label: "看封禁", page: "limits", params: { pool: i.pool, tab: "blocks" } };
   if (i.kind === "limiter_limits_load_failed") return { label: "看额度规则", page: "limits", params: { pool: i.pool, tab: "rules" } };
   // 日志收集没在跑不属于哪一个池（pool 为空）：去它影响的第一个池。
@@ -305,7 +333,36 @@ export type EventText = {
   note?: { text: string; unknownCode?: string };
 };
 
-export function describeEvent(ev: ChangeEvent): EventText {
+// 这件事动的是哪个对象：页面据此给去处（在图上看、看它的请求……）。说不出来的（解封记录里没有写原来是谁）是 null。
+export type EventObject = { type: "caller" | "tenant" | "account" | "operation" | "rule" | "release"; id: string };
+export function eventObject(ev: ChangeEvent): EventObject | null {
+  const of = (type: EventObject["type"], id: string | undefined) => (id ? { type, id } : null);
+  switch (ev.operation) {
+    case "block.add":
+    case "block.remove": {
+      const row = asRow(ev.operation === "block.add" ? ev.after : ev.before);
+      const t = parseBlockTarget(ev.target);
+      const kind = str(row?.kind) ?? t?.kind;
+      return kind === "subject" || kind === "tenant" ? of(kind === "subject" ? "caller" : "tenant", str(row?.value) ?? t?.value) : null;
+    }
+    case "limits.upsert_rule":
+    case "limits.remove_rule":
+      return of("rule", ev.target);
+    case "account.revoke":
+    case "account.restore":
+      return of("account", ev.target);
+    case "operation.ban":
+    case "operation.unban":
+      return of("operation", ev.target);
+    case "pool.rollback":
+      return of("release", ev.target);
+    default:
+      return null;
+  }
+}
+
+// nameOf：调用方的编号换成名单里的名字；名单里没有的原样给回来。
+export function describeEvent(ev: ChangeEvent, nameOf: (id: string) => string = (id) => id): EventText {
   const done = ev.result === "ok";
   const want = (past: string, plan: string) => (done ? past : plan);
   const after = asRow(ev.after);
@@ -322,12 +379,12 @@ export function describeEvent(ev: ChangeEvent): EventText {
       const backend = after ? str(after.backend) ?? "" : t?.backend ?? "";
       const scope = backend ? `只封后端 ${backend}` : "所有后端";
       const tail = after ? `${scope}，${expiryText(str(after.at), str(after.expires_at))}` : scope;
-      what = `${want("封禁了", "想封禁")}${KIND_WORD[kind] ?? "对象"} ${value}（${tail}）`;
+      what = `${want("封禁了", "想封禁")}${KIND_WORD[kind] ?? "对象"} ${kind === "subject" ? nameOf(value) : value}（${tail}）`;
       break;
     }
     case "block.remove": {
       const value = str(before?.value);
-      what = value ? `${want("解封了", "想解封")}${KIND_WORD[str(before?.kind) ?? ""] ?? "对象"} ${value}` : `${want("解除了", "想解除")}一条封禁（${target}）`;
+      what = value ? `${want("解封了", "想解封")}${KIND_WORD[str(before?.kind) ?? ""] ?? "对象"} ${before?.kind === "subject" ? nameOf(value) : value}` : `${want("解除了", "想解除")}一条封禁（${target}）`;
       break;
     }
     case "limits.upsert_rule": {

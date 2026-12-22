@@ -11,6 +11,7 @@
 //   quiet          几乎没有流量：每分钟 0 到 2 个请求，多半是 0；池的最后一行是三天前。不跟一天里的高低走：每个格子每分钟有大约 2% 的机会是 1，
 //                  所以一天里任何时候都是这个样子（tests/stubstats.spec.ts 逐小时核过）
 //   empty          听着，但一个请求也没有：全是 0，调用方空
+//   backendErrors  最近 15 分钟 ingress 的 items 有四成出错，别的照常；总览里的那一项由 backendErrorItems 照后端的规则从同一批格子算出来
 // 数字是造的，不是任何环境的数。
 
 export const EDGES = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
@@ -96,11 +97,16 @@ function backendCell(poolName, pool, name, share, m, scale, noBackend = false) {
   return { backend: noBackend ? "" : name, noBackend, n, classes: [ok, blocked, upstream, unauth, other], e5xx: upstream, reasons, hist };
 }
 
-function minuteCell(poolName, m, scale) {
+function minuteCell(poolName, m, scale, failing) {
   const pool = POOLS[poolName];
   const cells = [];
   for (const [name, share] of pool.backends) {
     const c = backendCell(poolName, pool, name, share, m, scale);
+    if (c && failing && poolName === "ingress" && name === "items") {
+      const bad = Math.round((c.classes[0] + c.classes[2]) * 0.4);
+      c.classes[0] += c.classes[2] - bad;
+      c.classes[2] = c.e5xx = bad;
+    }
     if (c) cells.push(c);
   }
   const none = backendCell(poolName, pool, "", 0, m, scale, true);
@@ -178,6 +184,25 @@ function listening(scenario, now) {
   }
 }
 
+// 总览的 backend_errors（internal/opsconsole/application/attention.go 的 backendErrorItems）：最近 15 分钟，转过去不到 20 个不判断，5% 起要留意，20% 起要处理。
+export function backendErrorItems(scenario, now = Date.now()) {
+  if (scenario !== "backendErrors") return [];
+  const from = Math.floor((now - 15 * MINUTE) / MINUTE) * MINUTE;
+  return Object.keys(POOLS).flatMap((pool) => {
+    const sums = new Map();
+    for (let m = from; m < now; m += MINUTE)
+      for (const c of minuteCell(pool, m, 1, true)) {
+        if (c.noBackend) continue;
+        const s = sums.get(c.backend) ?? { backend: c.backend, forwarded: 0, errors: 0 };
+        s.forwarded += c.classes[0] + c.classes[2];
+        s.errors += c.classes[2];
+        sums.set(c.backend, s);
+      }
+    const backends = [...sums.values()].map((s) => ({ ...s, ratio: s.forwarded ? s.errors / s.forwarded : 0 })).filter((s) => s.forwarded >= 20 && s.ratio >= 0.05).sort((a, b) => b.ratio - a.ratio);
+    return backends.length ? [{ kind: "backend_errors", pool, severity: backends[0].ratio >= 0.2 ? "action" : "watch", facts: { window_seconds: 900, min_requests: 20, backends } }] : [];
+  });
+}
+
 export function stats(params, scenario, pool, now = Date.now()) {
   const bad = (detail) => ({ status: 400, body: { error: "bad_request", detail } });
   const time = (k) => {
@@ -219,7 +244,7 @@ export function stats(params, scenario, pool, now = Date.now()) {
   const cellOf = (poolName, m) => {
     const l = listened(m);
     if (l <= 0 || m >= now) return null; // 已经开始的分钟都有格子（不然每分钟头 10 秒，最后一格是 null，「全是 0」的情形就有一个 null）;
-    return { m, listenedMs: Math.min(l, MINUTE), settled: m + MINUTE <= settledUntil, backends: minuteCell(poolName, m, scale) };
+    return { m, listenedMs: Math.min(l, MINUTE), settled: m + MINUTE <= settledUntil, backends: minuteCell(poolName, m, scale, scenario === "backendErrors" && m >= now - 16 * MINUTE) };
   };
 
   const granularity = GRANULARITIES.find((g) => Math.ceil((to - from) / 1000 / g) <= MAX_POINTS) ?? GRANULARITIES.at(-1);

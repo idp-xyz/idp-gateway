@@ -1,4 +1,5 @@
-import { cloneElement, ReactElement, ReactNode, useEffect, useId, useRef, useState } from "react";
+import { cloneElement, createContext, ReactElement, ReactNode, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { lookup, type Section } from "./wording";
 import type { Failure, PoolOverview } from "./api";
 import { getSharedPool, setSharedPool, updateParams, type Page } from "./router";
@@ -197,6 +198,13 @@ export function TabPanel({ id, children }: { id: string; children: ReactNode }) 
   );
 }
 
+// 顶栏里放池下拉的位置（shell.tsx 的 Topbar 给出那个元素）。池是一页里所有东西的上一层，所以选池的地方每页都一样，不混在筛选条件里。
+export const ScopeSlot = createContext<HTMLElement | null>(null);
+export function PoolScope(props: { pools: PoolOverview[]; value: string; onChange: (v: string) => void }) {
+  const slot = useContext(ScopeSlot);
+  return slot ? createPortal(<PoolSelect {...props} />, slot) : null;
+}
+
 export function PoolSelect({ pools, value, onChange, allLabel }: { pools: PoolOverview[]; value: string; onChange: (v: string) => void; allLabel?: string }) {
   return (
     <Field label="池">
@@ -365,6 +373,17 @@ export function ExpandableRow({ cells, extra, detail, colSpan }: { cells: ReactN
 }
 
 // 表单里有焦点（正在填）时返回 true：自动刷新要让路。
+// 窄屏（手机）：表格少几列、图一开始收着。宽度变了跟着变
+const NARROW = "(max-width: 46rem)";
+export const isNarrow = () => window.matchMedia(NARROW).matches;
+export function useNarrow(): boolean {
+  return useSyncExternalStore((cb) => {
+    const m = window.matchMedia(NARROW);
+    m.addEventListener("change", cb);
+    return () => m.removeEventListener("change", cb);
+  }, isNarrow);
+}
+
 export function formInProgress(): boolean {
   const el = document.activeElement;
   return !!el && el !== document.body && !!el.closest("form, [role=alertdialog]");

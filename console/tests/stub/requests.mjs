@@ -45,7 +45,7 @@ export function matchesQ(row, q) {
   const needle = q.toLowerCase();
   const has = (v) => typeof v === "string" && v !== "" && v.toLowerCase().includes(needle);
   if (has(traceIdOf(row) ?? "")) return true;
-  return linesOf(row).some((e) => ["subject", "tenant", "path", "backend", "decision_id", "account", "operation_id"].some((k) => has(e[k])));
+  return linesOf(row).some((e) => ["subject", "tenant", "path", "backend", "decision_id", "account", "operation_id", "refused_by"].some((k) => has(e[k])));
 }
 
 const rowStatus = (row) => (row.gateway ? row.gateway.status : decisionsOf(row).at(-1)?.status) ?? 0;

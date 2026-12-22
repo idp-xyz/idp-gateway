@@ -1,8 +1,10 @@
 package application
 
 import (
+	"context"
 	"math"
 	"sort"
+	"sync"
 	"time"
 
 	"go.idp.xyz/idp-gateway/internal/opsconsole/domain"
@@ -47,6 +49,9 @@ const (
 	// KindLogCollectionDown：gateway-logd 的存活标记比现在早得多（或没有）。流量数字和请求查询看不到最近的东西了。
 	// 它不影响转发，只是看不见，所以是 watch。
 	KindLogCollectionDown Kind = "log_collection_down"
+	// KindBackendErrors：最近一段时间里，放行并转给后端（出站是承运商）的请求有相当一部分出错或超时。看守看不见它：池是好的，
+	// 坏的是池后面的东西。数取自 gateway-logd 的计数，与 GET /v1/stats 同源。
+	KindBackendErrors Kind = "backend_errors"
 )
 
 // AllKinds 是全部种类；契约里的枚举与它相同。
@@ -54,6 +59,7 @@ var AllKinds = []Kind{
 	KindKeeperDown, KindKeeperStalled, KindKeeperLookFailing, KindPoolNotWhole, KindPoolNotConfirmed, KindPoolRestartPend,
 	KindPoolBroughtBack, KindPoolSnapshotBack, KindKeeperStale, KindUpstreamUnfollow, KindTendedDown, KindCertExpiring,
 	KindCertsUnreadable, KindLimiterDown, KindLimiterLoadFailed, KindBlocksStale, KindLogCollectionDown,
+	KindBackendErrors,
 }
 
 // 规则里的阈值。
@@ -71,6 +77,15 @@ const (
 	certActionDays = 7
 )
 
+// 后端出错的阈值（所有者 2026-12-22 定的）：最近 15 分钟转给一个后端的请求不到 20 个时不判断；出错的占 5% 起是「要留意」，
+// 20% 起是「要处理」。窗口是固定的，与页面上选的时间范围无关：同一时刻每个人看到的「需要处理」是同一份。
+const (
+	backendErrorsWindow      = 15 * time.Minute
+	backendErrorsMinRequests = 20
+	backendErrorsWatchRatio  = 0.05
+	backendErrorsActionRatio = 0.20
+)
+
 // AttentionItem 是「需要处理」里的一项。同一个池同一种 Kind 只有一项。
 type AttentionItem struct {
 	Kind     Kind     `json:"kind"`
@@ -85,14 +100,69 @@ type AttentionItem struct {
 }
 
 // Attention 算出全部池的「需要处理」：要处理的在前，同级按池名，再按种类名。全部正常时是空数组，不是 null。
-func (s *Service) Attention(pools []PoolOverview, now time.Time) []AttentionItem {
+func (s *Service) Attention(ctx context.Context, pools []PoolOverview, now time.Time) []AttentionItem {
 	out := []AttentionItem{}
 	for _, p := range pools {
 		out = append(out, s.attentionOf(p, now)...)
 	}
 	out = append(out, s.logCollectionItems(pools, now)...)
+	out = append(out, s.backendErrorItems(ctx, pools, now)...)
 	sortAttention(out)
 	return out
+}
+
+// backendErrorItems：每个池一项，facts.backends 列出过了阈值的后端，出错比例高的在前，级别取其中最重的。
+// 分母是转给它的请求（判定放行、网关有应答），分子是类别 upstream_error 的：被拦下的、判定服务读不到时网关自己答的 503 都不算在后端头上。
+// 计数读不出来、日志收集没在跑时不报：没有数不等于没有错，那件事由 log_collection_down 说。
+func (s *Service) backendErrorItems(ctx context.Context, pools []PoolOverview, now time.Time) []AttentionItem {
+	if s.Config.Stats == nil {
+		return nil
+	}
+	from := now.Add(-backendErrorsWindow).Truncate(time.Minute)
+	perPool := make([]*AttentionItem, len(pools))
+	var wg sync.WaitGroup
+	for i, p := range pools {
+		def, ok := s.pools[p.Name]
+		if !ok || def.LogRoot == "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			read, err := s.Config.Stats.Read(ctx, def, from, now.Truncate(time.Minute).Add(time.Minute))
+			if err != nil || !read.Alive.Present || now.Sub(read.Alive.At) > s.logStaleAfter() {
+				return
+			}
+			perPool[i] = backendErrorItem(p.Name, domain.UpstreamErrorsByBackend(read.Minutes, from))
+		}()
+	}
+	wg.Wait()
+	var items []AttentionItem
+	for _, it := range perPool {
+		if it != nil {
+			items = append(items, *it)
+		}
+	}
+	return items
+}
+
+func backendErrorItem(pool string, counts []domain.UpstreamErrors) *AttentionItem {
+	severity := SeverityWatch
+	var bad []map[string]any
+	for _, c := range counts {
+		if c.Forwarded < backendErrorsMinRequests || c.Ratio() < backendErrorsWatchRatio {
+			continue
+		}
+		if c.Ratio() >= backendErrorsActionRatio {
+			severity = SeverityAction
+		}
+		bad = append(bad, map[string]any{"backend": c.Backend, "forwarded": c.Forwarded, "errors": c.Errors, "ratio": c.Ratio()})
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	return &AttentionItem{Kind: KindBackendErrors, Pool: pool, Severity: severity,
+		Facts: map[string]any{"window_seconds": int(backendErrorsWindow.Seconds()), "min_requests": backendErrorsMinRequests, "backends": bad}}
 }
 
 // logCollectionItems：每个日志根目录（一个 gateway-logd）一项，pool 为空，facts.pools 是用它的池；存活标记比现在早多于 AliveStaleAfter 就报一项

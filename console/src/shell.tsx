@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { loginUrl, signOutUrl, type Failure, type Me } from "./api";
 import { hrefOf, type Page } from "./router";
-import { CopyButton, TechDetails } from "./ui";
+import { CopyButton, ScopeSlot, TechDetails } from "./ui";
 
 export const TITLES: Record<Page, string> = {
   overview: "总览",
@@ -18,7 +18,18 @@ export const titleOf = (page: Page, params: URLSearchParams) => (page === "rule"
 
 // 左侧导航：次序固定。「谁能用控制台」在用户那一块里，添加与修改规则算在限流与封禁下面。
 const NAV: Page[] = ["overview", "requests", "callers", "limits", "pool", "changes"];
-const NO_POOL: Page[] = ["overview", "roles"];
+// 修改记录也不带：带着就悄悄只剩一个池的，人会以为别的池没有人动过。
+const NO_POOL: Page[] = ["overview", "changes", "roles"];
+
+// 导航的图标：16 格的线条，只作辨认，旁边总有字。
+const ICON: Partial<Record<Page, string>> = {
+  overview: "M1.5 4h4M1.5 12h4M10.5 4h4M10.5 12h4M5.5 4c3 0 2 8 5 8M5.5 12c3 0 2-8 5-8",
+  requests: "M2 3.5h12M2 8h12M2 12.5h7",
+  callers: "M8 8a2.75 2.75 0 1 0 0-5.5A2.75 2.75 0 0 0 8 8ZM2.75 14c.5-2.75 2.5-4 5.25-4s4.75 1.25 5.25 4",
+  limits: "M3 14V5M13 14V5M1.5 5h13M3 9.5h10M8 5V2",
+  pool: "M2 3h12v3.5H2zM2 9.5h12V13H2zM4.5 4.75h.01M4.5 11.25h.01",
+  changes: "M8 4.5V8l2.5 1.5M2.5 8a5.5 5.5 0 1 0 1.7-4M2.5 2v2.5H5",
+};
 
 export function SkipLink() {
   return (
@@ -59,6 +70,7 @@ export function Shell({ me, page, pool, children }: { me: Me; page: Page; pool: 
                   href={hrefOf(p, NO_POOL.includes(p) ? {} : { pool, tab: p === "limits" ? "blocks" : undefined })}
                   aria-current={page === p || (page === "rule" && p === "limits") ? "page" : undefined}
                 >
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={ICON[p]} /></svg>
                   {TITLES[p]}
                 </a>
               </li>
@@ -78,6 +90,25 @@ export function Shell({ me, page, pool, children }: { me: Me; page: Page; pool: 
         {children}
       </main>
     </div>
+  );
+}
+
+// 顶栏加正文：标题、这一页在看哪个池（页面用 PoolScope 放进来）、搜索或执行操作。
+export function PageFrame({ title, onPalette, children }: { title: string; onPalette: () => void; children: ReactNode }) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  return (
+    <ScopeSlot.Provider value={slot}>
+      <header className="topbar">
+        <h1>{title}</h1>
+        <div className="scope" ref={setSlot} />
+        <button type="button" className="btn palette-open" aria-keyshortcuts="Control+K Meta+K" onClick={onPalette}>
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM10.5 10.5 14 14" /></svg>
+          <span className="palette-open-text">搜索或执行操作</span>
+          <kbd aria-hidden="true">Ctrl K</kbd>
+        </button>
+      </header>
+      {children}
+    </ScopeSlot.Provider>
   );
 }
 
