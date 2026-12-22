@@ -820,7 +820,11 @@ grep -Eq '^ +otlp:' $ROOT/pool/config/config.yaml && echo '在跑的配置里有
 
 ### 宿主机上万邦池接下来要做的
 
-万邦池（`wanbexpress`）由 `gateway-fabric` 发布，在用的配置里还没有记录字段：Fabric 的池只在 Fabric 发布一条意图时才换配置。目标：所有者下一次触发 Fabric 发布，**这一次发布**就把池带到头与正文走 OTLP 的状态。下面每一步都在开发机上用真的安装脚本、真的 `gateway-fabric`（从生成的单元的 `ExecStart` 起）、真的看守、真的 docker 网关、一个按 Fabric 的做法发意图的替身 Fabric 走过（`tests/integration/bodies/fabric_otlp_rehearsal.py --scenario a`，和 `--scenario b` 管 `RECORD_BODIES=0`）。**不是验收**；没有碰宿主机；没有 root 和 systemd（单元用生成的文件里的命令行起，`ops` 在非 root 下跑过）；承运商、PDP、Fabric 是替身；开发机的 `127.0.0.1` 会丢超过 1472 字节的 UDP 数据报，演练里 logd 另听在 `::1`，宿主机不用（`udpcheck.py`）。数字是那一次的：probes 每 0.25 秒一个。
+**已生效（2026-12-22 14:50）。** 所有者在 Fabric 里发布了一个新 Release，四条路由逐条更新，约 12 秒：代次 4 到 8，发布历史 #9 到 #12 都是 `ACTIVE`，在用的配置 `872b2d970974…`，`req_id`、`otlp:`、`filter:`、`log_via` 都在，网关容器没有重启。随后的冒烟五项（200 一个，401 两个，403、404 各一个）每个在天文件和 bodies 文件里各一次，没有完整的令牌；logd 收到 5 条 OTLP 记录，丢掉 5 条标准输出的副本，`otlp_rejected` 是 `{}`；看守 `IN_SYNC`。发布期间没有另外放探测；带大正文的请求在这个池上没有试过。剩下的只有 E（可选）。
+
+**在 Fabric 里怎样让已经生效的路由再发一次：** 网关路由目标的「重提」不行，它只交没有生效的路由，全部生效时答 409。要用同一个修订准备一个新的 Release（版本号没用过；这次先答了 409，对修订重新运行一次检查后就成了），再在「网关路由」那一块选「发布」。文档门户的「发布目标」是另一回事，不会到网关。下面 A 到 C 是当时的步骤，留着给下一个 Fabric 的池用。
+
+万邦池（`wanbexpress`）由 `gateway-fabric` 发布，写这一节时在用的配置里还没有记录字段：Fabric 的池只在 Fabric 发布一条意图时才换配置。目标：所有者下一次触发 Fabric 发布，**这一次发布**就把池带到头与正文走 OTLP 的状态。下面每一步都在开发机上用真的安装脚本、真的 `gateway-fabric`（从生成的单元的 `ExecStart` 起）、真的看守、真的 docker 网关、一个按 Fabric 的做法发意图的替身 Fabric 走过（`tests/integration/bodies/fabric_otlp_rehearsal.py --scenario a`，和 `--scenario b` 管 `RECORD_BODIES=0`）。**不是验收**；没有碰宿主机；没有 root 和 systemd（单元用生成的文件里的命令行起，`ops` 在非 root 下跑过）；承运商、PDP、Fabric 是替身；开发机的 `127.0.0.1` 会丢超过 1472 字节的 UDP 数据报，演练里 logd 另听在 `::1`，宿主机不用（`udpcheck.py`）。数字是那一次的：probes 每 0.25 秒一个。
 
 **起点（宿主机现在的样子，演练里照着做的）：** 池由 8d9bd01 的包装起、Fabric 发布过两条意图（配置没有任何记录字段）；`layout`、`config`、`fabric` 已用当前 `main` 的包跑过，`gateway-fabric` 和看守在当前的二进制上；`gateway-logd` 已经在听 OTLP（别的池在用）。新包是带 `gateway-recreate` 和回滚检查的这一版。
 
