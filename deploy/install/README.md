@@ -1004,6 +1004,20 @@ systemctl start <POOL_NAME>-keep.service
 
 **同一天下午换成了 `28a4054`（上面这处停止的改动，加上桥的停止时限），用的是一个一个来的次序，真机上跑通了。** 每个池停看守、`layout`、`config`，然后逐个：`DC restart jwks`，`DC restart gateway-authz`（入口池 `gateway-limiter`），`DC up -d --no-deps --force-recreate signer`（只有 `sfintl`）或 `backend-bridge`（入口池）；每个之后比一次地址、`egress forget`，最后起看守。重建只用于这两个，因为停止时限写在容器上。地址都没变，没有新的发布；入口池每 0.2 秒一个的探测里 2 个 503，出站池的无令牌探测没有异常；顺丰的第一个查询又因现领令牌得 503 一次（之后改了，也装了，见上面 `sfintl` 一条）。在途请求做完再退这一点，真机上只用不在请求路径上的 `jwks` 重启过一次来看（没有堆栈），带着在途请求的情形是在开发机上量的（IN-66、IN-67、SF-16、`cmd/gateway-limiter/stop_test.go`）。
 
+### 只换控制台
+
+新的一版只改了 `gateway-console` 和页面、池用的程序没有变时，不必跑 `ops`：`ops` 还会换掉 `gateway-logd`、`gateway-control`、名单导出的脚本，重写登录代理的配置和池清单。先核对这个前提：`git diff --stat <在用的提交> <新提交> -- cmd internal deploy` 里只有 `cmd/gateway-console`、`internal/opsconsole` 和文档，并且 `main.go` 的命令行参数没有变（变了单元也要换）。
+
+1. `make-bundle.sh` 出包，取其中的 `SOURCE`、`ops/bin/gateway-console`、`ops/ui`，重算 `SHA256SUMS`，拷成 `/opt/idp-gateway/bundle.console-<提交>/`，在机器上 `sha256sum -c`。
+2. 备份 `ops/bin`、`ops/ui`、`ops/units`、`ops/etc`、`ops/console`（里面有控制台的私钥，备份要 `0600`）；另留 `ops/bin/gateway-console.prev-<旧提交>` 和 `ops/ui.prev-<旧提交>`。
+3. 新的程序和页面各先放在旁边再 `mv` 过去（程序 `0755`，页面的目录 `0755`、文件 `0644`，都属 root），`systemctl restart idp-gateway-ops-console`。用 `systemd-run` 起一个脚本来做，连接断了也不会停在半路。
+4. 验：服务 `active`，`/proc/<pid>/exe` 等于新的，`http://127.0.0.1:19100/ops/` 是 200 而且里面是新的资源文件名，`/ops/v1/overview` 不带令牌是 401；然后登录看一眼总览、请求、修改记录、池页。
+5. 退回：换回两份 `.prev-<旧提交>`，再重启一次。
+
+**之后要记得**：`/opt/idp-gateway/bundle` 没有换，拿它再跑 `ops` 会把控制台换回那个包里的旧版；先换成不早于新提交的包再跑。
+
+**真机上（2026-12-22，所有者同意后做的，`17dd308`，ADR-0036）。** 照上面做的，脚本里加了验不过就自动换回，没有用到。从重启到新的应答不到 1 秒；前后的服务、容器、单元、池清单、名单比过，只有控制台的启动时间不同。登录后的页面由所有者看。
+
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 
 - 控制台自己验访问令牌：RS256、签发者、受众 `idp-ops-console`（`ops.env` 的 `AUDIENCE`）、`exp`；取 `sub`。令牌放在 oauth2-proxy 发给上游的 `X-Forwarded-Access-Token` 里（`oauth2-proxy.yaml` 的 `injectRequestHeaders`：用 alpha 配置时 `--pass-access-token` **不起作用**，上游收到的头是空的）。控制台不读任何身份头。
