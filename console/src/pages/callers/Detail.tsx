@@ -6,7 +6,7 @@ import { hrefOf } from "../../router";
 import { lookup } from "../../wording";
 import { pick } from "../../requestwords";
 import type { useCallerNames } from "../../names";
-import { Badge, CopyButton, LoadError, Loading, Time, until } from "../../ui";
+import { Badge, CopyButton, LoadError, Loading, Person, Time, until } from "../../ui";
 import type { Actions } from "../limits/actions";
 import type { Row as Stopped } from "../limits/EgressTab";
 import { n0 } from "../overview/traffic";
@@ -85,11 +85,11 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
         ) : null}
         {block ? (
           <>
-            <div className="kv-row"><dt>封禁理由</dt><dd>{block.reason || "（没有写）"}<span className="cell-sub">{block.by} 在 <Time iso={block.at} short /> 封的</span></dd></div>
+            <div className="kv-row"><dt>封禁理由</dt><dd>{block.reason || "（没有写）"}<span className="cell-sub"><Person id={block.by} /> 在 <Time iso={block.at} short /> 封的</span></dd></div>
             <div className="kv-row"><dt>到期</dt><dd>{block.expires_at ? `${until(block.expires_at)}自动解封` : "不自动解封"}</dd></div>
           </>
         ) : null}
-        {stopped ? <div className="kv-row"><dt>停用理由</dt><dd>{stopped.reason || "（没有写）"}<span className="cell-sub">{stopped.by} 在 <Time iso={stopped.at} short /> 停的</span></dd></div> : null}
+        {stopped ? <div className="kv-row"><dt>停用理由</dt><dd>{stopped.reason || "（没有写）"}<span className="cell-sub"><Person id={stopped.by} /> 在 <Time iso={stopped.at} short /> 停的</span></dd></div> : null}
       </dl>
 
       {kind === "ingress" ? (

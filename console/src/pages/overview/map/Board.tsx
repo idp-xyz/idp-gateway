@@ -5,7 +5,7 @@ import type { Block, Overview, StatsReport } from "../../../api";
 import { useCallerNames } from "../../../names";
 import { buildChecks } from "../../../poolinfo";
 import { hrefOf, updateParams } from "../../../router";
-import { attentionText, errorLevel, heaviest, poolState, POOL_STATE_TEXT } from "../../../wording";
+import { attentionText, errorLevel, heaviest, poolState, POOL_STATE_TEXT, shortId } from "../../../wording";
 import { Badge, isNarrow, type Ctx } from "../../../ui";
 import { closestBuckets } from "../../callers/words";
 import { useActions } from "../../limits/actions";
@@ -19,7 +19,7 @@ import { Edges } from "./Edges";
 import { Inspector } from "./Inspector";
 import { Node, type Action } from "./Node";
 import { Drop, p95Text, ratioText, STATE_TONE, useDragOver, type BoardApi } from "./parts";
-import { accepts, BACKENDS_SHOWN, buildLanes, laneFlows, LAYERS, openAtFirst, parseSel, routeGroups, selKey, shortId, type Drag, type Lane, type LaneBackend, type LaneCaller, type Sel, type Zone } from "./model";
+import { accepts, BACKENDS_SHOWN, buildLanes, laneFlows, LAYERS, openAtFirst, parseSel, routeGroups, selKey, type Drag, type Lane, type LaneBackend, type LaneCaller, type Sel, type Zone } from "./model";
 
 const CHIPS = 2;
 // 人自己展开或收起过的池：离开这一页再回来还是那样；重新打开控制台就忘掉

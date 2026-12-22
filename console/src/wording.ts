@@ -470,3 +470,6 @@ export function changeKind(op: string): ChangeKind | "other" {
   if (op === "request.body.reveal") return "reveal";
   return "other";
 }
+
+// 长编号（UUID 样子的）写开头 8 位，完整的放在提示里；别的原样。
+export const shortId = (id: string): string => (/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(id) ? `${id.slice(0, 8)}…` : id);

@@ -204,8 +204,8 @@ ops)
   # 名单：root 写、控制台只读；已有的绝不覆盖（它是仓库所有者手改的）。ROLES_SEED 只在第一次用。
   if [ ! -e "$R/etc/roles.json" ]; then
     if [ -n "${ROLES_SEED:-}" ]; then cat "$ROLES_SEED" > "$R/etc/roles.json"; else printf '{"operators":[],"viewers":[]}\n' > "$R/etc/roles.json"; fi
-    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert set(d)<={"operators","viewers"} and all(isinstance(v,list) for v in d.values())' "$R/etc/roles.json" \
-      || { rm -f "$R/etc/roles.json"; echo "ops: ROLES_SEED 要是 {\"operators\":[…],\"viewers\":[…]}" >&2; exit 2; }
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert set(d)<={"operators","viewers","names"} and all(isinstance(d.get(k),list) for k in ("operators","viewers")) and isinstance(d.get("names",{}),dict)' "$R/etc/roles.json" \
+      || { rm -f "$R/etc/roles.json"; echo "ops: ROLES_SEED 要是 {\"operators\":[…],\"viewers\":[…]}，可以另有 \"names\":{编号:名字}" >&2; exit 2; }
     echo "ops: 建了名单 $R/etc/roles.json（$([ -n "${ROLES_SEED:-}" ] && echo "取自 $ROLES_SEED" || echo "空的：没有人能进")）"
   fi
   chmod 0640 "$R/etc/roles.json"; own "root:$CONSOLE_GROUP" "$R/etc/roles.json"

@@ -23,7 +23,9 @@ test("add a block with the 24 hour preset: it shows in the list, the real limite
   await expect(row).toContainText("所有后端");
   await expect(row).toContainText("拦截中");
   await expect(row).toContainText("real: abuse in ticket 4411");
-  await expect(row).toContainText("op-alice"); // 限流服务记的是令牌里的 sub，不是请求里写的
+  // 限流服务记的是令牌里的 sub，不是请求里写的；页面显示名单里的名字，编号在提示里
+  await expect(row.locator("[data-person]")).toHaveText("操作员甲");
+  await expect(row.locator("[data-person]")).toHaveAttribute("title", "操作员甲，编号 op-alice");
   await expect(row).toContainText(/2[34] 小时/); // 24 小时后到期
   const listed = (await apiGet(request, "/blocks?pool=ingress")).body.blocks;
   expect(listed).toHaveLength(1);

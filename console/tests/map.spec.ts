@@ -239,6 +239,62 @@ test("routes: an earlier release dragged onto 'in use' opens the rollback dialog
   await expect(detail(page).getByRole("button", { name: /回滚到/ })).toHaveCount(0);
 });
 
+// 线上就是这样：回滚演练过几次之后历史有十几条，备注是控制台写的「编号加理由」。
+async function longHistory(page: Page) {
+  await page.route(/\/ops\/v1\/pools\/releases\?pool=ingress$/, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    const [now, old] = [body.releases[0], body.releases[1]];
+    const by = ["3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0", "64c1f0e2-3a58-4d07-8b7e-20d95be1a4c6", "ops-check"];
+    body.releases = [now, ...Array.from({ length: 15 }, (_, i) => ({ ...old, number: 20 - i, command: "rollback", rolled_back_to: 5, has_note: true, note: `ops-console (${by[i % 3]}): 装机后核对回滚：回到 #${5}（检查账号）` }))];
+    body.total = body.releases.length;
+    await route.fulfill({ response: res, json: body });
+  });
+}
+
+test("a pool with a long history: three old releases first, who wrote the note by name, one scrolling area inside the panel's border", async ({ page, context }) => {
+  await longHistory(page);
+  const s = await open(page, context);
+  await page.setViewportSize({ width: 1440, height: 700 });
+  await node(page, "routes:ingress").click();
+  const rows = detail(page).locator(".insp-releases > li");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toContainText("值班甲：装机后核对回滚");
+  await expect(rows.nth(1)).toContainText("检查账号：装机后核对回滚");
+  await expect(rows.nth(2)).toContainText("ops-check：装机后核对回滚");
+  await expect(detail(page)).not.toContainText("ops-console (");
+  await expect(rows.nth(0).locator("[data-person]")).toHaveAttribute("title", "值班甲，编号 3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0");
+  const more = detail(page).getByRole("button", { name: "还有 12 次" });
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await more.click();
+  await expect(rows).toHaveCount(15);
+  await expect(detail(page).getByRole("button", { name: "只看前 3 次" })).toBeFocused();
+  // 会滚的只有面板自己：外面的格子不滚，里面也没有第二个
+  const scrollers = await page.locator(".rail").evaluate((rail) => [rail, ...rail.querySelectorAll("*")].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY)).map((e) => ({ cls: e.className, over: e.scrollHeight > e.clientHeight, border: getComputedStyle(e).borderRightWidth, thin: getComputedStyle(e).scrollbarWidth })));
+  expect(scrollers).toEqual([{ cls: "panel inspector", over: true, border: "1px", thin: "thin" }]);
+  // 滚到底：标题和「回到需要处理」还在，面板没有伸出视口
+  await detail(page).evaluate((e) => e.scrollTo(0, e.scrollHeight));
+  await expect(detail(page).getByRole("link", { name: "池的全部细节" })).toBeInViewport({ ratio: 1 });
+  await expect(detail(page).getByRole("heading", { name: "路由和发布" })).toBeInViewport({ ratio: 1 });
+  await expect(detail(page).getByRole("button", { name: /回到需要处理/ })).toBeInViewport({ ratio: 1 });
+  const box = (await detail(page).boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(700);
+  // 键盘往回走：停到的按钮不被粘着的标题盖住
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press("Shift+Tab");
+    const covered = await page.evaluate(() => {
+      const f = document.activeElement as HTMLElement;
+      const list = f.closest(".insp-releases");
+      const head = document.querySelector(".insp-head");
+      return list && head ? f.getBoundingClientRect().top < head.getBoundingClientRect().bottom - 1 : false;
+    });
+    expect(covered).toBe(false);
+  }
+  expect(await smallTargets(page, "main")).toEqual([]);
+  await expectClean(s);
+});
+
 test("everything a drag does is also in the menu: right click, the button, Shift+F10; Escape gives the focus back", async ({ page, context }) => {
   const s = await open(page, context);
   const acme = node(page, `caller:ingress:${ACME}`);

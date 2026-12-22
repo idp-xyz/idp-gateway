@@ -93,10 +93,35 @@ func TestRoles(t *testing.T) {
 		"unknown field":   `{"operators":[],"viewers":[],"admins":["a"]}`,
 		"trailing":        `{"operators":[],"viewers":[]} {}`,
 		"empty sub":       `{"operators":[""],"viewers":[]}`,
+		"empty name":      `{"operators":["a"],"viewers":[],"names":{"a":""}}`,
+		"blank name":      `{"operators":["a"],"viewers":[],"names":{"a":" "}}`,
+		"control in name": `{"operators":["a"],"viewers":[],"names":{"a":"x\ny"}}`,
+		"long name":       `{"operators":["a"],"viewers":[],"names":{"a":"` + strings.Repeat("a", 129) + `"}}`,
+		"empty named sub": `{"operators":["a"],"viewers":[],"names":{"":"x"}}`,
+		"names is a list": `{"operators":["a"],"viewers":[],"names":["x"]}`,
 	} {
 		if _, err := domain.ParseRoles([]byte(raw)); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
+	}
+}
+
+// 名字只影响显示：写了名字、没有列进名单的编号，什么都不许看。
+func TestANameGivesNoRole(t *testing.T) {
+	r, err := domain.ParseRoles([]byte(`{"operators":["owner"],"viewers":["v1"],"names":{"owner":"甲","gone-2":"检查账号","gone-1":"以前的同事"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Of("gone-1") != domain.RoleNone || r.Of("gone-1").CanRead() || r.Len() != 2 {
+		t.Fatal("a name must not put anybody on the list")
+	}
+	list := r.List()
+	if len(list) != 2 || list[0].Name != "甲" || list[1].Name != "" {
+		t.Fatalf("%+v", list)
+	}
+	former := r.Former()
+	if len(former) != 2 || former[0] != (domain.Person{Sub: "gone-1", Name: "以前的同事"}) || former[1].Sub != "gone-2" {
+		t.Fatalf("%+v", former)
 	}
 }
 

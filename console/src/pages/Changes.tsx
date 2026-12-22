@@ -3,10 +3,10 @@
 // 「看正文」是查看、不是改动，量又大，默认不和改动混在一起：下面写明有几条没列，点一下就看。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getChanges, type ChangeEvent, type Failure } from "../api";
-import { useCallerNames } from "../names";
+import { useCallerNames, usePeople } from "../names";
 import { hrefOf, updateParams } from "../router";
 import { CHANGE_KINDS, changeKind, describeEvent, eventObject, lookup, type ChangeKind } from "../wording";
-import { Badge, CopyButton, Field, LoadError, Loading, Notice, PoolSelect, Segmented, Trunc, fmtClock, type Ctx, type Tone } from "../ui";
+import { Badge, CopyButton, Field, LoadError, Loading, Notice, Person, PoolSelect, Segmented, fmtClock, type Ctx, type Tone } from "../ui";
 import { dayKey, dayLabel } from "../time";
 
 const RESULT_TONE: Record<string, Tone> = { ok: "ok", refused: "warn", failed: "alarm", forbidden: "unknown", unknown: "unknown" };
@@ -50,6 +50,7 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
     if (who) s.add(who);
     return [...s].sort();
   }, [events, who]);
+  const { whoIs } = usePeople();
   const nameOf = useCallback((id: string) => names.find(id)?.name ?? id, [names.find]);
   // 种类之外的条件；种类单独算，好说出「看正文」有几条没列
   const matching = useMemo(() => {
@@ -59,9 +60,9 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
       if (who && e.sub !== who) return false;
       if (since && Date.parse(e.time) < since) return false;
       if (!needle) return true;
-      return [describeEvent(e, nameOf).what, e.target, eventObject(e)?.id, e.reason, e.sub, e.pool].some((t) => t?.toLowerCase().includes(needle));
+      return [describeEvent(e, nameOf).what, e.target, eventObject(e)?.id, e.reason, e.sub, whoIs(e.sub), e.pool].some((t) => t?.toLowerCase().includes(needle));
     });
-  }, [events, who, days, q, nameOf]);
+  }, [events, who, days, q, nameOf, whoIs]);
   const shown = useMemo(() => matching.filter((e) => (kind === "all" ? changeKind(e.operation) !== "reveal" : changeKind(e.operation) === kind)), [matching, kind]);
   const reveals = kind === "all" ? matching.length - shown.length : 0;
   const groups = useMemo(() => {
@@ -94,7 +95,7 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
             <select value={who} onChange={(e) => setWho(e.target.value)}>
               <option value="">所有人</option>
               {subs.map((s) => (
-                <option key={s} value={s}>{nameOf(s)}</option>
+                <option key={s} value={s}>{whoIs(s)}</option>
               ))}
             </select>
           </Field>
@@ -143,7 +144,7 @@ function EventRow({ ev, nameOf, pools }: { ev: ChangeEvent; nameOf: (id: string)
       <time className="event-time" dateTime={ev.time} title={ev.time}>{fmtClock(ev.time)}</time>
       <div className="event-main">
         <div>
-          <span className="event-who"><Trunc value={nameOf(ev.sub)} size="sm" /></span> <span className="event-what">{t.what}</span>
+          <span className="event-who"><Person id={ev.sub} size="sm" /></span> <span className="event-what">{t.what}</span>
         </div>
         {o?.type === "caller" && nameOf(o.id) !== o.id ? <div className="muted cell">编号 <span className="mono id-line">{o.id}</span><CopyButton value={o.id} label="编号" /></div> : null}
         {t.diff ? (

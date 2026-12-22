@@ -4,7 +4,7 @@ import { changeOperationBan, changeRevocation, getOperationBans, getRevocations,
 import { hrefOf } from "../../router";
 import { classifyWrite, type WriteProblem } from "../../writes";
 import { ExpiredNotice, WriteResult } from "../../writeui";
-import { Field, LoadError, Loading, Modal, Segmented, Time, Trunc, ago, type Ctx } from "../../ui";
+import { Field, LoadError, Loading, Modal, Person, Segmented, Time, Trunc, ago, type Ctx } from "../../ui";
 
 export type Kind = "account" | "operation";
 export type Row = { kind: Kind; name: string; reason: string; by: string; at: string };
@@ -92,7 +92,7 @@ export function EgressTab({ ctx, pool }: { ctx: Ctx; pool: string }) {
                   <td><Trunc value={r.name} size="lg" copy label={WORD[r.kind]} /></td>
                   <td><Trunc value={r.reason} size="lg" /></td>
                   <td>
-                    <Trunc value={r.by} size="sm" />
+                    <Person id={r.by} size="sm" />
                     <span className="cell-sub"><Time iso={r.at} />（{ago(r.at)}）</span>
                   </td>
                   {ctx.canWrite ? (

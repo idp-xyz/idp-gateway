@@ -5,7 +5,7 @@ import { getBlocks, getLimits, getOperationBans, getRevocations, type Block, typ
 import { hrefOf } from "../../router";
 import { isDeny, pick, type PoolKind } from "../../requestwords";
 import { limitLine, whoText } from "../../wording";
-import { LoadError, Time, until } from "../../ui";
+import { LoadError, Person, Time, until } from "../../ui";
 import type { Ask } from "../limits/actions";
 import { KIND_WORD } from "../limits/BlocksTab";
 import { WORD, type Row as Stopped } from "../limits/EgressTab";
@@ -63,7 +63,7 @@ function Card({ title, children, actions }: { title: string; children: ReactNode
   );
 }
 const By = ({ who, at, reason }: { who: string; at: string; reason: string }) => (
-  <p>{who} 在 <Time iso={at} /> 加的，理由：{reason || "（没有写）"}</p>
+  <p><Person id={who} /> 在 <Time iso={at} /> 加的，理由：{reason || "（没有写）"}</p>
 );
 
 export function Remedy({ row, pool, gate, canWrite, nameOf, start, retry }: { row: RequestRow; pool: string; gate: Gate; canWrite: boolean; nameOf: (id: string) => string; start: (a: Ask) => void; retry: () => void }) {

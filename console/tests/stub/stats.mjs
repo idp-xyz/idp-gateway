@@ -106,6 +106,10 @@ function minuteCell(poolName, m, scale, failing) {
       const bad = Math.round((c.classes[0] + c.classes[2]) * 0.4);
       c.classes[0] += c.classes[2] - bad;
       c.classes[2] = c.e5xx = bad;
+    } else if (c && failing) {
+      // 这个情形只有 items 在出错：顺丰池一分钟才几个请求，随手的一两个错有些时刻就过了 5%，测试会随钟点红
+      c.classes[0] += c.classes[2];
+      c.classes[2] = c.e5xx = 0;
     }
     if (c) cells.push(c);
   }

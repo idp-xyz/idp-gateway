@@ -3,7 +3,8 @@
 // 读不到这个差别就不能确认。发出去之后控制键全部灰掉，等看守做完（几秒，最多一分半）；结局在框关了之后写在发布历史上面。
 import { FormEvent, useRef, useState } from "react";
 import { getReleaseDiff, rollbackPool, type PoolOverview, type ReleaseDiff, type ReleaseView } from "../../api";
-import { Field, Modal, Notice, Time, Trunc } from "../../ui";
+import { Field, Modal, Notice, Time } from "../../ui";
+import { ReleaseNote } from "./Note";
 import { ExpiredNotice } from "../../writeui";
 import { DiffLists, diffTotal } from "./Diff";
 import { ReadFailed, Skeleton, useRead } from "./read";
@@ -93,7 +94,7 @@ function RollbackForm({ pool, target, current, sub, busy, setBusy, onClose, onOu
         <dt>回滚到</dt>
         <dd>
           <Who release={target} number={target.number} />
-          {target.has_note ? <span className="cell-sub"><Trunc value={target.note} size="lg" /></span> : null}
+          <ReleaseNote release={target} className="cell-sub" />
         </dd>
       </dl>
       <section aria-labelledby={`rb-diff-${target.number}`} className="stack">
@@ -102,7 +103,7 @@ function RollbackForm({ pool, target, current, sub, busy, setBusy, onClose, onOu
         {changes}
       </section>
       <p>网关不会重启：回滚是把 #{target.number} 的快照换上去，换上去之后等网关报告已经在用。已经在处理的请求不会被切断。</p>
-      <Field label="理由（必填，会记进发布历史和修改记录）" hint={`理由和你的名字一起写进发布历史的备注，最多 ${NOTE_MAX_BYTES} 个字节（一个汉字算 3 个）；这里还能写 ${Math.max(0, reasonRoom(sub) - reasonBytes(trimmed))} 个字节。`}>
+      <Field label="理由（必填，会记进发布历史和修改记录）" hint={`理由和你的编号一起写进发布历史的备注，最多 ${NOTE_MAX_BYTES} 个字节（一个汉字算 3 个）；这里还能写 ${Math.max(0, reasonRoom(sub) - reasonBytes(trimmed))} 个字节。`}>
         <input
           ref={input}
           value={reason}

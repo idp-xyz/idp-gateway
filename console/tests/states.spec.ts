@@ -229,11 +229,42 @@ test("sign out: the link points at the login proxy's sign_out under the same pre
   await page.waitForURL(/\/ops\/$/);
 });
 
-test("who: the sub and the role are shown for the signed-in user", async ({ page, context }) => {
+test("who: the name and the role are shown for the signed-in user", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await visit(s, "/overview");
   await waitContent(page, "overview");
-  await expect(page.locator(".side-user")).toContainText("3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0");
+  // 名单里写了名字就写名字，编号在提示里
+  await expect(page.locator(".side-user .who")).toHaveText("值班甲");
+  await expect(page.locator(".side-user .who")).toHaveAttribute("title", "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0");
   await expect(page.locator(".side-user")).toContainText("操作员");
   await expect(page.getByRole("status").filter({ hasText: "你是查看者" })).toHaveCount(0);
+});
+
+test("who may use the console: names from the list, somebody who left, two people with one name, and no names when the list cannot be read", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/roles");
+  await waitContent(page, "roles");
+  const list = page.getByRole("table", { name: "名单上的账号和角色" });
+  await expect(list.getByRole("row", { name: /3f6a1c9e/ })).toContainText("值班甲");
+  await expect(list.getByRole("row", { name: /ops-check/ })).toContainText("没有写");
+  await expect(page.getByRole("region", { name: "以前的人" })).toContainText("检查账号");
+  await expectClean(s);
+
+  // 同名的两个人带上编号的开头
+  await page.route("**/ops/v1/roles", async (r) => {
+    const res = await r.fetch();
+    const body = await res.json();
+    body.former[0].name = "值班甲";
+    await r.fulfill({ response: res, json: body });
+  });
+  await page.reload();
+  await expect(page.locator(".side-user .who")).toHaveText("值班甲（3f6a1c9e）");
+
+  // 名单读不到：照样能用，显示编号
+  await page.unroute("**/ops/v1/roles");
+  await page.route("**/ops/v1/roles", (r) => r.fulfill({ status: 502, json: { error: "downstream_unavailable" } }));
+  await visit(s, "/changes");
+  await page.reload();
+  await expect(page.locator(".side-user .who")).toHaveText("3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0");
+  await expect(page.locator(".event-who").first()).toContainText("3f6a1c9e");
 });

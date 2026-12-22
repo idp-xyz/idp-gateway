@@ -257,8 +257,13 @@ class ConsoleStubFixtures(unittest.TestCase):
         roles = FIXTURES["get"]["/v1/roles"]["roles"]
         self.assertTrue(roles)
         for entry in roles:
-            self.assertEqual(set(entry), {"sub", "role"})
+            self.assertEqual(set(entry) - {"name"}, {"sub", "role"})
             self.assertIn(entry["role"], ("operator", "viewer"))
+        # one with a name and one without: the page has to show both
+        self.assertEqual({"name" in entry for entry in roles}, {True, False})
+        for entry in FIXTURES["get"]["/v1/roles"]["former"]:
+            self.assertEqual(set(entry), {"sub", "name"})
+            self.assertNotIn(entry["sub"], [r["sub"] for r in roles])
         self.assertIn(FIXTURES["get"]["/v1/me"]["sub"], [r["sub"] for r in roles])
 
     def test_the_me_fixture_matches_the_label_rules(self):

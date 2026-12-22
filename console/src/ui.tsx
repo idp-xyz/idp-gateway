@@ -1,6 +1,7 @@
 import { cloneElement, createContext, ReactElement, ReactNode, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { lookup, type Section } from "./wording";
+import { lookup, shortId, type Section } from "./wording";
+import { usePeople } from "./names";
 import type { Failure, PoolOverview } from "./api";
 import { getSharedPool, setSharedPool, updateParams, type Page } from "./router";
 
@@ -241,6 +242,14 @@ export function Trunc({ value, size = "md", copy = false, label }: { value?: str
       {copy ? <CopyButton value={value} label={label} /> : null}
     </span>
   );
+}
+
+// 操作者：有名字写名字，编号在提示里；没有名字写编号。给了 size 就按那个宽度截断（表格里），没给就是一句话里的几个字，长编号只写开头。
+export function Person({ id, size }: { id?: string; size?: Size }) {
+  const { whoIs } = usePeople();
+  if (!id) return <>—</>;
+  const name = whoIs(id);
+  return <span className={size ? `trunc trunc-${size}` : undefined} data-person={id} title={name === id ? id : `${name}，编号 ${id}`}>{name === id && !size ? shortId(id) : name}</span>;
 }
 
 // 复制按钮：能用键盘（是个 button），结果用 aria-live 念出来。剪贴板接口只在安全上下文里有；没有时（或被拒）

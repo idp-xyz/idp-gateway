@@ -277,7 +277,8 @@ test("done: says which release it went back to and the number of the new history
   await expect(rollbackButton(page, 18)).toBeVisible();
   // 新的一行：备注只有理由，谁是「经控制台」加名字或编号；路由那一块不是红色的不一致，而是等看守再看
   await expect(row.locator("[data-via=console]")).toContainText("经控制台");
-  await expect(row.locator("[data-via=console]")).toContainText((await sub(page)).slice(0, 6));
+  await expect(row.locator("[data-via=console]")).toContainText("值班甲");
+  await expect(row.locator("[data-person]")).toHaveAttribute("title", new RegExp(await sub(page)));
   await expect(row).not.toContainText("ops-console");
   await expect(page.locator("[data-snapshot=mismatch]")).toHaveCount(0);
   await expect(page.locator("[data-snapshot=pending]")).toContainText("等看守再看");

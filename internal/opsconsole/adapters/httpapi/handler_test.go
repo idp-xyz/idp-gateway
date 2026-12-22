@@ -926,6 +926,15 @@ func TestRolesListIsReadOnlyAndForEveryoneOnTheList(t *testing.T) {
 	if got.Body.String() != `{"roles":[{"sub":"owner","role":"operator"},{"sub":"second","role":"operator"}]}` {
 		t.Fatalf("%s", got.Body)
 	}
+	// 写了名字：在名单上的带着名字，不在的另列；写了名字的人还是进不来。
+	write(t, f.rolesTxt, `{"operators":["owner"],"viewers":["viewer"],"names":{"owner":"甲","stranger":"以前的人"}}`)
+	got = f.do(req{path: "/v1/roles", token: f.token("viewer")})
+	if got.Body.String() != `{"roles":[{"sub":"owner","role":"operator","name":"甲"},{"sub":"viewer","role":"viewer"}],"former":[{"sub":"stranger","name":"以前的人"}]}` {
+		t.Fatalf("%s", got.Body)
+	}
+	if got := f.do(req{path: "/v1/roles", token: f.token("stranger")}); got.Code != 403 {
+		t.Fatalf("a name let somebody in: %d", got.Code)
+	}
 }
 
 func TestChangesEventsMergeAConsoleWriteWithTheLimitersRow(t *testing.T) {

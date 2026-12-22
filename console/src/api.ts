@@ -327,9 +327,9 @@ export type ChangeEvent = {
 };
 export type ChangesResult = { records: ChangeRecord[]; events: ChangeEvent[]; unavailable?: string[] };
 
-// 名单上的人：只读。
-export type RoleMember = { sub: string; role: Role };
-export type RoleList = { roles: RoleMember[] };
+// 名单上的人：只读。name 是名单文件里写的名字，没写就没有；former 是写了名字、现在不在名单上的人（旧记录里还有他们的编号）。
+export type RoleMember = { sub: string; role: Role; name?: string };
+export type RoleList = { roles: RoleMember[]; former?: { sub: string; name: string }[] };
 
 export type AuditRecord = {
   timestamp?: string;

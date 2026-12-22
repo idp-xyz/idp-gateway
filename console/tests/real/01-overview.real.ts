@@ -36,7 +36,9 @@ test("healthy: nothing to attend to, the pool table reads the real exporter's te
   // 侧栏：环境标识来自 --environment-label，退出登录指向登录代理的 sign_out
   await expect(page.getByText("真进程·开发机")).toBeVisible();
   await expect(page.getByRole("link", { name: "退出登录" })).toHaveAttribute("href", /\/ops\/oauth2\/sign_out\?rd=/);
-  await expect(page.getByText("op-alice")).toBeVisible();
+  // 左下角是名单文件里的名字，提示里是令牌里的 sub
+  await expect(page.locator(".side-user .who")).toHaveText("操作员甲");
+  await expect(page.locator(".side-user .who")).toHaveAttribute("title", "op-alice");
   expect((await attention(request)).length).toBe(0);
   await expectClean(s);
 });

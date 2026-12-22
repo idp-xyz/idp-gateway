@@ -104,7 +104,11 @@ func (s *Service) Authenticate(token string) (Principal, error) {
 }
 
 // RoleList 是名单上的每个人和角色，只读。读它要的权限与别的读一样：查看者以上（Authenticate 已查过）。
-func (s *Service) RoleList() []domain.Member { return s.Roles.Roles().List() }
+// former 是写了名字、现在不在名单上的人：只为认得出旧记录里的编号。
+func (s *Service) RoleList() (members []domain.Member, former []domain.Person) {
+	roles := s.Roles.Roles()
+	return roles.List(), roles.Former()
+}
 
 // Pools 是池清单。
 func (s *Service) Pools() []domain.Pool { return s.Config.Pools }

@@ -16,7 +16,7 @@
 | `#/limits/rule` | 添加（没有 `id`）与修改（有 `id`）额度规则，五步加「保存之后会怎样」 | `pool`、`id`；添加时的预填 `subject`、`tenant`、`backend`；`back`（取消和保存之后回到哪里，只认 `#/` 开头的） |
 | `#/pool` | 池：逐项检查、发布历史（能回滚的给按钮）、路由、出站池的 Fabric、证书、入口池的限流服务；有证书快到期时证书排到发布历史前面 | `pool`、`at`（`history`：打开就滚到发布历史） |
 | `#/changes` | 修改记录：一件事一行，按本地日期分组；「看正文」是查看，默认不列，写明有几条 | `kind`（`block`、`limit`、`egress`、`rollback`、`reveal`）、`pool`、`who`、`days`（`1`、`7`、`30`）、`q`、`limit`（没写是 200） |
-| `#/roles` | 谁能用控制台：名单上的账号和角色，只读 | 无 |
+| `#/roles` | 谁能用控制台：名单上的名字、账号和角色，只读；写了名字、现在不在名单上的另列。这份名字别的页面也用（`src/names.ts` 的 `usePeople`、`src/ui.tsx` 的 `Person`） | 无 |
 
 旧书签：`#/blocks` 落在限流与封禁的封禁标签（带着原来的预填参数），`#/limits` 没写 `tab` 时落在入口池的额度规则标签，`#/audit` 与 `#/egress`（出站审计并进了请求页）落在请求页的第一个出站池：路由还不知道池的清单，地址先写成 `#/requests?kind=egress`，请求页读到清单后换成 `pool=…` 并去掉 `kind`；旧参数 `trace_id` 成了搜索词 `q`（又带着 `decision_id` 时，trace id 是搜索词，判定编号留作精确的 `decision_id` 条件），只有 `decision_id` 时它成了搜索词，`outcome` 成了结果类别（`DENY` 是 `blocked`，`ALLOW` 是 `ok`，别的值对不上，丢掉，不报错），`limit` 照旧是 `page_size`；`#/overview`、`#/requests`、`#/changes` 照旧。旧名在 `src/router.ts` 的 `LEGACY` 里，打开时地址栏换成新的写法。不认得的地址落在总览。
 
