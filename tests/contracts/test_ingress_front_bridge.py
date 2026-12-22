@@ -62,7 +62,8 @@ def bridges():
                                      {'key': 'spare', 'server_name': 'spare.bridge.idp.test', 'upstream': 'spare:8000', 'network': 'b_default'}]}}
 
 
-# SHA-256 of what mkfront.py and mkbridge.py wrote for the specs() and bridges() above. The two .yml files are still those of commit 10b3c9c;
+# SHA-256 of what mkfront.py and mkbridge.py wrote for the specs() and bridges() above. The ingress-front.yml files are still those of commit
+# 10b3c9c; the backend-bridge.yml files differ from them in stop_grace_period alone (it was 5s, it is the longest wait, here 15s);
 # the two nginx.conf files of each are those of ADR-0035 (connection tables of 4096, descriptor limit, the bridge's upstream blocks with
 # keep-alive). Before that change they were c4f75a20.../a94196a7... (front) and fd24159c.../ca44f7fa... (bridge) of 10b3c9c.
 GOLDEN = {
@@ -73,7 +74,7 @@ GOLDEN = {
     'host/backend-bridge.nginx.conf':
         'baa692cb4227cff077b3d67b1045e53d49489745023e4883d9bc511090b19e9e',
     'host/backend-bridge.yml':
-        'b97ba61f5dfa482b93857d3bc78fbe80dd6021b42b8ce45019d9ebc9453fcdc2',
+        '8331f34ea3f341b5c95bf953e0781f11e1394cada9634fd6e8afa77d4cb9d084',
     'several/ingress-front.nginx.conf':
         '77ad994eb9b53763f4cc126c93e57f4cbed312436ca96d68f9e41541cb041e71',
     'several/ingress-front.yml':
@@ -81,7 +82,7 @@ GOLDEN = {
     'several/backend-bridge.nginx.conf':
         '362d25f949da7b335949f179cdf485988455361ed3b6768df5e0642b61a83184',
     'several/backend-bridge.yml':
-        'dcec4f21ec6f08aef14b5ac6cbbf3c1d19ca4f27f751e8643acafd6ef8074cf9',
+        'bc348cb48fe08aa87e298bf90260582c30569ccf8c507345fb57e51111b31d28',
 }
 
 
@@ -264,6 +265,35 @@ class Timeouts(unittest.TestCase):
         # the compiler's own copy (internal/routecompile/domain/ingress.go ingressRouteTimeoutMax)
         source = (R / 'internal/routecompile/domain/ingress.go').read_text(encoding='utf-8')
         self.assertIn('const ingressRouteTimeoutMax = 300 * time.Second', source)
+
+
+class BridgeStopGrace(unittest.TestCase):
+    """docker stop of the bridge: nginx finishes the requests in flight, so it gets as long as the longest of its waits."""
+
+    def grace(self, timeouts, with_spec=True):
+        spec = specs()['several']
+        for entry, seconds in zip(spec['backends'], timeouts):
+            entry['route_timeout'] = f'{seconds}s'
+        with tempfile.TemporaryDirectory() as tmp:
+            files = generate(spec, bridges()['several'], Path(tmp), with_spec_for_bridge=with_spec)
+        return re.findall(r'stop_grace_period: (\S+)', files['backend-bridge.yml'])
+
+    def test_fifteen_seconds_up_to_a_route_timeout_of_9(self):
+        self.assertEqual(self.grace((9, 5, 1, 7)), ['15s'])
+        self.assertEqual(self.grace((100, 100, 100, 100), with_spec=False), ['15s'])
+
+    def test_the_longest_wait_of_the_backends_behind_the_bridge(self):
+        self.assertEqual(self.grace((10, 5, 1, 7)), ['16s'])
+        self.assertEqual(self.grace((9, 30, 16, 7)), ['36s'])
+        # the fourth backend of this spec does not go through the bridge
+        self.assertEqual(self.grace((9, 5, 1, 120)), ['15s'])
+
+    def test_capped_at_what_front_and_the_gateway_get(self):
+        self.assertEqual(self.grace((54, 5, 1, 7)), ['60s'])
+        self.assertEqual(self.grace((55, 5, 1, 7)), ['60s'])
+        self.assertEqual(self.grace((9, 300, 1, 7)), ['60s'])
+        compose = (R / 'deploy/compose/compose.yml').read_text(encoding='utf-8')
+        self.assertEqual(re.findall(r'^    stop_grace_period: (\d\d)s', compose, re.M), [str(mkbridge.STOP_GRACE_CAP)] * 2)
 
 
 class IngressCheck(unittest.TestCase):

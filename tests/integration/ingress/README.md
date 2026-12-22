@@ -32,6 +32,7 @@
 .venv/bin/python tests/integration/ingress/pool.py --control no-version-check
 .venv/bin/python tests/integration/ingress/pool.py --control front-fixed-wait
 .venv/bin/python tests/integration/ingress/pool.py --control bridge-fixed-wait
+.venv/bin/python tests/integration/ingress/pool.py --control bridge-short-grace
 .venv/bin/python tests/integration/ingress/pool.py --control location-raw
 .venv/bin/python tests/integration/ingress/pool.py --control location-unchecked
 .venv/bin/python tests/integration/ingress/pool.py --control gateway-keeps-location
@@ -133,6 +134,7 @@
 | IN-64 | `Set-Cookie` 在两个后端上、各种状态下（一个、三个，与 `Location` 同在）都到不了调用方 |
 | IN-65 | 桥的第三个后端 `later`，它的应用在套件开始时不存在（名字解析不了）：桥照常起来、另一个后端照常答 200，`later` 答 502 或 503，日志里没有 `host not found in upstream`；之后起一个名字是 `later-app` 的应用容器，桥不重启、30 秒内经桥得到它的 200（`upstream` 里 `server … resolve`，ADR-0035） |
 | IN-66 | `docker stop` 限流服务的容器（停止信号是 nginx 镜像里设的 SIGQUIT）：它以 0 退出，日志里说停下了、没有 goroutine 堆栈；再起来池照常服务 |
+| IN-67 | 经桥有一个要 9 秒的请求在途时 `docker stop` 桥的容器：调用方得到 200，桥以 0 退出；再起来池照常服务（桥的停止时限见 `mkbridge.py`） |
 
 ## 对照
 
@@ -156,6 +158,7 @@
 | `no-version-check` | 把管理接口里 `expected_version` 的比较拿掉（同样是源码拷贝里改一行） | IN-57（并发的 upsert 都是 200）、IN-58（过时的版本不再是 409，另一条被拒的写成了），以及 IN-56 之后表里多出的规则造成的后续检查 |
 | `front-fixed-wait` | 生成的 `front` 去掉各后端自己的等待时间，回到写死的 10 秒 | IN-61 里 `bridged` 的 6 项（15.5 秒的 200 变成 front 的 504，30 秒的 504 在 10 秒、是 nginx 的页面、网关的记录没有状态） |
 | `bridge-fixed-wait` | 生成的桥回到写死的 15 秒 | IN-61 里 5 项（15.5 秒的请求被桥在 15 秒答 504） |
+| `bridge-short-grace` | 生成的桥叠加文件的 `stop_grace_period` 回到写死的 5 秒 | IN-67（在途的请求得不到 200，桥被杀掉、退出码不是 0） |
 | `location-raw` | front 不挡也不校验 `Location`（去掉 `proxy_hide_header` 和 `add_header`） | IN-10、IN-62（绝对地址、`//主机` 原样到调用方，合格的路径也没有前缀） |
 | `location-unchecked` | front 加前缀，但校验的正则换成什么都收 | IN-10、IN-62（绝对地址变成 `/direct` 加地址，相对写法、控制字符、非 ASCII 都被「修」成了东西） |
 | `gateway-keeps-location` | 网关的移除名单只剩 `set-cookie`（所有后端） | IN-10、IN-63（没选的后端把应用的 `Location` 送出去） |
