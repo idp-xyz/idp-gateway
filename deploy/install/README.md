@@ -879,7 +879,7 @@ OTLP 池的正文每个方向可以到 2 MiB。控制台这一边不让它整个
 
 ### 从 `9086a58` 的包升级到这一版（ADR-0035）
 
-这一版是入口池压测之后的修正（[ADR-0035](../../docs/adr/ADR-0035.md)，状态 Proposed：装到宿主机要所有者当次同意）：桥保持到应用的连接，front 与桥的连接表 4096，限流桶表一次回收到上限的 7/8。下面是对着这样一台机器写的：`9086a58` 的包装了三个池，入口池 `ingress`（两个后端、限流服务、OTLP 第二阶段 `OTLP_STDOUT=local`、控制台叠加文件、看守），出站池 `sfintl`（手写发布，`gateway-authz`、`pdp-mtls`、`provider-signer`、OTLP、看守），出站池 `wanbexpress`（由 `gateway-fabric` 发布，没有 `start`）。数字都是 2026-12-21 在开发机上量的（`tests/integration/bodies/capacity_upgrade_rehearsal.py`，真的 `install.sh`、真的 docker、真的看守，应用、承运商、PDP 是替身），**不是验收**，也不是宿主机的数字。
+这一版是入口池压测之后的修正（[ADR-0035](../../docs/adr/ADR-0035.md)）。**2026-12-22 装到了宿主机，入口池断了约 21 秒，原因和改过的步骤见本节末尾「真机上」**：桥保持到应用的连接，front 与桥的连接表 4096，限流桶表一次回收到上限的 7/8。下面是对着这样一台机器写的：`9086a58` 的包装了三个池，入口池 `ingress`（两个后端、限流服务、OTLP 第二阶段 `OTLP_STDOUT=local`、控制台叠加文件、看守），出站池 `sfintl`（手写发布，`gateway-authz`、`pdp-mtls`、`provider-signer`、OTLP、看守），出站池 `wanbexpress`（由 `gateway-fabric` 发布，没有 `start`）。数字都是 2026-12-21 在开发机上量的（`tests/integration/bodies/capacity_upgrade_rehearsal.py`，真的 `install.sh`、真的 docker、真的看守，应用、承运商、PDP 是替身），**不是验收**，也不是宿主机的数字。
 
 **这一版的包和 `9086a58` 的差别**（两个包各自 `make-bundle.sh` 出来，对每个文件算 SHA-256 比过）。变了的只有：
 
@@ -896,7 +896,7 @@ OTLP 池的正文每个方向可以到 2 MiB。控制台这一边不让它整个
 **先知道这两条**（都在开发机上量过）。
 
 1. **`install.sh start` 只把 front 和桥的 nginx 文件换到在跑的容器里，不换 `gateway-limiter`、`gateway-authz` 的二进制。** `layout` 把新二进制换进 `$ROOT/bin/`（新 inode），而容器里挂的是单文件，在跑的进程还是旧的：只跑 `layout`、`config`、`start` 之后，限流服务容器里 `/proc/1/exe` 的摘要仍是 `18a654d2…`（演练：入口池 `start-only`）。`start` 每次还会**发布一次手写快照，发布历史多一条**（内容相同，上一条变 `SUPERSEDED`）。
-2. **`docker compose restart <服务>` 就够了：它重启的是同一个容器，挂载的路径重新解析，新的二进制和新的 nginx 文件随即生效**（容器编号不变，`/proc/1/exe` 与 `nginx -T` 都是新的；演练里每次都是）。比 `up -d --force-recreate` 短（0.5–0.7 秒对 1.0–1.3 秒），而且**地址不变**：重启 8 轮（三个一起、一个一个各 8 轮；入口池、`sfintl` 池各一遍）没有一轮换地址；重建三个一起 8 轮里有 4 轮入口池的限流服务和桥换了地址，一个一个地重建与出站池都是 0 轮。地址一换：网关钉住的出口规则和它自己的解析还是旧的，入口池所有调用方 503，只做 `egress forget` 时演练里持续约 9 秒（量了两次：整段 9.8 秒、11.3 秒）；`forget` 之后再重启网关容器就 0.5 秒左右恢复（看守的 `forget+stop+start` 就是这个）。
+2. **`docker compose restart <服务>` 就够了：它重启的是同一个容器，挂载的路径重新解析，新的二进制和新的 nginx 文件随即生效**（容器编号不变，`/proc/1/exe` 与 `nginx -T` 都是新的；演练里每次都是）。比 `up -d --force-recreate` 短（0.5–0.7 秒对 1.0–1.3 秒），而且**地址不变**：重启 8 轮（三个一起、一个一个各 8 轮；入口池、`sfintl` 池各一遍）没有一轮换地址（**但真机上三个一起重启的那一次换了，见「真机上」**）；重建三个一起 8 轮里有 4 轮入口池的限流服务和桥换了地址，一个一个地重建与出站池都是 0 轮。地址一换：网关钉住的出口规则和它自己的解析还是旧的，入口池所有调用方 503，只做 `egress forget` 时演练里持续约 9 秒（量了两次：整段 9.8 秒、11.3 秒）；`forget` 之后再重启网关容器就 0.5 秒左右恢复（看守的 `forget+stop+start` 就是这个）。
 
 所以步骤是：**换文件（`layout`、`config`），然后 `docker compose restart` 那几个容器，再 `egress forget`，不跑 `start`**。三个池都一样，只是服务名不同。
 
@@ -932,7 +932,9 @@ systemctl stop <POOL_NAME>-keep.service
 install.sh <site.env> layout
 install.sh <site.env> config
 # 上面「0」里的 FILES、DC
-DC restart front gateway-authz                                  # ingress：DC restart front backend-bridge gateway-limiter
+DC restart front gateway-authz
+# ingress：一个一个来，不要写在同一条命令里（同时重启时限流服务和桥会抢对方的地址，真机上发生了）：
+#   DC restart front; DC restart backend-bridge; DC restart gateway-limiter
 DC run --rm --no-deps egress forget
 systemctl start <POOL_NAME>-keep.service
 ```
@@ -978,7 +980,7 @@ systemctl start <POOL_NAME>-keep.service
   | `start` 一个命令 | 9.3 秒 | 2（一个 503，一个连接被重置） | +1 | **否** |
   | `start`，再 `restart` 限流服务 | 9.4 + 0.5 秒 | 3–4 | +1 | 是 |
   | `start`，再 `up -d --force-recreate` 限流服务 | 9.4 + 0.8 秒 | 4 | +1 | 是 |
-  | **`restart` 三个，再 `egress forget`（上面的步骤）** | **0.7 + 0.5 秒** | **2（0.5 秒）** | **0** | **是** |
+  | **`restart` 三个一起，再 `egress forget`**（上面的步骤后来改成一个一个） | **0.7 + 0.5 秒** | **2（0.5 秒）** | **0** | **是** |
   | `up -d --force-recreate` 三个一起，再 `forget` | 1.1–1.3 秒 | 3–4；**1 次换了地址：39 个探测、9.8 秒** | 0 | 是 |
   | 加了比较二进制的 `start`（见下） | 10.3–10.4 秒 | 3–4 | +1 | 是 |
 
@@ -987,6 +989,14 @@ systemctl start <POOL_NAME>-keep.service
 - 看守没停、`restart` 的半秒里：它没有出手（三种池各一遍）。
 
 **没有验的。** 真机（root、账号与属主、`systemctl cat`、容器的描述符硬限制、`runuser` 下的 `docker compose`；宿主机的 docker 是 29.1.3，compose 版本没有看；开发机是 docker compose 5.5.1，「`restart` 重新解析单文件挂载」是 docker 引擎的行为，没有在别的版本上量）；`restart` 的半秒里恰好有一个很大的在途请求（front 重启时在途请求靠 SIGQUIT 做完，这里没有量大请求）；应用的闲置超时小于 1 秒的后端（ADR-0035 的前提；宿主机上的 myshop 从启动命令看是 uvicorn 的缺省 5 秒，没有发请求验过）；入口池的 OTLP 记录在换文件前后有没有断（网关容器没动，没有逐条核对）；每种办法大多只跑了一遍，`restart` 在入口池 5 遍（前进 4、退回 1），`sfintl` 池 4 遍（前进 3、退回 1），万邦池 4 遍（前进 3、退回 1）。
+
+**真机上（2026-12-22，所有者同意后做的，包 `2816640`，docker 29.1.3、compose 2.40.3）。** 三个池都换好了：限流服务、两个 `gateway-authz` 的 `/proc/1/exe` 等于新包的，front 与桥是 4096 / 8192，容器编号没变，没有新的发布，三个看守 `whole`、`IN_SYNC`，冒烟都过。与演练不同的有三处：
+
+- **入口池：`DC restart front backend-bridge gateway-limiter` 一条命令之后，限流服务和桥互换了地址**（`172.30.0.4` ↔ `172.30.0.5`）。`egress forget` 重新钉了规则，但网关仍用旧的解析，调用方从 12:30:16 到 12:30:37 约 21 秒得到 502/503；`forget` 再 `restart agentgateway` 之后立刻恢复。所以三个一起重启并不保住地址，演练 8 轮没碰到是运气。一个一个地重启时每次只空出一个地址，演练 8 轮也没换过，步骤改成了这样；**这个改法没有在真机上跑过**。不论怎样重启，都要在 `forget` 之后马上比地址，变了就立刻 `DC restart agentgateway`，不要等核对做完。
+- `sfintl`：`gateway-authz` 重启丢掉了内存里的顺丰令牌，第一个请求要现领，顺丰沙箱超过 800 毫秒没有应答，那一个请求得 503 `CREDENTIAL_UNAVAILABLE`；下一个请求领到了（274 毫秒），200。
+- `wanbexpress`：每 0.2 秒一个的无令牌探测里 1 个 502，其余照常；代次 4、在跑的配置、登记表都没变。
+
+另外看到：`gateway-authz` 停下时收到的是 SIGQUIT（nginx 镜像里设的停止信号），程序只处理 SIGTERM/SIGINT，于是打印堆栈直接退出，不等在途的请求；限流服务用同一个镜像，应当也一样。没有改。
 
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 
