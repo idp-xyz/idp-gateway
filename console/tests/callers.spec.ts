@@ -93,14 +93,16 @@ test("a row opens the detail: the numbers, tenant, kind, the backends seen in th
   await expect(d).toContainText("最近出现过的后端");
   await expect(d).toContainText("不是授权"); // 这个调用方不在请求日志的固定数据里：说「没有看到」，同样写明不是授权
   await expect(d.getByRole("link", { name: "看它的请求" })).toHaveAttribute("href", new RegExp(`#/requests\\?.*q=${ACME}`));
-  await expect(d.getByRole("link", { name: "封禁此调用方…" })).toHaveAttribute("href", new RegExp(`#/limits\\?.*kind=subject.*value=${ACME}|#/limits\\?.*value=${ACME}.*kind=subject`));
+  await expect(d.getByRole("link", { name: "在图上看" })).toHaveAttribute("href", `#/overview?sel=${encodeURIComponent(`caller:ingress:${ACME}`)}`);
+  await expect(d.getByRole("button", { name: "封禁此调用方…" })).toBeVisible();
   await expect(page).toHaveURL(/caller=b41f0d2c/);
   // 已封禁的：给的是去解封，不是再封一次
   await rowOf(page, /压测脚本/).locator("button.req-pick").click();
-  await expect(d.getByRole("link", { name: "到封禁表解封…" })).toBeVisible();
+  await expect(d.getByRole("button", { name: "解封…" })).toBeVisible();
+  await expect(d).toContainText("压测结束后忘记停"); // 为什么封的
   await expect(d).toContainText("取自最近的"); // 它有请求行：列出后端，并写明只是它调过的
   await expect(d).toContainText("不是授权");
-  await expect(d.getByRole("link", { name: "封禁此调用方…" })).toHaveCount(0);
+  await expect(d.getByRole("button", { name: "封禁此调用方…" })).toHaveCount(0);
   // 没有登记名字的：标题是编号，并说名单里没有
   await rowOf(page, new RegExp(FIRST)).locator("button.req-pick").click();
   await expect(d.getByRole("heading", { level: 2 })).toContainText(FIRST);
@@ -114,7 +116,8 @@ test("the viewer sees the same page without any way to block", async ({ page, co
   await rowOf(page, /Acme 物流对账/).locator("button.req-pick").click();
   const d = page.getByRole("complementary", { name: "调用方详情" });
   await expect(d.getByRole("link", { name: "看它的请求" })).toBeVisible();
-  await expect(d.getByRole("link", { name: /封禁|解封/ })).toHaveCount(0);
+  await expect(d.getByRole("link", { name: /封禁|解封|限额/ })).toHaveCount(0);
+  await expect(d.getByRole("button", { name: /封禁|解封|限额/ })).toHaveCount(0);
   await expectClean(s);
 });
 

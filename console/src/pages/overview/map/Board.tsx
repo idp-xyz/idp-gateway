@@ -1,0 +1,463 @@
+// 总览的主体：左边是分层图（或表格），右边是一栏详情：没选东西时是「需要处理」，选了就是那个对象。
+// 选中什么、确认框、拖放都归这里管；读什么由 details.ts，画线由 Edges.tsx。
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import type { Block, Overview, StatsReport } from "../../../api";
+import { useCallerNames } from "../../../names";
+import { buildChecks } from "../../../poolinfo";
+import { hrefOf, updateParams } from "../../../router";
+import { attentionText, errorLevel, heaviest, poolState, POOL_STATE_TEXT } from "../../../wording";
+import { Badge, isNarrow, type Ctx } from "../../../ui";
+import { closestBuckets } from "../../callers/words";
+import { useActions } from "../../limits/actions";
+import { KIND_WORD } from "../../limits/BlocksTab";
+import { WORD, type Row } from "../../limits/EgressTab";
+import { fmtClock } from "../../../time";
+import { publishedByFabric } from "../../pool/words";
+import { availability, n0 } from "../traffic";
+import { EMPTY_DETAIL, useDetails, type PoolDetail } from "./details";
+import { Edges } from "./Edges";
+import { Inspector } from "./Inspector";
+import { Node, type Action } from "./Node";
+import { Drop, p95Text, ratioText, STATE_TONE, useDragOver, type BoardApi } from "./parts";
+import { accepts, BACKENDS_SHOWN, buildLanes, laneFlows, LAYERS, openAtFirst, parseSel, routeGroups, selKey, shortId, type Drag, type Lane, type LaneBackend, type LaneCaller, type Sel, type Zone } from "./model";
+
+const CHIPS = 2;
+// 人自己展开或收起过的池：离开这一页再回来还是那样；重新打开控制台就忘掉
+const folds = new Map<string, boolean>();
+
+export function Board({ ctx, data, stats, waiting, statsMissing, view, tick, manual, sel: rawSel, range, attentionPanel, table }: {
+  ctx: Ctx;
+  data: Overview;
+  stats: StatsReport | null;
+  // 流量还没有读到第一次
+  waiting: boolean;
+  statsMissing: string;
+  view: "map" | "table";
+  tick: number;
+  manual: number;
+  sel: string | null;
+  range?: string;
+  attentionPanel: ReactNode;
+  table: ReactNode;
+}) {
+  const names = useCallerNames();
+  const [sel, setSel] = useState<Sel | null>(parseSel(rawSel));
+  // 哪些池展开着：一开始按 openAtFirst，之后只听人的，不跟着状态自己开合
+  const [opened] = useState(() => openAtFirst(data.pools, data.attention, isNarrow()));
+  const [startsAll] = useState(opened.length === data.pools.length);
+  const [asked] = useState(sel && "pool" in sel ? sel.pool : ""); // 地址里就指着的那个池
+  const [, setFolds] = useState(0);
+  const isOpen = (pool: string) => folds.get(pool) ?? (startsAll || pool === asked || opened.includes(pool));
+  const fold = (pools: string[], open: boolean) => {
+    for (const p of pools) folds.set(p, open);
+    setFolds((n) => n + 1);
+  };
+  const openCount = data.pools.filter((p) => isOpen(p.name)).length;
+  // 收着的池不读细节；选中的那个、和看一整层的时候要读
+  const [details, reload] = useDetails(data.pools.filter((p) => isOpen(p.name) || sel?.type === "layer" || (!!sel && "pool" in sel && sel.pool === p.name)), tick, manual);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  useDragOver(!!drag, () => setDrag(null));
+  const [menu, setMenu] = useState<string | null>(null);
+  const [focusId, setFocusId] = useState("");
+  const act = useActions(reload);
+  const { start } = act;
+  const board = useRef<HTMLDivElement>(null);
+  const rail = useRef<HTMLDivElement>(null);
+
+  const usable = !!stats && availability(stats).ok;
+  const lanes = useMemo(() => buildLanes(data.pools, stats, usable, data.attention), [data.pools, stats, usable, data.attention]);
+  // 调用方只有整小时的数（后端按分钟），两头的钟点写出来，免得几项相加比池的总数大时以为算错了
+  const callerHours = stats ? `${fmtClock(stats.callers.from)} 到 ${fmtClock(stats.callers.to)}` : "";
+  const max = useMemo(() => Math.max(1, ...lanes.flatMap((l) => laneFlows(l).map((f) => f.value))), [lanes]);
+  const closest = useMemo(() => new Map(Object.entries(details).map(([p, d]) => [p, closestBuckets(d.usage.kind === "ok" ? d.usage.data : null)])), [details]);
+
+  // 图里只有一个停靠点（方向键在对象之间走）。还没有人碰过图时是第一个对象（调用方比准入后到，要跟着变）；停着的那个不在了也回到第一个
+  const touched = useRef(false);
+  const onFocusNode = (id: string) => {
+    touched.current = true;
+    setFocusId(id);
+  };
+  useEffect(() => {
+    const nodes = Array.from(board.current?.querySelectorAll<HTMLElement>("[data-node]") ?? []);
+    if (nodes.length && (!touched.current || !nodes.some((n) => n.dataset.node === focusId))) setFocusId(nodes[0].dataset.node!);
+  });
+
+  const select = (s: Sel | null) => {
+    const next = s && sel && selKey(s) === selKey(sel) ? null : s;
+    setSel(next);
+    updateParams("overview", { sel: next ? selKey(next) : undefined });
+    // 从详情里点到一个收着的池里的对象：把那个池展开，图上才看得见它
+    if (next && "id" in next && !isOpen(next.pool)) fold([next.pool], true);
+    // 详情栏在图下面的时候（窄屏）让它进到视野里
+    if (next && !window.matchMedia("(min-width: 80rem)").matches) window.requestAnimationFrame(() => rail.current?.scrollIntoView({ block: "nearest" }));
+  };
+  const detail = (pool: string) => details[pool] ?? EMPTY_DETAIL;
+  const egress = (pool: string) => data.pools.find((p) => p.name === pool)?.kind === "egress";
+  const nameOf = (pool: string, id: string) => (egress(pool) ? id : names.find(id)?.name) ?? shortId(id);
+  const blocksOf = (pool: string) => { const b = detail(pool).blocks; return b.kind === "ok" ? b.data.filter((x) => !x.expired) : []; };
+  // 一个调用方可以有几条封禁（所有后端的、只封一个后端的）：所有后端的那条在先
+  const blockOf = (pool: string, id: string) => blocksOf(pool).filter((b) => b.kind === "subject" && b.value === id).sort((a, b) => (a.backend ? 1 : 0) - (b.backend ? 1 : 0))[0];
+  const stopped = (pool: string): Row[] => {
+    const d = detail(pool);
+    return [
+      ...(d.accounts.kind === "ok" ? d.accounts.data : []).map((r) => ({ kind: "account" as const, name: r.account_id, reason: r.reason, by: r.revoked_by, at: r.revoked_at })),
+      ...(d.bans.kind === "ok" ? d.bans.data : []).map((r) => ({ kind: "operation" as const, name: r.operation_id, reason: r.reason, by: r.banned_by, at: r.banned_at })),
+    ];
+  };
+
+  const askBlock = (lane: Lane, id: string, backend = "") =>
+    start({ type: "block", target: { pool: lane.pool.name, id, name: nameOf(lane.pool.name, id), backend, backends: lane.backends.map((b) => b.id), recent: lane.callers.find((c) => c.id === id)?.requests ?? null } });
+  const askLimit = (pool: string, id: string) => start({ type: "limit", target: { pool, id, name: nameOf(pool, id) } });
+  const copy = (id: string): Action => ({ id: "copy", label: "复制编号", run: () => act.copy(id) });
+
+  const api: BoardApi = {
+    canWrite: ctx.canWrite,
+    waiting,
+    callerHours,
+    // 「调用方」页没有 15 分钟这一档：到最近的 1 小时；24 小时是它的默认
+    callersRange: range === "24h" ? undefined : "1h",
+    sub: ctx.sub,
+    lanes,
+    detail,
+    attention: data.attention,
+    nameOf,
+    names,
+    blockOf,
+    closestOf: (pool, id) => closest.get(pool)?.get(id),
+    stopped,
+    select,
+    reload,
+    callerActions: (lane, id) => {
+      const pool = lane.pool.name;
+      const out: Action[] = [];
+      if (ctx.canWrite && lane.pool.kind === "ingress") {
+        const b = blockOf(pool, id);
+        if (b) out.push({ id: "unblock", label: "解封…", key: "U", run: () => start({ type: "unblock", pool, block: b }) });
+        if (!b || b.backend) out.push({ id: "block", label: "封禁…", key: "B", danger: true, run: () => askBlock(lane, id) });
+        out.push({ id: "limit", label: "单独限额…", key: "L", run: () => askLimit(pool, id) });
+      }
+      if (ctx.canWrite && lane.pool.kind === "egress") {
+        const r = stopped(pool).find((x) => x.kind === "account" && x.name === id);
+        out.push(r ? { id: "restore", label: "恢复这个账户…", key: "U", run: () => start({ type: "restore", pool, row: r }) } : { id: "stop", label: "停用这个账户…", key: "B", danger: true, run: () => start({ type: "stop", pool, kind: "account", name: id }) });
+      }
+      out.push({ id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool, q: id, range }) }, copy(id));
+      return out;
+    },
+    blockActions: (pool, b) => [
+      ...(ctx.canWrite ? [{ id: "unblock", label: "解封…", key: "U", run: () => start({ type: "unblock", pool, block: b }) }] : []),
+      { id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool, q: b.value, range }) },
+      copy(b.value),
+    ],
+    stoppedActions: (pool, r) => [
+      ...(ctx.canWrite ? [{ id: "restore", label: "恢复…", key: "U", run: () => start({ type: "restore", pool, row: r }) }] : []),
+      { id: "requests", label: "看被拦下的请求", key: "R", href: hrefOf("requests", { pool, q: r.name, class: "blocked", range }) },
+      copy(r.name),
+    ],
+    operationActions: (pool, id) => {
+      const r = stopped(pool).find((x) => x.kind === "operation" && x.name === id);
+      return [
+        ...(ctx.canWrite ? [r ? { id: "restore", label: "恢复这个操作…", key: "U", run: () => start({ type: "restore", pool, row: r }) } : { id: "stop", label: "停用这个操作…", key: "B", danger: true, run: () => start({ type: "stop", pool, kind: "operation", name: id }) }] : []),
+        { id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool, q: id, range }) },
+      ];
+    },
+    backendActions: (lane, id) =>
+      lane.pool.kind === "egress"
+        ? [
+            { id: "requests", label: "看这个池的请求", key: "R", href: hrefOf("requests", { pool: lane.pool.name, range }) },
+            { id: "errors", label: "看出错的请求", key: "E", href: hrefOf("requests", { pool: lane.pool.name, class: "upstream_error", range }) },
+          ]
+        : [
+            ...(ctx.canWrite ? [{ id: "limit", label: "给它加额度规则…", key: "L", href: hrefOf("rule", { pool: lane.pool.name, backend: id, back: hrefOf("overview", { sel: `backend:${lane.pool.name}:${id}`, range }) }) }] : []),
+            { id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool: lane.pool.name, backend: id, range }) },
+            { id: "errors", label: "看出错的请求", key: "E", href: hrefOf("requests", { pool: lane.pool.name, backend: id, class: "upstream_error", range }) },
+          ],
+  };
+
+  // 放下：只开确认框（或带着对象去规则表单），不直接改
+  function dropped(zone: Zone, lane: Lane, backend = "") {
+    const d = drag;
+    setDrag(null);
+    if (!d || !accepts(d, zone, lane.pool.name)) return;
+    if (d.type === "caller") {
+      if (zone === "limit") askLimit(d.pool, d.id);
+      else if (zone === "stop") start({ type: "stop", pool: d.pool, kind: "account", name: d.id });
+      else askBlock(lane, d.id, backend);
+    } else if (d.type === "operation") start({ type: "stop", pool: d.pool, kind: "operation", name: d.id });
+    else if (d.type === "block") start({ type: "unblock", pool: d.pool, block: d.block });
+  }
+
+  // 方向键：往那个方向找最近的对象
+  function onArrow(e: KeyboardEvent) {
+    const cur = (e.target as HTMLElement).closest<HTMLElement>("[data-node]");
+    const dir = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }[e.key];
+    if (!cur || !dir || e.altKey || e.ctrlKey || e.metaKey) return;
+    const a = cur.getBoundingClientRect();
+    let best: HTMLElement | null = null;
+    let bestScore = Infinity;
+    board.current?.querySelectorAll<HTMLElement>("[data-node]").forEach((n) => {
+      if (n === cur) return;
+      const b = n.getBoundingClientRect();
+      const dx = b.left + b.width / 2 - (a.left + a.width / 2);
+      const dy = b.top + b.height / 2 - (a.top + a.height / 2);
+      const along = dx * dir[0] + dy * dir[1];
+      const off = Math.abs(dx * dir[1]) + Math.abs(dy * dir[0]);
+      if (along < 4 || (dir[0] !== 0 && off > along * 2)) return;
+      const score = along + off * 3;
+      if (score < bestScore) { bestScore = score; best = n; }
+    });
+    e.preventDefault();
+    (best as HTMLElement | null)?.focus();
+  }
+
+  return (
+    <>
+      {act.result}
+      <div className={`board-split${sel ? " has-sel" : ""}`}>
+        {view === "table" ? <div className="stack">{table}</div> : data.pools.length === 0 ? <p className="empty">池清单是空的。</p> : (
+          <section className="board" aria-label="网关分层图">
+            {data.pools.length > 1 && (!startsAll || openCount < data.pools.length) ? (
+              <div className="lanes-bar">
+                <span role="status">{data.pools.length} 个池，展开了 {openCount} 个</span>
+                {openCount < data.pools.length ? <button type="button" className="btn btn-link" onClick={() => fold(data.pools.map((p) => p.name), true)}>全部展开</button> : null}
+                {openCount > 0 ? <button type="button" className="btn btn-link" onClick={() => fold(data.pools.map((p) => p.name), false)}>全部收起</button> : null}
+              </div>
+            ) : null}
+            <div className="layers" role="group" aria-label="层：一个请求从左到右经过">
+              {LAYERS.map((l) => (
+                <button key={l.id} type="button" className="layer" aria-pressed={sel?.type === "layer" && sel.layer === l.id} onClick={() => select({ type: "layer", layer: l.id })}>
+                  <strong>{l.name}</strong> <span>{l.asks}</span>
+                </button>
+              ))}
+            </div>
+            {statsMissing ? <p className="board-note" role="status">{statsMissing}</p> : null}
+            <div ref={board} className="lanes" data-dragging={drag?.type} onKeyDown={onArrow}>
+              {lanes.map((lane) => (
+                <LaneRow key={lane.pool.name} open={isOpen(lane.pool.name)} onFold={(o) => fold([lane.pool.name], o)} lane={lane} api={api} sel={sel} max={max} drag={drag} setDrag={setDrag} onDrop={dropped} menu={menu} setMenu={setMenu} focusId={focusId} setFocusId={onFocusNode} />
+              ))}
+            </div>
+            {openCount > 0 ? <p className="board-help">
+              {usable && lanes.some((l) => l.callers.length > 0) ? `调用方的数按整小时计（${callerHours}），相加可能比池的总数大。` : ""}
+              {/* 触屏上没有拖放、右键和方向键：只说点「⋯」 */}
+              <span className="help-touch">点「⋯」能{ctx.canWrite ? "封禁、限额、解封，或" : ""}看它的请求。</span>
+              <span className="help-mouse">{ctx.canWrite ? "把调用方拖到「准入」是封禁或限额，拖到一个后端是只封到那里；把封禁拖回调用方是解封。松手之后还要填理由、确认。" : ""}
+              {ctx.canWrite ? "右键或「⋯」是同样的操作。" : "右键或「⋯」能看它的请求。"}方向键在对象间移动，<kbd>Enter</kbd> 看详情，<kbd>Shift</kbd> <kbd>F10</kbd> 开菜单。</span>
+            </p> : null}
+          </section>
+        )}
+        <div ref={rail} className="rail">
+          {sel ? <Inspector sel={sel} api={api} attention={data.attention.length} generatedAt={data.generated_at} /> : attentionPanel}
+        </div>
+      </div>
+      {act.dialogs}
+    </>
+  );
+}
+
+// ---- 一个池一行 ----
+
+type LaneProps = {
+  lane: Lane; api: BoardApi; sel: Sel | null; max: number;
+  drag: Drag | null; setDrag: (d: Drag | null) => void; onDrop: (z: Zone, lane: Lane, backend?: string) => void;
+  menu: string | null; setMenu: (id: string | null) => void; focusId: string; setFocusId: (id: string) => void;
+  open: boolean; onFold: (open: boolean) => void;
+};
+
+function LaneRow(props: LaneProps) {
+  const { lane, api, sel, max, drag, setDrag, onDrop, menu, setMenu, focusId, setFocusId, open, onFold } = props;
+  const { pool } = lane;
+  const p = pool.name;
+  const inbound = pool.kind === "ingress";
+  const d = api.detail(p);
+  const body = useRef<HTMLDivElement>(null);
+  const flows = useMemo(() => laneFlows(lane), [lane]);
+  // 载入期间这一行的高度固定（map.css 的 .is-loading）：调用方、封禁、路由先后到，下面的行不跟着跳
+  const loading = open && (api.waiting || Object.values(d).some((x) => x.kind === "loading"));
+  const noData = api.waiting ? "正在读流量…" : "没有流量数据";
+  const state = poolState(pool, api.attention);
+  const checks = buildChecks(pool, api.attention);
+  const off = checks.filter((c) => c.state !== "good");
+  const selected = sel ? selKey(sel) : null;
+  const common = (id: string) => ({ id, selected: selected === id, tabbable: focusId === id, onFocusNode: setFocusId, menuOpen: menu === id, setMenu });
+  // Chrome 里在 dragstart 当场改 DOM 会取消拖动：等一拍再把能放的地方显出来
+  const drags = (what: Drag, text: string) =>
+    api.canWrite
+      ? {
+          draggable: true,
+          onDragStart: (e: DragEvent) => {
+            e.dataTransfer.setData("text/plain", text);
+            e.dataTransfer.effectAllowed = "move";
+            setMenu(null);
+            window.setTimeout(() => setDrag(what), 0);
+          },
+          onDragEnd: () => setDrag(null),
+        }
+      : {};
+  const zone = (z: Zone, title: string, note: string, danger = false) =>
+    accepts(drag, z, p) ? <Drop key={z} title={title} note={note} danger={danger} onDrop={() => onDrop(z, lane)} /> : null;
+
+  const caller = (c: LaneCaller) => {
+    const id = `caller:${p}:${c.id}`;
+    const name = api.nameOf(p, c.id);
+    const block = api.blockOf(p, c.id);
+    const halted = !inbound && api.stopped(p).some((r) => r.kind === "account" && r.name === c.id);
+    const mark = block ? (block.backend ? "部分封禁" : "已封禁") : halted ? "已停用" : "";
+    return (
+      <Node key={id} {...common(id)} className={`n-caller${mark ? " is-stopped" : ""}`} label={`${inbound ? "调用方" : "账户"} ${name}，${n0(c.requests)} 个请求${c.denied ? `，被拦下 ${n0(c.denied)}` : ""}${mark ? `，${mark}` : ""}`} onSelect={() => api.select({ type: "caller", pool: p, id: c.id })} actions={api.callerActions(lane, c.id)} {...drags({ type: "caller", pool: p, id: c.id, name, egress: !inbound }, c.id)}>
+        <span className="n-name" title={c.id}>{name}</span>
+        {mark ? <span className="n-mark">{mark}</span> : <span className="n-num">{n0(c.requests)}</span>}
+      </Node>
+    );
+  };
+
+  const more = (inbound ? (d.blocks.kind === "ok" ? d.blocks.data.filter((b) => !b.expired).length : 0) : api.stopped(p).length) - CHIPS;
+  const release = d.releases.kind === "ok" ? d.releases.data.releases.find((r) => r.current) : undefined;
+  // 没有发布过，和不知道有没有，是两回事
+  const releaseText = pool.keeper.release ? `发布 #${pool.keeper.release.id}` : release ? `发布 #${release.number}` : d.releases.kind === "ok" ? "还没有发布" : "不知道发布";
+  const byFabric = d.fabric.kind === "ok" || (release && publishedByFabric(release));
+  const operations = d.fabric.kind === "ok" ? d.fabric.data.active_intents : [];
+
+  // 收起来的一行：最要紧的一件事写出来，不用展开就知道要不要管
+  const worst = open ? undefined : heaviest(p, api.attention);
+  return (
+    <section className={`lane lane-${pool.kind}${loading ? " is-loading" : ""}${open ? "" : " is-folded"}`} aria-busy={loading || undefined} aria-label={`${inbound ? "入口池" : "出站池"} ${p}`} data-pool={p}>
+      <header className="lane-head">
+        <button type="button" className="lane-fold" aria-expanded={open} aria-controls={open ? `lane-${p}` : undefined} aria-label={`${p} 的分层图`} title={open ? "收起" : "展开"} onClick={() => onFold(!open)}>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+        </button>
+        <span className="lane-dir">{inbound ? "入口" : "出站"}</span>
+        <button type="button" className="lane-name" aria-pressed={selected === `pool:${p}`} onClick={() => api.select({ type: "pool", pool: p })}>{p}</button>
+        <Badge tone={STATE_TONE[state]}>{POOL_STATE_TEXT[state]}</Badge>
+        <span className="lane-rate">{lane.known ? <><strong>{n0(lane.requests)}</strong> 个请求{open ? null : <>，停下 <strong>{n0(lane.stopped)}</strong></>}</> : noData}</span>
+        {worst ? <span className="lane-worst">{attentionText(worst).title}</span> : null}
+      </header>
+      {open ? <><div ref={body} id={`lane-${p}`} className="lane-body">
+        <Edges lane={body} flows={flows} max={max} focus={sel?.type === "caller" || sel?.type === "backend" ? (sel.pool === p ? selected : null) : null} />
+        <div className="cell-col c-callers">
+          <span className="col-name">调用方</span>
+          {lane.callers.map(caller)}
+          {lane.known && lane.callers.length === 0 ? <p className="col-none">这段时间没有调用方</p> : null}
+          {!lane.known ? <p className="col-none">{api.waiting ? "正在读…" : "没有数据"}</p> : null}
+          {lane.moreCallers > 0 ? <a className="col-more" href={hrefOf("callers", { pool: p, range: api.callersRange })}>另外 {lane.moreCallers} 个</a> : null}
+          {zone("unblock", "放回来：解封", "重新让它通过")}
+        </div>
+
+        <div className="cell-col c-gate">
+          <span className="col-name">准入</span>
+          <Node {...common(`gate:${p}`)} className="n-gate" label={`${p} 的准入，${lane.known ? `放行 ${n0(lane.forwarded)}，停下 ${n0(lane.stopped)}` : noData}`} onSelect={() => api.select({ type: "gate", pool: p })} actions={[]}>
+            <GateSummary lane={lane} detail={d} />
+          </Node>
+          {inbound && d.blocks.kind === "ok"
+            ? d.blocks.data.filter((b) => !b.expired).slice(0, CHIPS).map((b) => {
+                const id = `block:${p}:${b.id}`;
+                const name = b.kind === "tenant" ? `租户 ${b.value}` : api.nameOf(p, b.value);
+                return (
+                  <Node key={id} {...common(id)} port={false} className="n-chip" label={`封禁 ${name}，${b.backend ? `只封后端 ${b.backend}` : "所有后端"}`} actions={api.blockActions(p, b)} {...drags({ type: "block", pool: p, block: b }, b.value)}>
+                    <span className="n-name" title={`${KIND_WORD[b.kind]} ${b.value}：${b.reason}`}>{name}</span>
+                  </Node>
+                );
+              })
+            : null}
+          {!inbound
+            ? api.stopped(p).slice(0, CHIPS).map((r) => {
+                const id = `stopped:${p}:${r.kind}:${r.name}`;
+                return (
+                  <Node key={id} {...common(id)} port={false} className="n-chip" label={`停用的${WORD[r.kind]} ${r.name}`} actions={api.stoppedActions(p, r)}>
+                    <span className="n-name" title={`${r.name}：${r.reason}`}>{WORD[r.kind]} {r.name}</span>
+                  </Node>
+                );
+              })
+            : null}
+          {more > 0 ? <button type="button" className="col-more" onClick={() => api.select({ type: "gate", pool: p })}>另外 {more} 条</button> : null}
+          <div className="drops">
+            {zone("block", "封禁", "到所有后端都拦下", true)}
+            {zone("limit", "单独限额", "给它一条自己的规则")}
+            {zone("stop", drag?.type === "operation" ? "停用这个操作" : "停用这个账户", "下一个请求起被拒绝", true)}
+          </div>
+        </div>
+
+        <div className="cell-col c-routes">
+          <span className="col-name">路由</span>
+          <Node {...common(`routes:${p}`)} className="n-routes" label={`${p} 的路由，${releaseText}${d.routes.kind === "ok" ? `，${d.routes.data.length} 条` : ""}`} onSelect={() => api.select({ type: "routes", pool: p })} actions={[]}>
+            <span className="n-line">
+              <strong>{releaseText}</strong>
+              <span className="n-num">{d.routes.kind === "ok" ? `${d.routes.data.length} 条` : d.routes.kind === "loading" ? "…" : d.routes.kind === "none" ? "没配读口" : "读不到"}</span>
+            </span>
+            <span className="n-sub">{byFabric ? "由 API Fabric 发布" : d.releases.kind === "ok" ? "手工发布" : ""}</span>
+            {operations.length === 0 && d.routes.kind === "ok"
+              ? routeGroups(d.routes.data).slice(0, 3).map((g) => (
+                  <span key={g.target} className="n-line n-target" title={g.target}><span className="n-name">{g.target.replace(/:\d+$/, "")}</span><span className="n-num">{g.count}</span></span>
+                ))
+              : null}
+          </Node>
+          {operations.slice(0, 3).map((o) => {
+            const id = `op:${p}:${o.operation_id}:${o.method}`;
+            const banned = api.stopped(p).some((r) => r.kind === "operation" && r.name === o.operation_id);
+            return (
+              <Node key={id} {...common(id)} port={false} className={`n-op${banned ? " is-stopped" : ""}`} label={`操作 ${o.operation_id}${banned ? "，已停用" : ""}`} actions={api.operationActions(p, o.operation_id)} {...drags({ type: "operation", pool: p, id: o.operation_id }, o.operation_id)}>
+                <span className="n-name" title={`${o.method} ${o.logical_path}`}>{o.operation_id}</span>
+                {banned ? <span className="n-mark">已停用</span> : <span className="n-num">{o.method}</span>}
+              </Node>
+            );
+          })}
+          {operations.length > 3 ? <a className="col-more" href={hrefOf("pool", { pool: p })}>另外 {operations.length - 3} 个操作</a> : null}
+        </div>
+
+        <div className="cell-col c-backends">
+          <span className="col-name">后端</span>
+          {lane.backends.slice(0, BACKENDS_SHOWN).map((b) => <BackendNode key={b.id} b={b} {...props} common={common(`backend:${p}:${b.id}`)} />)}
+          {lane.backends.length > BACKENDS_SHOWN ? <button type="button" className="col-more" onClick={() => api.select({ type: "layer", layer: "backends" })}>另外 {lane.backends.length - BACKENDS_SHOWN} 个</button> : null}
+          {lane.backends.length === 0 ? <p className="col-none">{lane.known ? "这段时间没有请求到后端" : api.waiting ? "正在读…" : "没有数据"}</p> : null}
+        </div>
+      </div>
+      <button type="button" className="lane-base" aria-pressed={selected === `pool:${p}`} onClick={() => api.select({ type: "pool", pool: p })}>
+        <span className="base-name">支撑</span>
+        {off.length === 0 ? <span>看守、证书、发布等 {checks.length} 项都好</span> : (
+          <>
+            {off.slice(0, 2).map((c) => <span key={c.id} className={`base-off base-${c.state}`}><strong>{c.name}</strong> {c.text}</span>)}
+            <span className="base-rest">{[off.length > 2 ? `另有 ${off.length - 2} 项要看` : "", off.length < checks.length ? `其余 ${checks.length - off.length} 项都好` : ""].filter(Boolean).join("，")}</span>
+          </>
+        )}
+      </button></> : null}
+    </section>
+  );
+}
+
+function GateSummary({ lane, detail }: { lane: Lane; detail: PoolDetail }) {
+  const inbound = lane.pool.kind === "ingress";
+  const count = (l: { kind: string; data?: unknown }, n: (x: never) => number) => (l.kind === "ok" ? String(n(l.data as never)) : l.kind === "loading" ? "…" : "读不到");
+  const total = Math.max(1, lane.requests);
+  return (
+    <>
+      {lane.known ? (
+        <>
+          <span className="n-line"><span>放行</span><strong className="n-num">{n0(lane.forwarded)}</strong></span>
+          <span className="n-line n-stop" title="没有转给后端的：限流、封禁、授权拒绝、令牌没过、没匹配路由"><span>停下</span><strong className="n-num">{n0(lane.stopped)}</strong></span>
+          {lane.requests > 0 ? <svg className="gate-bar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect className="gate-pass" width="100" height="4" /><rect className="gate-stop" x={100 - (lane.stopped / total) * 100} width={(lane.stopped / total) * 100} height="4" /></svg> : null}
+        </>
+      ) : null}
+      <span className="n-sub">
+        {inbound
+          ? <>封禁 {count(detail.blocks, (b: Block[]) => b.filter((x) => !x.expired).length)}，额度规则 {count(detail.limits, (t: { rules: unknown[] }) => t.rules.length)}</>
+          : <>停用账户 {count(detail.accounts, (a: unknown[]) => a.length)}，操作 {count(detail.bans, (a: unknown[]) => a.length)}</>}
+      </span>
+    </>
+  );
+}
+
+function BackendNode({ b, lane, api, drag, onDrop, common }: LaneProps & { b: LaneBackend; common: Pick<Parameters<typeof Node>[0], "id" | "selected" | "tabbable" | "onFocusNode" | "menuOpen" | "setMenu"> }) {
+  const p = lane.pool.name;
+  const can = accepts(drag, "backend", p);
+  // 出错：最近 15 分钟过了阈值的（和「需要处理」是同一份判断，与选的时间范围无关）写一行、换边框；选的这段时间里的 5xx 按同一组比例上色
+  const level = errorLevel(b.forwarded, b.e5xxRatio);
+  return (
+    <div className="backend-slot">
+      <Node {...common} className={`n-backend${b.erring ? ` is-erring-${b.erring.level}` : ""}`} label={`后端 ${b.id}，${b.erring ? `最近 15 分钟 ${ratioText(b.erring.ratio)} 出错，` : ""}${n0(b.requests)} 个请求，P95 ${p95Text(b)}，5xx ${ratioText(b.e5xxRatio)}`} onSelect={() => api.select({ type: "backend", pool: p, id: b.id })} actions={api.backendActions(lane, b.id)}>
+        <span className="n-name" title={b.id}>{b.id}</span>
+        <span className="n-sub n-stats"><span>{n0(b.forwarded)}</span><span>{p95Text(b)}</span><span className={level ? `n-err n-err-${level}` : undefined}>5xx {ratioText(b.e5xxRatio)}</span></span>
+        {b.erring ? <span className={`n-sub n-err n-err-${b.erring.level}`}>{b.erring.level === "action" ? "✕" : "!"} 最近 15 分钟 {ratioText(b.erring.ratio)} 出错</span> : null}
+      </Node>
+      {can ? <Drop title={`只封到 ${b.id}`} note="别的后端照常" danger onDrop={() => onDrop("backend", lane, b.id)} /> : null}
+    </div>
+  );
+}
+

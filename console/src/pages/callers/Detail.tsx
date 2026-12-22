@@ -6,21 +6,28 @@ import { hrefOf } from "../../router";
 import { lookup } from "../../wording";
 import { pick } from "../../requestwords";
 import type { useCallerNames } from "../../names";
-import { Badge, CopyButton, LoadError, Loading, Time } from "../../ui";
+import { Badge, CopyButton, LoadError, Loading, Time, until } from "../../ui";
+import type { Actions } from "../limits/actions";
+import type { Row as Stopped } from "../limits/EgressTab";
 import { n0 } from "../overview/traffic";
 import { Meter } from "./Meter";
 import { fillText, type Closest, type Row } from "./words";
 
 type Backends = { names: string[]; rows: number } | null;
 
-export function CallerDetail({ row, pool, kind, names, block, closest, canWrite, since, onClose }: {
+export function CallerDetail({ row, pool, kind, names, block, closest, stopped, canWrite, act, range, since, onClose }: {
   row: Row;
   pool: string;
   kind: "ingress" | "egress";
   names: ReturnType<typeof useCallerNames>;
   block: Block | undefined;
   closest: Closest | undefined;
+  // 出站的账户被停用了
+  stopped: Stopped | undefined;
   canWrite: boolean;
+  act: Actions;
+  // 页面上选的时间范围：「看它的请求」看的是同一段
+  range: string;
   since: string;
   onClose: () => void;
 }) {
@@ -50,7 +57,8 @@ export function CallerDetail({ row, pool, kind, names, block, closest, canWrite,
   return (
     <aside id="caller-detail" className="panel req-detail" aria-label="调用方详情" tabIndex={0}>
       <div className="req-detail-head">
-        {block ? <Badge tone="alarm">封禁中</Badge> : null}
+        {block ? <Badge tone="alarm">{block.backend ? `只封后端 ${block.backend}` : "封禁中"}</Badge> : null}
+        {stopped ? <Badge tone="alarm">已停用</Badge> : null}
         <button type="button" className="btn btn-sm" onClick={onClose}>收起</button>
       </div>
       <h2 className="req-title">{n ? n.name : <span className="mono">{row.id}</span>}</h2>
@@ -75,6 +83,13 @@ export function CallerDetail({ row, pool, kind, names, block, closest, canWrite,
             </dd>
           </div>
         ) : null}
+        {block ? (
+          <>
+            <div className="kv-row"><dt>封禁理由</dt><dd>{block.reason || "（没有写）"}<span className="cell-sub">{block.by} 在 <Time iso={block.at} short /> 封的</span></dd></div>
+            <div className="kv-row"><dt>到期</dt><dd>{block.expires_at ? `${until(block.expires_at)}自动解封` : "不自动解封"}</dd></div>
+          </>
+        ) : null}
+        {stopped ? <div className="kv-row"><dt>停用理由</dt><dd>{stopped.reason || "（没有写）"}<span className="cell-sub">{stopped.by} 在 <Time iso={stopped.at} short /> 停的</span></dd></div> : null}
       </dl>
 
       {kind === "ingress" ? (
@@ -98,15 +113,18 @@ export function CallerDetail({ row, pool, kind, names, block, closest, canWrite,
       ) : null}
 
       <div className="row req-actions">
-        <a className="btn btn-sm" href={hrefOf("requests", { pool, q: row.id, range: "24h" })}>看它的请求</a>
+        <a className="btn btn-sm" href={hrefOf("requests", { pool, q: row.id, range })}>看它的请求</a>
+        <a className="btn btn-sm" href={hrefOf("overview", { sel: `caller:${pool}:${row.id}` })}>在图上看</a>
         {canWrite && kind === "ingress" ? (
-          block ? (
-            <a className="btn btn-sm" href={hrefOf("limits", { pool, tab: "blocks" })}>到封禁表解封…</a>
-          ) : (
-            <a className="btn btn-sm" href={hrefOf("limits", { pool, tab: "blocks", kind: "subject", value: row.id })}>封禁此调用方…</a>
-          )
+          <>
+            {block ? <button type="button" className="btn btn-sm" onClick={() => act.start({ type: "unblock", pool, block })}>解封…</button> : null}
+            {!block || block.backend ? <button type="button" className="btn btn-sm" onClick={() => act.start({ type: "block", target: { pool, id: row.id, name: n?.name ?? row.id, backend: "", backends: backends?.names ?? [], recent: row.requests } })}>封禁此调用方…</button> : null}
+            <button type="button" className="btn btn-sm" onClick={() => act.start({ type: "limit", target: { pool, id: row.id, name: n?.name ?? row.id } })}>单独限额…</button>
+          </>
         ) : null}
-        {block ? <span className="muted">封于 <Time iso={block.at} short />{block.expires_at ? "，到期自动解封" : "，不自动解封"}</span> : null}
+        {canWrite && kind === "egress" ? (
+          stopped ? <button type="button" className="btn btn-sm" onClick={() => act.start({ type: "restore", pool, row: stopped })}>恢复这个账户…</button> : <button type="button" className="btn btn-sm" onClick={() => act.start({ type: "stop", pool, kind: "account", name: row.id })}>停用这个账户…</button>
+        ) : null}
       </div>
     </aside>
   );

@@ -18,7 +18,8 @@
 //   backendDown 整个后端不应答（连接直接断开）
 //   expired     登录过期：所有 /v1 都是 401
 //   denied      不在名单上：所有 /v1 都是 403（正文是 {"error":"forbidden","sub":…}，和真的一样）
-//   allAttention 正常，但总览的「需要处理」十七种各有一项（fixtures.json 的 attention_all）
+//   allAttention 正常，但总览的「需要处理」十八种各有一项（fixtures.json 的 attention_all）
+//   backendErrors 正常，但最近 15 分钟 ingress 的后端 items 有四成请求出错（流量数字和总览的「需要处理」都是）
 //   slow        正常，但每个 GET 慢 1.5 秒（看加载中的占位）
 //   scanLimit   正常，但请求查询带条件（class、q、调用方……）时每次只读 4 行就停下，给 scan_limit_reached 与游标（真的后端的上限是 50 万行）
 //   missingDay  正常，但请求查询的 missing_days 是昨天
@@ -54,7 +55,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { derive, search as searchRequests } from "./requests.mjs";
-import { stats as statsReport } from "./stats.mjs";
+import { backendErrorItems, stats as statsReport } from "./stats.mjs";
 import { poolDetail } from "./pooldetail.mjs";
 import { rollback, view } from "./rollback.mjs";
 import { bodyPart, detail as bodiesDetail, reveal as bodiesReveal, withReqIds } from "./bodies.mjs";
@@ -295,7 +296,10 @@ async function api(req, res, url, scenario) {
   const q = (k) => url.searchParams.get(k) ?? "";
   const needPool = (kind) => {
     if (!pool) return null;
-    if (!(pool in POOLS) || POOLS[pool] !== kind) return reply(404, { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` });
+    if (!(pool in POOLS) || POOLS[pool] !== kind) {
+      reply(404, { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` });
+      return true; // 已经答过了：调用的地方见到它就停
+    }
     return null;
   };
   const empty = scenario.name === "empty";
@@ -355,6 +359,10 @@ async function api(req, res, url, scenario) {
         );
         data.attention.sort(bySeverity);
       }
+      if (scenario.name === "backendErrors") {
+        data.attention.push(...backendErrorItems(scenario.name));
+        data.attention.sort(bySeverity);
+      }
       if (scenario.name === "historyMismatch") {
         // 看守报告池里在跑的快照，与发布历史里最后生效的那一条的不是同一份（pool_detail 里万邦池 #12 是 0848…）
         const p = data.pools.find((x) => x.name === "wanbexpress");
@@ -379,6 +387,8 @@ async function api(req, res, url, scenario) {
       if (!(pool in POOLS)) return reply(404, { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` });
       if (scenario.name === "requestsDown") return reply(502, { error: "downstream_unreachable", detail: "dial tcp 10.0.0.7:9000: connect: connection refused" });
       let rows = POOLS[pool] === "egress" ? shifted(fixtures.requests_egress) : data.requests;
+      // 两个出站池用同一批固定行；判定编号在真的日志里不会重复，所以第二个池的换一个
+      if (pool === "sfintl") rows = JSON.parse(JSON.stringify(rows).replaceAll('"dec-', '"dec-5f'));
       if (empty) rows = [];
       if (quiet) rows = rows.slice(0, 1);
       const out = searchRequests(withReqIds(rows.map(derive), pool, fixtures.request_bodies), url.searchParams, scenario.name, pool);

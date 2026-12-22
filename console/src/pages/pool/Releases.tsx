@@ -30,26 +30,30 @@ const NO_PORT = "这个池没有配发布历史的读口（池清单里没有写
 // off（看守没开开关）、viewer（不是操作员：不给，也不多说）、ready（给）。
 export type RollbackMode = "fabric" | "unsure" | "checking" | "off" | "viewer" | "ready";
 
+export function rollbackMode(pool: PoolOverview, list: Load<PoolReleases>, fabric: Load<FabricStatus>, canWrite: boolean): RollbackMode {
+  if (list.kind !== "ok") return "viewer";
+  const inUse = list.data.releases.find((r) => r.number === list.data.current);
+  if (inUse && publishedByFabric(inUse)) return "fabric";
+  if (pool.kind === "egress") {
+    if (fabric.kind === "loading") return "checking";
+    if (fabric.kind === "ok") return "fabric";
+    if (fabric.kind === "error") return "unsure";
+  }
+  if (!canWrite) return "viewer";
+  return list.data.rollback_enabled ? "ready" : "off";
+}
+
 export function PoolReleasesPanels({ pool, rev, canWrite, sub }: { pool: PoolOverview; rev: number; canWrite: boolean; sub: string }) {
   const [list, retryList] = useRead<PoolReleases>(() => getPoolReleases(pool.name), [pool.name, rev]);
   const current = list.kind === "ok" ? list.data.current : null;
   const [routes, retryRoutes] = useRead<ReleaseRoutes>(() => getReleaseRoutes(pool.name, current ?? 0), [pool.name, current, rev], current !== null);
   // 这个池是不是由 Fabric 发布：出站池读一下 Fabric 状态口（没配就是人手发布）；历史里在用的那一条是 Fabric 发的也算。
   const [fabric] = useRead<FabricStatus>(() => getFabricStatus(pool.name), [pool.name, rev], pool.kind === "egress" && list.kind === "ok");
-  const currentRelease = list.kind === "ok" ? list.data.releases.find((r) => r.number === current) : undefined;
-  let mode: RollbackMode;
-  if (list.kind !== "ok") mode = "viewer";
-  else if (currentRelease && publishedByFabric(currentRelease)) mode = "fabric";
-  else if (pool.kind === "egress" && fabric.kind === "loading") mode = "checking";
-  else if (pool.kind === "egress" && fabric.kind === "ok") mode = "fabric";
-  else if (pool.kind === "egress" && fabric.kind === "error") mode = "unsure";
-  else if (!canWrite) mode = "viewer";
-  else if (!list.data.rollback_enabled) mode = "off";
-  else mode = "ready";
+  const mode = rollbackMode(pool, list, fabric, canWrite);
   return (
     <>
-      <RoutesPanel pool={pool} list={list} routes={routes} current={current} retryList={retryList} retryRoutes={retryRoutes} />
       <HistoryPanel pool={pool} list={list} retry={retryList} mode={mode} canWrite={canWrite} sub={sub} />
+      <RoutesPanel pool={pool} list={list} routes={routes} current={current} retryList={retryList} retryRoutes={retryRoutes} />
     </>
   );
 }

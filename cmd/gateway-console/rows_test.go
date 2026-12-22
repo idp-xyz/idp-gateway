@@ -80,19 +80,19 @@ func TestDurationIsOnlyTheGatewayLinesAndNeverMadeUp(t *testing.T) {
 	}
 }
 
-// 一个框搜：八个字段各有一个只在那里出现的值，搜它能找到；找得到的只是那一条。
-func TestSearchBoxMatchesEachOfTheEightFields(t *testing.T) {
+// 一个框搜：九个字段各有一个只在那里出现的值，搜它能找到；找得到的只是那一条。
+func TestSearchBoxMatchesEachOfTheNineFields(t *testing.T) {
 	const trace = "4bf92f3577b34da6a3ce929d0e0e4736"
 	req := logs.Request{
 		Gateway: &logs.Entry{Source: logs.SourceGateway, Subject: "caller-uuid-aaa", Tenant: "tenant-bbb", Path: "/v1/orders/ccc", DecisionID: "dec-ddd"},
 		Decisions: []logs.Entry{
-			{Source: logs.SourceAuthz, Backend: "backend-eee", Account: "acct-fff", OperationID: "op-ggg", Traceparent: "00-" + trace + "-00f067aa0ba902b7-01", DecisionID: "dec-ddd"},
+			{Source: logs.SourceAuthz, Backend: "backend-eee", Account: "acct-fff", OperationID: "op-ggg", RefusedBy: "rule-hhh", Traceparent: "00-" + trace + "-00f067aa0ba902b7-01", DecisionID: "dec-ddd"},
 		},
 	}
 	other := logs.Request{Gateway: &logs.Entry{Source: logs.SourceGateway, Subject: "someone", Path: "/other", DecisionID: "dec-zzz"}}
 	for field, token := range map[string]string{
 		"subject": "uuid-aaa", "tenant": "nant-bb", "path": "orders/ccc", "decision id": "dec-ddd",
-		"backend": "kend-ee", "account": "acct-ff", "operation": "op-gg", "trace id": trace[8:20],
+		"backend": "kend-ee", "account": "acct-ff", "operation": "op-gg", "limit rule": "rule-hh", "trace id": trace[8:20],
 	} {
 		if !matchesQ(req, token) {
 			t.Errorf("q for the %s (%q) does not match", field, token)

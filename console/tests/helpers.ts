@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
 export type Scenario =
-  | "normal" | "viewer" | "empty" | "quiet" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "keeperStale" | "scanLimit" | "missingDay" | "noLogs" | "requestsDown" | "statsGap" | "statsDown" | "statsNone" | "historyDown" | "fabricIdle" | "fabricDown" | "historyMismatch" | "noHistoryPort" | "callersNone" | "callersStale" | "callersUnreadable" | "callersOld" | "usageDown" | "usageIdle" | "rollbackOff" | "losesRecords" | "revealAuditDown" | "poolBodiesOff";
+  | "normal" | "viewer" | "empty" | "quiet" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "backendErrors" | "keeperStale" | "scanLimit" | "missingDay" | "noLogs" | "requestsDown" | "statsGap" | "statsDown" | "statsNone" | "historyDown" | "fabricIdle" | "fabricDown" | "historyMismatch" | "noHistoryPort" | "callersNone" | "callersStale" | "callersUnreadable" | "callersOld" | "usageDown" | "usageIdle" | "rollbackOff" | "losesRecords" | "revealAuditDown" | "poolBodiesOff";
 
 // 每一页、每个标签、规则表单页都是一个「视图」：通用的断言（pages.spec、tables.spec、viewer.spec）对每个视图跑一遍。
 // nav 是导航里应该是当前页的那一项；user 为真表示它在用户那一块里（谁能用控制台），不在 nav 里。
@@ -79,6 +79,8 @@ export async function start(page: Page, context: BrowserContext, scenario: Scena
   await context.addCookies([{ name: "idp_stub", value: `${scenario}.${id}`, url: "http://127.0.0.1:19290" }]);
   const collected: Collected = { console: [], csp: [], errors: [], failedAssets: [] };
   page.on("console", (m) => {
+    // 替身后端里 sfintl 的看守读口总是不答（502），总览的图读每个池的发布，浏览器为它记一行；只放过这一个地址
+    if (/Failed to load resource/.test(m.text()) && /\/ops\/v1\/pools\/releases\?pool=sfintl$/.test(m.location().url)) return;
     if (m.type() === "error" || m.type() === "warning") collected.console.push(`${m.type()}: ${m.text()}`);
   });
   page.on("pageerror", (e) => collected.errors.push(String(e)));

@@ -266,7 +266,7 @@ test("changes: the filters work by keyboard", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await visit(s, "/changes");
   await waitContent(page, "changes");
-  await tabTo(page, page.getByRole("radio", { name: "全部", exact: true }));
+  await tabTo(page, page.getByRole("radio", { name: "所有改动", exact: true }));
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("radio", { name: "封禁", exact: true })).toBeChecked();
   await expect(page).toHaveURL(/kind=block/);
@@ -275,9 +275,9 @@ test("changes: the filters work by keyboard", async ({ page, context }) => {
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("radio", { name: "池回滚", exact: true })).toBeChecked();
   await expect(page).toHaveURL(/kind=rollback/);
-  await tabTo(page, page.getByLabel("最多几条"));
+  await tabTo(page, page.getByLabel("最多读几条"));
   const before = (await log(s)).filter((r) => r.path === "/v1/changes").length;
-  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowUp"); // 缺省是最后一档 200
   await expect.poll(async () => (await log(s)).filter((r) => r.path === "/v1/changes").length).toBeGreaterThan(before);
 });
 

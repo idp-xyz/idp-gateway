@@ -1,17 +1,20 @@
 // 调用方（ADR-0032 决策 7、工作包 4 的页面）：谁在调、调了多少、被拦下多少、正被封禁吗、离限额多远。照 docs/design/console-v2-prototype/Callers.dc.html。
+// 点列头排序：从大到小，再点一次反过来；写在地址里（sort、dir）。
 // 数据：请求数、被拦下数、5xx 数来自 GET /v1/stats 的调用方计数（按整小时）；名字来自名单文件（names.ts，所有格子共用一次读）；
 // 封禁来自封禁表；离限额最近的桶来自限流服务的用量读口（只给每条规则最接近上限的若干个）。条件写进地址：pool、range、q、caller。
 // 出站池的调用方是账户：没有名字、没有限额这一列。读不到的那一块只在它的位置上说，其余照常。
-import { useEffect, useMemo, useState } from "react";
-import { getBlocks, getLimitUsage, getStats, type Block, type Failure, type LimitUsage, type StatsReport } from "../api";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { getBlocks, getLimitUsage, getRevocations, getStats, type Block, type Failure, type LimitUsage, type StatsReport } from "../api";
 import { updateParams } from "../router";
 import { useCallerNames } from "../names";
 import { lookup } from "../wording";
-import { Badge, Field, LoadError, Loading, Notice, PoolSelect, Segmented, TechDetails, Time, usePoolChoice, type Ctx } from "../ui";
+import { Badge, Field, LoadError, Loading, Notice, PoolScope, Segmented, TechDetails, Time, usePoolChoice, type Ctx } from "../ui";
 import { availability, n0 } from "./overview/traffic";
 import { closestBuckets, namesLine, type Closest, type Row } from "./callers/words";
 import { Meter } from "./callers/Meter";
 import { CallerDetail } from "./callers/Detail";
+import { useActions } from "./limits/actions";
+import type { Row as Stopped } from "./limits/EgressTab";
 
 type RangeId = "1h" | "24h";
 const RANGES: { id: RangeId; label: string; ms: number }[] = [
@@ -19,6 +22,16 @@ const RANGES: { id: RangeId; label: string; ms: number }[] = [
   { id: "24h", label: "最近 24 小时", ms: 24 * 3600_000 },
 ];
 const rangeOf = (raw: string | null): RangeId => (raw === "1h" ? "1h" : "24h");
+// 能排的列；缺省是请求数从多到少（后端给的次序）
+type SortId = "name" | "requests" | "denied" | "errors" | "limit";
+type Sort = { by: SortId; down: boolean };
+// 用掉了几成：越大离限额越近
+const usedOf = (c: Closest | undefined) => (c ? 1 - c.bucket.remaining / c.bucket.capacity : null);
+const SORTS: Record<SortId, string> = { name: "名字", requests: "请求", denied: "被拦下", errors: "后端出错", limit: "离限额最近" };
+const sortOf = (by: string | null, dir: string | null): Sort => {
+  const id = by && by in SORTS ? (by as SortId) : "requests";
+  return { by: id, down: dir ? dir === "down" : id !== "name" };
+};
 
 export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
   const [pools, pool, setPool] = usePoolChoice(ctx.pools, "any", params, "callers");
@@ -26,6 +39,7 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   const [range, setRange] = useState<RangeId>(rangeOf(params.get("range")));
   const [q, setQ] = useState(params.get("q") ?? "");
   const [picked, setPicked] = useState(params.get("caller") ?? "");
+  const [sort, setSort] = useState<Sort>(sortOf(params.get("sort"), params.get("dir")));
   const names = useCallerNames();
 
   const [stats, setStats] = useState<StatsReport | null>(null);
@@ -37,6 +51,10 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   const [usageError, setUsageError] = useState<Failure | null>(null);
   const [at, setAt] = useState("");
   const [nonce, setNonce] = useState(0);
+  // 就地封禁、解封、停用、恢复；做完只重读封禁和停用，表里的数字不闪
+  const [gateRev, setGateRev] = useState(0);
+  const act = useActions(() => setGateRev((n) => n + 1));
+  const [stopped, setStopped] = useState<Stopped[]>([]);
 
   const ms = RANGES.find((r) => r.id === range)!.ms;
   useEffect(() => {
@@ -44,20 +62,16 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
     let alive = true;
     setStats(null);
     setStatsError(null);
-    setBlocks(null);
     setUsage(null);
-    setBlocksError(null);
     setUsageError(null);
     void (async () => {
-      const [s, b, u] = await Promise.all([
+      const [s, u] = await Promise.all([
         getStats({ pool, since: new Date(Date.now() - ms).toISOString(), callers: 50 }),
-        kind === "ingress" ? getBlocks(pool) : null,
         kind === "ingress" ? getLimitUsage(pool, 50) : null,
       ]);
       if (!alive) return;
       if (s.ok) setStats(s.data);
       else setStatsError(s);
-      if (b) (b.ok ? setBlocks(b.data.blocks) : setBlocksError(b));
       if (u) (u.ok ? setUsage(u.data) : setUsageError(u));
       setAt(new Date().toISOString());
     })();
@@ -65,6 +79,30 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
       alive = false;
     };
   }, [pool, kind, ms, nonce]);
+  useEffect(() => {
+    setBlocks(null);
+    setBlocksError(null);
+    setStopped([]);
+  }, [pool, kind, nonce]);
+  useEffect(() => {
+    if (!pool || !kind) return;
+    let alive = true;
+    void (async () => {
+      if (kind === "ingress") {
+        const b = await getBlocks(pool);
+        if (!alive) return;
+        setBlocks(b.ok ? b.data.blocks : null);
+        setBlocksError(b.ok ? null : b);
+      } else {
+        // 读不到就当没有停用的标记：停用表在「限流与封禁」页，那里会说读不到
+        const r = await getRevocations(pool);
+        if (alive && r.ok) setStopped((r.data.revoked_accounts ?? []).map((x) => ({ kind: "account", name: x.account_id, reason: x.reason, by: x.revoked_by, at: x.revoked_at })));
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [pool, kind, nonce, gateRev]);
 
   const avail = stats ? availability(stats) : null;
   const rows: Row[] = useMemo(() => (stats && avail?.ok ? stats.callers.items.filter((i): i is typeof i & { id: string } => i.id !== null && i.pool === pool) : []), [stats, avail?.ok, pool]);
@@ -72,17 +110,43 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   const closest = useMemo(() => closestBuckets(usage), [usage]);
   const blockOf = useMemo(() => {
     const m = new Map<string, Block>();
-    for (const b of blocks ?? []) if (b.kind === "subject" && !b.expired) m.set(b.value, b);
+    // 一个调用方可以有几条：所有后端的那条说了算，没有才是只封一个后端的
+    for (const b of blocks ?? []) if (b.kind === "subject" && !b.expired && (!m.has(b.value) || !b.backend)) m.set(b.value, b);
     return m;
   }, [blocks]);
 
   // 搜索：名字、编号、租户名、内部或外部
   const needle = q.trim().toLowerCase();
-  const shown = rows.filter((r) => {
+  const found = rows.filter((r) => {
     if (!needle) return true;
     const n = names.find(r.id);
     return [r.id, n?.name, n?.tenant_name, n ? lookup("caller_kind", n.kind).text : ""].some((t) => t?.toLowerCase().includes(needle));
   });
+  // 没有数的（离限额最近只列出最接近上限的那些）总在最后，不管哪个方向
+  const weight = (r: Row): number | string | null => {
+    switch (sort.by) {
+      case "name": return (kind === "egress" ? r.id : names.find(r.id)?.name) ?? r.id;
+      case "requests": return r.requests;
+      case "denied": return r.denied;
+      case "errors": return r.gateway_5xx;
+      case "limit": return usedOf(closest.get(r.id));
+    }
+  };
+  const shown = found
+    .map((r) => ({ r, w: weight(r) }))
+    .sort((a, b) => {
+      if (a.w === null || b.w === null) return a.w === b.w ? 0 : a.w === null ? 1 : -1;
+      const d = typeof a.w === "string" ? a.w.localeCompare(String(b.w), "zh-Hans") : a.w - Number(b.w);
+      return (sort.down ? -d : d) || b.r.requests - a.r.requests;
+    })
+    .map((x) => x.r);
+  function sortBy(by: SortId) {
+    const next = sort.by === by ? { by, down: !sort.down } : sortOf(by, null);
+    setSort(next);
+    const plain = sortOf(next.by, null).down === next.down;
+    updateParams("callers", { sort: next.by === "requests" ? undefined : next.by, dir: plain ? undefined : next.down ? "down" : "up" });
+  }
+  const head = (by: SortId, num = false) => <SortHead by={by} sort={sort} num={num} onSort={sortBy}>{by === "name" ? (kind === "egress" ? "账户" : "调用方") : SORTS[by]}</SortHead>;
   const sel = picked ? rows.find((r) => r.id === picked) : undefined;
 
   function pick(id: string) {
@@ -99,8 +163,10 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   if (ctx.pools && pools.length === 0) return <p className="empty">池清单是空的。</p>;
   return (
     <div className="stack">
+      {act.result}
+      {act.dialogs}
       <div className="req-filter">
-        <PoolSelect
+        <PoolScope
           pools={pools}
           value={pool}
           onChange={(v) => {
@@ -171,22 +237,22 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
         <div className={sel ? "req-split has-detail" : "req-split"}>
           <div className="stack">
             <p role="status" className="muted">
-              {shown.length} 个调用方 · 池 {pool} · 查于 <Time iso={at} />
+              {shown.length} 个调用方 · 池 {pool} · {sort.by === "name" ? "按名字排" : sort.by === "limit" ? `离限额${sort.down ? "近" : "远"}的在前` : `${SORTS[sort.by]}${sort.down ? "多" : "少"}的在前`} · 查于 <Time iso={at} />
             </p>
             {rows.length === 0 && !nobody ? <p className="empty">这段时间没有调用方。</p> : null}
             {rows.length > 0 && shown.length === 0 ? <p className="empty">没有符合搜索的调用方。</p> : null}
             {shown.length > 0 || nobody ? (
               <div className="panel panel-flush table-wrap">
                 <table className="callers">
-                  <caption className="sr-only">调用方，请求多的在前</caption>
+                  <caption className="sr-only">调用方。列头是按钮，点一下按那一列排</caption>
                   <thead>
                     <tr>
-                      <th scope="col">{kind === "egress" ? "账户" : "调用方"}</th>
-                      <th scope="col" className="num">请求</th>
-                      <th scope="col" className="num">被拦下</th>
-                      <th scope="col" className="num">后端出错</th>
+                      {head("name")}
+                      {head("requests", true)}
+                      {head("denied", true)}
+                      {head("errors", true)}
                       {ingress ? <th scope="col">封禁</th> : null}
-                      {ingress ? <th scope="col">离限额最近</th> : null}
+                      {ingress ? head("limit") : null}
                     </tr>
                   </thead>
                   <tbody>
@@ -225,7 +291,7 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
                 其余调用方共 {n0(stats.callers.other.requests)} 个请求（被拦下 {n0(stats.callers.other.denied)}）：每小时超过上限的部分并在一起，累计 {n0(stats.callers.other.merged_callers)} 个，所以不在上表里。
               </p>
             ) : null}
-            {stats.callers.truncated ? <p className="muted">调用方太多，只列出请求最多的 50 个。</p> : null}
+            {stats.callers.truncated ? <p className="muted">调用方太多，只列出请求最多的 50 个{sort.by === "requests" ? "" : "，排序也只在这 50 个里排"}。</p> : null}
           </div>
           {sel ? (
             <CallerDetail
@@ -236,7 +302,10 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
               names={names}
               block={blockOf.get(sel.id)}
               closest={closest.get(sel.id)}
+              stopped={stopped.find((x) => x.name === sel.id)}
               canWrite={ctx.canWrite}
+              act={act}
+              range={range}
               since={stats.callers.from}
               onClose={() => pick(sel.id)}
             />
@@ -244,6 +313,19 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
         </div>
       ) : null}
     </div>
+  );
+}
+
+// 能排的列头：一个按钮；只有正在排的那一列有 aria-sort，箭头是给看的
+function SortHead({ by, sort, num, onSort, children }: { by: SortId; sort: Sort; num: boolean; onSort: (by: SortId) => void; children: ReactNode }) {
+  const on = sort.by === by;
+  return (
+    <th scope="col" className={num ? "num" : undefined} aria-sort={on ? (sort.down ? "descending" : "ascending") : undefined}>
+      <button type="button" className="th-sort" onClick={() => onSort(by)}>
+        {children}
+        <span aria-hidden="true" className="th-arrow">{on ? (sort.down ? "↓" : "↑") : "↕"}</span>
+      </button>
+    </th>
   );
 }
 

@@ -150,7 +150,7 @@ test.describe("reveal", () => {
     await expect(block(page, "req").getByText("已显示完整")).toBeVisible();
     await page.reload();
     await waitContent(page, "requests");
-    await page.locator('[data-row-index="0"] .req-pick').click();
+    await expect(page.locator('[data-row-index="0"] .req-pick')).toHaveAttribute("aria-pressed", "true"); // 选中的那条在地址里
     await expect(block(page, "req").locator("pre.bd-view")).not.toContainText("07700900123");
     expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain("Featherstone");
   });
@@ -189,11 +189,15 @@ test.describe("reveal", () => {
     await expect(block(page, "req").getByText("已显示完整")).toBeVisible();
     await visit(s, "/changes");
     await waitContent(page, "changes");
+    // 查看不和改动混在一起：默认不列，写明有几条
+    await expect(page.locator('li.event[data-operation="request.body.reveal"]')).toHaveCount(0);
+    await expect(page.getByText("另有 7 条「看正文」的记录没有列在这里")).toBeVisible();
+    await page.getByRole("button", { name: "看这些" }).click();
     const first = page.locator("li.event").first();
     await expect(first).toHaveAttribute("data-operation", "request.body.reveal");
     await expect(first).toContainText("展开了池 wanbexpress 里请求 6f0c2a1e-8d3b-4e7a-9c15-2b7d4e9a0001 的请求正文（显示完整）");
     await expect(first).not.toContainText("理由");
-    await page.getByLabel("看正文", { exact: true }).check();
+    await expect(page.getByLabel("看正文", { exact: true })).toBeChecked();
     await expect(page.locator("li.event")).toHaveCount(7); // 固定数据里 6 条，加刚才这一条
     for (const ev of await page.locator("li.event").all()) await expect(ev).toHaveAttribute("data-operation", "request.body.reveal");
     await page.getByLabel("封禁", { exact: true }).check();
@@ -257,7 +261,7 @@ test.describe("viewer", () => {
     });
     expect(status.status).toBe(403);
     for (const x of WHOLE) expect(status.text).not.toContain(x);
-    await visit(s, "/changes");
+    await visit(s, "/changes?kind=reveal");
     await waitContent(page, "changes");
     await expect(page.locator('li.event[data-operation="request.body.reveal"]')).toHaveCount(6); // 只有固定数据里的
   });

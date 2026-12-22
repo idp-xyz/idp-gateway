@@ -644,3 +644,47 @@ func collectionOf(now time.Time, staleAfter time.Duration, pools []PoolStats) Co
 	}
 	return c
 }
+
+// UpstreamErrors 是一个后端在一段时间里转过去多少、其中多少出错或超时（类别 upstream_error）。
+type UpstreamErrors struct {
+	Backend           string
+	Forwarded, Errors int64
+}
+
+// Ratio 是出错的占转过去的多少；一个也没有转过去是 0。
+func (u UpstreamErrors) Ratio() float64 {
+	if u.Forwarded <= 0 {
+		return 0
+	}
+	return float64(u.Errors) / float64(u.Forwarded)
+}
+
+// UpstreamErrorsByBackend 把 from 起的分钟格子按后端合起来，出错比例高的在前（同比例按名字）。没有后端的那一项不在里面。
+func UpstreamErrorsByBackend(minutes []MinuteCell, from time.Time) []UpstreamErrors {
+	all := map[string]*acc{}
+	for _, m := range minutes {
+		if m.Minute.Before(from) {
+			continue
+		}
+		for _, b := range m.Backends {
+			if b.NoBackend {
+				continue
+			}
+			if all[b.Backend] == nil {
+				all[b.Backend] = &acc{}
+			}
+			all[b.Backend].add(b)
+		}
+	}
+	out := make([]UpstreamErrors, 0, len(all))
+	for name, a := range all {
+		out = append(out, UpstreamErrors{Backend: name, Forwarded: a.forwarded(), Errors: a.classes[2]})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if a, b := out[i].Ratio(), out[j].Ratio(); a != b {
+			return a > b
+		}
+		return out[i].Backend < out[j].Backend
+	})
+	return out
+}

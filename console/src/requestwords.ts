@@ -257,3 +257,24 @@ export function noLogsAtAll(since: Date, until: Date, missing: string[]): boolea
   }
   return true;
 }
+
+// 自动刷新读回来的第一页接到已有的列表上：新的放上面，更早翻出来的留着（游标也还是原来那个）。
+// 新的一页和已有的接不上（这一会儿来的比一页还多）就整个换掉，不在中间留一个看不出来的缺口。
+export function mergeRows(old: RequestRow[], page: RequestRow[], more: boolean): { rows: RequestRow[]; fresh: number; replaced: boolean } {
+  const had = new Set(old.map(rowKey));
+  const fresh = page.filter((r) => !had.has(rowKey(r))).length;
+  if (old.length === 0 || page.length === 0) return { rows: page, fresh, replaced: true };
+  if (more && fresh === page.length) return { rows: page, fresh, replaced: true };
+  const got = new Set(page.map(rowKey));
+  const last = page[page.length - 1].at;
+  return { rows: more ? [...page, ...old.filter((r) => !got.has(rowKey(r)) && r.at <= last)] : page, fresh, replaced: !more };
+}
+
+// 粘进来的是不是一个编号；是就给出要搜的那一段（traceparent 只取中间的 trace id），不是给 null。
+export function idOf(raw: string): string | null {
+  const s = raw.trim().replace(/^["'`]+|["'`,;]+$/g, "");
+  const tp = /^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/i.exec(s);
+  if (tp) return tp[1];
+  if (/^dec-[0-9a-z-]{8,}$/i.test(s) || /^[0-9a-f]{32}$/i.test(s) || /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s)) return s;
+  return null;
+}

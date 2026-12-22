@@ -49,7 +49,9 @@ export function RuleForm({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     void load();
   }, [load]);
 
-  const back = hrefOf("limits", { pool, tab: "rules" });
+  // back：从图上、从一条请求来的，取消或存完回到那里（只认本站的 #/ 地址）
+  const from = params.get("back") ?? "";
+  const back = /^#\/[a-z]/.test(from) ? from : hrefOf("limits", { pool, tab: "rules" });
   if (ctx.pools && !pool) return <p className="empty">没有入口池。额度只在入口池上有。</p>;
   if (!ctx.canWrite) {
     return (
@@ -63,7 +65,7 @@ export function RuleForm({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   return (
     <div className="stack">
       <nav aria-label="位置" className="crumbs">
-        <a href={hrefOf("limits", { pool, tab: "blocks" })}>限流与封禁</a> / <a href={back}>额度规则</a> / {id ? "修改" : "添加"}
+        <a href={hrefOf("limits", { pool, tab: "blocks" })}>限流与封禁</a> / <a href={hrefOf("limits", { pool, tab: "rules" })}>额度规则</a> / {id ? "修改" : "添加"}
       </nav>
       <LoadError what="额度表" error={error} onRetry={() => void load()} />
       {!table && !error ? <Loading label="正在读取额度表" lines={4} /> : null}
@@ -72,9 +74,17 @@ export function RuleForm({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
           池 {pool} 的额度表里没有规则 {id}（可能刚被删了，现在的版本是 {table.version}）。 <a href={back}>回到额度规则</a>
         </Notice>
       ) : null}
-      {table && (!id || orig) ? <Body key={id || "new"} pool={pool} table={table} orig={orig} reload={load} back={back} /> : null}
+      {table && (!id || orig) ? <Body key={id || "new"} pool={pool} table={table} orig={orig} preset={presetOf(params)} reload={load} back={back} /> : null}
     </div>
   );
+}
+
+// 从总览的图上「单独限额…」来的：地址里带着调用方、租户或后端，第 1 步已经选好；计数按同一个维度分。
+type RulePreset = { subject: string; tenant: string; backend: string };
+const presetOf = (p: URLSearchParams): RulePreset => ({ subject: p.get("subject") ?? "", tenant: p.get("tenant") ?? "", backend: p.get("backend") ?? "" });
+function presetScope(p: RulePreset): Scope {
+  const keys = (["subject", "tenant", "backend"] as const).filter((k) => p[k]);
+  return keys.length === 0 ? "all" : keys.length > 1 ? "multi" : keys[0];
 }
 
 function scopeOf(orig: LimitRule | null): Scope {
@@ -84,15 +94,15 @@ function scopeOf(orig: LimitRule | null): Scope {
   return keys[0][0] as Scope;
 }
 
-function Body({ pool, table, orig, reload, back }: { pool: string; table: LimitTable; orig: LimitRule | null; reload: () => Promise<LimitTable | null>; back: string }) {
-  const [scope, setScope] = useState<Scope>(scopeOf(orig));
-  const [mSubject, setMSubject] = useState(orig?.match?.subject ?? "");
-  const [mTenant, setMTenant] = useState(orig?.match?.tenant ?? "");
-  const [mBackend, setMBackend] = useState(orig?.match?.backend ?? "");
+function Body({ pool, table, orig, preset, reload, back }: { pool: string; table: LimitTable; orig: LimitRule | null; preset: RulePreset; reload: () => Promise<LimitTable | null>; back: string }) {
+  const [scope, setScope] = useState<Scope>(orig ? scopeOf(orig) : presetScope(preset));
+  const [mSubject, setMSubject] = useState(orig ? (orig.match?.subject ?? "") : preset.subject);
+  const [mTenant, setMTenant] = useState(orig ? (orig.match?.tenant ?? "") : preset.tenant);
+  const [mBackend, setMBackend] = useState(orig ? (orig.match?.backend ?? "") : preset.backend);
   const [win, setWin] = useState(orig ? String(orig.window_seconds) : "");
   const [max, setMax] = useState(orig ? String(orig.max_requests) : "");
   const [burst, setBurst] = useState(orig?.burst !== undefined ? String(orig.burst) : "");
-  const [dims, setDims] = useState<Dimension[]>(orig?.key_dimensions ?? []);
+  const [dims, setDims] = useState<Dimension[]>(orig?.key_dimensions ?? (["subject", "tenant", "backend"] as const).filter((k) => preset[k]));
   const [replaces, setReplaces] = useState<string[]>(orig?.replaces ?? []);
   const [ruleId, setRuleId] = useState(orig?.id ?? "");
   const [reason, setReason] = useState("");
@@ -180,7 +190,7 @@ function Body({ pool, table, orig, reload, back }: { pool: string; table: LimitT
           规则 <strong>{saved.id}</strong> 已{orig ? "修改" : "添加"}，新版本 {saved.version}，立即生效。所有计数已经重新开始。
         </Notice>
         <div className="row">
-          <a className="btn btn-primary" href={back}>回到额度规则</a>
+          <a className="btn btn-primary" href={back}>{back.startsWith("#/limits") ? "回到额度规则" : "回到刚才那一页"}</a>
         </div>
       </div>
     );

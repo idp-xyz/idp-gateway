@@ -7,7 +7,7 @@ import { Meter } from "../callers/Meter";
 import { fillText } from "../callers/words";
 import { hrefOf } from "../../router";
 import { classifyWrite, type WriteProblem } from "../../writes";
-import { WriteResult } from "../../writeui";
+import { ExpiredNotice, WriteResult } from "../../writeui";
 import { limitText, whoText } from "../../wording";
 import { Badge, Field, LoadError, Loading, Modal, Time, Trunc, type Ctx } from "../../ui";
 
@@ -96,7 +96,10 @@ export function RulesTab({ ctx, pool }: { ctx: Ctx; pool: string }) {
                   return (
                     <Fragment key={r.id}>
                     <tr>
-                      <td><Trunc value={r.id} size="lg" copy label="规则 id" /></td>
+                      <td>
+                        <Trunc value={r.id} size="lg" copy label="规则 id" />
+                        <span className="cell-sub"><a className="link-inline" href={hrefOf("requests", { pool, q: r.id, class: "blocked", range: "24h" })}>看被它拦下的请求<span className="sr-only">：{r.id}</span></a></span>
+                      </td>
                       <td>
                         <span title={whoText(r)}>{whoText(r)}</span>
                         {r.replaces && r.replaces.length > 0 ? <span className="cell-sub"><Trunc value={`取代“${r.replaces.join("”“")}”`} size="lg" /></span> : null}
@@ -167,8 +170,10 @@ export function RulesTab({ ctx, pool }: { ctx: Ctx; pool: string }) {
 function RemoveRuleDialog({ pool, table, rule, onClose, onFinished }: { pool: string; table: LimitTable | null; rule: LimitRule | null; onClose: () => void; onFinished: (text: string, p: WriteProblem | null) => void }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [expired, setExpired] = useState(false);
   useEffect(() => {
     setReason("");
+    setExpired(false);
   }, [rule?.id]);
 
   async function send(e: FormEvent) {
@@ -177,6 +182,8 @@ function RemoveRuleDialog({ pool, table, rule, onClose, onFinished }: { pool: st
     setBusy(true);
     const r = await removeRule({ pool, id: rule.id, expected_version: table.version, reason: reason.trim() });
     setBusy(false);
+    setExpired(!r.ok && r.status === 401);
+    if (!r.ok && r.status === 401) return;
     if (!r.ok) return onFinished("", classifyWrite(r, "删除规则"));
     onFinished(`规则 ${rule.id} 已删除，新版本 ${String(r.data.version ?? "")}。`, null);
   }
@@ -193,6 +200,7 @@ function RemoveRuleDialog({ pool, table, rule, onClose, onFinished }: { pool: st
           <Field label="理由（必填，会记进修改记录）">
             <input value={reason} maxLength={512} required data-autofocus="true" onChange={(e) => setReason(e.target.value)} />
           </Field>
+          <ExpiredNotice show={expired} again="确认删除" />
           <div className="form-actions">
             <button type="button" className="btn" disabled={busy} onClick={onClose}>
               取消

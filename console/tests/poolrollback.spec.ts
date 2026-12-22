@@ -445,7 +445,12 @@ test("a session that ran out or a missing permission is worded as in the other w
   await page.route("**/ops/v1/pools/rollback", jsonRoute(401, { error: "unauthenticated" }));
   await openDialog(page, 19);
   await confirm(page, "expired");
-  await expect(outcome(page)).toContainText("登录已过期");
+  // 框不关、理由还在：在新标签页登录回来再点一次
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("alert")).toContainText("登录已过期");
+  await expect(dialog.getByLabel(/理由/)).toHaveValue("expired");
+  await expect(dialog.getByRole("link", { name: "在新标签页重新登录" })).toHaveAttribute("target", "_blank");
+  await dialog.getByRole("button", { name: "取消" }).click();
   await page.unroute("**/ops/v1/pools/rollback");
   await page.route("**/ops/v1/pools/rollback", jsonRoute(403, { error: "forbidden" }));
   await openDialog(page, 19);

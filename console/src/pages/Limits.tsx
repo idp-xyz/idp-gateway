@@ -3,7 +3,7 @@
 // 旧书签：#/blocks 带着 tab=blocks 来（router.ts 的 LEGACY），#/limits 没写 tab 时落在额度规则。
 import { useEffect, useState } from "react";
 import { getSharedPool, setSharedPool, updateParams } from "../router";
-import { PoolSelect, TabPanel, Tabs, type Ctx } from "../ui";
+import { PoolScope, TabPanel, Tabs, type Ctx } from "../ui";
 import { BlocksTab } from "./limits/BlocksTab";
 import { EgressTab } from "./limits/EgressTab";
 import { RulesTab } from "./limits/RulesTab";
@@ -34,17 +34,15 @@ export function Limits({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
   if (ctx.pools && pools.length === 0) return <p className="empty">池清单是空的。</p>;
   return (
     <div className="stack">
-      <div className="form-grid">
-        <PoolSelect
-          pools={pools}
-          value={pool}
-          onChange={(v) => {
-            setSharedPool(v);
-            setChosen(v);
-            setPicked(null);
-          }}
-        />
-      </div>
+      <PoolScope
+        pools={pools}
+        value={pool}
+        onChange={(v) => {
+          setSharedPool(v);
+          setChosen(v);
+          setPicked(null);
+        }}
+      />
       {pool ? (
         <>
           <Tabs label="限流与封禁" tabs={tabs.map((id) => ({ id, label: LABEL[id] }))} current={tab} onChange={(id) => setPicked(id)} />

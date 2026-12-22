@@ -50,6 +50,8 @@ const PAIRS: [string, string][] = [
   // 侧栏
   ["c-side-text", "c-side-bg"], ["c-side-muted", "c-side-bg"], ["c-side-active-text", "c-side-active-bg"], ["c-side-text", "c-side-line"],
   ["c-side-env-text", "c-side-env-bg"],
+  // 分层图：方向的标签；出站池的操作条（正文、次要文字落在方向的浅底上）
+  ["c-in", "c-in-bg"], ["c-out", "c-out-bg"], ["c-text", "c-out-bg"], ["c-text-2", "c-out-bg"], ["c-text", "c-in-bg"], ["c-text-2", "c-in-bg"],
 ];
 // 侧栏里写死的白字（品牌名、当前用户）
 const WHITE_ON: [string, string][] = [["#ffffff", "c-side-bg"], ["#ffffff", "c-side-active-bg"]];

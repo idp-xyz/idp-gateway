@@ -1,26 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getOverview, getStats, type AttentionItem, type Failure, type Overview as OverviewData, type PoolOverview } from "../api";
 import { hrefOf, updateParams } from "../router";
-import { attentionLink, attentionText, poolState, POOL_STATE_TEXT, type PoolState } from "../wording";
-import { Badge, LoadError, Loading, Notice, TechDetails, Time, Trunc, ago, fmtTime, formInProgress, type Ctx, type Tone } from "../ui";
+import { attentionLink, attentionText, poolState, POOL_STATE_TEXT } from "../wording";
+import { Badge, LoadError, Loading, Notice, Segmented, TechDetails, Time, Trunc, ago, fmtTime, formInProgress, isNarrow, type Ctx } from "../ui";
 import { certTone, limiterLine } from "../poolinfo";
 import { Traffic, type TrafficState } from "./overview/Traffic";
 import { Backends } from "./overview/Backends";
-import { RANGES, rangeOf, type RangeId } from "./overview/traffic";
+import { Board } from "./overview/map/Board";
+import { STATE_TONE } from "./overview/map/parts";
+import { availability, RANGES, rangeOf, type RangeId } from "./overview/traffic";
 
 const REFRESH_MS = 30_000;
 
-const STATE_TONE: Record<PoolState, Tone> = { ok: "ok", watch: "warn", action: "alarm", unreadable: "unknown" };
-
 export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
-  void ctx;
+  // 图还是表格：写在地址里（view=table）
+  const [view, setView] = useState<"map" | "table">(params.get("view") === "table" ? "table" : "map");
+  // tick：总览每读成一次加一，图上的封禁、额度、停用跟着重读；manual：人点了「立即刷新」，发布和路由也重读
+  const [tick, setTick] = useState(0);
+  const [manual, setManual] = useState(0);
   // 流量数字的时间范围写在地址里（range=15m、1h、24h）；流量读不到不影响总览的其余部分。
   const [range, setRange] = useState<RangeId>(rangeOf(params.get("range")));
   const [traffic, setTraffic] = useState<TrafficState>({ stats: null, error: null });
   const rangeRef = useRef(range);
   const loadTraffic = useCallback(async (r: RangeId) => {
     const ms = RANGES.find((x) => x.id === r)?.ms ?? 3600_000;
-    const res = await getStats({ since: new Date(Date.now() - ms).toISOString(), callers: 5 });
+    const res = await getStats({ since: new Date(Date.now() - ms).toISOString(), callers: 50 });
     if (r !== rangeRef.current) return;
     setTraffic((t) => (res.ok ? { stats: res.data, error: null } : { stats: res.status === 404 ? null : t.stats, error: res }));
   }, []);
@@ -46,6 +50,7 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     setError(null);
     setData(r.data);
     setAt(new Date().toISOString());
+    setTick((n) => n + 1);
   }, []);
 
   useEffect(() => {
@@ -74,30 +79,53 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   const unreadable = pools.filter((p) => p.keeper.health === "unreachable" && !attention.some((i) => i.pool === p.name && i.kind === "keeper_down"));
   const withErrors = pools.filter((p) => p.keeper_error);
 
+  // 图上没有数字的时候为什么：整句只在下面「流量」里说一遍，这里只指过去
+  const usable = traffic.stats ? availability(traffic.stats) : null;
+  const missing = traffic.stats ? (usable && !usable.ok ? "没有流量数据，图上只有结构；原因见下面的「流量」。" : "") : traffic.error ? "流量数字没有读到，图上只有结构。" : "";
+
   return (
     <div className="stack">
-      <div className="toolbar">
-        <span role="status">更新于 {at ? fmtTime(at) : "—"}{paused ? "（正在填写表单，暂停刷新）" : ""}</span>
-        <button type="button" className="btn" onClick={() => { void load(); void loadTraffic(rangeRef.current); }}>
-          立即刷新
-        </button>
-        <label className="check">
-          <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> 每 30 秒自动刷新
-        </label>
+      <div className="toolbar overview-bar">
+        {data ? (
+          <Segmented legend="看成" name="overview-view" value={view} onChange={(v) => { setView(v); updateParams("overview", { view: v === "table" ? v : undefined }); }} options={[{ id: "map", label: "分层图" }, { id: "table", label: "表格" }]} />
+        ) : null}
+        {traffic.error?.status === 404 && !traffic.stats ? null : (
+          <Segmented legend="时间范围" name="traffic-range" value={range} onChange={pickRange} options={RANGES.map((r) => ({ id: r.id, label: r.label }))} />
+        )}
+        <span className="refresh">
+          <span role="status">更新于 {at ? fmtTime(at) : "—"}{paused ? "（正在填写表单，暂停刷新）" : ""}</span>
+          <label className="check">
+            <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> 每 30 秒自动刷新
+          </label>
+          <button type="button" className="btn" onClick={() => { setManual((n) => n + 1); void load(); void loadTraffic(rangeRef.current); }}>
+            立即刷新
+          </button>
+        </span>
       </div>
       <LoadError what="总览" error={error} onRetry={() => void load()} />
       {!data && !error ? <Loading label="正在读取总览" lines={4} /> : null}
       {data ? (
         <>
-          <AttentionList items={attention} />
-          <Traffic state={traffic} range={range} onRange={pickRange} onRetry={() => void loadTraffic(rangeRef.current)} />
           {unreadable.length > 0 ? (
             <Notice tone="alarm">
-              <strong>读不到 {unreadable.map((p) => p.name).join("、")} 的状态。</strong> 控制台连不上{unreadable.length > 1 ? "这些池" : "这个池"}的看守，下面表里相应的格子写「读不到」，别的池照常显示。每 30 秒会再试一次。
+              <strong>读不到 {unreadable.map((p) => p.name).join("、")} 的状态。</strong> 控制台连不上{unreadable.length > 1 ? "这些池" : "这个池"}的看守，相应的地方写「读不到」，别的池照常显示。每 30 秒会再试一次。
             </Notice>
           ) : null}
-          <PoolTable pools={pools} attention={attention} generatedAt={data.generated_at} />
-          {traffic.stats ? <Backends s={traffic.stats} range={range} /> : null}
+          <Board
+            ctx={ctx}
+            data={data}
+            stats={traffic.stats}
+            waiting={!traffic.stats && !traffic.error}
+            statsMissing={missing}
+            view={view}
+            tick={tick}
+            manual={manual}
+            sel={params.get("sel")}
+            range={range === "1h" ? undefined : range}
+            attentionPanel={<AttentionList items={attention} pools={pools} />}
+            table={<><PoolTable pools={pools} attention={attention} generatedAt={data.generated_at} />{traffic.stats ? <Backends s={traffic.stats} range={range} /> : null}</>}
+          />
+          <Traffic state={traffic} onRetry={() => void loadTraffic(rangeRef.current)} />
           {withErrors.length > 0 ? <TechDetails>{withErrors.map((p) => `${p.name}：${p.keeper_error}`).join("\n")}</TechDetails> : null}
         </>
       ) : null}
@@ -105,9 +133,12 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   );
 }
 
-function AttentionList({ items }: { items: AttentionItem[] }) {
+function AttentionList({ items, pools }: { items: AttentionItem[]; pools: PoolOverview[] }) {
   const actions = items.filter((i) => i.severity === "action").length;
   const watches = items.length - actions;
+  // 窄屏上先列最要紧的 3 项，不把下面的图推到几屏之外
+  const [all, setAll] = useState(() => !isNarrow());
+  const shown = all ? items : items.slice(0, 3);
   return (
     <section className="panel panel-flush" aria-labelledby="attn-h">
       <div className="panel-title">
@@ -126,18 +157,19 @@ function AttentionList({ items }: { items: AttentionItem[] }) {
         </p>
       ) : (
         <ul className="attn-list">
-          {items.map((i) => (
-            <AttentionRow key={i.pool + i.kind} item={i} />
+          {shown.map((i) => (
+            <AttentionRow key={i.pool + i.kind} item={i} inbound={pools.find((p) => p.name === i.pool)?.kind === "ingress"} />
           ))}
         </ul>
       )}
+      {shown.length < items.length ? <div className="panel-note"><button type="button" className="btn btn-link" onClick={() => setAll(true)}>还有 {items.length - shown.length} 项</button></div> : null}
     </section>
   );
 }
 
-function AttentionRow({ item }: { item: AttentionItem }) {
+function AttentionRow({ item, inbound }: { item: AttentionItem; inbound: boolean }) {
   const t = attentionText(item);
-  const link = attentionLink(item);
+  const link = attentionLink(item, inbound);
   const action = item.severity === "action";
   return (
     <li className="attn" data-kind={item.kind}>

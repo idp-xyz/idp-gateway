@@ -3220,9 +3220,32 @@
      "wanbexpress"
     ]
    }
+  },
+  {
+   "kind": "backend_errors",
+   "pool": "ingress",
+   "severity": "action",
+   "facts": {
+    "window_seconds": 900,
+    "min_requests": 20,
+    "backends": [
+     {
+      "backend": "items",
+      "forwarded": 412,
+      "errors": 165,
+      "ratio": 0.4004854368932039
+     },
+     {
+      "backend": "billing",
+      "forwarded": 198,
+      "errors": 14,
+      "ratio": 0.0707070707070707
+     }
+    ]
+   }
   }
  ],
- "_comment_attention_all": "One attention item of each of the seventeen kinds, facts as contracts/console/openapi.yaml describes them (scenario allAttention). tests/contracts/test_console_wording.py checks the kinds against internal/opsconsole/application/attention.go.",
+ "_comment_attention_all": "One attention item of each of the eighteen kinds, facts as contracts/console/openapi.yaml describes them (scenario allAttention). tests/contracts/test_console_wording.py checks the kinds against internal/opsconsole/application/attention.go.",
  "requests_egress": [
   {
    "gateway": {

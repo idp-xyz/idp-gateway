@@ -11,7 +11,7 @@ test.describe.configure({ mode: "serial" });
 test("the overview shows the real counts, the same as /v1/stats says, and the backends and callers of the real traffic", async ({ page, context, request }) => {
   await traffic(request, [{ subject: "page-caller", tenant: "t-page", backend: "be-page", route: "inv-get", count: 6, path: "/v1/page" }]);
   const s = await begin(page, context);
-  await visit(s, "/overview");
+  await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   // gateway-logd 刚起来时头几秒还没有格子：点「立即刷新」等到有数
   await expect

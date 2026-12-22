@@ -137,9 +137,9 @@ test("changes: pool, kind and who follow the address", async ({ page, context })
   await go(page, "#/changes?kind=rollback");
   await expect(page.getByRole("radio", { name: "池回滚" })).toBeChecked();
   await staysWith(page, "#/changes?kind=rollback");
-  // 不认得的种类回到「全部」
+  // 不认得的种类回到「所有改动」
   await go(page, "#/changes?kind=nonsense");
-  await expect(page.getByRole("radio", { name: "全部", exact: true })).toBeChecked();
+  await expect(page.getByRole("radio", { name: "所有改动", exact: true })).toBeChecked();
 });
 
 test("rule form: adding and editing follow the address", async ({ page, context }) => {

@@ -9,7 +9,7 @@ test("reduced motion: no transition on controls, no animation on the skeleton", 
   await expect(page.locator(".skeleton").first()).toBeVisible();
   const anim = await page.locator(".skeleton").first().evaluate((el) => getComputedStyle(el).animationName);
   expect(anim).toBe("none");
-  await expect(page.locator("[aria-busy=true]")).toHaveCount(0, { timeout: 7000 });
+  await expect(page.locator("[aria-busy=true]")).toHaveCount(0, { timeout: 12_000 }); // 图上的细节一批批到，见 states.spec.ts
   const durations = await page.evaluate(() => Array.from(document.querySelectorAll("a, button, input, select, .seg, .tab")).map((e) => getComputedStyle(e).transitionDuration));
   expect(durations.length).toBeGreaterThan(5);
   for (const d of durations) expect(d).toBe("0s");

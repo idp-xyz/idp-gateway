@@ -5,10 +5,13 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { REQUEST_CLASSES, getRequests, getStats, type Failure, type RequestClass, type RequestRow } from "../api";
 import { getSharedPool, pushParams, updateParams } from "../router";
-import { callerCell, listItems, markOf, missingDayText, noLogsAtAll, pick, rowKey, type PoolKind } from "../requestwords";
-import { Badge, CopyButton, ErrorNotice, Field, LoadError, Loading, Notice, PoolSelect, Segmented, Time, fmtSecond, fromLocalInput, toLocalInput, type Ctx } from "../ui";
+import { idOf, callerCell, listItems, markOf, mergeRows, missingDayText, noLogsAtAll, pick, rowKey, type PoolKind } from "../requestwords";
+import { Badge, CopyButton, ErrorNotice, Field, LoadError, Loading, Notice, PoolScope, Segmented, Time, fmtSecond, fromLocalInput, toLocalInput, useNarrow, type Ctx } from "../ui";
 import { useCallerNames } from "../names";
+import { rowRef } from "../lookup";
+import { useActions } from "./limits/actions";
 import { RequestDetail } from "./RequestDetail";
+import { Elsewhere } from "./requests/Elsewhere";
 
 const MAX_RANGE_MS = 7 * 24 * 3600 * 1000;
 const MAX_Q_BYTES = 128;
@@ -44,6 +47,9 @@ type Cond = {
   legacy: Record<string, string>;
 };
 
+// 直达一条请求的链接（lookup.ts 的 requestHref）里的起止是带时区的：别的时区的人打开也是同一段。页面上用本地时间。
+const toLocal = (v: string) => (/Z$/.test(v) && fromLocalInput(v) ? toLocalInput(fromLocalInput(v)!) : v);
+
 function condOf(params: URLSearchParams): Cond {
   const range = params.get("range") ?? "1h";
   const cls = params.get("class") ?? "";
@@ -53,8 +59,8 @@ function condOf(params: URLSearchParams): Cond {
   return {
     pool: params.get("pool") ?? "",
     range: range === "custom" || PRESETS.some((p) => p.id === range) ? range : "1h",
-    since: params.get("since") ?? "",
-    until: params.get("until") ?? "",
+    since: toLocal(params.get("since") ?? ""),
+    until: toLocal(params.get("until") ?? ""),
     cls: (REQUEST_CLASSES as string[]).includes(cls) ? (cls as RequestClass) : "",
     q: params.get("q") ?? "",
     size: /^\d+$/.test(size) && Number(size) >= 1 && Number(size) <= 200 ? size : "",
@@ -98,6 +104,10 @@ function filtersOf(c: Cond, pool: string): Record<string, string | number | unde
   return { pool, class: c.cls || undefined, q: c.q || undefined, page_size: c.size || undefined, ...c.legacy };
 }
 
+const REFRESH_MS = 30_000;
+// 开着自动刷新去看了别的页再回来还是开着；重新打开控制台是关的
+let autoOn = false;
+
 type Loaded = {
   rows: RequestRow[];
   cursor?: string;
@@ -111,6 +121,8 @@ type Loaded = {
 
 export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
   const names = useCallerNames();
+  // 窄屏两列：时间、调用方、耗时并成请求下面的一行小字，结果不用横着滚就看得见
+  const narrow = useNarrow();
   const initial = useRef(condOf(params)).current;
   const kindHint = params.get("kind");
   const [cond, setCond] = useState<Cond>(initial);
@@ -139,24 +151,44 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   const seq = useRef(0);
   const focusFrom = useRef<number | null>(null);
   const detailRef = useRef<HTMLElement>(null);
+  // 选中的那条写在地址里（row=判定编号）：刷新、后退、发给别人都还是它。wanted 是要在读回来的行里选中的那条
+  const wanted = useRef(params.get("row") ?? "");
+  const [missingRow, setMissingRow] = useState("");
+  // 封禁、额度、停用在这一页就地改；改完重读「现在是什么在拦着它」
+  const [gateRev, setGateRev] = useState(0);
+  const act = useActions(() => setGateRev((n) => n + 1));
 
   // 类别按钮上的条数：同一个池、同一段时间，取 /v1/stats 的五类数。有搜索词或旧链接带来的条件时不显示（数的不是同一批）；
   // 日志收集没在跑、或范围里一个格子也没有时也不显示（没有数据）；范围里有没听到的分钟时照样显示：那些分钟里没有行，列表里也没有；范围到现在为止时最近几分钟还会变，写「约」。
   // 取不到不影响列表。
   const [counts, setCounts] = useState<{ n: Record<string, number>; approx: boolean } | null>(null);
   const [countsWhy, setCountsWhy] = useState("");
+  // 自动刷新：只在「到现在为止」的范围上有意义；beat 每刷新成一次加一
+  const [auto, setAuto] = useState(autoOn);
+  const [paused, setPaused] = useState(false);
+  const [beat, setBeat] = useState(0);
+  const [fresh, setFresh] = useState(0);
+  const [stale, setStale] = useState(false);
+  // 选中的那条：刷新之后它不在列表里了，右边的详情也不收走
+  const [kept, setKept] = useState<RequestRow | null>(null);
+  const live = auto && cond.range !== "custom";
   const withCondition = !!cond.q || Object.keys(cond.legacy).length > 0;
   const countsKey = JSON.stringify([pool, cond.range, cond.since, cond.until, withCondition, nonce]);
+  const countsFor = useRef("");
   useEffect(() => {
-    setCounts(null);
-    setCountsWhy("");
+    // 自动刷新的那几次不先清掉，数字原地换
+    if (countsFor.current !== countsKey) {
+      setCounts(null);
+      setCountsWhy("");
+    }
+    countsFor.current = countsKey;
     if (!pool) return;
     if (withCondition) return setCountsWhy("有搜索词或别的限定条件时，类别按钮上不显示条数");
     const win = windowOf(cond);
     if (typeof win === "string") return;
-    let live = true;
+    let alive = true;
     void getStats({ pool, since: win.since.toISOString(), until: win.until.toISOString() }).then((r) => {
-      if (!live || !r.ok) return;
+      if (!alive || !r.ok) return;
       const sum = r.data.summary;
       if (!r.data.collection.alive || sum.requests === null || sum.classes === null) {
         return setCountsWhy("日志收集没在跑，或这段时间没有数据时，类别按钮上不显示条数");
@@ -164,10 +196,10 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
       setCounts({ n: { "": sum.requests, ...sum.classes }, approx: sum.changing });
     });
     return () => {
-      live = false;
+      alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [countsKey]);
+  }, [countsKey, beat]);
 
   const key = JSON.stringify([pool, paramsOf(cond), nonce]);
   useEffect(() => {
@@ -177,6 +209,10 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     setError(null);
     setMoreError(null);
     setSelected(null);
+    setKept(null);
+    setFresh(0);
+    setStale(false);
+    setMissingRow("");
     const win = windowOf(cond);
     if (typeof win === "string") {
       setFormError(win);
@@ -190,9 +226,46 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
       setPhase("idle");
       if (!r.ok) return setError(r);
       setData({ rows: r.data.requests, cursor: r.data.next_cursor, scanReached: r.data.scan_limit_reached, scanLines: r.data.scanned_lines, missing: r.data.missing_days, since: win.since, until: win.until, at: new Date() });
+      const hit = wanted.current ? r.data.requests.find((x) => rowRef(x) === wanted.current) : idOf(cond.q) && r.data.requests.length === 1 ? r.data.requests[0] : undefined;
+      if (hit) {
+        setSelected(rowKey(hit));
+        setKept(hit);
+      }
+      else if (wanted.current && r.data.requests.length > 0) setMissingRow(wanted.current);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+
+  // 每 30 秒读一次第一页。正在改条件、开着框、在往前翻、页面在后台时跳过这一次；读不到就留着原来的列表，写明不是最新的。
+  const now = useRef({ data, phase });
+  now.current = { data, phase };
+  const quiet = useRef(() => {});
+  quiet.current = () => {
+    if (document.hidden || phase !== "idle" || draftQ.trim() !== cond.q || document.querySelector("dialog[open]")) return setPaused(true);
+    setPaused(false);
+    const win = windowOf(cond);
+    if (!pool || typeof win === "string") return;
+    const mine = seq.current;
+    void getRequests({ ...filtersOf(cond, pool), since: win.since.toISOString(), until: win.until.toISOString() }).then((r) => {
+      // 等应答的时候人换了条件，或者点了往前翻：这一次不要了
+      if (mine !== seq.current || now.current.phase !== "idle") return;
+      setStale(!r.ok);
+      if (!r.ok) return;
+      const d = now.current.data;
+      const m = mergeRows(d?.rows ?? [], r.data.requests, !!r.data.next_cursor);
+      const page = { rows: m.rows, since: win.since, until: win.until, at: new Date(), cursor: r.data.next_cursor, scanReached: r.data.scan_limit_reached, scanLines: r.data.scanned_lines, missing: r.data.missing_days };
+      setError(null);
+      setFresh(d ? m.fresh : 0);
+      setData(m.replaced || !d ? page : { ...page, cursor: d.cursor, scanReached: d.scanReached, scanLines: d.scanLines });
+      setBeat((n) => n + 1);
+    });
+  };
+  useEffect(() => {
+    setPaused(false);
+    if (!live) return;
+    const t = window.setInterval(() => quiet.current(), REFRESH_MS);
+    return () => window.clearInterval(t);
+  }, [live, key]);
 
   // 往前翻：游标接着上一页，条件不变；加载的接在后面（后端保证不丢不重）。
   async function more() {
@@ -226,10 +299,13 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     setFormError(null);
     setDraftQ(next.q);
     const nextParams = paramsOf(next);
-    if (canon(nextParams) === canon(Object.fromEntries(new URLSearchParams(window.location.hash.split("?")[1] ?? "")))) {
+    const current = Object.fromEntries(new URLSearchParams(window.location.hash.split("?")[1] ?? ""));
+    delete current.row; // 选中了哪一条不算条件
+    if (canon(nextParams) === canon(current)) {
       setNonce((n) => n + 1);
       return;
     }
+    wanted.current = "";
     pushParams("requests", nextParams);
     setCond(next);
   }
@@ -250,12 +326,16 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     const k = rowKey(row);
     const on = selected !== k;
     setSelected(on ? k : null);
+    setKept(on ? row : null);
+    setMissingRow("");
+    wanted.current = on ? rowRef(row) : "";
+    updateParams("requests", { row: wanted.current || undefined });
     // 窄屏时详情在列表下面：选中后让它进到视野里（宽屏时它在右边，一直在）
     if (on && !window.matchMedia("(min-width: 90rem)").matches) window.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: "nearest" }));
   }
 
-  const selectedRow = data?.rows.find((r) => rowKey(r) === selected) ?? null;
-  const canBlock = ctx.canWrite && poolKind === "ingress";
+  const selectedRow = selected ? (data?.rows.find((r) => rowKey(r) === selected) ?? kept) : null;
+  const id = idOf(cond.q);
   const legacyActive = LEGACY_FILTERS.filter(([k]) => cond.legacy[k]);
   const items = data ? listItems(data.rows, data.missing, !data.cursor) : [];
   const noLogs = data ? data.rows.length === 0 && noLogsAtAll(data.since, data.until, data.missing) : false;
@@ -265,6 +345,8 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
 
   return (
     <div className="stack">
+      {act.result}
+      {act.dialogs}
       <form
         onSubmit={(e: FormEvent) => {
           e.preventDefault();
@@ -274,7 +356,7 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
         aria-label="请求筛选"
       >
         <div className="req-filter">
-          <PoolSelect pools={list} value={pool} onChange={(v) => apply({ pool: v })} />
+          <PoolScope pools={list} value={pool} onChange={(v) => apply({ pool: v })} />
           <div className="field req-search">
             <div className="field-head">
               <label className="field-label" htmlFor="req-q">搜索</label>
@@ -326,7 +408,7 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
 
       {legacyActive.length > 0 ? (
         <div className="row">
-          <span className="muted">还限定了（来自旧链接）：</span>
+          <span className="muted">还限定了：</span>
           {legacyActive.map(([k, label]) => (
             <button
               key={k}
@@ -349,10 +431,21 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
 
       {data ? (
         <>
-          <p role="status" className="muted">
-            {noLogs ? "这段时间没有日志。" : `新的在前 · 已显示 ${data.rows.length} 条 · 池 ${pool} · 点一行看它经过了什么 · 查于 `}
-            {noLogs ? null : <Time iso={data.at.toISOString()} />}
-          </p>
+          <div className="row req-status muted">
+            <span role="status">{noLogs ? "这段时间没有日志。" : `新的在前 · 已显示 ${data.rows.length} 条 · 池 ${pool} · 点一行看它经过了什么`}{fresh > 0 ? `。刚才又来了 ${fresh} 条` : ""}{stale ? "。刚才那次自动刷新没有读到，下面不是最新的" : ""}</span>
+            {noLogs ? null : <span>查于 <Time iso={data.at.toISOString()} />{live && paused ? "（正在操作，暂停刷新）" : ""}</span>}
+            {cond.range === "custom" ? null : (
+              <label className="check">
+                <input type="checkbox" checked={auto} onChange={(e) => { autoOn = e.target.checked; setAuto(autoOn); }} /> 每 30 秒自动刷新
+              </label>
+            )}
+          </div>
+          {data.rows.length === 0 && !unfinished && id ? <Elsewhere key={id} id={id} pools={list} /> : null}
+          {missingRow ? (
+            <Notice tone="unknown" action={<button type="button" className="btn btn-sm" onClick={() => { const now = new Date(); apply({ q: missingRow, cls: "", legacy: {}, range: "custom", since: toLocalInput(new Date(now.getTime() - MAX_RANGE_MS + 60_000)), until: toLocalInput(new Date(now.getTime() + 60_000)) }); }}>在 7 天里找它</button>}>
+              地址里指的那条请求（<span className="mono">{missingRow}</span>）不在下面列出的这些里。
+            </Notice>
+          ) : null}
           {noLogs ? (
             <div className="panel no-logs">
               <h2>这段时间没有日志</h2>
@@ -367,39 +460,38 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
                 {data.rows.length === 0 && !unfinished ? (
                   <>
                     <p className="empty">没有符合条件的请求。</p>
+                    {!id && (cond.range === "15m" || cond.range === "1h") ? <div className="row"><button type="button" className="btn" onClick={() => apply({ range: "24h" })}>看最近 24 小时的</button></div> : null}
                     {data.missing.map((d) => <Notice key={d} tone="warn">{missingDayText(d)}</Notice>)}
                   </>
                 ) : null}
                 {data.rows.length > 0 ? (
                   <div className="panel panel-flush table-wrap">
-                    <table className="requests">
+                    <table className={narrow ? "requests is-narrow" : "requests"}>
                       <caption className="sr-only">请求，新的在前</caption>
                       <colgroup>
-                        <col className="c-time" />
+                        {narrow ? null : <col className="c-time" />}
                         <col className="c-request" />
                         <col className="c-result" />
-                        <col className="c-caller" />
-                        <col className="c-dur" />
+                        {narrow ? null : <><col className="c-caller" /><col className="c-dur" /></>}
                       </colgroup>
                       <thead>
                         <tr>
-                          <th scope="col">时间</th>
+                          {narrow ? null : <th scope="col">时间</th>}
                           <th scope="col">请求</th>
                           <th scope="col">结果</th>
-                          <th scope="col">调用方</th>
-                          <th scope="col" className="num">耗时</th>
+                          {narrow ? null : <><th scope="col">调用方</th><th scope="col" className="num">耗时</th></>}
                         </tr>
                       </thead>
                       <tbody>
                         {items.map((it) =>
                           it.kind === "day" ? (
-                            <tr key={it.key} className="day-row"><td colSpan={5}>{it.label}</td></tr>
+                            <tr key={it.key} className="day-row"><td colSpan={narrow ? 2 : 5}>{it.label}</td></tr>
                           ) : it.kind === "missing" ? (
                             <tr key={it.key} className="missing-row">
-                              <td colSpan={5}><span aria-hidden="true">! </span>{missingDayText(it.day)}</td>
+                              <td colSpan={narrow ? 2 : 5}><span aria-hidden="true">! </span>{missingDayText(it.day)}</td>
                             </tr>
                           ) : (
-                            <Row key={it.key} row={it.row} index={it.index} kind={poolKind} selected={selected === rowKey(it.row)} onPick={() => select(it.row)} names={names} />
+                            <Row key={it.key} narrow={narrow} row={it.row} index={it.index} kind={poolKind} selected={selected === rowKey(it.row)} onPick={() => select(it.row)} names={names} />
                           ),
                         )}
                       </tbody>
@@ -425,7 +517,7 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
                   <p className="muted">已经到这段时间的开头。</p>
                 ) : null}
               </div>
-              <RequestDetail ref={detailRef} row={selectedRow} kind={poolKind} pool={pool} canBlock={canBlock} names={names} onSearch={(q) => apply({ q })} />
+              <RequestDetail ref={detailRef} row={selectedRow} kind={poolKind} pool={pool} canWrite={ctx.canWrite} act={act} rev={gateRev} onReread={() => setGateRev((n) => n + 1)} names={names} onSearch={(q) => apply({ q })} />
             </div>
           )}
         </>
@@ -434,26 +526,28 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   );
 }
 
-function Row({ row, index, kind, selected, onPick, names }: { row: RequestRow; index: number; kind: PoolKind; selected: boolean; onPick: () => void; names: ReturnType<typeof useCallerNames> }) {
+function Row({ row, index, kind, selected, onPick, names, narrow }: { narrow: boolean; row: RequestRow; index: number; kind: PoolKind; selected: boolean; onPick: () => void; names: ReturnType<typeof useCallerNames> }) {
   const mark = markOf(row, kind);
   const caller = callerCell(row, kind);
   // 名单里有就写名字，编号放进 title；出站池的是账户，不查
   const named = kind === "ingress" ? names.find(caller.main) : undefined;
   const method = row.gateway?.method;
   const path = row.gateway?.path ?? "";
+  const who = named ? named.name : caller.main || "—";
+  const took = row.duration_ms !== null && row.duration_ms !== undefined ? `${row.duration_ms.toLocaleString("en-US")} ms` : "—";
+  const when = <time dateTime={row.at} title={row.at}>{fmtSecond(row.at)}</time>;
   return (
     <tr className={selected ? "is-selected" : undefined} data-row-index={index}>
-      <td className="nw">
-        <time dateTime={row.at} title={row.at}>{fmtSecond(row.at)}</time>
-      </td>
+      {narrow ? null : <td className="nw">{when}</td>}
       <td>
         <span className="req-cell">
           <button type="button" className="req-pick" aria-pressed={selected} aria-controls={selected ? "request-detail" : undefined} title={path || undefined} onClick={onPick}>
             <span className="mono req-method">{method || "—"}</span>
             {path ? <span className="mono req-path">{path}</span> : <span className="req-path muted">只有判定行{pick(row, "route") ? ` · ${pick(row, "route")}` : ""}</span>}
           </button>
-          {path ? <CopyButton value={path} label="路径" /> : null}
+          {path && !narrow ? <CopyButton value={path} label="路径" /> : null}
         </span>
+        {narrow ? <span className="cell-sub clip-fill req-more">{when} · {who} · {took}</span> : null}
       </td>
       <td>
         <Badge tone={mark.tone}>{mark.text}</Badge>
@@ -464,11 +558,11 @@ function Row({ row, index, kind, selected, onPick, names }: { row: RequestRow; i
           </span>
         ) : null}
       </td>
-      <td>
-        <span className="clip-fill" title={named ? `${named.name}（编号 ${caller.main}）` : caller.main || undefined}>{named ? named.name : caller.main || "—"}</span>
+      {narrow ? null : <td>
+        <span className="clip-fill" title={named ? `${named.name}（编号 ${caller.main}）` : caller.main || undefined}>{who}</span>
         {caller.sub ? <span className="cell-sub clip-fill" title={caller.sub}>{caller.sub}</span> : null}
-      </td>
-      <td className="num">{row.duration_ms !== null && row.duration_ms !== undefined ? `${row.duration_ms.toLocaleString("en-US")} ms` : "—"}</td>
+      </td>}
+      {narrow ? null : <td className="num">{took}</td>}
     </tr>
   );
 }

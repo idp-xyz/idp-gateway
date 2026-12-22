@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { getMe, getOverview, loginUrl, useReachability, type Failure, type Me, type PoolOverview } from "./api";
 import { setSharedPool, useRoute, useSharedPool } from "./router";
-import { BackendDownCard, CenterPage, DeniedCard, ExpiredCard, Shell, ShellSkeleton, SkipLink, titleOf } from "./shell";
+import { Palette } from "./palette";
+import { BackendDownCard, CenterPage, DeniedCard, ExpiredCard, PageFrame, Shell, ShellSkeleton, SkipLink, titleOf } from "./shell";
 import { LoadError, Loading, Notice, TechDetails, type Ctx } from "./ui";
 import { Overview } from "./pages/Overview";
 import { Requests } from "./pages/Requests";
@@ -73,6 +74,20 @@ export function App() {
     document.title = `${titleOf(route.page, route.params)} · idp-gateway 控制台`;
   }, [route.page, route.params]);
 
+  const [palette, setPalette] = useState(false);
+  useEffect(() => {
+    if (!me) return;
+    const on = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "k" || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      // 有确认框开着时不叠一层
+      if (document.querySelector("dialog[open]:not(.palette)")) return;
+      e.preventDefault();
+      setPalette((v) => !v);
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, [me]);
+
   if (meError) {
     return (
       <>
@@ -104,9 +119,7 @@ export function App() {
     <>
       <SkipLink />
       <Shell me={me} page={route.page} pool={sharedPool}>
-        <div className="page-head">
-          <h1>{titleOf(route.page, route.params)}</h1>
-        </div>
+        <PageFrame title={titleOf(route.page, route.params)} onPalette={() => setPalette(true)}>
         {!ctx.canWrite ? (
           <Notice tone="unknown">
             <strong>你是查看者：</strong> 所有内容都能看，不能修改。要修改请找操作员。
@@ -135,7 +148,9 @@ export function App() {
         {route.page === "pool" ? <Pool key={"pool" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "changes" ? <Changes key={"changes" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "roles" ? <Roles key={"roles" + attempt + route.rev} ctx={ctx} /> : null}
+        </PageFrame>
       </Shell>
+      <Palette open={palette} onClose={() => setPalette(false)} ctx={ctx} pool={sharedPool} />
     </>
   );
 }

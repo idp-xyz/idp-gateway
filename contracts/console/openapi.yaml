@@ -200,7 +200,7 @@ paths:
             One search box. Case-insensitive substring (not a regular expression, no wildcards, not whole words),
             at most 128 bytes after trimming, no control characters. A request matches when any of its lines has
             one of these fields containing it: subject (the caller), tenant, path, backend, decision_id, account,
-            operation_id, or the trace id (the 32 hex characters in the decision line's traceparent, not the whole
+            operation_id, refused_by (the limit rule that refused it), or the trace id (the 32 hex characters in the decision line's traceparent, not the whole
             traceparent).
           schema: {type: string, maxLength: 128}
         - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
@@ -943,6 +943,7 @@ components:
             - limiter_limits_load_failed
             - blocks_stale
             - log_collection_down
+            - backend_errors
         pool: {type: string}
         severity:
           type: string
@@ -982,6 +983,10 @@ components:
             is older than stale_after_seconds (120 by default; the console's --log-stale-after). One item per gateway-logd (per log directory, however many pools use it): pool is the empty string and facts.pools lists the pools it serves; severity is watch (forwarding is not affected, the
             numbers and the request lookup just stop seeing new traffic). marker is stale (last_alive_at, seconds_since_alive, since = last_alive_at),
             missing (no marker file: this gateway-logd is an older version, or it never ran), or unreadable.
+            backend_errors - of the requests forwarded to a backend (egress: the provider) in the last window_seconds (900), a share failed or timed out
+            (class upstream_error). One item per pool; backends lists the ones over the threshold, worst first: backend, forwarded, errors, ratio (0 to 1).
+            A backend with fewer than min_requests (20) forwarded is not judged; watch from 5 percent, action from 20 percent. The window does not depend on
+            any range asked for elsewhere. Not reported when the counts cannot be read or gateway-logd is not running (log_collection_down says that).
           additionalProperties: true
     ChangeEvent:
       type: object

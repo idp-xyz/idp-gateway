@@ -1,11 +1,11 @@
-// 总览：「需要处理」每一项一行（级别、标题、后果、去处），十七种各有话；池表；没有占位。
+// 总览：「需要处理」每一项一行（级别、标题、后果、去处），十八种各有话；池表；没有占位。
 import { expect, test } from "@playwright/test";
 import { expectClean, lowContrastText, noHorizontalOverflow, shot, shotViewport, smallTargets, start, visit, waitContent } from "./helpers";
 
 const KINDS = [
   "keeper_down", "keeper_stalled", "keeper_look_failing", "pool_not_whole", "pool_not_confirmed", "pool_restart_pending", "pool_brought_back",
   "pool_snapshot_put_back", "keeper_stale", "upstream_unfollowed", "tended_service_down", "certificate_expiring", "certificates_unreadable",
-  "limiter_unreachable", "limiter_limits_load_failed", "blocks_stale", "log_collection_down",
+  "limiter_unreachable", "limiter_limits_load_failed", "blocks_stale", "log_collection_down", "backend_errors",
 ];
 
 test("normal: each item is one row with a level mark, a title, a consequence and a place to go", async ({ page, context }) => {
@@ -39,7 +39,7 @@ test("normal: each item is one row with a level mark, a title, a consequence and
 
 test("normal: the pool table has a row per pool with state, release, nearest certificate, limiter", async ({ page, context }) => {
   const s = await start(page, context, "normal");
-  await visit(s, "/overview");
+  await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   const row = (n: string) => page.locator("section[aria-labelledby=pools-h]").getByRole("row", { name: new RegExp(`^${n}`) });
   await expect(row("ingress")).toContainText("要处理");
@@ -70,7 +70,7 @@ test("empty and quiet: a positive sentence, not an empty box", async ({ page, co
   await expectClean(s);
 });
 
-test("all seventeen kinds each render a title and a consequence, none shows as the raw kind", async ({ page, context }) => {
+test("all eighteen kinds each render a title and a consequence, none shows as the raw kind", async ({ page, context }) => {
   const s = await start(page, context, "allAttention");
   await page.setViewportSize({ width: 1440, height: 900 });
   await visit(s, "/overview");
@@ -83,7 +83,7 @@ test("all seventeen kinds each render a title and a consequence, none shows as t
     else expect((await row.locator(".attn-consequence").innerText()).trim().length, `${kind} consequence`).toBeGreaterThan(8);
     await expect(row.getByRole("link")).toHaveCount(1);
   }
-  await expect(page.locator("li.attn")).toHaveCount(17);
+  await expect(page.locator("li.attn")).toHaveCount(18);
   // 一个原始的 kind 名也没有出现在页面上
   const text = await page.locator("main").innerText();
   for (const kind of KINDS) expect(text, `raw kind ${kind} on the page`).not.toContain(kind);

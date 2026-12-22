@@ -170,7 +170,7 @@ func TestStatsAgreeWithTheRequestQuery(t *testing.T) {
 	if rep2, _ := svc.Traffic(context.Background(), domain.StatsQuery{Pool: "ingress", Since: since, Until: until}); rep2.Collection.Alive {
 		t.Error("logd looks alive an hour after its last heartbeat")
 	}
-	items := svc.Attention([]opsapp.PoolOverview{{Name: "ingress", Kind: domain.KindIngress}}, clock.Now())
+	items := svc.Attention(context.Background(), []opsapp.PoolOverview{{Name: "ingress", Kind: domain.KindIngress}}, clock.Now())
 	if len(items) != 1 || items[0].Kind != opsapp.KindLogCollectionDown || items[0].Facts["marker"] != "stale" {
 		t.Errorf("%+v", items)
 	}

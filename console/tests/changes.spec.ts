@@ -9,7 +9,7 @@ test("one thing is one row, grouped by local date", async ({ page, context }) =>
   await waitContent(page, "changes");
   // 同一次封禁（控制台一行加限流服务一行）只有一行
   await expect(page.locator("li.event", { hasText: "压测结束后忘记停" })).toHaveCount(1);
-  await expect(page.locator("li.event", { hasText: "压测结束后忘记停" })).toContainText("封禁了调用方 load-test-client（所有后端，24 小时后自动解封）");
+  await expect(page.locator("li.event", { hasText: "压测结束后忘记停" })).toContainText("封禁了调用方 压测脚本（所有后端，24 小时后自动解封）");
   // 日期分组：小标题是今天、昨天或月日；每个分组里的行本地日期都相同，相邻分组不同
   const groups = await page.locator("section[aria-label] ").evaluateAll((els) =>
     els.map((el) => ({
@@ -59,7 +59,7 @@ test("not through the console is marked; what was not done says why", async ({ p
   await expect(page.locator("li.event[data-result=ok]", { hasText: "压测结束后忘记停" }).getByText("不是经控制台改的")).toHaveCount(0);
   // 没执行：写原因
   const refused = page.locator("li.event", { hasText: "再封一次" });
-  await expect(refused).toContainText("想封禁调用方 load-test-client");
+  await expect(refused).toContainText("想封禁调用方 压测脚本");
   await expect(refused).toContainText("没有执行：这个对象已经被封了");
   await expect(refused.locator(".badge")).toContainText("没有执行");
   await expect(page.locator("li.event", { hasText: "手滑" })).toContainText("没有执行：不认识这个账户，多半是名字写错了");
@@ -104,7 +104,7 @@ test("filters: kind, who, pool and count", async ({ page, context }) => {
   for (const op of await page.locator("li.event").evaluateAll((els) => els.map((e) => e.getAttribute("data-operation") ?? ""))) expect(op).toMatch(/^limits\./);
   await page.getByRole("radio", { name: "出站停用", exact: true }).check();
   for (const op of await page.locator("li.event").evaluateAll((els) => els.map((e) => e.getAttribute("data-operation") ?? ""))) expect(op).toMatch(/^(account|operation)\./);
-  await page.getByRole("radio", { name: "全部", exact: true }).check();
+  await page.getByRole("radio", { name: "所有改动", exact: true }).check();
   await page.getByLabel("谁", { exact: true }).selectOption("ops-check");
   for (const who of await page.locator(".event-who").allInnerTexts()) expect(who.trim()).toBe("ops-check");
   await page.getByLabel("谁", { exact: true }).selectOption("");
@@ -142,11 +142,11 @@ test("the 池回滚 filter shows only pool rollbacks, and the row reads properly
   await expect(rows.first()).toContainText("新路由上线后取消接口报错，先回到上一份");
   await expect(rows.first()).toContainText("wanbexpress");
   expect(all).toBeGreaterThan(1);
-  // 分段控件的颜色有 0.12 秒的过渡：截图不能落在过渡中间（全部与池回滚都像半选）
+  // 分段控件的颜色有 0.12 秒的过渡：截图不能落在过渡中间（两个都像半选）
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0);
   await shot(page, "changes", "light", 1440, "rollback-filter");
-  await page.getByRole("radio", { name: "全部", exact: true }).check();
+  await page.getByRole("radio", { name: "所有改动", exact: true }).check();
   await expect(rows).toHaveCount(all);
   // 别的池的回滚筛不出来：池选了 ingress，没有回滚
   await page.getByRole("radio", { name: "池回滚", exact: true }).check();
