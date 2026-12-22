@@ -358,7 +358,8 @@ test("the pool page: the release history comes before the routes, a link can lan
   // 这个池有一张证书快到期：证书排在发布历史前面，并写怎么重签
   expect(await top("#cert-h")).toBeLessThan(await top("[data-block=history]"));
   await expect(page.locator("[data-block=renew]")).toContainText("没有东西会自动去续");
-  await page.getByText("怎么重签一张").click();
+  await page.getByText("怎么重签", { exact: true }).click();
+  await expect(page.locator("[data-block=renew]")).toContainText("certs-renew");
   await expect(page.locator("[data-block=renew]")).toContainText("还没有在真机上做过");
   await page.goto("about:blank");
   await visit(s, "/pool?pool=ingress&at=history");
@@ -366,7 +367,7 @@ test("the pool page: the release history comes before the routes, a link can lan
   await visit(s, "/pool?pool=sfintl");
   await expect(page.locator("[data-block=history]")).toBeVisible();
   expect(await top("[data-block=history]")).toBeLessThan(await top("#cert-h"));
-  await expect(page.getByText("怎么重签一张")).toHaveCount(0);
+  await expect(page.getByText("怎么重签", { exact: true })).toHaveCount(0);
 });
 
 test("on a phone the request list shows the result without scrolling sideways, and the first request is on the first screen", async ({ page, context }) => {

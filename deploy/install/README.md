@@ -339,6 +339,43 @@ python3 install/mkroutes.py --openapi <openapi.json> --backend myshop \
 
 **真机再换成包 `9086a58`（同日夜里，仓库所有者说「三处小尾巴也改掉，不要遗留」「改完后宿主机也换成新包」）。** 与 `f1d3ad9` 相比只有 `gateway-control`、`gateway-fabric` 两个二进制不同：分轮校验被拒时报错里的数字写对了（每轮至多 24 条，原因是锁定的二进制超过 42 条不返回）；`compile --agentgateway` 给相对路径也找得到二进制（以前因为校验在临时目录里跑而找不到）。做法与上一次相同（三个池各自停看守、`layout`、`config`、起看守，万邦另重启 `gateway-fabric`，没有 `start`），换完文件摘要、容器、发布历史与换之前逐项相同，三个看守 `IN_SYNC`，四组冒烟与以前一样；在机器上用相对路径给锁定的二进制，对入口池现在的规格做原生校验：`COMPILED`、`native_validated: true`、7 轮，摘要与在跑的快照相同。换完空闲 230 秒：logd 的记录计数没有涨，只有 `dropped.read_back` 涨了 8（万邦池旧配置），池的状态仍与换之前逐项相同。
 
+## 证书续期
+
+池里的叶子证书一年到期，**没有东西自动去续**。控制台在到期前 30 天起提醒，池页列着每一张还剩几天。`layout` 只补缺的，快到期的它不管。续期是单独的一步，只动证书：二进制、compose 文件、快照、发布历史、限额、封禁都不碰。
+
+```
+install.sh <site.env> certs                     # 只看：每一张还剩几天
+systemctl stop <POOL_NAME>-keep.service         # 看守开着时下一步会拒绝（退出码 3）
+install.sh <site.env> certs-renew               # 不到 30 天到期的都重签；要提前换：certs-renew 400
+systemctl start <POOL_NAME>-keep.service
+install.sh <site.env> certs                     # 再看一眼
+```
+
+一个池一个池地做，每次做完在控制台的池页上看过再做下一个。`certs-renew` 依次做这些：
+
+1. 在旁边的临时目录里签好新的一对：身份、DNS 名、用途照旧证书抄，私钥重做，CA 不变。核对证书与私钥是一对、是这个池的 CA 签的。到这里池里什么都没有动。
+2. 旧的一份留在 `$ROOT/pki-before-<时间>/`（`0700`），新的换进 `pki/` 和各处的副本。
+3. 用到它们的容器**一个一个**重启（入口池：限流服务、桥；出站池：`gateway-authz`、`pdp-mtls`，顺丰另有签名器），`egress forget`，最后重启网关。新旧证书是同一张 CA 签的、身份相同，所以换到一半时两边仍然互认。
+4. 连到每个口上，核对对外出示的就是磁盘上的那一张，不是就以非零退出。
+
+**中途断了**：重跑同一条。它看每个容器启动之后证书有没有换过，没重启的接着重启，不会再签一次。**换回旧的**：`install.sh <site.env> certs-restore $ROOT/pki-before-<时间>`，同样的换法，看守同样要先停。确认没问题之后把那个目录删掉，里面有私钥。
+
+- 看守和 `gateway-fabric` 是宿主机上的进程：看守在最后一步起来时读到新的；`gateway-fabric` 不用重启，下一次握手就读新的（演练里核对过）。Fabric 还有没结局的发布时 `certs-renew` 拒绝。
+- **不在里面的**：池的 CA（五年）、运维控制台客户端 CA、控制台自己的客户端证书（`ops` 会续，见「加一个查看者、换客户端证书」）、Fabric 的客户端证书（私钥在 Fabric 那边，要它重交请求，见「接上 gateway-fabric 的池」）。`certs` 会把后两类里这个池看得到的也列出来。
+- 装在机器上的包比这一步旧时，把新包解开放在旁边，用新包里的 `install/install.sh` 跑这几条就行，不用先 `layout`。
+
+**演练过的**（开发机，2026-12-22，`tests/integration/bodies/cert_renewal_rehearsal.py`；真的 `install.sh`、docker、看守，每 0.25 秒一个请求）：
+
+| 池 | `certs-renew` 用时 | 其间没有答 200 的时间，几次演练里 | 是什么 |
+|---|---|---|---|
+| 入口池 | 7 秒 | 0.8 到 1.8 秒，分两段 | 限流服务重启时 503，网关重启时 502 |
+| 顺丰 | 13 秒 | 1.5 到 2.0 秒 | `gateway-authz`、`pdp-mtls`、签名器重启时 503，网关重启时 502 |
+| 万邦（接 Fabric） | 7 到 9 秒 | 1.0 到 1.8 秒，分三段 | 同上，没有签名器 |
+
+时间是按 0.25 秒一次的探测推的，机器忙的时候会长一些；换回旧的（`certs-restore`）没有更长。
+
+三种池都核对了：每个口换之前和之后出示的序列号，都换成了新的；发布历史和池里别的文件一字不差；控制台的证书在操作员口上仍被接受；换到一半停下再跑能做完；`certs-restore` 之后每个口又是原来那一张；接 Fabric 的池续完之后再发布一次是 `ACTIVE`。**没有做过的：** 真机（root、systemd）；带着在途的长请求；已经过了期的证书（演练里的都没有到期，用 `400` 天提前换的）。
+
 ## 接上 gateway-fabric 的池
 
 2026-12-03 决定：两个出站池的路由由 API Fabric 经 `gateway-fabric`（[ADR-0020](../../docs/adr/ADR-0020.md)）发布，先接万邦速达。网关一侧改的是宿主机的安装，Fabric 一侧只配置 Fabric。下面的步骤与数字在开发机上演练过（仓库外的程序，包用 `BUNDLE_FROM_WORKTREE_PATHS=deploy/install make-bundle.sh` 从工作区编；一个万邦形状的池和一个顺丰形状的池并排，承运商和 Gatekeeper 的 PDP 用替身，Fabric 的 worker 用一个在 docker 网络里的 Python 客户端），**不是验收**。
@@ -1049,6 +1086,7 @@ systemctl start <POOL_NAME>-keep.service
 ### 加一个查看者、换客户端证书
 
 - **加查看者（或操作员）**：在 Gatekeeper 的管理界面或 `GET /admin/api/users` 查到那个人的 `sub`（用户 id），root 改 `$OPS_ROOT/etc/roles.json`：`{"operators":["<sub>"],"viewers":["<sub>","<sub>"]}`。控制台看到文件变了就重读，不用重启；文件被组或别人可写时控制台拒绝使用。那个人所在的租户要在 Gatekeeper 上给这个应用启用（上面写的第三次写）。不在名单上的人登录了什么也看不到（403）。
+- **给人写上名字**：同一个文件里另加一项 `"names":{"<sub>":"<名字>"}`（可以没有；名字 1 到 128 字节，不带控制字符）。修改记录、封禁、停用、发布历史里就显示名字，编号在提示里。名字只影响显示，**不给权限**：能不能进来只看 `operators` 和 `viewers`。离开的人从两份名单里拿掉、名字留着，旧记录才认得出是谁，「谁能用控制台」把这些人另列在「以前的人」。名字随文件走，名单上的人都看得到，不要写进仓库。**先换控制台、后写 `names`**：不认得这一项的旧控制台会拒绝整份文件，沿用上一份，重启时起不来；退回旧控制台之前同样先把 `names` 拿掉。
 - **换控制台的客户端证书**（一年有效）：`ops` 在不到 30 天到期时自己重签（CA 不变、私钥重做、新私钥搬进 `console/`），所以到期前重跑一遍 `install.sh <ops.env> ops`，再 `systemctl restart idp-gateway-ops-console`。各池信的是 CA，不用重启。要提前换：删掉 `$OPS_ROOT/ca/ops-console.crt` 与 `$OPS_ROOT/console/client.key` 再跑。CA 本身五年；换 CA 要所有池的 `OPS_CA_FILE` 内容变了、各池 `layout` 加 `start`（`start` 发现容器里的 CA 与磁盘上的不同就重建那一个服务）。
 - **换 cookie 密钥或客户端密钥**：改 `login/secrets.env`（或 `OIDC_CLIENT_SECRET_FILE` 后重跑 `ops`；cookie 密钥重跑 `ops` 不会换，要换就删掉 `secrets.env` 里那一行），`docker compose -p idp-gateway-ops-login -f oauth2-proxy.yml up -d --force-recreate`；所有会话作废，人要重新登录。
 
@@ -1084,7 +1122,7 @@ systemctl start <POOL_NAME>-keep.service
 - 两家沙箱都是明文 HTTP，到承运商的 TLS 没有验过。
 - `pdp-mtls` 检查的是客户端证书的 CN，不是 SAN 里的 URI；Gatekeeper 自己的端口仍然不要客户端证书就应答（只要 PDP 令牌）。
 - 令牌里没有环境这个声明，路由上写的是常量 `TEST`；一个池只信一个签发者。
-- 叶子证书有效一年，没有东西去续。
+- 叶子证书有效一年，没有东西自动去续，要人来做（「证书续期」）；那一套步骤还没有在真机上做过。
 - 顺丰的访问令牌，同一个沙箱应用只有最新的一枚有效：别处用同一个应用取了，机器上缓存的那枚就作废。
 - 一台机器上两个池就是两个看守、两套 CA、两个 gateway-authz；顺丰令牌的取用不是两份：只有顺丰的池取。单元名和项目名都来自 `POOL_NAME`。
 - 这些脚本只在一台机器上跑过。
