@@ -11,6 +11,7 @@
 //   quiet          几乎没有流量：每分钟 0 到 2 个请求，多半是 0；池的最后一行是三天前。不跟一天里的高低走：每个格子每分钟有大约 2% 的机会是 1，
 //                  所以一天里任何时候都是这个样子（tests/stubstats.spec.ts 逐小时核过）
 //   empty          听着，但一个请求也没有：全是 0，调用方空
+//   lull           三个池都正常，最近 3 小时一个请求也没有，再往前照 normal（用得不多的环境平常就是这样）
 //   backendErrors  最近 15 分钟 ingress 的 items 有四成出错，别的照常；总览里的那一项由 backendErrorItems 照后端的规则从同一批格子算出来
 // 数字是造的，不是任何环境的数。
 
@@ -248,7 +249,7 @@ export function stats(params, scenario, pool, now = Date.now()) {
   const cellOf = (poolName, m) => {
     const l = listened(m);
     if (l <= 0 || m >= now) return null; // 已经开始的分钟都有格子（不然每分钟头 10 秒，最后一格是 null，「全是 0」的情形就有一个 null）;
-    return { m, listenedMs: Math.min(l, MINUTE), settled: m + MINUTE <= settledUntil, backends: minuteCell(poolName, m, scale, scenario === "backendErrors" && m >= now - 16 * MINUTE) };
+    return { m, listenedMs: Math.min(l, MINUTE), settled: m + MINUTE <= settledUntil, backends: minuteCell(poolName, m, scenario === "lull" && m >= now - 3 * HOUR ? 0 : scale, scenario === "backendErrors" && m >= now - 16 * MINUTE) };
   };
 
   const granularity = GRANULARITIES.find((g) => Math.ceil((to - from) / 1000 / g) <= MAX_POINTS) ?? GRANULARITIES.at(-1);

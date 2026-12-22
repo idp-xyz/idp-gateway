@@ -30,7 +30,7 @@ test("the overview shows the real counts, the same as /v1/stats says, and the ba
   // 后端表里有这一批的后端，调用方里有人
   await expect(page.locator('tr[data-backend="be-page"]')).toBeVisible({ timeout: 40_000 });
   await expect(page.locator("section[aria-labelledby=callers-h] tbody tr").first()).toBeVisible();
-  await expect(page.locator(".kpi-note").first()).toHaveText(/数据到 \d\d:\d\d/);
+  await expect(page.locator(".traffic-until")).toHaveText(/数据到 \d\d:\d\d/);
   // 进程里的两个池只有一个 logd：「需要处理」里没有日志收集的事
   await expect(page.locator('li.attn[data-kind="log_collection_down"]')).toHaveCount(0);
   await expectClean(s);

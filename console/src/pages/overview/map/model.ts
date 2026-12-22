@@ -95,16 +95,21 @@ export function buildLanes(pools: PoolOverview[], stats: StatsReport | null, usa
   });
 }
 
-// 池多、或者屏幕窄的时候，一开始只展开几个池，别的收成一行：
-// 不超过 4 个池又不是窄屏，全展开；窄屏都收着（一个池时不收）；池多时展开要处理的和读不到的，最多 3 个，都好就展开第一个。
+// 这段时间确实没有请求、又一切正常的池：展开了也只是几个 0，一开始收成一行。不知道有没有请求的不算。
+export const quietPools = (lanes: Lane[], attention: AttentionItem[]): string[] => lanes.filter((l) => l.known && l.requests === 0 && poolState(l.pool, attention) === "ok").map((l) => l.pool.name);
+
+// 一开始展开哪几个池，别的收成一行：
+// 不超过 4 个池又不是窄屏，展开有请求的和不正常的；窄屏都收着（一个池时不收）；池多时展开要处理的和读不到的，最多 3 个，都好就展开第一个有请求的。
 export const LANES_OPEN_ALL = 4;
 const LANES_OPEN_MOST = 3;
-export function openAtFirst(pools: PoolOverview[], attention: AttentionItem[], narrow: boolean): string[] {
+export function openAtFirst(pools: PoolOverview[], attention: AttentionItem[], narrow: boolean, quiet: string[] = []): string[] {
   const order = [...pools].sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "ingress" ? -1 : 1));
-  if (order.length <= 1 || (!narrow && order.length <= LANES_OPEN_ALL)) return order.map((p) => p.name);
+  if (order.length <= 1) return order.map((p) => p.name);
   if (narrow) return [];
+  const busy = order.filter((p) => !quiet.includes(p.name));
+  if (order.length <= LANES_OPEN_ALL) return busy.map((p) => p.name);
   const bad = order.filter((p) => ["action", "unreadable"].includes(poolState(p, attention)));
-  return (bad.length ? bad.slice(0, LANES_OPEN_MOST) : order.slice(0, 1)).map((p) => p.name);
+  return (bad.length ? bad.slice(0, LANES_OPEN_MOST) : (busy.length ? busy : order).slice(0, 1)).map((p) => p.name);
 }
 
 // 路由按「转到哪里」分组，多的在前

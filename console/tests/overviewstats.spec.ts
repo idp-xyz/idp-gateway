@@ -40,8 +40,9 @@ test("normal: four numbers, a chart with its table, the backends and the busiest
   await expect(kpi(page, "blocked")).not.toContainText("RATE_LIMITED");
   // 与图上「停下」的差多少、为什么，写在这里
   await expect(kpi(page, "blocked").locator(".kpi-sub").nth(1)).toContainText("图上的「停下」把它们也算在内");
-  // 每个数下面「数据到 HH:MM」，最近几分钟还会变
-  for (const id of ["requests", "success", "p95", "blocked"]) await expect(kpi(page, id).locator(".kpi-note")).toHaveText(/数据到 \d\d:\d\d，最近几分钟还会变/);
+  // 「数据到 HH:MM，最近几分钟还会变」写一次，在标题那一行
+  await expect(page.getByText(/数据到 \d\d:\d\d，最近几分钟还会变/)).toHaveCount(1);
+  await expect(page.locator(".traffic-until")).toHaveText(/^数据到 \d\d:\d\d，最近几分钟还会变$/);
   // 图：每根柱有 <title>；柱子的数加起来是请求数；表格里同样的数
   const groups = page.locator("svg.chart-svg g");
   // 范围向外取到整分钟：60 或 61 根
@@ -81,8 +82,8 @@ test("the range is in the address, switches the numbers, and survives a reload",
   await expect(page.getByRole("radio", { name: "1 小时" })).toBeChecked();
   await page.getByText("15 分钟", { exact: true }).click();
   await expect(page).toHaveURL(/range=15m/);
-  await expect.poll(() => page.locator("svg.chart-svg g").count()).toBeGreaterThanOrEqual(15);
-  expect([15, 16]).toContain(await page.locator("svg.chart-svg g").count());
+  // 新的到之前留着旧的图（变淡），所以等到根数对
+  await expect.poll(async () => [15, 16].includes(await page.locator("svg.chart-svg g").count())).toBe(true);
   await page.reload();
   await waitContent(page, "overview");
   await expect(page.getByRole("radio", { name: "15 分钟" })).toBeChecked();
@@ -136,7 +137,7 @@ test("statsNone: never ran - no data, and the reason says there is no marker at 
   for (const id of ["requests", "success", "p95", "blocked"]) await expect(kpi(page, id).locator(".kpi-value")).toHaveText("没有数据");
   await expect(page.getByText("日志收集没有运行过")).toBeVisible();
   expect(await page.locator("svg.chart-svg .bar-gap").count()).toBeGreaterThanOrEqual(60);
-  await expect(page.locator(".kpi-note").first()).toHaveText("没有记录的时刻");
+  await expect(page.locator(".traffic-until")).toHaveText("没有记录的时刻");
   await expect(page.locator('li.attn[data-kind="log_collection_down"]')).toContainText("没有找到它的存活标记");
   await expectClean(s);
 });
@@ -155,15 +156,18 @@ test("quiet: almost no traffic is real small numbers, zeros are zeros, and an ol
   await expectClean(s);
 });
 
-test("empty: listening but nothing came is a real 0, with 'no requests', not 'no data'", async ({ page, context }) => {
-  const s = await open(page, context, "empty");
-  await expect(kpi(page, "requests").locator(".kpi-value")).toHaveText("0");
-  await expect(kpi(page, "requests")).toContainText("这段时间确实没有请求");
-  await expect(kpi(page, "success").locator(".kpi-value")).toHaveText("—");
-  await expect(kpi(page, "p95")).toContainText("没有转给后端的请求");
-  await expect(kpi(page, "blocked").locator(".kpi-value")).toHaveText("0");
+test("empty: listening but nothing came is 'no requests', not 'no data' and not a row of zeros", async ({ page, context }) => {
+  const s = await start(page, context, "empty");
+  await visit(s, "/overview");
+  await waitContent(page, "overview");
+  const none = page.locator(".traffic-none");
+  await expect(none).toContainText("过去 1 小时没有请求");
+  await expect(none).toContainText("过去 24 小时也没有");
+  await expect(page.locator(".kpis, svg.chart-svg")).toHaveCount(0);
   await expect(page.getByText("没有数据。")).toHaveCount(0);
-  expect(await page.locator("svg.chart-svg .bar-gap").count()).toBe(0);
+  await page.getByText("24 小时", { exact: true }).click();
+  await expect(none).toContainText("过去 24 小时没有请求");
+  await expect(page.locator(".kpis, svg.chart-svg")).toHaveCount(0);
   await expectClean(s);
 });
 

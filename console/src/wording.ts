@@ -296,6 +296,29 @@ export function heaviest(pool: string, items: AttentionItem[]): AttentionItem | 
   return items.filter((i) => i.pool === pool).sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "action" ? -1 : 1))[0];
 }
 
+// 所有池合起来的一句结论，和要去看的池。不属于哪个池的事（日志收集没在跑）算在项数里，不算在池里。
+export type Verdict = { state: PoolState; text: string; pools: { name: string; state: PoolState; text: string }[] };
+const WORST: PoolState[] = ["action", "unreadable", "watch", "ok"];
+export function verdictOf(pools: PoolOverview[], items: AttentionItem[]): Verdict {
+  const off = pools
+    .map((p) => ({ name: p.name, state: poolState(p, items), n: items.filter((i) => i.pool === p.name).length }))
+    .filter((p) => p.state !== "ok")
+    .sort((a, b) => WORST.indexOf(a.state) - WORST.indexOf(b.state));
+  const actions = items.filter((i) => i.severity === "action").length;
+  const watches = items.length - actions;
+  const has = (s: PoolState) => off.some((p) => p.state === s);
+  const state: PoolState = actions > 0 || has("action") ? "action" : has("unreadable") ? "unreadable" : watches > 0 || has("watch") ? "watch" : "ok";
+  const text =
+    items.length > 0
+      ? [actions > 0 ? `${actions} 项要处理` : "", watches > 0 ? `${watches} 项要留意` : ""].filter(Boolean).join("，")
+      : off.length > 0
+        ? `${off.length} 个池${POOL_STATE_TEXT[state]}`
+        : pools.length === 1
+          ? `${pools[0].name} 正常`
+          : `${pools.length} 个池都正常`;
+  return { state, text, pools: off.map((p) => ({ name: p.name, state: p.state, text: p.state !== "unreadable" && p.n > 0 ? `${p.n} 项` : POOL_STATE_TEXT[p.state] })) };
+}
+
 // ---- 修改记录：一件事一句话 ----
 
 const KIND_WORD: Record<string, string> = { subject: "调用方", tenant: "租户" };

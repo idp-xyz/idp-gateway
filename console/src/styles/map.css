@@ -8,17 +8,37 @@
 .overview-bar .refresh { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); margin-left: auto; color: var(--c-text-2); font-size: var(--fs-sm); }
 .overview-bar .refresh .btn { color: var(--c-text); }
 
-/* ---- 图加详情栏 ---- */
+/* ---- 顶栏里的一句结论 ---- */
+.verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 0.125rem var(--s-3); padding-left: var(--s-4); border-left: 1px solid var(--c-line); }
+.verdict.is-empty { border-color: transparent; }
+/* 比 88rem 窄时可能要两行：一直留两行的高度 */
+@media (max-width: 87.99rem) { .verdict { min-height: 2.875rem; align-content: center; } }
+.verdict-text { display: inline-flex; align-items: center; gap: var(--s-2); }
+.verdict-pool { gap: var(--s-2); }
+.verdict-name { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.verdict-count { font-weight: 400; white-space: nowrap; }
+.verdict-pool.is-action .verdict-count { color: var(--c-bad); }
+.verdict-pool.is-watch .verdict-count { color: var(--c-warn); }
+.verdict-pool[aria-pressed="true"] { border-color: var(--c-accent); background: var(--c-selected); }
+.verdict-traffic { color: var(--c-text-2); font-size: var(--fs-sm); }
+/* 手机上「需要处理」就在下面，不再列池 */
+@media (max-width: 40rem) { .verdict { padding-left: 0; border-left: 0; } .verdict-pool { display: none; } .verdict-traffic { font-size: var(--fs-xs); } }
+
+/* ---- 图、流量、详情栏 ----
+   宽屏两列：左边是图，下面接着流量；详情独占右边一列，从上到下。流量接在图的下面，不等详情结束，详情再长中间也不会空出一块 */
 .board-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); align-items: start; }
 .board-split > * { min-width: 0; }
 @media (min-width: 80rem) {
-  .board-split { grid-template-columns: minmax(0, 1fr) 17rem; }
+  .board-split { grid-template-columns: minmax(0, 1fr) 17rem; grid-template-rows: auto 1fr; }
+  .board-split > .rail { grid-area: 1 / 2 / span 2; }
+  .board-split > .below { grid-area: 2 / 1; }
   /* 滚的是面板自己：滚动条在它的边框里面，不在外面和整页的那条并排。高度按整页没滚时算（面板的顶在 7.7rem），底边总在视口里 */
   .rail { position: sticky; top: 4.25rem; }
   .rail > .panel { max-height: calc(100vh - 8.75rem); overflow-y: auto; scrollbar-width: thin; }
 }
 /* 窄屏：没选东西时「需要处理」在图的前面，选了东西时详情在图的后面 */
-@media (min-width: 88rem) { .board-split { grid-template-columns: minmax(0, 1fr) 20.5rem; } }
+/* 屏幕越宽详情越宽：多出来的地方给字，不给卡片里的空 */
+@media (min-width: 88rem) { .board-split { grid-template-columns: minmax(0, 1fr) clamp(20.5rem, 22.5vw, 36rem); } }
 @media (max-width: 79.99rem) {
   .board-split:not(.has-sel) .rail { order: -1; }
   .rail .attn-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); }
@@ -35,7 +55,7 @@
 .board-help { color: var(--c-text-2); font-size: var(--fs-sm); }
 
 /* 层的列头与每一行的四格用同一组列：对得上 */
-.layers, .lane-body { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.95fr) minmax(0, 1.05fr) minmax(0, 1.1fr); column-gap: 2.25rem; }
+.layers, .lane-body, .is-brief { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.95fr) minmax(0, 1.05fr) minmax(0, 1.1fr); column-gap: 2.25rem; }
 .layers { padding: 0 var(--s-3) 0 calc(var(--s-3) + 4px); }
 .layer { justify-content: flex-start; gap: var(--s-2); min-height: 1.75rem; padding: 0 var(--s-2); border: 0; border-bottom: 2px solid var(--c-line-strong); border-radius: var(--r-sm) var(--r-sm) 0 0; background: transparent; font-weight: 400; color: var(--c-text-2); }
 .layer strong { color: var(--c-text); font-weight: 600; }
@@ -51,6 +71,13 @@
 @media (pointer: coarse) { .lane-fold { width: 2.5rem; min-height: 2.5rem; } }
 .is-folded .lane-head { padding-bottom: var(--s-2); }
 .lane-worst { flex-basis: 100%; padding-left: 1.75rem; color: var(--c-text-2); font-size: var(--fs-sm); }
+/* 收起来但仍按四层排着的一行：名字、准入、在用的发布、有没有请求，和上面的列头对齐 */
+.is-brief { align-items: center; row-gap: var(--s-1); padding: var(--s-2) var(--s-3); }
+.is-brief .lane-head, .is-folded.is-brief .lane-head { padding: 0; }
+/* 说的是整个池，不是「后端」那一列：靠右，和展开时的请求数在一条线上 */
+.lane-now { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-1) var(--s-2); }
+.lane-now .lane-rate { margin-left: 0; }
+.is-brief .lane-worst { grid-column: 1 / -1; }
 .lanes-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-4); color: var(--c-text-2); font-size: var(--fs-sm); }
 .lane-dir { color: var(--dir); background: var(--dir-bg); font-size: var(--fs-xs); font-weight: 600; padding: 0 0.375rem; border-radius: var(--r-sm); }
 .lane-name { min-height: var(--target-min); padding: 0 var(--s-1); margin-left: calc(-1 * var(--s-1)); border-color: transparent; background: transparent; font-size: var(--fs-lg); font-weight: 700; }
@@ -110,6 +137,7 @@ strong.n-num { color: inherit; font-size: inherit; }
 .gate-bar { display: block; width: 100%; height: 0.3125rem; margin: 2px 0; }
 .gate-pass { fill: var(--dir); }
 .gate-stop { fill: var(--c-blocked); }
+.n-mini .node { padding: 0.1875rem var(--s-2); font-size: var(--fs-sm); }
 .n-chip { border-color: transparent; background: var(--c-bad-bg); color: var(--c-bad); }
 .n-chip .node-more { color: var(--c-bad); }
 .n-chip .node { font-size: var(--fs-sm); }
@@ -154,15 +182,23 @@ strong.n-num { color: inherit; font-size: inherit; }
   .edge { transition: stroke-opacity 0.15s ease; }
 }
 
+/* 很宽的时候：卡片到这么宽就够了，名字和数字不再被拉开；多出来的地方留给卡片之间的线 */
+@container board (min-width: 84rem) {
+  .layers, .lane-body, .is-brief { grid-template-columns: minmax(0, 21rem) minmax(0, 17rem) minmax(0, 19rem) minmax(0, 19rem); justify-content: space-between; }
+}
+
 /* 窄的时候：一格一行，从上到下还是请求经过的次序；线不画，格名写出来 */
 @container board (max-width: 56rem) {
-  .layers, .lane-body { grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.92fr) minmax(0, 1fr) minmax(0, 1.2fr); column-gap: 1.5rem; }
+  .layers, .lane-body, .is-brief { grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.92fr) minmax(0, 1fr) minmax(0, 1.2fr); column-gap: 1.5rem; }
   .n-stats { gap: var(--s-1); }
 }
 @container board (max-width: 44rem) {
   .layers { display: none; }
   .edges { display: none; }
   .lane-body { grid-template-columns: minmax(0, 1fr); row-gap: var(--s-3); }
+  .is-brief { display: block; }
+  .is-brief > .node-wrap { display: none; }
+  .is-brief > .lane-now { justify-content: flex-start; padding-left: 2.25rem; }
   .col-name { display: block; font-size: var(--fs-sm); font-weight: 600; color: var(--c-text-3); }
   .is-folded .lane-rate { flex-basis: 100%; margin-left: 0; padding-left: 1.75rem; }
 }

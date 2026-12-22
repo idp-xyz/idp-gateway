@@ -234,7 +234,7 @@ test("routes: an earlier release dragged onto 'in use' opens the rollback dialog
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(await posts(s)).toEqual([]);
   await node(page, "routes:wanbexpress").click();
-  await expect(detail(page)).toContainText("回滚在 Fabric 里做");
+  await expect(detail(page)).toContainText("改路由和回滚都在 Fabric 里做");
   await expect(detail(page).locator("[draggable=true]")).toHaveCount(0);
   await expect(detail(page).getByRole("button", { name: /回滚到/ })).toHaveCount(0);
 });

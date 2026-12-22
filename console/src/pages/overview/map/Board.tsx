@@ -1,7 +1,7 @@
 // 总览的主体：左边是分层图（或表格），右边是一栏详情：没选东西时是「需要处理」，选了就是那个对象。
 // 选中什么、确认框、拖放都归这里管；读什么由 details.ts，画线由 Edges.tsx。
 import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
-import type { Block, Overview, StatsReport } from "../../../api";
+import type { Block, Failure, Overview, StatsReport } from "../../../api";
 import { useCallerNames } from "../../../names";
 import { buildChecks } from "../../../poolinfo";
 import { hrefOf, updateParams } from "../../../router";
@@ -13,39 +13,51 @@ import { KIND_WORD } from "../../limits/BlocksTab";
 import { WORD, type Row } from "../../limits/EgressTab";
 import { fmtClock } from "../../../time";
 import { publishedByFabric } from "../../pool/words";
-import { availability, n0 } from "../traffic";
+import { availability, n0, type RangeId } from "../traffic";
+import { Verdict } from "../Verdict";
 import { EMPTY_DETAIL, useDetails, type PoolDetail } from "./details";
 import { Edges } from "./Edges";
 import { Inspector } from "./Inspector";
 import { Node, type Action } from "./Node";
 import { Drop, p95Text, ratioText, STATE_TONE, useDragOver, type BoardApi } from "./parts";
-import { accepts, BACKENDS_SHOWN, buildLanes, laneFlows, LAYERS, openAtFirst, parseSel, routeGroups, selKey, type Drag, type Lane, type LaneBackend, type LaneCaller, type Sel, type Zone } from "./model";
+import { accepts, BACKENDS_SHOWN, buildLanes, laneFlows, LANES_OPEN_ALL, LAYERS, openAtFirst, parseSel, quietPools, routeGroups, selKey, type Drag, type Lane, type LaneBackend, type LaneCaller, type Sel, type Zone } from "./model";
 
 const CHIPS = 2;
 // 人自己展开或收起过的池：离开这一页再回来还是那样；重新打开控制台就忘掉
 const folds = new Map<string, boolean>();
 
-export function Board({ ctx, data, stats, waiting, statsMissing, view, tick, manual, sel: rawSel, range, attentionPanel, table }: {
+export function Board({ ctx, data, stats, statsError, staleAt, statsMissing, view, tick, manual, sel: rawSel, range: rangeId, attentionPanel, table, traffic }: {
   ctx: Ctx;
   data: Overview;
   stats: StatsReport | null;
-  // 流量还没有读到第一次
-  waiting: boolean;
+  statsError: Failure | null;
+  // 总览这一次没有刷新成功时，手里的是哪一刻的
+  staleAt?: string;
   statsMissing: string;
   view: "map" | "table";
   tick: number;
   manual: number;
   sel: string | null;
-  range?: string;
+  range: RangeId;
   attentionPanel: ReactNode;
   table: ReactNode;
+  // 图下面的流量：给它选中的那个池（没选是空）
+  traffic: (pool: string) => ReactNode;
 }) {
   const names = useCallerNames();
+  const waiting = !stats && !statsError; // 流量还没有读到
+  const range = rangeId === "1h" ? undefined : rangeId; // 链接里带的：缺省的不写
+  const usable = !!stats && availability(stats).ok;
+  const lanes = useMemo(() => buildLanes(data.pools, stats, usable, data.attention), [data.pools, stats, usable, data.attention]);
   const [sel, setSel] = useState<Sel | null>(parseSel(rawSel));
   // 哪些池展开着：一开始按 openAtFirst，之后只听人的，不跟着状态自己开合
-  const [opened] = useState(() => openAtFirst(data.pools, data.attention, isNarrow()));
+  const [narrow] = useState(isNarrow);
+  const [opened, setOpened] = useState(() => openAtFirst(data.pools, data.attention, narrow, quietPools(lanes, data.attention)));
   const [startsAll] = useState(opened.length === data.pools.length);
-  const [asked] = useState(sel && "pool" in sel ? sel.pool : ""); // 地址里就指着的那个池
+  // 池不多、屏幕够宽时，收起来的一行仍按四层排着（准入、在用的发布），所以也读细节；池多或窄屏时收着的不读，选中的那个、和看一整层的时候要读
+  const brief = !narrow && data.pools.length <= LANES_OPEN_ALL;
+  // 地址里就指着的那个池。收起来的一行里已经看得见的（池、准入、路由）不为它展开，和点它的时候一样
+  const [asked] = useState(sel && "pool" in sel && ("id" in sel || !brief) ? sel.pool : "");
   const [, setFolds] = useState(0);
   const isOpen = (pool: string) => folds.get(pool) ?? (startsAll || pool === asked || opened.includes(pool));
   const fold = (pools: string[], open: boolean) => {
@@ -53,8 +65,17 @@ export function Board({ ctx, data, stats, waiting, statsMissing, view, tick, man
     setFolds((n) => n + 1);
   };
   const openCount = data.pools.filter((p) => isOpen(p.name)).length;
-  // 收着的池不读细节；选中的那个、和看一整层的时候要读
-  const [details, reload] = useDetails(data.pools.filter((p) => isOpen(p.name) || sel?.type === "layer" || (!!sel && "pool" in sel && sel.pool === p.name)), tick, manual);
+  // 换了时间范围、数字到了之后：原来没有请求而收着的池，在新的范围里有请求就展开。只在人换范围时做一次，自动刷新从不开合
+  const drawnRange = useRef(rangeId);
+  useEffect(() => {
+    if (!stats || drawnRange.current === rangeId) return;
+    drawnRange.current = rangeId;
+    if (!narrow && data.pools.length <= LANES_OPEN_ALL) setOpened((was) => [...was, ...lanes.filter((l) => l.requests > 0 && !was.includes(l.pool.name)).map((l) => l.pool.name)]);
+  }, [stats, rangeId, lanes, narrow, data.pools.length]);
+  const quiet = quietPools(lanes, data.attention);
+  // 只在真是因为这个收起来的时候才写：窄屏和池多的时候收着，和有没有请求无关
+  const foldedAreQuiet = brief && openCount < data.pools.length && data.pools.every((p) => isOpen(p.name) || quiet.includes(p.name));
+  const [details, reload] = useDetails(data.pools.filter((p) => isOpen(p.name) || brief || sel?.type === "layer" || (!!sel && "pool" in sel && sel.pool === p.name)), tick, manual);
   const [drag, setDrag] = useState<Drag | null>(null);
   useDragOver(!!drag, () => setDrag(null));
   const [menu, setMenu] = useState<string | null>(null);
@@ -64,8 +85,6 @@ export function Board({ ctx, data, stats, waiting, statsMissing, view, tick, man
   const board = useRef<HTMLDivElement>(null);
   const rail = useRef<HTMLDivElement>(null);
 
-  const usable = !!stats && availability(stats).ok;
-  const lanes = useMemo(() => buildLanes(data.pools, stats, usable, data.attention), [data.pools, stats, usable, data.attention]);
   // 调用方只有整小时的数（后端按分钟），两头的钟点写出来，免得几项相加比池的总数大时以为算错了
   const callerHours = stats ? `${fmtClock(stats.callers.from)} 到 ${fmtClock(stats.callers.to)}` : "";
   const max = useMemo(() => Math.max(1, ...lanes.flatMap((l) => laneFlows(l).map((f) => f.value))), [lanes]);
@@ -78,7 +97,7 @@ export function Board({ ctx, data, stats, waiting, statsMissing, view, tick, man
     setFocusId(id);
   };
   useEffect(() => {
-    const nodes = Array.from(board.current?.querySelectorAll<HTMLElement>("[data-node]") ?? []);
+    const nodes = nodesOf(board.current);
     if (nodes.length && (!touched.current || !nodes.some((n) => n.dataset.node === focusId))) setFocusId(nodes[0].dataset.node!);
   });
 
@@ -194,7 +213,7 @@ export function Board({ ctx, data, stats, waiting, statsMissing, view, tick, man
     const a = cur.getBoundingClientRect();
     let best: HTMLElement | null = null;
     let bestScore = Infinity;
-    board.current?.querySelectorAll<HTMLElement>("[data-node]").forEach((n) => {
+    nodesOf(board.current).forEach((n) => {
       if (n === cur) return;
       const b = n.getBoundingClientRect();
       const dx = b.left + b.width / 2 - (a.left + a.width / 2);
@@ -209,15 +228,17 @@ export function Board({ ctx, data, stats, waiting, statsMissing, view, tick, man
     (best as HTMLElement | null)?.focus();
   }
 
+  const picked = sel && "pool" in sel && data.pools.some((p) => p.name === sel.pool) ? sel.pool : "";
   return (
     <>
+      <Verdict pools={data.pools} attention={data.attention} stats={stats} statsError={statsError} range={rangeId} staleAt={staleAt} picked={sel?.type === "pool" ? sel.pool : ""} onPick={(pool) => select({ type: "pool", pool })} />
       {act.result}
       <div className={`board-split${sel ? " has-sel" : ""}`}>
         {view === "table" ? <div className="stack">{table}</div> : data.pools.length === 0 ? <p className="empty">池清单是空的。</p> : (
           <section className="board" aria-label="网关分层图">
             {data.pools.length > 1 && (!startsAll || openCount < data.pools.length) ? (
               <div className="lanes-bar">
-                <span role="status">{data.pools.length} 个池，展开了 {openCount} 个</span>
+                <span role="status">{data.pools.length} 个池，展开了 {openCount} 个{foldedAreQuiet ? "，没有请求又正常的收成一行" : ""}</span>
                 {openCount < data.pools.length ? <button type="button" className="btn btn-link" onClick={() => fold(data.pools.map((p) => p.name), true)}>全部展开</button> : null}
                 {openCount > 0 ? <button type="button" className="btn btn-link" onClick={() => fold(data.pools.map((p) => p.name), false)}>全部收起</button> : null}
               </div>
@@ -232,7 +253,7 @@ export function Board({ ctx, data, stats, waiting, statsMissing, view, tick, man
             {statsMissing ? <p className="board-note" role="status">{statsMissing}</p> : null}
             <div ref={board} className="lanes" data-dragging={drag?.type} onKeyDown={onArrow}>
               {lanes.map((lane) => (
-                <LaneRow key={lane.pool.name} open={isOpen(lane.pool.name)} onFold={(o) => fold([lane.pool.name], o)} lane={lane} api={api} sel={sel} max={max} drag={drag} setDrag={setDrag} onDrop={dropped} menu={menu} setMenu={setMenu} focusId={focusId} setFocusId={onFocusNode} />
+                <LaneRow key={lane.pool.name} open={isOpen(lane.pool.name)} brief={brief && !isOpen(lane.pool.name)} onFold={(o) => fold([lane.pool.name], o)} lane={lane} api={api} sel={sel} max={max} drag={drag} setDrag={setDrag} onDrop={dropped} menu={menu} setMenu={setMenu} focusId={focusId} setFocusId={onFocusNode} />
               ))}
             </div>
             {openCount > 0 ? <p className="board-help">
@@ -247,11 +268,15 @@ export function Board({ ctx, data, stats, waiting, statsMissing, view, tick, man
         <div ref={rail} className="rail">
           {sel ? <Inspector sel={sel} api={api} attention={data.attention.length} generatedAt={data.generated_at} /> : attentionPanel}
         </div>
+        <div className="below">{traffic(picked)}</div>
       </div>
       {act.dialogs}
     </>
   );
 }
+
+// 图里看得见的对象。收起来的一行在窄的图里只有名字，它的两格还在页面里、但不显示，不能停在上面
+const nodesOf = (root: HTMLElement | null) => Array.from(root?.querySelectorAll<HTMLElement>("[data-node]") ?? []).filter((n) => n.offsetParent !== null);
 
 // ---- 一个池一行 ----
 
@@ -260,10 +285,12 @@ type LaneProps = {
   drag: Drag | null; setDrag: (d: Drag | null) => void; onDrop: (z: Zone, lane: Lane, backend?: string) => void;
   menu: string | null; setMenu: (id: string | null) => void; focusId: string; setFocusId: (id: string) => void;
   open: boolean; onFold: (open: boolean) => void;
+  // 收着，但仍按四层排成一行
+  brief: boolean;
 };
 
 function LaneRow(props: LaneProps) {
-  const { lane, api, sel, max, drag, setDrag, onDrop, menu, setMenu, focusId, setFocusId, open, onFold } = props;
+  const { lane, api, sel, max, drag, setDrag, onDrop, menu, setMenu, focusId, setFocusId, open, onFold, brief } = props;
   const { pool } = lane;
   const p = pool.name;
   const inbound = pool.kind === "ingress";
@@ -318,18 +345,30 @@ function LaneRow(props: LaneProps) {
 
   // 收起来的一行：最要紧的一件事写出来，不用展开就知道要不要管
   const worst = open ? undefined : heaviest(p, api.attention);
+  const routeCount = d.routes.kind === "ok" ? `${d.routes.data.length} 条` : d.routes.kind === "loading" ? "…" : d.routes.kind === "none" ? "没配读口" : "读不到";
+  const gateLabel = `${p} 的准入，${lane.known ? `放行 ${n0(lane.forwarded)}，停下 ${n0(lane.stopped)}` : noData}`;
+  const routesLabel = `${p} 的路由，${releaseText}${d.routes.kind === "ok" ? `，${d.routes.data.length} 条` : ""}`;
+  const rate = <span className="lane-rate">{!lane.known ? noData : !open && lane.requests === 0 ? "没有请求" : <><strong>{n0(lane.requests)}</strong> 个请求{open ? null : <>，停下 <strong>{n0(lane.stopped)}</strong></>}</>}</span>;
+  const badge = <Badge tone={STATE_TONE[state]}>{POOL_STATE_TEXT[state]}</Badge>;
   return (
-    <section className={`lane lane-${pool.kind}${loading ? " is-loading" : ""}${open ? "" : " is-folded"}`} aria-busy={loading || undefined} aria-label={`${inbound ? "入口池" : "出站池"} ${p}`} data-pool={p}>
+    <section className={`lane lane-${pool.kind}${loading ? " is-loading" : ""}${open ? "" : " is-folded"}${brief ? " is-brief" : ""}`} aria-busy={loading || undefined} aria-label={`${inbound ? "入口池" : "出站池"} ${p}`} data-pool={p}>
       <header className="lane-head">
         <button type="button" className="lane-fold" aria-expanded={open} aria-controls={open ? `lane-${p}` : undefined} aria-label={`${p} 的分层图`} title={open ? "收起" : "展开"} onClick={() => onFold(!open)}>
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
         </button>
         <span className="lane-dir">{inbound ? "入口" : "出站"}</span>
         <button type="button" className="lane-name" aria-pressed={selected === `pool:${p}`} onClick={() => api.select({ type: "pool", pool: p })}>{p}</button>
-        <Badge tone={STATE_TONE[state]}>{POOL_STATE_TEXT[state]}</Badge>
-        <span className="lane-rate">{lane.known ? <><strong>{n0(lane.requests)}</strong> 个请求{open ? null : <>，停下 <strong>{n0(lane.stopped)}</strong></>}</> : noData}</span>
-        {worst ? <span className="lane-worst">{attentionText(worst).title}</span> : null}
+        {brief ? null : <>{badge}{rate}</>}
+        {worst && !brief ? <span className="lane-worst">{attentionText(worst).title}</span> : null}
       </header>
+      {brief ? (
+        <>
+          <Node {...common(`gate:${p}`)} className="n-mini" label={gateLabel} onSelect={() => api.select({ type: "gate", pool: p })} actions={[]}><span className="n-name">{gateCounts(lane, d)}</span></Node>
+          <Node {...common(`routes:${p}`)} className="n-mini" label={routesLabel} onSelect={() => api.select({ type: "routes", pool: p })} actions={[]}><strong className="n-name">{releaseText}</strong><span className="n-num">{routeCount}</span></Node>
+          <span className="lane-now">{badge}{rate}</span>
+          {worst ? <span className="lane-worst">{attentionText(worst).title}</span> : null}
+        </>
+      ) : null}
       {open ? <><div ref={body} id={`lane-${p}`} className="lane-body">
         <Edges lane={body} flows={flows} max={max} focus={sel?.type === "caller" || sel?.type === "backend" ? (sel.pool === p ? selected : null) : null} />
         <div className="cell-col c-callers">
@@ -343,7 +382,7 @@ function LaneRow(props: LaneProps) {
 
         <div className="cell-col c-gate">
           <span className="col-name">准入</span>
-          <Node {...common(`gate:${p}`)} className="n-gate" label={`${p} 的准入，${lane.known ? `放行 ${n0(lane.forwarded)}，停下 ${n0(lane.stopped)}` : noData}`} onSelect={() => api.select({ type: "gate", pool: p })} actions={[]}>
+          <Node {...common(`gate:${p}`)} className="n-gate" label={gateLabel} onSelect={() => api.select({ type: "gate", pool: p })} actions={[]}>
             <GateSummary lane={lane} detail={d} />
           </Node>
           {inbound && d.blocks.kind === "ok"
@@ -377,10 +416,10 @@ function LaneRow(props: LaneProps) {
 
         <div className="cell-col c-routes">
           <span className="col-name">路由</span>
-          <Node {...common(`routes:${p}`)} className="n-routes" label={`${p} 的路由，${releaseText}${d.routes.kind === "ok" ? `，${d.routes.data.length} 条` : ""}`} onSelect={() => api.select({ type: "routes", pool: p })} actions={[]}>
+          <Node {...common(`routes:${p}`)} className="n-routes" label={routesLabel} onSelect={() => api.select({ type: "routes", pool: p })} actions={[]}>
             <span className="n-line">
               <strong>{releaseText}</strong>
-              <span className="n-num">{d.routes.kind === "ok" ? `${d.routes.data.length} 条` : d.routes.kind === "loading" ? "…" : d.routes.kind === "none" ? "没配读口" : "读不到"}</span>
+              <span className="n-num">{routeCount}</span>
             </span>
             <span className="n-sub">{byFabric ? "由 API Fabric 发布" : d.releases.kind === "ok" ? "手工发布" : ""}</span>
             {operations.length === 0 && d.routes.kind === "ok"
@@ -422,9 +461,15 @@ function LaneRow(props: LaneProps) {
   );
 }
 
-function GateSummary({ lane, detail }: { lane: Lane; detail: PoolDetail }) {
-  const inbound = lane.pool.kind === "ingress";
+// 准入这一层现在拦着几样东西
+function gateCounts(lane: Lane, detail: PoolDetail): string {
   const count = (l: { kind: string; data?: unknown }, n: (x: never) => number) => (l.kind === "ok" ? String(n(l.data as never)) : l.kind === "loading" ? "…" : "读不到");
+  return lane.pool.kind === "ingress"
+    ? `封禁 ${count(detail.blocks, (b: Block[]) => b.filter((x) => !x.expired).length)}，额度规则 ${count(detail.limits, (t: { rules: unknown[] }) => t.rules.length)}`
+    : `停用账户 ${count(detail.accounts, (a: unknown[]) => a.length)}，操作 ${count(detail.bans, (a: unknown[]) => a.length)}`;
+}
+
+function GateSummary({ lane, detail }: { lane: Lane; detail: PoolDetail }) {
   const total = Math.max(1, lane.requests);
   return (
     <>
@@ -435,11 +480,7 @@ function GateSummary({ lane, detail }: { lane: Lane; detail: PoolDetail }) {
           {lane.requests > 0 ? <svg className="gate-bar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect className="gate-pass" width="100" height="4" /><rect className="gate-stop" x={100 - (lane.stopped / total) * 100} width={(lane.stopped / total) * 100} height="4" /></svg> : null}
         </>
       ) : null}
-      <span className="n-sub">
-        {inbound
-          ? <>封禁 {count(detail.blocks, (b: Block[]) => b.filter((x) => !x.expired).length)}，额度规则 {count(detail.limits, (t: { rules: unknown[] }) => t.rules.length)}</>
-          : <>停用账户 {count(detail.accounts, (a: unknown[]) => a.length)}，操作 {count(detail.bans, (a: unknown[]) => a.length)}</>}
-      </span>
+      <span className="n-sub">{gateCounts(lane, detail)}</span>
     </>
   );
 }

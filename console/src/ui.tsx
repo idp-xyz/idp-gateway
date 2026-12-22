@@ -199,11 +199,14 @@ export function TabPanel({ id, children }: { id: string; children: ReactNode }) 
   );
 }
 
-// 顶栏里放池下拉的位置（shell.tsx 的 Topbar 给出那个元素）。池是一页里所有东西的上一层，所以选池的地方每页都一样，不混在筛选条件里。
+// 顶栏里给各页放东西的位置（shell.tsx 的 PageFrame 给出那个元素）：多数页放池下拉，总览放一句结论。池是一页里所有东西的上一层，所以选池的地方每页都一样，不混在筛选条件里。
 export const ScopeSlot = createContext<HTMLElement | null>(null);
-export function PoolScope(props: { pools: PoolOverview[]; value: string; onChange: (v: string) => void }) {
+export function TopbarSlot({ children }: { children: ReactNode }) {
   const slot = useContext(ScopeSlot);
-  return slot ? createPortal(<PoolSelect {...props} />, slot) : null;
+  return slot ? createPortal(children, slot) : null;
+}
+export function PoolScope(props: { pools: PoolOverview[]; value: string; onChange: (v: string) => void }) {
+  return <TopbarSlot><PoolSelect {...props} /></TopbarSlot>;
 }
 
 export function PoolSelect({ pools, value, onChange, allLabel }: { pools: PoolOverview[]; value: string; onChange: (v: string) => void; allLabel?: string }) {
