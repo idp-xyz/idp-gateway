@@ -27,6 +27,7 @@ suite writes and a certificate from the suite's CA.
     .venv/bin/python tests/integration/ingress/pool.py --control front-default-body
     .venv/bin/python tests/integration/ingress/pool.py --control log-full-query
     .venv/bin/python tests/integration/ingress/pool.py --control bridge-default-body
+    .venv/bin/python tests/integration/ingress/pool.py --control bridge-short-grace
     .venv/bin/python tests/integration/ingress/pool.py --control no-block-check
     .venv/bin/python tests/integration/ingress/pool.py --control no-version-check
 
@@ -137,7 +138,7 @@ FORBIDDEN_HEADERS = {'authorization', 'cookie', 'x-forwarded-for', 'x-not-regist
 CONTROLS = ['no-readback-route', 'backend-untrusted-ca', 'loose-segment-class', 'shared-audience',
             'no-subject-rule', 'bridge-no-client-check', 'front-normalising', 'no-limiter-hop', 'limiter-fail-open',
             'front-default-body', 'log-full-query', 'bridge-default-body', 'no-block-check', 'no-version-check',
-            'front-fixed-wait', 'bridge-fixed-wait', 'location-raw', 'location-unchecked', 'gateway-keeps-location', 'gateway-keeps-cookie']
+            'front-fixed-wait', 'bridge-fixed-wait', 'bridge-short-grace', 'location-raw', 'location-unchecked', 'gateway-keeps-location', 'gateway-keeps-cookie']
 
 # 限额。前两条是整套套件的底：高到 35 个老用例（同一个主体、两个后端、几百个请求）碰不到。
 # 后四条只管专用的租户（match.tenant），所以只有专用主体的请求会碰到低限额，用例才是确定的：
@@ -666,6 +667,13 @@ def build_bridge(control: str | None) -> None:
         if replaced != 2 * len(bridge_document()['backends']) or f'proxy_read_timeout {int(ROUTE_TIMEOUT_BRIDGED[:-1]) + 6}s;' not in text:
             die('bridge-fixed-wait: the generated bridge does not have the waits this control restores')
         put(conf, fixed, 0o644)
+    if control == 'bridge-short-grace':
+        # 回到桥以前写死的 5 秒停止时限（缺陷：停桥时在途的请求还在等应用，nginx 就被杀掉了）。
+        overlay = out / 'backend-bridge.yml'
+        shortened, replaced = re.subn(r'stop_grace_period: [0-9]+s', 'stop_grace_period: 5s', overlay.read_text(encoding='utf-8'))
+        if replaced != 1:
+            die('bridge-short-grace: the generated overlay does not have the one stop_grace_period this control replaces')
+        put(overlay, shortened, 0o644)
     nginx = docker('run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{conf}:/c.conf:ro',
                    '-v', f"{WORK / 'bridge-tls'}:/bridge-tls:ro", '--entrypoint', 'nginx', FRONT_IMAGE, '-t', '-c', '/c.conf', timeout=60)
     if nginx.returncode != 0:
@@ -2118,6 +2126,7 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     run_timeout_and_location_cases(results)
     run_block_cases(results)
     run_stop_case(results)
+    run_bridge_stop_case(results)
 
 
 def run_stop_case(results: Results) -> None:
@@ -2138,6 +2147,39 @@ def run_stop_case(results: Results) -> None:
                   log.count('"gateway-limiter stopped"') == stopped_lines + 1 and 'goroutine ' not in log and 'SIGQUIT' not in log)
     docker('start', info.get('id', ''), timeout=60)
     how = serves_again(token)
+    results.note('served again', how)
+    results.check('started again, the pool serves', bool(how))
+
+
+def run_bridge_stop_case(results: Results) -> None:
+    """The bridge's nginx finishes the requests in flight when told to stop; docker has to leave it the time (mkbridge.py)."""
+    import threading
+    results.case('IN-67', 'docker stop of the bridge while a 9 s request is in flight through it: the caller gets 200 and the bridge exits 0; started again, the pool serves')
+    info = container('backend-bridge')
+    settings_now = docker('inspect', '-f', '{{.Config.StopSignal}} {{.Config.StopTimeout}}', info.get('id', '')).stdout.split()
+    got: dict = {}
+
+    def ask() -> None:
+        got['answer'], got['seen'], _ = probe('bridged', 200, sleep=9, timeout=40)
+
+    asking = threading.Thread(target=ask, daemon=True)
+    asking.start()
+    time.sleep(1.5)
+    in_flight = asking.is_alive()
+    began = time.monotonic()
+    done = docker('stop', info.get('id', ''), timeout=90)
+    took = round(time.monotonic() - began, 1)
+    ended = container('backend-bridge')
+    asking.join(45)
+    answer = got.get('answer') or {}
+    results.note('the container\'s stop signal and stop timeout; docker stop exit, seconds; the bridge\'s exit code', [settings_now, done.returncode, took, ended.get('exit')])
+    results.note('the request in flight: status, ms', [answer.get('status'), answer.get('ms')])
+    results.check('the request was still in flight when the bridge was told to stop', in_flight)
+    results.check('the caller gets 200 and the stand-in\'s body, after the application finished (9 s)',
+                  answer.get('status') == 200 and answer.get('body') == BODY and answer.get('ms', 0) >= 9000)
+    results.check('docker stop succeeds and the bridge exits 0', done.returncode == 0 and not ended.get('running') and ended.get('exit') == 0)
+    docker('start', info.get('id', ''), timeout=60)
+    how = serves_again(TOKENS['bridged'])
     results.note('served again', how)
     results.check('started again, the pool serves', bool(how))
 

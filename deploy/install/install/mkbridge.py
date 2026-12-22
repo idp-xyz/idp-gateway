@@ -18,7 +18,9 @@
 等多久（ADR-0034 决定 1）：超时只在入口编译规格里写一处，就是后端的 route_timeout，由网关执行；桥要等得比它久，
 网关答的才是 504。给了第三个参数（install.sh 总是给），桥的每个后端按规格里指向它的后端（upstream_host 是 gateway_name、
 upstream_sni 是它的 server_name，ingresscheck.py 也是这样对的）里最大的 route_timeout 取 max(15 秒, route_timeout + 6 秒)；
-没有规格指向的后端和没给规格时是 15 秒。15 秒是以前写死的值，route_timeout 不超过 9 秒的规格得到的文件与以前一字不差。
+没有规格指向的后端和没给规格时是 15 秒。15 秒是以前写死的值，route_timeout 不超过 9 秒的规格得到的 nginx 配置与以前一字不差。
+停桥时（docker stop、compose restart）nginx 把在途的请求做完才退出，叠加文件的 stop_grace_period 给它各后端里最长的那个等待时间，
+封顶 60 秒（front 和网关停下时给的就是 60 秒），免得请求还在等应用就被杀掉。
 桥的 bridge.json 里没有这一项：同一个数字不写两处。front 那一跳的同一件事在 mkfront.py。
 
 为什么有 gateway_name：入口编译器只收带点的 upstream_host（schema 的 pattern 与 reHostname），
@@ -45,6 +47,8 @@ DEFAULT_GATEWAY_NAME = 'backend-bridge.idp.test'
 # 桥后面还有一跳应用，网关的 504 要先于桥的）。
 BRIDGE_FLOOR = 15
 BRIDGE_MARGIN = 6
+# 停桥时最多等在途请求这么久（秒）：与 compose.yml 给 front 和网关的 stop_grace_period 一样，比它们久没有用。
+STOP_GRACE_CAP = 60
 ROUTE_TIMEOUT = re.compile(r'^(?:[1-9][0-9]?|[12][0-9]{2}|300)s$')
 
 
@@ -239,6 +243,7 @@ http {{
 
 def compose_overlay(doc: dict) -> str:
     port = doc['listen_port']
+    grace = min(STOP_GRACE_CAP, max(item['wait'] for item in doc['backends']))
     networks = sorted({item['network'] for item in doc['backends']})
     service_networks = '\n'.join(f'      {name}: {{}}' for name in networks)
     declared = '\n'.join(f'  {name}:\n    external: true' for name in networks)
@@ -270,7 +275,8 @@ services:
 {service_networks}
     tmpfs:
       - /tmp
-    stop_grace_period: 5s
+    # 在途的请求最多要等应用这么久（各后端里最长的等待时间，封顶 {STOP_GRACE_CAP} 秒：front 和网关也只等这么久）。
+    stop_grace_period: {grace}s
 networks:
 {declared}
 '''

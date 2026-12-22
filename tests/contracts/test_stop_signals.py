@@ -22,7 +22,7 @@ def documents():
             doc = yaml.safe_load(path.read_text(encoding='utf-8'))
             if isinstance(doc, dict) and 'services' in doc:
                 yield str(path.relative_to(R)), doc
-    bridge = {'listen_port': 8443, 'gateway_name': 'bridge.idp.test', 'backends': [{'network': 'app'}]}
+    bridge = {'listen_port': 8443, 'gateway_name': 'bridge.idp.test', 'backends': [{'network': 'app', 'wait': 15}]}
     yield 'mkbridge.py', yaml.safe_load(mkbridge.compose_overlay(bridge))
 
 
