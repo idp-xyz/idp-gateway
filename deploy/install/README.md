@@ -1047,7 +1047,7 @@ systemctl start <POOL_NAME>-keep.service
 
 1. `make-bundle.sh` 出包，取其中的 `SOURCE`、`ops/bin/gateway-console`、`ops/ui`，重算 `SHA256SUMS`，拷成 `/opt/idp-gateway/bundle.console-<提交>/`，在机器上 `sha256sum -c`。
 2. 备份 `ops/bin`、`ops/ui`、`ops/units`、`ops/etc`、`ops/console`（里面有控制台的私钥，备份要 `0600`）；另留 `ops/bin/gateway-console.prev-<旧提交>` 和 `ops/ui.prev-<旧提交>`。
-3. 新的程序和页面各先放在旁边再 `mv` 过去（程序 `0755`，页面的目录 `0755`、文件 `0644`，都属 root），`systemctl restart idp-gateway-ops-console`。用 `systemd-run` 起一个脚本来做，连接断了也不会停在半路。
+3. 先比 `gateway-console` 的校验和：与在用的相同就只换页面，不用重启。新的程序和页面各先放在旁边再 `mv` 过去（程序 `0755`，页面的目录 `0755`、文件 `0644`，都属 root），`systemctl restart idp-gateway-ops-console`。用 `systemd-run` 起一个脚本来做，连接断了也不会停在半路。
 4. 验：服务 `active`，`/proc/<pid>/exe` 等于新的，`http://127.0.0.1:19100/ops/` 是 200 而且里面是新的资源文件名，`/ops/v1/overview` 不带令牌是 401；然后登录看一眼总览、请求、修改记录、池页。
 5. 退回：换回两份 `.prev-<旧提交>`，再重启一次。
 
@@ -1056,6 +1056,8 @@ systemctl start <POOL_NAME>-keep.service
 **真机上（2026-12-22，所有者同意后做的，`17dd308`，ADR-0036）。** 照上面做的，脚本里加了验不过就自动换回，没有用到。从重启到新的应答不到 1 秒；前后的服务、容器、单元、池清单、名单比过，只有控制台的启动时间不同。登录后的页面由所有者看。
 
 **同一天晚上换成 `1c00a92`**（V1.1，所有者同意后做的），同样的做法；验过之后才给 `roles.json` 写上 `names`，再重启一次确认它读得进。前后比过，变的只有控制台的程序、页面、名单文件和它的启动时间。从这一版起，`/opt/idp-gateway/bundle` 换新之前更不能拿它跑 `ops`：换回去的旧控制台读不了带 `names` 的名单，起不来。要退回旧版，先把 `names` 拿掉。
+
+**2026-12-23 换成 `2ec8d51`**（V1.2，所有者同意后做的），这一版只改了页面：出的包里 `gateway-console` 与在用的逐字节相同，所以只换了 `ops/ui`，没有重启。控制台每次访问现读页面文件，换完就生效。前后的服务、容器、单元、池清单、名单没有差别。
 
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 
