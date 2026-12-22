@@ -16,6 +16,13 @@
 #                                    生成这个池的两个 systemd 单元（开机的和看守的），叠加文件（含 logging 的）与 --tend 都取自这份 site.env，
 #                                    与 FILES 一致；只生成，不装进 /etc/systemd/system
 #   install.sh <site.env> status
+#   install.sh <site.env> certs      只看：这个池的每张证书还有几天到期
+#   install.sh <site.env> certs-renew [天数]
+#                                    重签不到 [天数]（缺省 30）天到期的叶子证书并换上：先在旁边签好、核对，留下旧的一份，再换入，用到它们的容器
+#                                    一个一个重启，最后重启网关，逐个核对对外出示的已经是新的。要先停看守。中途失败，重跑会接着做完。
+#                                    别的什么都不动：二进制、compose 文件、快照、发布历史。见 README「证书续期」
+#   install.sh <site.env> certs-restore <目录>
+#                                    换回 certs-renew 留下的那一份（$ROOT/pki-before-<时间>），同样的换法
 #   install.sh <ops.env> ops         整机一份的运维控制台（不属于任何池，输入是 ops.env，不是 site.env）：账号、目录、控制台与 gateway-logd 的
 #                                    二进制和页面、池清单、客户端证书、四个单元、登录代理的 compose。见 ops.sh 开头和 README「运维控制台」
 #   install.sh <ops.env> ops-status
@@ -280,6 +287,97 @@ layout: 拒绝覆盖 $ROOT/limiter/limits.json：它的 version 是 $v，是通�
   什么也没有改。
 MSG
   exit 3
+}
+# ---- 证书续期（certs、certs-renew、certs-restore） ----
+# 叶子证书 -> 用它的容器。看守与 gateway-fabric 是宿主机上的进程，不在这里；publisher 只有它们和发布时的一次性容器用。
+cert_users() {
+  if [ "$KIND" = ingress ]; then echo "gateway-limiter:gateway-limiter"; [ -z "${BRIDGE_SPEC:-}" ] || echo "backend-bridge:backend-bridge"
+  else echo "gateway-authz:gatekeeper gateway-authz"; echo "pdp-mtls:pdp"; [ -z "$SF" ] || echo "signer:provider-signer"; fi
+  echo "agentgateway:gateway gateway-readback"   # 网关排最后：它也要拿到前面几个换了的地址
+}
+cid_of() { compose ps -q --status running "$1" </dev/null; }
+# 容器起来之后它的证书换过（或根本没在跑）就要重启。看的是 pki/ 里的文件：只有签和换才动它，layout 重拷的副本不算。
+cert_stale() { # 服务 叶子…
+  local id ref n rc=1; id="$(cid_of "$1")"; shift
+  [ -n "$id" ] || return 0
+  ref="$(mktemp)"; touch -d "$(docker inspect -f '{{.State.StartedAt}}' "$id")" "$ref"
+  for n; do [ ! "$ROOT/pki/$n.crt" -nt "$ref" ] || rc=0; done
+  rm -f "$ref"; return $rc
+}
+# 桥还接着应用的网络，所以可能有几个地址；连它用第一个就行。
+addrs_of() { local id; id="$(cid_of "$1")"; [ -z "$id" ] || docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$id"; }
+addr_of() { addrs_of "$1" | cut -d' ' -f1; }
+fingerprint() { openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2; }
+served() { # 地址:端口 名字 -> 对面出示的证书的指纹
+  openssl s_client -connect "$1" ${2:+-servername "$2"} </dev/null 2>/dev/null | fingerprint
+}
+cert_check() { # 说法 地址:端口 名字 叶子：等到对面出示的就是磁盘上的那一张
+  local i want; want="$(fingerprint < "$ROOT/pki/$4.crt")"
+  for i in $(seq 1 40); do [ "$(served "$2" "$3")" = "$want" ] && { echo "certs: $1 对外出示的就是磁盘上的 $4.crt"; return 0; }; sleep 0.25; done
+  echo "certs: $1（$2）出示的不是 $ROOT/pki/$4.crt" >&2; return 1
+}
+# 把目录 $1 里的叶子换进池：先逐对核对，再改名换入 pki/ 和各处的副本（与 layout 放的地方相同）。
+certs_install() {
+  local src="$1" n f d; shift
+  for n; do
+    [ "$(openssl x509 -in "$src/$n.crt" -noout -pubkey)" = "$(openssl pkey -in "$src/$n.key" -pubout)" ] || { echo "certs: $n 的证书与私钥不是一对，什么也没有换" >&2; exit 1; }
+    openssl verify -CAfile "$ROOT/pki/ca.crt" "$src/$n.crt" >/dev/null || { echo "certs: $n 不是这个池的 CA 签的，或已经过期，什么也没有换" >&2; exit 1; }
+  done
+  put() { install -m "$3" "$1" "$2.new"; own "$RUN_USER:" "$2.new"; mv -f "$2.new" "$2"; }
+  pair() { put "$src/$1.key" "$2.key" 0600; put "$src/$1.crt" "$2.crt" 0644; }
+  for n; do
+    pair "$n" "$ROOT/pki/$n"
+    case "$n" in
+      gateway|gateway-readback) for d in pool control; do pair "$n" "$ROOT/$d/tls/$n"; done;;
+      backend-bridge) pair "$n" "$ROOT/bridge-tls/server";;
+      pdp) pair "$n" "$ROOT/pdp-tls/server";;
+      gateway-fabric) pair "$n" "$F/tls/server";;
+    esac
+  done
+}
+# 换过证书的容器一个一个重启，网关最后。一起重启会互换地址（README「真机上」），所以不一起。
+certs_apply() {
+  local line svc leaves before todo=
+  while IFS= read -r line; do
+    svc="${line%%:*}"; leaves="${line#*:}"
+    if cert_stale "$svc" $leaves; then todo="$todo $svc"; fi
+  done < <(cert_users)
+  [ -n "$todo" ] || { echo "certs: 在跑的容器用的都已经是磁盘上的证书"; return 0; }
+  for svc in $todo; do
+    if [ "$svc" = agentgateway ]; then continue; fi
+    before="$(addrs_of "$svc")"
+    compose restart "$svc"
+    # 签名器的地址在它的网络命名空间容器上，自己没有地址，前后都是空的。
+    [ "$before" = "$(addrs_of "$svc")" ] || { echo "certs: $svc 换了地址（$before-> $(addrs_of "$svc")），网关要跟着重启"; todo="$todo agentgateway"; }
+  done
+  # 总是做一遍：上一次可能在重启之后、这一句之前断了；地址没变时它只是把同样的再钉一遍。
+  compose run --rm --no-deps egress forget
+  case " $todo " in *" agentgateway "*) compose restart agentgateway;; esac
+  for i in $(seq 1 60); do [ "$(readback)" = 200 ] && break; sleep 0.5; done
+  [ "$(readback)" = 200 ] || { echo "certs: 回读口没有应答" >&2; compose ps -a >&2; exit 1; }
+}
+certs_verify() {
+  cert_check "网关的回读口" "127.0.0.1:$READBACK_PORT" egress-gateway.idp.test gateway-readback
+  if [ "$KIND" = ingress ]; then
+    cert_check "限流服务" "$(addr_of gateway-limiter):9445" gateway-limiter.idp.test gateway-limiter
+    [ -z "${BRIDGE_SPEC:-}" ] || cert_check "桥" "$(addr_of backend-bridge):$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["listen_port"])' "$ROOT/control/bridge.json")" \
+      "$(python3 -I "$HERE/install/ingresscheck.py" --bridge-names "$ROOT/control/bridge.json" | cut -d, -f1)" backend-bridge
+  else
+    cert_check "gateway-authz" "$(addr_of gateway-authz):9443" gatekeeper.idp.test gatekeeper
+    cert_check "PDP 前的代理" "$(addr_of pdp-mtls):8443" pdp.gatekeeper.idp.test pdp
+    [ -z "$SF" ] || cert_check "签名器" "$(addr_of provider-signer):9444" provider-signer.idp.test provider-signer
+  fi
+}
+certs_guard() {
+  # 看守看见容器停了会自己动手，和这里的重启撞在一起；也看进程，单元可能不叫这个名字。
+  if systemctl is-active --quiet "$POOL_NAME-keep.service" 2>/dev/null || pgrep -f -- "gateway-control keep .*--config-dir[= ]$ROOT/pool/config" >/dev/null; then
+    echo "certs: 看守还在跑：先 systemctl stop $POOL_NAME-keep.service，做完再起；什么也没有动" >&2; exit 3
+  fi
+  # 接 Fabric 的池：有没结局的发布时不动，网关一重启它就回读不到了。
+  if [ -s "$F/state/state.json" ]; then
+    local n; n="$(python3 -I "$HERE/install/mkfabric.py" open "$F/state/state.json")"
+    [ "$n" = 0 ] || { echo "certs: Fabric 还有 $n 条没有结局的发布，等它们结束再来；什么也没有动" >&2; exit 3; }
+  fi
 }
 POOLFLAGS=(--config-dir "$ROOT/pool/config" --read-back "127.0.0.1:$READBACK_PORT" --read-back-name egress-gateway.idp.test
            --tls-cert "$ROOT/pki/publisher.crt" --tls-key "$ROOT/pki/publisher.key" --tls-ca "$ROOT/pki/ca.crt")
@@ -733,6 +831,39 @@ gateway-recreate)
   [ "$(readback)" = 200 ] || { echo "gateway-recreate: 回读口没有应答" >&2; compose ps -a >&2; exit 1; }
   compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.ExitCode}}\t{{.Ports}}'
   echo "gateway-recreate: 网关容器的日志驱动现在是 $(docker inspect -f '{{.HostConfig.LogConfig.Type}}' "$(compose ps -q agentgateway)")"
+  ;;
+certs)
+  printf '%-22s %6s  %s\n' 证书 剩几天 到期
+  for f in "$ROOT"/pki/*.crt ${FABRIC:+"$FABRIC_CLIENT_DIR/fabric-client.crt" "$FABRIC_CLIENT_DIR/ca.crt"}; do
+    [ -s "$f" ] || continue
+    end="$(openssl x509 -in "$f" -noout -enddate | cut -d= -f2)"
+    case "$f" in "$ROOT"/*) n="$(basename "$f")";; *) n="Fabric 的 $(basename "$f")";; esac
+    printf '%-22s %6s  %s\n' "$n" "$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 ))" "$(date -d "$end" '+%F %T')"
+  done
+  ;;
+certs-renew)
+  within="${3:-30}"
+  [[ "$within" =~ ^[0-9]{1,4}$ ]] || { echo "用法：install.sh <site.env> certs-renew [天数]" >&2; exit 2; }
+  certs_guard
+  new="$(mktemp -d "$ROOT/.pki-new.XXXXXX")"; trap 'rm -rf "$new"' EXIT
+  "$HERE/install/mkpki.sh" "$ROOT/pki" --renew "$within" "$new"
+  names="$(cd "$new" && ls ./*.crt 2>/dev/null | sed 's|^\./||; s|\.crt$||')" || true
+  if [ -n "$names" ]; then
+    old="$ROOT/pki-before-$(date -u +%Y%m%dT%H%M%SZ)"; install -d -m 0700 "$old"
+    for n in $names; do cp -p "$ROOT/pki/$n.crt" "$ROOT/pki/$n.key" "$old/"; done
+    certs_install "$new" $names
+    echo "certs: 换入了 $(echo $names)；旧的在 $old"
+  else echo "certs: 没有不到 $within 天到期的叶子证书"; fi
+  certs_apply; certs_verify
+  echo "certs: 完成。起看守：systemctl start $POOL_NAME-keep.service${FABRIC:+；gateway-fabric 不用重启，它下一次握手就读新的}"
+  ;;
+certs-restore)
+  [ -d "${3:-}" ] || { echo "用法：install.sh <site.env> certs-restore <目录>（certs-renew 说的那个 pki-before-…）" >&2; exit 2; }
+  names="$(cd "$3" && ls ./*.crt | sed 's|^\./||; s|\.crt$||')"
+  certs_guard
+  certs_install "$3" $names
+  certs_apply; certs_verify
+  echo "certs: 换回了 $(echo $names)。起看守：systemctl start $POOL_NAME-keep.service"
   ;;
 limits-export)
   [ "$KIND" = ingress ] || { echo "limits-export：只给入口池（限流服务只在入口池里）" >&2; exit 2; }

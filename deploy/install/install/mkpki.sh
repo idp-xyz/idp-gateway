@@ -30,10 +30,14 @@
 #                          已有证书时：请求的公钥与证书的相同就什么都不做；不同（Fabric 换了私钥）或身份不同就失败，不悄悄重签，
 #                          要重签先把 fabric-client.crt 挪开再跑。目录里有本机做的 fabric-client.key（旧做法留下的）也失败。
 #                          它不是任何一个池的 CA：Fabric 的 worker 只出示一张客户端证书，而每个池的 CA 不同。
+#   mkpki.sh <目录> --renew <天数> <新目录>
+#                          重签不到 <天数> 天到期的叶子：身份（URI）、DNS 名和用途照旧证书抄，私钥重做，新的一对写进 <新目录>（要是空的），
+#                          <目录> 里的一样也不动，由调用方（install.sh certs-renew）核对后换入。只管由 <目录>/ca.crt 签的、旁边有私钥的；
+#                          CA 自己、别的 CA 签的、没有私钥的都跳过。一张也没有就什么也不写。
 # CA 私钥留在 <目录>/ca.key（0600）：补证书、一年后重签叶子证书要用。
 set -euo pipefail
 D="$1"; umask 077; mkdir -p "$D"; cd "$D"
-SERVER_LEAF=; FABRIC_CLIENT=; OPS_CA=; CA_CN="IDP Gateway pool workload CA"
+SERVER_LEAF=; FABRIC_CLIENT=; OPS_CA=; RENEW=; CADIR=.; CA_CN="IDP Gateway pool workload CA"
 if [ "${2:-}" = "--ingress" ]; then
   case "${3:-}" in ""|--limiter) [ "$#" -le 3 ] || { echo "用法: mkpki.sh <目录> --ingress [--limiter]" >&2; exit 2; };;
     *) echo "用法: mkpki.sh <目录> --ingress [--limiter]" >&2; exit 2;; esac
@@ -47,6 +51,12 @@ if [ "${2:-}" = "--server-leaf" ]; then
   SERVER_LEAF=1
   [ -s ca.crt ] && [ -s ca.key ] || { echo "pki: $D 里没有 CA 或 CA 私钥，不新做" >&2; exit 1; }
 fi
+if [ "${2:-}" = "--renew" ]; then
+  [ "$#" -eq 4 ] && [[ "$3" =~ ^[0-9]{1,4}$ ]] || { echo "用法: mkpki.sh <目录> --renew <天数> <新目录>" >&2; exit 2; }
+  [ -s ca.crt ] && [ -s ca.key ] || { echo "pki: $D 里没有 CA 或 CA 私钥，不新做" >&2; exit 1; }
+  [ -d "$4" ] && [ -z "$(ls -A "$4")" ] || { echo "pki: $4 要是一个空目录" >&2; exit 2; }
+  RENEW=1
+fi
 if [ "${2:-}" = "--fabric-client" ]; then
   [ "$#" -eq 4 ] || { echo "用法: mkpki.sh <目录> --fabric-client <URI> <证书请求>" >&2; exit 2; }
   FABRIC_CLIENT=1; CA_CN="IDP Gateway Fabric client CA"; FABRIC_CSR="$4"
@@ -54,7 +64,7 @@ if [ "${2:-}" = "--fabric-client" ]; then
   # 旧做法在这里连私钥一起做；留着它，证书就可能对不上 Fabric 现在用的私钥，也让「私钥只在 Fabric 那边」不成立。
   [ ! -e fabric-client.key ] || { echo "pki: $D/fabric-client.key 是以前在这里做的客户端私钥；私钥改由 Fabric 自己做，先删掉它和 fabric-client.crt 再签请求" >&2; exit 1; }
 fi
-if [ -z "$SERVER_LEAF" ] && [ ! -s ca.crt ]; then
+if [ -z "$SERVER_LEAF$RENEW" ] && [ ! -s ca.crt ]; then
   openssl ecparam -name prime256v1 -genkey -noout -out ca.key
   # 运维控制台的 CA 另带名字约束：它签的证书里的 URI 主机只能是 idp.xyz。池的 CA 没有这一条（以前就没有）。
   openssl req -x509 -new -key ca.key -sha256 -days 1825 -subj "/CN=$CA_CN" \
@@ -70,7 +80,7 @@ leaf() { # 文件名 URI DNS名(可空，可以是逗号隔开的几个)
   openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "$name.key"
   openssl req -new -key "$name.key" -subj "/CN=$name" -out "$name.csr"
   printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=%s\nextendedKeyUsage=%s\n' "$san" "$eku" > "$name.ext"
-  openssl x509 -req -in "$name.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 -days 365 -extfile "$name.ext" -out "$name.crt" 2>/dev/null
+  openssl x509 -req -in "$name.csr" -CA "$CADIR/ca.crt" -CAkey "$CADIR/ca.key" -CAcreateserial -sha256 -days 365 -extfile "$name.ext" -out "$name.crt" 2>/dev/null
   rm -f "$name.csr" "$name.ext"
   echo "pki: 签了 $name，到期 $(openssl x509 -in "$name.crt" -noout -enddate | cut -d= -f2)"
 }
@@ -98,6 +108,23 @@ signed() { # 证书请求 文件名 URI：签对方带来的请求，私钥不�
   rm -f "$name.ext"
   echo "pki: 按请求签了 $name，到期 $(openssl x509 -in "$name.crt" -noout -enddate | cut -d= -f2)"
 }
+if [ -n "$RENEW" ]; then
+  CADIR="$PWD"; cd "$4"
+  # CA 比新叶子先到期，签出来的也用不满：说一声，照签（CA 怎么换是另一件事）。
+  openssl x509 -in "$CADIR/ca.crt" -noout -checkend $((365*86400)) >/dev/null || echo "pki: 注意，$CADIR/ca.crt 自己一年内到期：$(openssl x509 -in "$CADIR/ca.crt" -noout -enddate | cut -d= -f2)" >&2
+  for old in "$CADIR"/*.crt; do
+    name="$(basename "$old" .crt)"
+    [ "$name" != ca ] && [ -s "$CADIR/$name.key" ] || continue
+    openssl x509 -in "$old" -noout -checkend $(($3*86400)) >/dev/null && continue
+    # 不用 -CAfile 的有效期判断：过了期的也要能重签，所以 -no_check_time。
+    openssl verify -no_check_time -CAfile "$CADIR/ca.crt" "$old" >/dev/null 2>&1 || { echo "pki: $name 不是这张 CA 签的，跳过" >&2; continue; }
+    uri="$(sans_of "$old" | sed -n 's/^URI://p')"; dns="$(sans_of "$old" | sed -n 's/^DNS://p' | paste -sd, -)"
+    [[ "$uri" == spiffe://* ]] && [[ "$uri" != *$'\n'* ]] || { echo "pki: $name 的身份不是恰好一个 spiffe:// 的 URI，不重签" >&2; exit 1; }
+    leaf "$name" "$uri" "$dns"
+    [ "$(sans_of "$name.crt")" = "$(sans_of "$old")" ] || { echo "pki: 新签的 $name 与旧的身份不同" >&2; exit 1; }
+  done
+  exit 0
+fi
 if [ -n "$OPS_CA" ]; then
   # 到期前 30 天内重签：旧证书与私钥一起删，leaf 重做一对。
   if [ -s ops-console.crt ] && ! openssl x509 -in ops-console.crt -noout -checkend 2592000 >/dev/null; then

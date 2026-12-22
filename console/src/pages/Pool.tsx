@@ -173,14 +173,15 @@ function Certificates({ pool, expiring }: { pool: PoolOverview; expiring: boolea
           <p>证书没有东西会自动去续，控制台也续不了，要在服务器上重签。</p>
           {expiring ? (
             <details className="how">
-              <summary>怎么重签一张</summary>
+              <summary>怎么重签</summary>
               <ol className="how-to">
-                <li>把池的 <span className="mono">pki/</span> 目录里那一张 <span className="mono">.crt</span> 挪到别处（留着，不要删）。还在的证书不会被重签，快到期的也不会。</li>
-                <li>重跑这个池的 <span className="mono">install.sh &lt;site.env&gt; layout</span>：缺哪张补哪张，私钥一起重做。<span className="mono">gateway-fabric.crt</span> 是 <span className="mono">fabric</span> 那一步签的。</li>
-                <li>重启用这张证书的服务，它才会换上新的。重启的那一刻，经过它的请求会失败。</li>
+                <li>停看守：<span className="mono">systemctl stop &lt;池名&gt;-keep.service</span>。它开着时下一步会拒绝。</li>
+                <li>跑 <span className="mono">install.sh &lt;site.env&gt; certs-renew</span>：不到 30 天到期的一起重签，留下旧的一份，再把用到它们的容器一个一个重启，最后重启网关，并核对对外出示的已经是新的。中途断了，重跑会接着做完。</li>
+                <li>起看守：<span className="mono">systemctl start &lt;池名&gt;-keep.service</span>。</li>
               </ol>
-              <p><span className="mono">ca.crt</span> 和 <span className="mono">ops-ca.crt</span> 不能这样做：换了它们，下面签的证书要全部重做。</p>
-              <p><strong>这几步是按安装脚本写的，还没有在真机上做过。</strong>第一次做请先在一张不要紧的证书上试。</p>
+              <p>容器重启时经过它的请求会失败，三种池的演练里，一次续期加起来都不到 3 秒。要换回旧的，用 <span className="mono">certs-restore</span> 加上一步说的那个目录。</p>
+              <p><span className="mono">ca.crt</span> 和 <span className="mono">ops-ca.crt</span> 不在里面：换了它们，下面签的证书要全部重做。</p>
+              <p><strong>这套步骤在开发机上完整演练过，还没有在真机上做过。</strong></p>
             </details>
           ) : null}
         </div>
