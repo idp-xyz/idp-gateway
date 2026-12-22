@@ -124,21 +124,20 @@ func (c *Client) fetchCoordinated(e *entry, started time.Time, prevLifetime time
 	if prevLifetime > 0 {
 		lead = RefreshLead(prevLifetime)
 	}
-	lockTTL := 2 * time.Second
-	if need := c.timeout + leaseCommitTimeout; need > lockTTL {
-		lockTTL = need
-	}
-	if lockTTL > 10*time.Second {
-		lockTTL = 10 * time.Second
-	}
-	deadline := time.Now().Add(c.timeout)
+	// 持锁的一方最多用这么久：一次交换加一次提交。锁要盖住它，否则别人中途接管，向承运商再取一次，
+	// 把正在取的那一枚作废。没拿到锁的一方也等这么久：它等的不是某个请求（请求在 AuthorizationHeader 里
+	// 只等 c.timeout），而是持锁方的结果，早放弃只会让下一个请求再从头问起。持锁方失败会放锁，
+	// 进程没了锁到期，两种情况下这里都在时限内拿到 FETCH。
+	held := c.exchange + leaseCommitTimeout
+	lockTTL := min(max(2*time.Second, held), 10*time.Second)
+	deadline := time.Now().Add(held)
 	for {
 		if time.Now().After(deadline) {
 			return c.leaseUnavailable(e, "timeout")
 		}
 		remaining := time.Until(deadline)
 		wait := min(remaining, leaseAcquireWaitCap)
-		ctx, cancel := context.WithTimeout(context.Background(), wait+300*time.Millisecond)
+		ctx, cancel := context.WithTimeout(c.base, wait+300*time.Millisecond)
 		resp, callErr := c.lease.Acquire(ctx, AcquireRequest{
 			LeaseKey: key, HolderID: c.holderID, RefreshLead: lead, LockTTL: lockTTL, Wait: wait,
 		})
@@ -160,8 +159,11 @@ func (c *Client) fetchCoordinated(e *entry, started time.Time, prevLifetime time
 			if delay == 0 {
 				delay = time.Millisecond
 			}
-			timer := time.NewTimer(delay)
-			<-timer.C
+			select {
+			case <-time.After(delay):
+			case <-c.base.Done():
+				return c.leaseUnavailable(e, "timeout")
+			}
 			continue
 		case LeaseFetch:
 			return c.fetchAndCommit(e, key, resp.FenceToken, started)

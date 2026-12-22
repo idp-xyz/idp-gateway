@@ -202,13 +202,13 @@ func TestSFOpenAPIAlone(t *testing.T) {
 	sfSecretsIn(t, h.logs.String(), "服务日志")
 }
 
-// 取令牌的超时由 --sf-openapi-timeout 定：令牌端点比它慢，这次请求拒绝，而且不比它多等多少。
-// 令牌端点 500 毫秒之后才答（答的是好的）：超时设成 150 毫秒就拒绝；没传到的话用的是默认的 800 毫秒，
-// 答案会及时到，请求就放行了。
+// 一个请求最多等多久由 --sf-openapi-timeout 定：令牌端点比它慢，这次请求拒绝，而且不比它多等多少。
+// 令牌端点 2 秒之后才答（答的是好的；取令牌在启动时就开始了，所以要比超时长出一截）：超时设成
+// 150 毫秒就拒绝；没传到的话用的是默认的 800 毫秒。
 func TestSFOpenAPITimeoutFlag(t *testing.T) {
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(2 * time.Second):
 			fmt.Fprintf(w, `{"apiResultCode":0,"apiResultData":{"expireIn":7200,"accessToken":"%sslow"}}`, sfTokenPrefix)
 		case <-r.Context().Done():
 		}
@@ -221,6 +221,9 @@ func TestSFOpenAPITimeoutFlag(t *testing.T) {
 	h.start()
 	begun := time.Now()
 	refused := greenCall(h)
+	if waited := time.Since(begun); waited > 700*time.Millisecond {
+		t.Errorf("等了 %v：超时参数没有传到", waited)
+	}
 	if refused.status != http.StatusServiceUnavailable || refused.header.Get("Authorization") != "" ||
 		time.Since(begun) > 2*time.Second || !strings.Contains(h.logs.String(), `"result":"timeout"`) {
 		t.Fatalf("%d %s %v", refused.status, refused.body, time.Since(begun))
@@ -449,7 +452,7 @@ func TestSFOpenAPIFlagsRefuseToStart(t *testing.T) {
 }
 
 // 令牌端点是承运商沙箱那样的明文 http 地址：给了 --sf-openapi-plain-http-host 才启动，主机名要对上。
-// 这里只测启动，不发请求：那个主机名不该被真的联系。
+// 这里只测启动，不发请求。后台取令牌会去解析这个名字；.test 是保留域，解析不到任何主机。
 func TestSFOpenAPIPlainHTTPHostOnlyForTheOneNamedHost(t *testing.T) {
 	const endpoint = "http://sandbox.example.test:8080" + sfTokenPath
 	h := newHarness(t)
@@ -478,4 +481,34 @@ func TestSFOpenAPIPlainHTTPHostOnlyForTheOneNamedHost(t *testing.T) {
 		t.Errorf("启动日志：%s", logs)
 	}
 	sfSecretsIn(t, logs, "服务日志")
+}
+
+// 重启之后的第一个查询。承运商的沙箱闲一阵之后第一次应答很慢（这里 1.2 秒，比一个请求肯等的 800 毫秒长）：
+// 令牌在启动时就去取，三秒之内到手，第一个查询是 200，令牌端点只被问过一次。以前要等请求来了才取，
+// 第一个查询 503，取到一半的那次丢掉。
+func TestSFOpenAPIFirstQueryAfterARestartWithASlowTokenEndpoint(t *testing.T) {
+	var hits atomic.Int32
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			select {
+			case <-time.After(1200 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		fmt.Fprintf(w, `{"apiResultCode":0,"apiResultData":{"expireIn":7200,"accessToken":"%sslow"}}`, sfTokenPrefix)
+	}))
+	t.Cleanup(slow.Close)
+	h := newHarness(t)
+	h.credentials = ""
+	h.extra = []string{"--sf-openapi-apps", writePrivate(t, filepath.Join(t.TempDir(), "sf-openapi-apps.json"), sfAppsJSON(slow.URL, "v1", sfAESKey))}
+	h.start()
+	// 启动之后到第一个查询之间隔一段（最多 3 秒，令牌到手就不再等）。
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && !strings.Contains(h.logs.String(), `"msg":"sf openapi token fetched"`); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if first := greenCall(h); first.status != http.StatusOK || !sfHeader.MatchString(first.header.Get("Authorization")) || hits.Load() != 1 {
+		t.Fatalf("第一个查询：%d %s，令牌端点 %d 次", first.status, first.body, hits.Load())
+	}
+	sfSecretsIn(t, h.logs.String(), "服务日志")
 }

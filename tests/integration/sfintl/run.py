@@ -797,7 +797,10 @@ def run_cases(r: Results, state: dict, made: dict, sandbox: bool):
     r.case('SF-01', 'query, create, query, print, cancel, query, print: the blue tenant\'s real Gatekeeper token, through the gateway')
     order_no = new_order_no()
     username = apps[BLUE_ACCOUNT]['api_username']
+    # gateway-authz fetches the tokens when it starts, before any request: those hits are kept before the records are cleared.
+    startup_tokens = []
     if not sandbox:
+        startup_tokens = [hit for hit in standin_hits() if hit['kind'] == 'token']
         standin_reset()
     dmark, smark = marks()
     queried = post(QUERIES, query_body(order_no, 'SF000000000000'))
@@ -905,8 +908,11 @@ def run_cases(r: Results, state: dict, made: dict, sandbox: bool):
         r.skip('exactly one token request was made for the blue app up to here', 'the sandbox does not show its token requests to us')
     else:
         hits = standin_hits()
-        blue_tokens = [hit for hit in hits if hit['kind'] == 'token' and token_app_key(hit) == apps[BLUE_ACCOUNT]['app_key']]
-        r.check('exactly one token request was made for the blue app up to here (the rest were served from the cache)', len(blue_tokens) == 1)
+        blue_key = apps[BLUE_ACCOUNT]['app_key']
+        before_any = [hit for hit in startup_tokens if token_app_key(hit) == blue_key]
+        since = [hit for hit in hits if hit['kind'] == 'token' and token_app_key(hit) == blue_key]
+        r.check('exactly one token request was made for the blue app up to here, and it was made before the first request (the requests were served from the cache)',
+                len(before_any) == 1 and len(since) == 0)
         creates = [hit for hit in hits if hit.get('msg_type') == 'IECS_CREATE_ORDER' and hit.get('refused') is None]
         if creates:
             got = header_values(creates[-1], 'token')
@@ -1246,21 +1252,24 @@ def run_cases(r: Results, state: dict, made: dict, sandbox: bool):
                         seen_token[blue_key] = got[0]
 
                 _admin('POST', '/admin/token-lifetime?seconds=5')
-                replace_apps(apps_document(blue_version='3'))
+                # Cleared before the file is replaced: gateway-authz may fetch for the new key before the query does.
                 standin_reset()
+                replace_apps(apps_document(blue_version='3'))
                 short = one_query(reset=False)
                 first_hits = [hit for hit in standin_hits() if hit.get('kind') == 'dispatch' and hit.get('refused') is None]
                 first_token = header_values(first_hits[0], 'token') if len(first_hits) == 1 else []
                 r.check('a 5-second token is fetched and the request is served',
                         short['status'] == 200 and envelope(short).get('apiResultCode') == 0 and len(token_hits()) == 1 and len(first_token) == 1)
-                time.sleep(6)       # past the 5 second life; the refresh lead for a 5 second token is half a second
                 standin_reset()
+                time.sleep(6)       # past the 5 second life; the refresh lead for a 5 second token is half a second
+                r.check('by then gateway-authz has fetched a new token with no request (one token request while nothing was sent)',
+                        len(token_hits()) == 1 and token_app_key(token_hits()[0]) == blue_key)
                 renewed = one_query(reset=False)
                 renewed_hits = [hit for hit in standin_hits() if hit.get('kind') == 'dispatch']
                 renewed_token = header_values(renewed_hits[0], 'token') if len(renewed_hits) == 1 else []
                 r.check('after the token is past its life: the request is served and the dispatch was not refused',
                         renewed['status'] == 200 and envelope(renewed).get('apiResultCode') == 0 and len(renewed_hits) == 1 and renewed_hits[0].get('refused') is None)
-                r.check('that dispatch carries a new token (one more token request; compared, not printed)',
+                r.check('that dispatch carries the new token and the query asked for none itself (still one token request; compared, not printed)',
                         len(token_hits()) == 1 and len(renewed_token) == 1 and len(first_token) == 1 and renewed_token[0] != first_token[0])
                 if len(renewed_token) == 1:
                     seen_token[blue_key] = renewed_token[0]

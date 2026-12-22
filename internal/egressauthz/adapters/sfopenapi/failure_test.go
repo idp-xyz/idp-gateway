@@ -189,7 +189,7 @@ func TestTimeoutUnreachableAndRedirects(t *testing.T) {
 		release := make(chan struct{})
 		t.Cleanup(func() { close(release) })
 		ep.set(func(w http.ResponseWriter, r *http.Request) { <-release })
-		f := newFixture(t, two(ep.tokenURL()), withTimeout(100*time.Millisecond))
+		f := shortExchange(newFixture(t, two(ep.tokenURL())), 100*time.Millisecond)
 		begun := time.Now()
 		_, err := f.get(blueHandle)
 		if err == nil || time.Since(begun) > 2*time.Second || !strings.Contains(f.logs.String(), `"result":"timeout"`) {
@@ -209,7 +209,7 @@ func TestTimeoutUnreachableAndRedirects(t *testing.T) {
 			w.(http.Flusher).Flush()
 			<-release
 		})
-		f := newFixture(t, two(ep.tokenURL()), withTimeout(100*time.Millisecond))
+		f := shortExchange(newFixture(t, two(ep.tokenURL())), 100*time.Millisecond)
 		begun := time.Now()
 		_, err := f.get(blueHandle)
 		if err == nil || time.Since(begun) > 2*time.Second {

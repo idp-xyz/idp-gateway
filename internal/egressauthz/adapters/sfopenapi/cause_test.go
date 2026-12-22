@@ -130,7 +130,7 @@ func TestTransportFailuresLogACauseAndNothingElse(t *testing.T) {
 		release := make(chan struct{})
 		t.Cleanup(func() { close(release) })
 		ep.set(func(http.ResponseWriter, *http.Request) { <-release })
-		f := newFixture(t, two(ep.tokenURL()), withTimeout(100*time.Millisecond))
+		f := shortExchange(newFixture(t, two(ep.tokenURL())), 100*time.Millisecond)
 		begun := time.Now()
 		assertTransport(t, f, "timeout", "response_timeout", ep.URL, "deadline", "Get ")
 		if time.Since(begun) > 2*time.Second {
@@ -155,7 +155,7 @@ func TestTransportFailuresLogACauseAndNothingElse(t *testing.T) {
 			w.(http.Flusher).Flush()
 			<-release
 		})
-		f := newFixture(t, two(ep.tokenURL()), withTimeout(100*time.Millisecond))
+		f := shortExchange(newFixture(t, two(ep.tokenURL())), 100*time.Millisecond)
 		begun := time.Now()
 		assertTransport(t, f, "timeout", "response_timeout", ep.URL, "deadline", "Get ")
 		if time.Since(begun) > 2*time.Second {

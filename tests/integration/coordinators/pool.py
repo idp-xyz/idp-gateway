@@ -455,6 +455,7 @@ def two_replicas(r: sf.Results, coordinated: bool) -> tuple[dict, dict, bool]:
 
 def default_cases(r: sf.Results, made: dict):
     blue_key = made['apps'][sf.BLUE_ACCOUNT]['app_key']
+    green_key = made['apps'][sf.GREEN_ACCOUNT]['app_key']
     green_user = made['apps'][sf.GREEN_ACCOUNT]['api_username']
     standin_reset()
 
@@ -478,8 +479,10 @@ def default_cases(r: sf.Results, made: dict):
     r.note('"sf openapi token fetched" lines per replica (a cache filled, from the coordinator or the carrier; the line does not say which)', fetched_lines())
     leases = lease_answers()
     r.note('sf-token-coordinator\'s answers to acquire, and commits', leases)
-    r.check('sf-token-coordinator answered FETCH once and took one commit; every other acquire was VALID',
-            leases.get('FETCH') == 1 and leases.get('commits') == 1 and set(leases) <= {'FETCH', 'VALID', 'commits'})
+    # Both replicas fetch every app's token when they start, green's as well, so there is one FETCH per app.
+    r.check('the stand-in\'s token endpoint was called exactly once for the green app', len(token_requests(green_key)) == 1)
+    r.check('sf-token-coordinator answered FETCH once per app (two) and took two commits; every other acquire was VALID',
+            leases.get('FETCH') == 2 and leases.get('commits') == 2 and set(leases) <= {'FETCH', 'VALID', 'commits'})
     target = a
     standin_reset()
     after = restart(target)
@@ -497,7 +500,7 @@ def default_cases(r: sf.Results, made: dict):
     r.check('still exactly one token request for the blue app in this run', len(token_requests(blue_key)) == 1)
     leases = lease_answers()
     r.note('sf-token-coordinator\'s answers after the restart', leases)
-    r.check('sf-token-coordinator still answered FETCH only once: the restarted replica was answered VALID', leases.get('FETCH') == 1)
+    r.check('sf-token-coordinator still answered FETCH only twice (once per app): the restarted replica was answered VALID', leases.get('FETCH') == 2)
     reps = replicas()
     a, b = reps[0], reps[1]
 

@@ -9,8 +9,9 @@
 // 是固定的 Bearer 令牌；--developer-tokens 是账号加开发者令牌，认证头里的随机数每个请求现做；
 // --oauth-clients 是 OAuth2 客户端凭证，向令牌端点取访问令牌，--oauth-timeout 是取一次的超时；
 // --sf-openapi-apps 是顺丰国际开放平台的应用（appKey、应用密钥、AES 密钥），向承运商取访问令牌，
-// 放行时交出 Sf-OpenApi appKey;令牌;AES密钥，由另一个签名适配器拆开使用，--sf-openapi-timeout 是
-// 取一次的超时，--sf-openapi-plain-http-host 只为承运商没有 TLS 的沙箱放开一个主机名的明文 http。
+// 放行时交出 Sf-OpenApi appKey;令牌;AES密钥，由另一个签名适配器拆开使用。令牌在启动时和到换新的
+// 时候由后台取好，不等请求；--sf-openapi-timeout 是一个请求最多等一次获取多久，向承运商的交换本身最多
+// sfopenapi.ExchangeTimeout（5 秒），请求等不及时那次交换照样做完。--sf-openapi-plain-http-host 只为承运商没有 TLS 的沙箱放开一个主机名的明文 http。
 // --sf-openapi-lease-url、--sf-openapi-lease-cert、--sf-openapi-lease-key、--sf-openapi-lease-ca、
 // --sf-openapi-lease-name 五个一起给时，取令牌先问租约协调器；五个都不给时与原来相同。
 // 给了协调器之后它不可用就失败关闭，不退回去单独向承运商取票。这五个要和 --sf-openapi-apps 一起给。
@@ -152,7 +153,7 @@ func parse(args []string, output io.Writer) (options, error) {
 	flags.DurationVar(&o.oauthTimeout, "oauth-timeout", oauthclient.DefaultTimeout, "向令牌端点取一次令牌的超时，必须大于 0；要留在网关等 PDP 的时限之内")
 	add(&o.sfOpenAPIApps, "sf-openapi-apps", "顺丰国际开放平台应用文件（JSON：凭证句柄 -> {token_endpoint, app_key, app_secret, encoding_aes_key, key_version}），"+
 		"权限须为 0600 或更严；向承运商取访问令牌，按句柄缓存；放行时交出 Sf-OpenApi appKey;令牌;AES密钥；文件被换掉之后重读", false)
-	flags.DurationVar(&o.sfOpenAPITimeout, "sf-openapi-timeout", sfopenapi.DefaultTimeout, "向承运商令牌端点取一次令牌的超时，必须大于 0；要留在网关等 PDP 的时限之内")
+	flags.DurationVar(&o.sfOpenAPITimeout, "sf-openapi-timeout", sfopenapi.DefaultTimeout, "一个请求最多等顺丰访问令牌多久，必须大于 0；要留在网关等 PDP 的时限之内。向承运商令牌端点的交换本身最多 5 秒（这个值更长时按这个值），请求不再等了它也做完，令牌留给下一个请求")
 	add(&o.sfOpenAPIPlainHTTPHost, "sf-openapi-plain-http-host", "唯一允许明文 http 令牌端点的主机名（只写主机名，不带协议、端口和路径），"+
 		"给承运商没有 TLS 的沙箱用；默认没有这个例外；要和 --sf-openapi-apps 一起给", false)
 	add(&o.sfOpenAPILeaseURL, "sf-openapi-lease-url", "顺丰访问令牌租约协调器的 https 地址。与下面四个 --sf-openapi-lease-* 要么一起给、要么都不给；"+
@@ -648,6 +649,21 @@ func run(ctx context.Context, args []string, output io.Writer, ready func(net.Ad
 	}
 
 	var metricsSrv, opsSrv *http.Server
+	// 顺丰的令牌在后台取好：监听已经开了，不等第一枚。返回之前先等循环结束，再中止还在进行的获取；
+	// 这时在途的请求已经由下面的 Shutdown 等过了。
+	if sfApps != nil {
+		keepCtx, stopKeeping := context.WithCancel(ctx)
+		kept := make(chan struct{})
+		go func() {
+			defer close(kept)
+			sfApps.KeepFresh(keepCtx)
+		}()
+		defer func() {
+			stopKeeping()
+			<-kept
+			sfApps.Close()
+		}()
+	}
 	served := make(chan error, 3)
 	go func() { served <- server.ServeTLS(listener, "", "") }()
 	if opsLn != nil {

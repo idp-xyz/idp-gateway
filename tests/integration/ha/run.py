@@ -888,11 +888,17 @@ def run_suite(results, state):
 
 def run_control_wrong_identity(results, state):
     results.case("control-wrong-identity", "wrong SPIFFE caller is 401")
+    # Each authz fetches the token when it starts. Wait for that call, then see that the refused request adds none.
+    deadline = time.monotonic() + 10
+    while standin_hits(state) == 0 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(1.5)
+    before = standin_hits(state)
     got = extauthz(AUTHZ_A, AUTHZ_A_NAME, cert_name="other")
     hits = standin_hits(state)
     results.check("status is 401", got["status"] == 401)
     results.check("no Authorization header", got["authorization"] == "")
-    results.check("carrier was not called", hits == 0)
+    results.check("carrier was called at start and not again for the refused request", before >= 1 and hits == before)
     results.note("status", got["status"])
     run_cleanup(results)
 

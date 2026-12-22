@@ -243,6 +243,13 @@ func newFixture(t *testing.T, content string, options ...func(*Config)) *fixture
 
 func withTimeout(d time.Duration) func(*Config) { return func(c *Config) { c.Timeout = d } }
 
+// shortExchange 把一次交换的超时改小（生产上是 ExchangeTimeout）。请求等的时间仍是夹具的 5 秒，所以请求
+// 拿到的是交换本身的结果。
+func shortExchange(f *fixture, d time.Duration) *fixture {
+	f.c.exchange = d
+	return f
+}
+
 func withReserved(reserved func(string) bool) func(*Config) {
 	return func(c *Config) { c.Reserved = reserved }
 }

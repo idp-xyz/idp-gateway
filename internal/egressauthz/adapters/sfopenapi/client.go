@@ -10,6 +10,13 @@
 // 取不到（连不上、超时、状态不是 200、承运商拒绝、答错），这次请求拿不到凭证：不用过期的令牌，也不用上一枚
 // 顶上。承运商写明取了新令牌旧的就失效，所以一个 appKey 只许出现在一个句柄之下，两个缓存条目会互相作废。
 //
+// 令牌不等请求来了才取：KeepFresh 在启动时和之后大约每秒一次地看文件里的每一条，手里没有可交出的令牌
+// （没取过，或到了 RefreshLead 的边界）就取一枚；不早于这个边界换新，因为新令牌一出旧的就失效。取失败后它对
+// 这个键等 1、2、4 …… 秒，最多 60 秒，再试。请求仍然随时可以触发获取，同一个键始终只有一次在进行。
+//
+// 两个时限是分开的：向令牌端点的一次交换最多 ExchangeTimeout（承运商的沙箱闲一阵之后第一次应答很慢），
+// 一个请求最多等 Config.Timeout。请求等不及时以类别 timeout 拒绝，那次交换照样进行，取到的令牌留给下一个请求。
+//
 // Lease 不为空时，本地缓存失效后先问租约协调器：已经有还能用的令牌就直接用，只有拿到 FETCH 才向承运商取一次，
 // 并且要等协调器接受提交才放进本地缓存。协调器连不上、拒绝或答错时，这次请求失败关闭，绝不退回去单独取票。
 //
@@ -48,9 +55,16 @@ const (
 	// 后端上"放行却没有凭证就拒绝"的规则按这个前缀认。
 	Scheme = "Sf-OpenApi"
 
-	// DefaultTimeout 是向令牌端点取一次令牌的超时。评审过的网关配置里 ExtAuthZ 等 PDP 最多 1 秒，
-	// 取令牌要留在它之内。
+	// DefaultTimeout 是一个请求最多等一次获取多久。评审过的网关配置里 ExtAuthZ 等 PDP 最多 1 秒，
+	// 这个等待要留在它之内。
 	DefaultTimeout = 800 * time.Millisecond
+
+	// ExchangeTimeout 是向令牌端点取一次令牌的超时，与哪个请求等它无关。Config.Timeout 比它长时用后者。
+	ExchangeTimeout = 5 * time.Second
+
+	// keepInterval 是 KeepFresh 看一遍的间隔；maxRetryDelay 是它在连续失败之后最长的等待。
+	keepInterval  = time.Second
+	maxRetryDelay = time.Minute
 
 	// MaxRefreshLead 是提前换新的上限：承运商建议过期前 5 到 10 分钟换，取上限 10 分钟。
 	MaxRefreshLead = 10 * time.Minute
@@ -83,7 +97,8 @@ const (
 type Config struct {
 	// Path 是应用凭证文件。
 	Path string
-	// Timeout 是取一次令牌的超时；零值用 DefaultTimeout。
+	// Timeout 是一个请求最多等一次获取多久；零值用 DefaultTimeout。向令牌端点的交换本身用
+	// ExchangeTimeout 和它两者中较长的。
 	Timeout time.Duration
 	// PlainHTTPHost 不为空时，令牌端点的主机名与它相等（不分大小写）的 http 地址也接受。
 	// 给承运商没有 TLS 的沙箱用；空串表示没有这个例外。除此之外 http 只在主机是回环地址字面量时接受。
@@ -104,7 +119,9 @@ type Config struct {
 // Client 实现 ports.CredentialSource。
 type Client struct {
 	path          string
-	timeout       time.Duration
+	timeout       time.Duration // 请求最多等多久
+	exchange      time.Duration // 一次交换最多多久
+	keepEvery     time.Duration
 	plainHTTPHost string
 	reserved      func(handle string) bool
 	logger        *slog.Logger
@@ -119,8 +136,14 @@ type Client struct {
 	held atomic.Pointer[map[string]*entry]
 
 	// cmu 管缓存。它只在改缓存的几行里拿着，不会拿着它去发请求或读文件。
-	cmu   sync.Mutex
-	slots map[cacheKey]*slot
+	cmu    sync.Mutex
+	slots  map[cacheKey]*slot
+	closed bool // Close 之后不再开始新的获取
+
+	// base 是每次获取的根上下文，Close 取消它；flights 数着进行中的获取。
+	base    context.Context
+	abort   context.CancelFunc
+	flights sync.WaitGroup
 
 	// lease 为 nil 时，取令牌的路径与加上协调器之前相同。
 	lease    LeaseCoordinator
@@ -134,22 +157,29 @@ type slot struct {
 	lifetime time.Duration
 	expires  time.Time
 	flight   *flight
+	// failures 和 retryAt 只管 KeepFresh：连续失败了几次，在什么时刻之前它不再试。
+	failures int
+	retryAt  time.Time
 }
 
 // flight 是一次向令牌端点的获取。同一个键同时来的请求等它。
 type flight struct {
-	done  chan struct{}
-	token ports.Secret
-	err   error
+	done       chan struct{}
+	token      ports.Secret
+	err        error
+	background bool        // 由 KeepFresh 开始
+	late       atomic.Bool // 已经记过"有请求没等到它"
 }
 
 // Load 读应用凭证文件。文件的格式见 docs/adr/ADR-0014.md。启动时读不成返回错误。
 func Load(cfg Config) (*Client, error) {
 	c := &Client{path: cfg.Path, timeout: cfg.Timeout, plainHTTPHost: cfg.PlainHTTPHost, reserved: cfg.Reserved,
-		logger: cfg.Logger, now: cfg.Now, slots: map[cacheKey]*slot{}}
+		logger: cfg.Logger, now: cfg.Now, slots: map[cacheKey]*slot{}, keepEvery: keepInterval}
 	if c.timeout <= 0 {
 		c.timeout = DefaultTimeout
 	}
+	c.exchange = max(ExchangeTimeout, c.timeout)
+	c.base, c.abort = context.WithCancel(context.Background())
 	if c.logger == nil {
 		c.logger = slog.New(slog.DiscardHandler)
 	}
@@ -176,11 +206,11 @@ func Load(cfg Config) (*Client, error) {
 			ForceAttemptHTTP2:   true,
 			MaxIdleConns:        16,
 			IdleConnTimeout:     60 * time.Second,
-			TLSHandshakeTimeout: c.timeout,
+			TLSHandshakeTimeout: c.exchange,
 		},
 		// 不跟随重定向：3xx 算状态不是 200，应用密钥不会被带到别处去。
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Timeout:       c.timeout,
+		Timeout:       c.exchange,
 	}
 	entries, info, err := c.read()
 	if err != nil {
@@ -229,22 +259,102 @@ func (c *Client) AuthorizationHeader(ctx context.Context, bindingRef, accountID 
 	// 手里的令牌过期了，或到了该换新的时候：不再交出它。
 	f := s.flight
 	if f == nil {
-		f = &flight{done: make(chan struct{})}
-		s.flight = f
-		prevLifetime := s.lifetime
-		go c.fetch(e, s, f, prevLifetime)
+		f = c.startFlight(e, s, false)
 	}
 	c.cmu.Unlock()
 
+	begun := time.Now()
+	timer := time.NewTimer(c.timeout)
+	defer timer.Stop()
 	select {
 	case <-f.done:
-		if f.err != nil {
-			return ports.Secret{}, f.err
+	case <-timer.C:
+		select {
+		case <-f.done: // 两个同时到，以结果为准
+		default:
+			// 这个请求不再等；那次获取继续，结果给后面的请求。一次获取只记一条。
+			if f.late.CompareAndSwap(false, true) {
+				c.logger.Warn("sf openapi token not ready for a request", "handle", handle, "result", resultTimeout,
+					"waited_ms", time.Since(begun).Milliseconds())
+			}
+			return ports.Secret{}, failure(handle, resultTimeout)
 		}
-		return header(e, f.token), nil
 	case <-ctx.Done():
 		return ports.Secret{}, fmt.Errorf("sf openapi token for %s: %w", handle, ctx.Err())
 	}
+	if f.err != nil {
+		return ports.Secret{}, f.err
+	}
+	return header(e, f.token), nil
+}
+
+// startFlight 为 s 开始一次获取。调用时要拿着 cmu，而且 s.flight 是 nil。Close 之后返回一个已经失败的 flight。
+func (c *Client) startFlight(e *entry, s *slot, background bool) *flight {
+	f := &flight{done: make(chan struct{}), background: background}
+	if c.closed {
+		f.err = failure(e.handle, resultUnreachable)
+		close(f.done)
+		return f
+	}
+	s.flight = f
+	prevLifetime := s.lifetime
+	c.flights.Add(1)
+	go func() {
+		defer c.flights.Done()
+		c.fetch(e, s, f, prevLifetime)
+	}()
+	return f
+}
+
+// KeepFresh 不等请求就把令牌取好：立即看一遍文件里的每一条，之后大约每秒一遍（所以换掉的文件会被读到），
+// 直到 ctx 取消。它不等进行中的获取；要连它们一起收掉，之后调用 Close。
+func (c *Client) KeepFresh(ctx context.Context) {
+	ticker := time.NewTicker(c.keepEvery)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		c.keepOnce()
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+}
+
+// keepOnce 给每一个手里没有可交出的令牌、没有进行中的获取、也不在失败后的等待里的键开始一次获取。
+// 整个过程拿着 mu：这样开始的获取用的一定是此刻这张表里的条目，不会在换文件的同时用旧的应用密钥
+// 去取一枚、把新取的作废。
+func (c *Client) keepOnce() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entries := c.reloadLocked()
+	c.cmu.Lock()
+	defer c.cmu.Unlock()
+	for _, e := range entries {
+		key := e.key()
+		s := c.slots[key]
+		if s == nil {
+			s = &slot{}
+			c.slots[key] = s
+		}
+		if s.flight != nil || (!s.token.IsZero() && c.usable(s)) || c.now().Before(s.retryAt) {
+			continue
+		}
+		c.startFlight(e, s, true)
+	}
+}
+
+// Close 中止进行中的获取并等它们结束（配了协调器时，它们放开自己的锁）。之后不再开始新的。
+func (c *Client) Close() {
+	c.cmu.Lock()
+	c.closed = true
+	c.cmu.Unlock()
+	c.abort()
+	c.flights.Wait()
+}
+
+// retryDelay 是连续失败 failures 次之后的等待：1、2、4 …… 秒，最多 maxRetryDelay。
+func retryDelay(failures int) time.Duration {
+	return min(time.Second<<min(max(failures-1, 0), 6), maxRetryDelay)
 }
 
 // header 拼出交给网关的认证头：Scheme、空格、appKey、分号、访问令牌、分号、AES 密钥。
@@ -259,7 +369,7 @@ func (c *Client) usable(s *slot) bool {
 }
 
 // fetch 向令牌端点取一次令牌，把结果交给等着的各路请求。它不受发起它的那个请求的 ctx 管：
-// 那个请求走了，别的等着的请求仍然要结果。它受超时管。
+// 那个请求走了，别的等着的请求和以后的请求仍然要结果。它受 exchange 和 Close 管。
 // 配了协调器时，只有协调器回答 FETCH 才调用 c.request；其余失败都是 lease_unavailable。
 func (c *Client) fetch(e *entry, s *slot, f *flight, prevLifetime time.Duration) {
 	started := c.now()
@@ -300,7 +410,13 @@ func (c *Client) fetch(e *entry, s *slot, f *flight, prevLifetime time.Duration)
 	s.flight = nil
 	if err == nil {
 		s.token, s.lifetime, s.expires = token, lifetime, expires
+		s.failures, s.retryAt = 0, time.Time{}
 	} else {
+		// KeepFresh 开始的获取失败一次，等待加一档；请求触发的失败不加档，免得请求一多就一下子退到最长。
+		if f.background || s.failures == 0 {
+			s.failures++
+		}
+		s.retryAt = c.now().Add(retryDelay(s.failures))
 		// 取不到时手里没有可用的令牌：就算上一枚还没到期，也不拿它顶上。
 		// 协调器提交失败时同样清空，不留下没人协调的那一枚。
 		s.token, s.lifetime, s.expires = ports.Secret{}, 0, time.Time{}
@@ -317,7 +433,7 @@ func (c *Client) fetch(e *entry, s *slot, f *flight, prevLifetime time.Duration)
 // 类别仍只分超时和连不上。cause 另说是哪一种，见 exchangeCause。地址造不出来时 cause 是 other。
 func (c *Client) request(e *entry) (token ports.Secret, expiresIn int64, result, cause string, err error) {
 	query := url.Values{"appKey": {e.appKey}, "appSecret": {e.appSecret.Reveal()}}
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	ctx, cancel := context.WithTimeout(c.base, c.exchange)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.tokenEndpoint+"?"+query.Encode(), nil)
 	if err != nil {
@@ -425,6 +541,11 @@ func decodeObject(raw []byte) (map[string]json.RawMessage, bool) {
 func (c *Client) current() map[string]*entry {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.reloadLocked()
+}
+
+// reloadLocked 是 current 的正文；调用时要拿着 mu。
+func (c *Client) reloadLocked() map[string]*entry {
 
 	info, err := os.Stat(c.path)
 	if err != nil {

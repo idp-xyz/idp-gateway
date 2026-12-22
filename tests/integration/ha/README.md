@@ -34,7 +34,7 @@ cd /home/tops/workspace/idp-gateway
 | HA-03 | 先停协调器，再重启 A 和 B（清空本地缓存，强制走 `Acquire`）；两边都是 503 `INDETERMINATE` / `CREDENTIAL_UNAVAILABLE`；日志有 `lease_unavailable`；承运商不再被调用 |
 | cleanup | 27841–27855 上没有人在听 |
 
-`--control no-lease-mutual-kick` 起两个**不带**租约参数的 `gateway-authz`，对着作废旧票的替身；期望承运商至少被叫 2 次，或令牌分叉——说明为什么要有协调器。`--control wrong-identity` 用错误 SPIFFE 打判定口，期望 401，承运商 0 次。对照确认预期失败之后退出码是 0。默认运行不含这两次。
+`--control no-lease-mutual-kick` 起两个**不带**租约参数的 `gateway-authz`，对着作废旧票的替身；期望承运商至少被叫 2 次，或令牌分叉——说明为什么要有协调器。`--control wrong-identity` 用错误 SPIFFE 打判定口，期望 401，这个请求不让承运商被多叫一次（2026-12-22 起 `gateway-authz` 启动时自己取一次令牌，见 ADR-0014 V1.4；下面 2026-11-24 记的"承运商 0 次"是那之前的）。对照确认预期失败之后退出码是 0。默认运行不含这两次。
 
 ## 这一次
 

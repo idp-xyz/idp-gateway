@@ -528,7 +528,7 @@ func TestTheHTTPClientIgnoresTheProxyEnvironmentAndDoesNotFollowRedirects(t *tes
 	// 零值的超时用默认值。
 	path := f.path
 	g, err := Load(Config{Path: path})
-	if err != nil || g.http.Timeout != DefaultTimeout || g.timeout != DefaultTimeout {
+	if err != nil || g.http.Timeout != ExchangeTimeout || g.timeout != DefaultTimeout || g.exchange != ExchangeTimeout {
 		t.Errorf("%v", err)
 	}
 }
