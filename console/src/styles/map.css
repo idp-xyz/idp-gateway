@@ -13,7 +13,9 @@
 .board-split > * { min-width: 0; }
 @media (min-width: 80rem) {
   .board-split { grid-template-columns: minmax(0, 1fr) 17rem; }
-  .rail { position: sticky; top: 4.25rem; max-height: calc(100vh - 5.25rem); overflow-y: auto; }
+  /* 滚的是面板自己：滚动条在它的边框里面，不在外面和整页的那条并排。高度按整页没滚时算（面板的顶在 7.7rem），底边总在视口里 */
+  .rail { position: sticky; top: 4.25rem; }
+  .rail > .panel { max-height: calc(100vh - 8.75rem); overflow-y: auto; scrollbar-width: thin; }
 }
 /* 窄屏：没选东西时「需要处理」在图的前面，选了东西时详情在图的后面 */
 @media (min-width: 88rem) { .board-split { grid-template-columns: minmax(0, 1fr) 20.5rem; } }
@@ -166,11 +168,12 @@ strong.n-num { color: inherit; font-size: inherit; }
 }
 
 /* ---- 详情栏 ---- */
-.inspector { display: flex; flex-direction: column; gap: var(--s-3); padding: var(--s-3) var(--s-4) var(--s-4); }
+.inspector { display: flex; flex-direction: column; gap: var(--s-3); padding: 0 var(--s-4) var(--s-4); scroll-padding-top: 7rem; }
+.inspector > * { flex: none; }
 .inspector section { display: flex; flex-direction: column; gap: var(--s-2); }
 .inspector h3 { font-size: var(--fs-md); }
-.insp-back { align-self: flex-start; padding: 0; }
-.insp-head { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-1); }
+.inspector .btn-link { padding: 0; }
+.insp-head { position: sticky; top: 0; z-index: 1; margin: 0 calc(-1 * var(--s-4)); padding: var(--s-3) var(--s-4) var(--s-2); background: var(--c-panel); display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-1); }
 .insp-head h2 { font-size: var(--fs-xl); overflow-wrap: anywhere; }
 .insp-actions { gap: var(--s-2); }
 .insp-solo { align-self: flex-start; }
@@ -186,7 +189,7 @@ strong.n-num { color: inherit; font-size: inherit; }
 .insp-checks .badge { justify-self: start; }
 .insp-pick { display: flex; justify-content: space-between; gap: var(--s-3); width: 100%; min-height: 1.875rem; padding: 0 var(--s-1); border: 0; border-radius: 0; background: transparent; font-weight: 400; }
 .insp-pick > :last-child { flex: none; color: var(--c-text-2); }
-.insp-routes { max-height: 18rem; overflow-y: auto; border: 1px solid var(--c-line); border-radius: var(--r-md); font-size: var(--fs-sm); }
+.insp-routes { border: 1px solid var(--c-line); border-radius: var(--r-md); font-size: var(--fs-sm); }
 .insp-routes li { display: flex; flex-direction: column; padding: var(--s-1) var(--s-2); overflow-wrap: anywhere; }
 .insp-routes li + li { border-top: 1px solid var(--c-line-soft); }
 .slot { position: relative; display: flex; flex-wrap: wrap; gap: 0 var(--s-2); min-height: 3rem; align-items: center; align-content: center; padding: var(--s-2) var(--s-3); border: 1px solid var(--c-ok); border-left-width: 4px; border-radius: var(--r-md); background: var(--c-ok-bg); }

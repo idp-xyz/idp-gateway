@@ -524,10 +524,12 @@ paths:
     get:
       summary: Who is on the roles list and with which role (read only)
       description: >
-        Every sub on the list with operator or viewer. A viewer reads it too; a
-        sub that is not on the list gets 403. There is nothing to write here:
-        the list is a file the repository owner edits. The answer carries
-        nothing but sub and role - no file path, no other field of the file.
+        Every sub on the list with operator or viewer, and its name if the file
+        gives one. former has the subs that have a name but no role: they are
+        there so that old change records can be read, and they get 403 like
+        anybody else who is not on the list. A viewer reads all of it too.
+        There is nothing to write here: the list is a file the repository
+        owner edits. The answer carries no file path.
       responses:
         "200":
           description: Operators first, then viewers, each by sub
@@ -1038,6 +1040,17 @@ components:
             properties:
               sub: {type: string}
               role: {type: string, enum: [operator, viewer]}
+              name: {type: string, maxLength: 128, description: "For display only; absent when the file gives none"}
+        former:
+          type: array
+          description: Named, without a role now; absent when there is none
+          items:
+            type: object
+            additionalProperties: false
+            required: [sub, name]
+            properties:
+              sub: {type: string}
+              name: {type: string, maxLength: 128}
     Block:
       type: object
       required: [id, kind, value, reason, by, at, expired]

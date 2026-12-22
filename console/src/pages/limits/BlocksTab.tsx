@@ -8,7 +8,7 @@ import { fmtClock } from "../../time";
 import { lookup } from "../../wording";
 import { classifyWrite, type WriteProblem } from "../../writes";
 import { ExpiredNotice, WriteResult } from "../../writeui";
-import { Badge, Field, LoadError, Loading, Modal, Notice, Segmented, Time, Trunc, ago, fromLocalInput, toLocalInput, until, type Ctx } from "../../ui";
+import { Badge, Field, LoadError, Loading, Modal, Notice, Person, Segmented, Time, Trunc, ago, fromLocalInput, toLocalInput, until, type Ctx } from "../../ui";
 
 export const KIND_WORD = { subject: "调用方", tenant: "租户" } as const;
 const WEEK_MS = 7 * 24 * 3600 * 1000;
@@ -140,7 +140,7 @@ function BlockTable({ pool, blocks, canWrite, onRemove }: { pool: string; blocks
                   <Trunc value={b.reason} size="md" />
                   <span className="cell-sub">
                     <span className="cell">
-                      <Trunc value={b.by} size="sm" /> · <Time iso={b.at} short />
+                      <Person id={b.by} size="sm" /> · <Time iso={b.at} short />
                     </span>
                   </span>
                 </td>
@@ -290,7 +290,7 @@ function AddForm({ pool, blocks, initial, onStart, onFinished }: { pool: string;
         </div>
         {already ? (
           <Notice tone="warn">
-            <strong>{target} 已经封着了：</strong>{already.backend ? `只封后端 ${already.backend}` : "所有后端"}，{already.by} 在 <Time iso={already.at} short /> 封的，理由是「{already.reason}」。要改期限或理由，先解封再封。
+            <strong>{target} 已经封着了：</strong>{already.backend ? `只封后端 ${already.backend}` : "所有后端"}，<Person id={already.by} /> 在 <Time iso={already.at} short /> 封的，理由是「{already.reason}」。要改期限或理由，先解封再封。
           </Notice>
         ) : null}
         {formError ? <Notice tone="alarm">{formError}</Notice> : null}

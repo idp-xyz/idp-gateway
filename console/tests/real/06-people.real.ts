@@ -6,9 +6,13 @@ test("the roster page: two people, the right roles; the viewer sees it too", asy
   const s = await begin(page, context);
   await visit(s, "/roles");
   await waitContent(page, "roles");
-  const rows = page.locator("table tbody tr");
+  const rows = page.getByRole("table", { name: "名单上的账号和角色" }).locator("tbody tr");
   await expect(rows).toHaveCount(2);
   await expect(page.getByRole("row", { name: /op-alice/ })).toContainText("操作员");
+  // 名单文件里写了名字的显示名字；写了名字、不在名单上的另列
+  await expect(page.getByRole("row", { name: /op-alice/ })).toContainText("操作员甲");
+  await expect(page.locator(".side-user .who")).toHaveText("操作员甲");
+  await expect(page.getByRole("region", { name: "以前的人" }).getByRole("row", { name: /以前的同事/ })).toContainText("op-gone");
   await expect(page.getByRole("row", { name: /viewer-bob/ })).toContainText("查看者");
   await expect(page.getByRole("row", { name: /op-alice/ })).not.toContainText("查看者");
   await expectClean(s);

@@ -16,6 +16,7 @@
 // （--jwks-file，文件变了就重读）、签发者、受众、exp 与 nbf（容 30 秒），取 sub；X-Forwarded-User 与
 // X-Auth-Request-* 一律不读。角色来自 --roles-file（{"operators":[…],"viewers":[…]}，按 sub，
 // 文件变了就重读，控制台从不改它）：不在名单上的 sub 连读也是 403，查看者只读，操作员可读可写。
+// 文件里可以另有 "names"（sub 到名字），只用来显示，不给权限。
 //
 // 写请求（POST）要 Origin 恰好等于 --public-origin、Content-Type 是 application/json、理由 1 到 512 字节，
 // 否则 400、403 或 415，而且不会有任何下游调用。每个写请求（含出站的撤销与封禁）在 --console-audit 追加一行（0600）。

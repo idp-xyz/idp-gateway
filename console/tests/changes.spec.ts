@@ -107,7 +107,14 @@ test("filters: kind, who, pool and count", async ({ page, context }) => {
   await page.getByRole("radio", { name: "所有改动", exact: true }).check();
   await page.getByLabel("谁", { exact: true }).selectOption("ops-check");
   for (const who of await page.locator(".event-who").allInnerTexts()) expect(who.trim()).toBe("ops-check");
+  // 有名字的按名字选、按名字搜，编号在提示里
+  await page.getByLabel("谁", { exact: true }).selectOption({ label: "值班甲" });
+  for (const who of await page.locator(".event-who").allInnerTexts()) expect(who.trim()).toBe("值班甲");
+  await expect(page.locator(".event-who [data-person]").first()).toHaveAttribute("title", "值班甲，编号 3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0");
   await page.getByLabel("谁", { exact: true }).selectOption("");
+  await page.getByLabel("搜索", { exact: true }).fill("值班甲");
+  await expect.poll(async () => new Set(await page.locator(".event-who").allInnerTexts())).toEqual(new Set(["值班甲"]));
+  await page.getByLabel("搜索", { exact: true }).fill("");
   await page.getByLabel("池", { exact: true }).selectOption("wanbexpress");
   // 池是服务端的筛选（换了池要重读）：等页面里的行都是这个池的，不是读那一刻页面上有什么（那时还可能是换池之前的列表）
   await expect

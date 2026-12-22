@@ -164,6 +164,3 @@ export function accepts(drag: Drag | null, zone: Zone, pool: string): boolean {
       return drag.type === "block";
   }
 }
-
-// 编号太长时的短写：UUID 只留头一段，别的原样（由样式截断），完整的在 title 和详情里
-export const shortId = (id: string): string => (/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(id) ? `${id.slice(0, 8)}…` : id);

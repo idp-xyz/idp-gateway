@@ -181,7 +181,7 @@ func (h *harness) run(ctx context.Context) (err error) {
 	for role, sub := range map[string]string{"operator": operatorSub, "viewer": viewerSub} {
 		h.tokens[role] = h.issuerKey.Sign(map[string]any{"iss": issuer, "aud": []string{audience}, "sub": sub, "exp": time.Now().Add(8 * time.Hour).Unix()})
 	}
-	h.write("roles.json", []byte(fmt.Sprintf(`{"operators":[%q],"viewers":[%q]}`, operatorSub, viewerSub)), 0o600)
+	h.write("roles.json", []byte(fmt.Sprintf(`{"operators":[%q],"viewers":[%q],"names":{%q:"操作员甲","op-gone":"以前的同事"}}`, operatorSub, viewerSub, operatorSub)), 0o600)
 
 	// 端口。
 	pick := func(into *string, udp bool) error {

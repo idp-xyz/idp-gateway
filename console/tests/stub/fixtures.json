@@ -1952,7 +1952,8 @@
    "roles": [
     {
      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
-     "role": "operator"
+     "role": "operator",
+     "name": "值班甲"
     },
     {
      "sub": "ops-check",
@@ -1960,7 +1961,14 @@
     },
     {
      "sub": "b81d52c4-0e1f-4a7b-93d6-7f2e6a10c9d3",
-     "role": "viewer"
+     "role": "viewer",
+     "name": "财务查看"
+    }
+   ],
+   "former": [
+    {
+     "sub": "64c1f0e2-3a58-4d07-8b7e-20d95be1a4c6",
+     "name": "检查账号"
     }
    ]
   },

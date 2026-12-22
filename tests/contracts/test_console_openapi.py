@@ -197,7 +197,9 @@ class ConsoleOpenAPI(unittest.TestCase):
         self.assertEqual(set(DOC["paths"]["/v1/roles"]), {"get"})
         schema = DOC["components"]["schemas"]["RoleList"]
         self.assertIs(schema["additionalProperties"], False)
-        self.assertEqual(set(schema["properties"]["roles"]["items"]["properties"]), {"sub", "role"})
+        self.assertEqual(set(schema["properties"]["roles"]["items"]["properties"]), {"sub", "role", "name"})
+        self.assertEqual(schema["properties"]["roles"]["items"]["required"], ["sub", "role"])
+        self.assertEqual(set(schema["properties"]["former"]["items"]["properties"]), {"sub", "name"})
 
     def test_change_events_are_closed_and_carry_both_raw_rows(self):
         event = DOC["components"]["schemas"]["ChangeEvent"]

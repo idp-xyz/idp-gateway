@@ -365,7 +365,11 @@ func (h *handler) changes(w http.ResponseWriter, r *http.Request, _ application.
 // roles 给名单上每个人的 sub 和角色。只读：名单只由仓库所有者手改，控制台没有改它的口。读它的权限与别的读一样
 // （查看者以上，不在名单上的在 ServeHTTP 里已经是 403）。应答里只有这两样，没有文件的路径或别的东西。
 func (h *handler) roles(w http.ResponseWriter, _ *http.Request, _ application.Principal) {
-	writeJSON(w, http.StatusOK, map[string]any{"roles": h.Service.RoleList()})
+	members, former := h.Service.RoleList()
+	writeJSON(w, http.StatusOK, struct {
+		Roles  []domain.Member `json:"roles"`
+		Former []domain.Person `json:"former,omitempty"`
+	}{members, former})
 }
 
 func (h *handler) revocations(w http.ResponseWriter, r *http.Request, _ application.Principal) {

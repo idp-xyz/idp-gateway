@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { loginUrl, signOutUrl, type Failure, type Me } from "./api";
+import { usePeople } from "./names";
 import { hrefOf, type Page } from "./router";
 import { CopyButton, ScopeSlot, TechDetails } from "./ui";
 
@@ -57,6 +58,7 @@ function Brand({ env }: { env?: string }) {
 
 // 左侧固定导航（窄屏时叠到上面）：品牌、环境标识（启动参数给了才有）、页面、当前用户与退出登录。
 export function Shell({ me, page, pool, children }: { me: Me; page: Page; pool: string; children: ReactNode }) {
+  const { whoIs, settled } = usePeople();
   return (
     <div className="app">
       <aside className="side">
@@ -78,7 +80,8 @@ export function Shell({ me, page, pool, children }: { me: Me; page: Page; pool: 
           </ul>
         </nav>
         <div className="side-user">
-          <div className="who" title={me.sub}>{me.sub}</div>
+          {/* 名单读到之前不先写编号再换成名字；空格占住这一行 */}
+          <div className="who" title={me.sub}>{settled ? whoIs(me.sub) : "\u00a0"}</div>
           <div className="role-line">
             <span>{me.role === "operator" ? "操作员" : "查看者"}</span>
             <a href={signOutUrl()}>退出登录</a>

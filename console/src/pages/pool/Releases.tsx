@@ -3,7 +3,6 @@
 // 历史里最后生效的那一条的快照与看守报告的不一致时明说，不悄悄显示其中一个。
 // 回滚（工作包 6）：到过 ACTIVE 又不是在用的那一条有一个按钮，只给操作员、人手发布的池、看守开了回滚的开关的池；确认框在 Rollback.tsx。
 import { useEffect, useRef, useState } from "react";
-import { useCallerNames } from "../../names";
 import {
   getFabricStatus,
   getPoolReleases,
@@ -17,7 +16,7 @@ import {
   type ReleaseView,
   type SnapshotRoute,
 } from "../../api";
-import { Badge, CopyButton, Notice, Time, Trunc } from "../../ui";
+import { Badge, CopyButton, Notice, Person, Time, Trunc } from "../../ui";
 import { DiffLists, diffTotal } from "./Diff";
 import { RollbackDialog, RollbackOutcomeNotice } from "./Rollback";
 import { ReadFailed, Skeleton, useRead, type Load } from "./read";
@@ -264,10 +263,8 @@ function RollbackNote({ mode, canWrite }: { mode: RollbackMode; canWrite: boolea
 function ReleaseRow({ pool, release: r, rollback }: { pool: string; release: ReleaseView; rollback?: { enabled: boolean; blocked?: boolean; start: () => void } }) {
   const [open, setOpen] = useState(false);
   const fabric = publishedByFabric(r);
-  const names = useCallerNames();
   // 经控制台回滚写进历史的备注：备注只写理由，谁是「经控制台 · 名字」（操作者是控制台转来的登录身份）
   const viaConsole = parseConsoleNote(r.note);
-  const named = viaConsole ? names.find(viaConsole.by) : undefined;
   const panelId = `diff-${r.number}`;
   return (
     <>
@@ -279,7 +276,7 @@ function ReleaseRow({ pool, release: r, rollback }: { pool: string; release: Rel
         <td title={r.initiator_workload || undefined}>
           {viaConsole ? (
             <span className="cell" data-via="console">
-              <span>经控制台 ·</span> <Trunc value={named ? named.name : viaConsole.by} size="md" />
+              <span>经控制台 ·</span> <Person id={viaConsole.by} size="md" />
             </span>
           ) : (
             <Trunc value={r.initiator_account} size="lg" />

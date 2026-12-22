@@ -1,29 +1,44 @@
 // 总览右边那一栏的详情：选中的池、层、调用方、准入、路由、后端各一种。能做的事与图上的菜单是同一份（BoardApi 的 *Actions）。
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Block, ReleaseView } from "../../../api";
 import { buildChecks, CHECK_TEXT, CHECK_TONE } from "../../../poolinfo";
 import { hrefOf } from "../../../router";
 import { attentionText, heaviest, limitLine, lookup, poolState, POOL_STATE_TEXT, whoText } from "../../../wording";
-import { Badge, CopyButton, LoadError, Time, ago, until } from "../../../ui";
+import { Badge, CopyButton, LoadError, Person, Time, ago, until } from "../../../ui";
 import { Meter } from "../../callers/Meter";
 import { fillText } from "../../callers/words";
 import { KIND_WORD } from "../../limits/BlocksTab";
 import { WORD } from "../../limits/EgressTab";
 import type { Load } from "../../pool/read";
+import { ReleaseNote } from "../../pool/Note";
 import { rollbackMode } from "../../pool/Releases";
 import { RollbackDialog, RollbackOutcomeNotice } from "../../pool/Rollback";
 import type { RollbackOutcome } from "../../pool/rollbackwords";
-import { canRollbackTo, commandText, publishedByFabric, releaseStateText, routeLine, timeoutText } from "../../pool/words";
+import { canRollbackTo, commandText, releaseStateText, routeLine, timeoutText } from "../../pool/words";
 import { n0 } from "../traffic";
 import { Drop, p95Text, ratioText, STATE_TONE, useDragOver, type BoardApi } from "./parts";
 import { LAYERS, type Lane, type Sel } from "./model";
 import type { Action } from "./Node";
 
+// 详情长过一屏时只有它自己滚，「回到需要处理」和标题留在顶上（Head 里画，粘在滚动区的顶边）。
+const Back = createContext<ReactNode>(null);
+
+// 长的单子先给前几条，其余点了再列：详情栏是看一眼的地方，全部的在池页。
+function useShort<T>(items: T[], first: number, unit: string): [T[], ReactNode] {
+  const [all, setAll] = useState(false);
+  const rest = items.length - first;
+  if (rest <= 0) return [items, null];
+  return [
+    all ? items : items.slice(0, first),
+    <button key="more" type="button" className="btn btn-link insp-solo" aria-expanded={all} onClick={() => setAll(!all)}>{all ? `只看前 ${first} ${unit}` : `还有 ${rest} ${unit}`}</button>,
+  ];
+}
+
 export function Inspector({ sel, api, attention, generatedAt }: { sel: Sel; api: BoardApi; attention: number; generatedAt: string }) {
   const lane = sel.type === "layer" ? undefined : api.lanes.find((l) => l.pool.name === sel.pool);
   let body: ReactNode;
   if (sel.type === "layer") body = <LayerView layer={sel.layer} api={api} />;
-  else if (!lane) body = <p className="muted">总览里没有池 {sel.pool}。</p>;
+  else if (!lane) body = <><Head where="总览" title="没有这个池" /><p className="muted">总览里没有池 {sel.pool}。</p></>;
   else if (sel.type === "pool") body = <PoolView lane={lane} api={api} generatedAt={generatedAt} />;
   else if (sel.type === "caller") body = <CallerView lane={lane} id={sel.id} api={api} />;
   else if (sel.type === "gate") body = <GateView lane={lane} api={api} />;
@@ -31,8 +46,7 @@ export function Inspector({ sel, api, attention, generatedAt }: { sel: Sel; api:
   else body = <BackendView lane={lane} id={sel.id} api={api} />;
   return (
     <aside className="panel inspector" aria-label="详情">
-      <button type="button" className="btn btn-link insp-back" onClick={() => api.select(null)}>回到需要处理{attention > 0 ? `（${attention}）` : ""}</button>
-      {body}
+      <Back.Provider value={<button type="button" className="btn btn-link insp-back" onClick={() => api.select(null)}>回到需要处理{attention > 0 ? `（${attention}）` : ""}</button>}>{body}</Back.Provider>
     </aside>
   );
 }
@@ -40,6 +54,7 @@ export function Inspector({ sel, api, attention, generatedAt }: { sel: Sel; api:
 function Head({ title, where, mark }: { title: ReactNode; where: string; mark?: ReactNode }) {
   return (
     <header className="insp-head">
+      {useContext(Back)}
       <span className="muted">{where}</span>
       <h2>{title}</h2>
       {mark}
@@ -126,7 +141,7 @@ function BlockItem({ b, pool, api }: { b: Block; pool: string; api: BoardApi }) 
       <div className="insp-line"><strong title={`${KIND_WORD[b.kind]} ${b.value}`}>{name}</strong>
         {api.canWrite ? <button type="button" className="btn btn-sm" onClick={api.blockActions(pool, b).find((a) => a.id === "unblock")?.run}>解封…<span className="sr-only"> {name}</span></button> : null}
       </div>
-      <div className="muted">{b.backend ? `只封后端 ${b.backend}` : "所有后端"}，{b.expires_at ? until(b.expires_at) : "不自动解封"}；{ago(b.at)}封的</div>
+      <div className="muted">{b.backend ? `只封后端 ${b.backend}` : "所有后端"}，{b.expires_at ? until(b.expires_at) : "不自动解封"}；<Person id={b.by} /> {ago(b.at)}封的</div>
       <div>{b.reason}</div>
     </li>
   );
@@ -189,7 +204,7 @@ function GateView({ lane, api }: { lane: Lane; api: BoardApi }) {
               {api.stopped(p).map((r) => (
                 <li key={r.kind + r.name}>
                   <div className="insp-line"><strong>{WORD[r.kind]} {r.name}</strong>{api.canWrite ? <button type="button" className="btn btn-sm" onClick={api.stoppedActions(p, r).find((a) => a.id === "restore")?.run}>恢复…<span className="sr-only"> {r.name}</span></button> : null}</div>
-                  <div className="muted">{ago(r.at)}停的</div>
+                  <div className="muted"><Person id={r.by} /> {ago(r.at)}停的</div>
                   <div>{r.reason}</div>
                 </li>
               ))}
@@ -225,6 +240,8 @@ function RoutesView({ lane, api }: { lane: Lane; api: BoardApi }) {
     const needle = q.trim().toLowerCase();
     return needle ? all.filter((r) => `${r.method} ${r.path} ${r.name} ${r.backend}`.toLowerCase().includes(needle)) : all;
   }, [d.routes, q]);
+  const [older, moreOlder] = useShort(releases.filter((r) => r.number !== number), 3, "次");
+  const [someRoutes, moreRoutes] = useShort(routes, 6, "条");
   return (
     <>
       <Head where={p} title="路由和发布" />
@@ -235,12 +252,12 @@ function RoutesView({ lane, api }: { lane: Lane; api: BoardApi }) {
           <section>
             <h3>现在在用</h3>
             <div className="slot">
-              {inUse ? <><strong>#{inUse.number}</strong> <span>{commandText(inUse)}，{ago(inUse.finished_at || inUse.started_at)}生效</span>{inUse.has_note && !publishedByFabric(inUse) ? <span className="muted slot-note">{inUse.note}</span> : null}</> : <span className="muted">还没有生效过的发布</span>}
+              {inUse ? <><strong>#{inUse.number}</strong> <span>{commandText(inUse)}，{ago(inUse.finished_at || inUse.started_at)}生效</span><ReleaseNote release={inUse} className="slot-note" /></> : <span className="muted">还没有生效过的发布</span>}
               {dragging ? <Drop title={`回滚到 #${dragging.number}`} note="先列出会改哪些路由" danger onDrop={() => { setTarget(dragging); setDragging(null); }} /> : null}
             </div>
             <h3>以前的</h3>
             <ul className="insp-list insp-releases">
-              {releases.filter((r) => r.number !== number).map((r) => (
+              {older.map((r) => (
                 <li
                   key={r.number}
                   className={can(r) ? "can-drag" : undefined}
@@ -249,10 +266,12 @@ function RoutesView({ lane, api }: { lane: Lane; api: BoardApi }) {
                   onDragEnd={() => setDragging(null)}
                 >
                   <div className="insp-line"><span><strong>#{r.number}</strong> {releaseStateText(r.state)}</span>{can(r) ? <button type="button" className="btn btn-sm" onClick={() => setTarget(r)}>回滚到这一版…<span className="sr-only"> #{r.number}</span></button> : null}</div>
-                  <div className="muted">{commandText(r)}，{ago(r.started_at)}{r.has_note && !publishedByFabric(r) ? `；${r.note}` : ""}</div>
+                  <div className="muted">{commandText(r)}，{ago(r.started_at)}</div>
+                  <ReleaseNote release={r} />
                 </li>
               ))}
             </ul>
+            {moreOlder}
             <p className="muted">
               {mode === "ready" ? "把以前的一版拖到「现在在用」，或者点它的按钮，就是回滚。" : mode === "fabric" ? "这个池由 API Fabric 发布，回滚在 Fabric 里做。" : mode === "off" ? "这个池的看守没有打开回滚，要在服务器上用命令做。" : mode === "unsure" ? "读不到 Fabric 的状态，先不给回滚。" : ""}
             </p>
@@ -265,11 +284,12 @@ function RoutesView({ lane, api }: { lane: Lane; api: BoardApi }) {
             <section>
               <h3>在用的 {all.length} 条路由</h3>
               {all.length > 8 ? <input type="search" aria-label="筛选路由" placeholder="方法、路径或后端" value={q} onChange={(e) => setQ(e.target.value)} /> : null}
-              <ul className="insp-routes" tabIndex={0} aria-label="路由">
-                {routes.map((r) => (
+              <ul className="insp-routes" aria-label="路由">
+                {someRoutes.map((r) => (
                   <li key={r.name} title={r.name}><span className="mono">{routeLine(r)}</span><span className="muted">{r.backend}{r.timeout ? `，超时 ${timeoutText(r.timeout)}` : ""}</span></li>
                 ))}
               </ul>
+              {moreRoutes}
               {routes.length === 0 && all.length > 0 ? <p className="muted">没有符合的路由。</p> : null}
             </section>
           )}

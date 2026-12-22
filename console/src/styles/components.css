@@ -246,7 +246,7 @@ tr.missing-row td, tr.missing-row:hover td { background: var(--c-warn-bg); color
 .req-split > * { min-width: 0; }
 @media (min-width: 90rem) {
   .req-split.has-detail { grid-template-columns: minmax(0, 1fr) 24rem; }
-  .req-detail { position: sticky; top: 4.25rem; max-height: calc(100vh - 5.25rem); overflow-y: auto; }
+  .req-detail { position: sticky; top: 4.25rem; max-height: calc(100vh - 5.25rem); overflow-y: auto; scrollbar-width: thin; }
 }
 .req-detail { display: flex; flex-direction: column; gap: var(--s-3); }
 .req-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); color: var(--c-text-2); }
