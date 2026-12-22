@@ -992,11 +992,13 @@ systemctl start <POOL_NAME>-keep.service
 
 **真机上（2026-12-22，所有者同意后做的，包 `2816640`，docker 29.1.3、compose 2.40.3）。** 三个池都换好了：限流服务、两个 `gateway-authz` 的 `/proc/1/exe` 等于新包的，front 与桥是 4096 / 8192，容器编号没变，没有新的发布，三个看守 `whole`、`IN_SYNC`，冒烟都过。与演练不同的有三处：
 
-- **入口池：`DC restart front backend-bridge gateway-limiter` 一条命令之后，限流服务和桥互换了地址**（`172.30.0.4` ↔ `172.30.0.5`）。`egress forget` 重新钉了规则，但网关仍用旧的解析，调用方从 12:30:16 到 12:30:37 约 21 秒得到 502/503；`forget` 再 `restart agentgateway` 之后立刻恢复。所以三个一起重启并不保住地址，演练 8 轮没碰到是运气。一个一个地重启时每次只空出一个地址，演练 8 轮也没换过，步骤改成了这样；**这个改法没有在真机上跑过**。不论怎样重启，都要在 `forget` 之后马上比地址，变了就立刻 `DC restart agentgateway`，不要等核对做完。
+- **入口池：`DC restart front backend-bridge gateway-limiter` 一条命令之后，限流服务和桥互换了地址**（`172.30.0.4` ↔ `172.30.0.5`）。`egress forget` 重新钉了规则，但网关仍用旧的解析，调用方从 12:30:16 到 12:30:37 约 21 秒得到 502/503；`forget` 再 `restart agentgateway` 之后立刻恢复。所以三个一起重启并不保住地址，演练 8 轮没碰到是运气。一个一个地重启时每次只空出一个地址，演练 8 轮也没换过，步骤改成了这样；当天下午换下一个包时照这样做，地址没变。不论怎样重启，都要在 `forget` 之后马上比地址，变了就立刻 `DC restart agentgateway`，不要等核对做完。
 - `sfintl`：`gateway-authz` 重启丢掉了内存里的顺丰令牌，第一个请求要现领，顺丰沙箱超过 800 毫秒没有应答，那一个请求得 503 `CREDENTIAL_UNAVAILABLE`；下一个请求领到了（274 毫秒），200。
 - `wanbexpress`：每 0.2 秒一个的无令牌探测里 1 个 502，其余照常；代次 4、在跑的配置、登记表都没变。
 
 另外看到：`gateway-authz` 停下时收到的是 SIGQUIT（nginx 镜像里设的停止信号），程序只处理 SIGTERM/SIGINT，于是打印堆栈直接退出，不等在途的请求；限流服务用同一个镜像，应当也一样。当时没有改。**之后改了**（`internal/platform/stopsignal`）：这个镜像里跑的 Go 程序都接 SIGQUIT，收到后停止接受新连接，等在途的请求做完再以 0 退出；`provider-signer` 的停止时限改成 12 秒。装上带这个改动的包之后才生效；停止时限写在容器上，`restart` 不换它，`signer` 要重建过才是 12 秒。
+
+**同一天下午换成了 `28a4054`（上面这处停止的改动，加上桥的停止时限），用的是一个一个来的次序，真机上跑通了。** 每个池停看守、`layout`、`config`，然后逐个：`DC restart jwks`，`DC restart gateway-authz`（入口池 `gateway-limiter`），`DC up -d --no-deps --force-recreate signer`（只有 `sfintl`）或 `backend-bridge`（入口池）；每个之后比一次地址、`egress forget`，最后起看守。重建只用于这两个，因为停止时限写在容器上。地址都没变，没有新的发布；入口池每 0.2 秒一个的探测里 2 个 503，出站池的无令牌探测没有异常；顺丰的第一个查询又因现领令牌得 503 一次。在途请求做完再退这一点，真机上只用不在请求路径上的 `jwks` 重启过一次来看（没有堆栈），带着在途请求的情形是在开发机上量的（IN-66、IN-67、SF-16、`cmd/gateway-limiter/stop_test.go`）。
 
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 
