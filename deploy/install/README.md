@@ -1055,6 +1055,8 @@ systemctl start <POOL_NAME>-keep.service
 
 **真机上（2026-12-22，所有者同意后做的，`17dd308`，ADR-0036）。** 照上面做的，脚本里加了验不过就自动换回，没有用到。从重启到新的应答不到 1 秒；前后的服务、容器、单元、池清单、名单比过，只有控制台的启动时间不同。登录后的页面由所有者看。
 
+**同一天晚上换成 `1c00a92`**（V1.1，所有者同意后做的），同样的做法；验过之后才给 `roles.json` 写上 `names`，再重启一次确认它读得进。前后比过，变的只有控制台的程序、页面、名单文件和它的启动时间。从这一版起，`/opt/idp-gateway/bundle` 换新之前更不能拿它跑 `ops`：换回去的旧控制台读不了带 `names` 的名单，起不来。要退回旧版，先把 `names` 拿掉。
+
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 
 - 控制台自己验访问令牌：RS256、签发者、受众 `idp-ops-console`（`ops.env` 的 `AUDIENCE`）、`exp`；取 `sub`。令牌放在 oauth2-proxy 发给上游的 `X-Forwarded-Access-Token` 里（`oauth2-proxy.yaml` 的 `injectRequestHeaders`：用 alpha 配置时 `--pass-access-token` **不起作用**，上游收到的头是空的）。控制台不读任何身份头。
