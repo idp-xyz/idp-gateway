@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { getOverview, getStats, type AttentionItem, type Failure, type Overview as OverviewData, type PoolOverview } from "../api";
+import { useCallback, useEffect, useState } from "react";
+import { getOverview, type AttentionItem, type Failure, type Overview as OverviewData, type PoolOverview } from "../api";
 import { hrefOf, updateParams } from "../router";
 import { attentionLink, attentionText, poolState, POOL_STATE_TEXT } from "../wording";
 import { Badge, LoadError, Loading, Notice, Segmented, TechDetails, Time, Trunc, ago, fmtTime, formInProgress, isNarrow, type Ctx } from "../ui";
 import { certTone, limiterLine } from "../poolinfo";
-import { Traffic, type TrafficState } from "./overview/Traffic";
+import { Traffic } from "./overview/Traffic";
 import { Backends } from "./overview/Backends";
 import { Board } from "./overview/map/Board";
 import { STATE_TONE } from "./overview/map/parts";
 import { availability, RANGES, rangeOf, type RangeId } from "./overview/traffic";
+import { useStats } from "./overview/useStats";
+import { VerdictSpace } from "./overview/Verdict";
 
 const REFRESH_MS = 30_000;
+// 一开始展开哪几个池要看有没有请求：等流量数字，最多等这么久，到了还没有就先画图
+const STATS_WAIT_MS = 1_000;
 
 export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
   // 图还是表格：写在地址里（view=table）
@@ -20,20 +24,12 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   const [manual, setManual] = useState(0);
   // 流量数字的时间范围写在地址里（range=15m、1h、24h）；流量读不到不影响总览的其余部分。
   const [range, setRange] = useState<RangeId>(rangeOf(params.get("range")));
-  const [traffic, setTraffic] = useState<TrafficState>({ stats: null, error: null });
-  const rangeRef = useRef(range);
-  const loadTraffic = useCallback(async (r: RangeId) => {
-    const ms = RANGES.find((x) => x.id === r)?.ms ?? 3600_000;
-    const res = await getStats({ since: new Date(Date.now() - ms).toISOString(), callers: 50 });
-    if (r !== rangeRef.current) return;
-    setTraffic((t) => (res.ok ? { stats: res.data, error: null } : { stats: res.status === 404 ? null : t.stats, error: res }));
-  }, []);
+  // round 每刷新一次加一：流量（所有池的、选中的那个池的）跟着重读
+  const [round, setRound] = useState(0);
+  const traffic = useStats({ range }, round);
   function pickRange(r: RangeId) {
-    rangeRef.current = r;
     setRange(r);
-    setTraffic({ stats: null, error: null });
     updateParams("overview", { range: r === "1h" ? undefined : r });
-    void loadTraffic(r);
   }
   const [data, setData] = useState<OverviewData | null>(null);
   const [error, setError] = useState<Failure | null>(null);
@@ -55,8 +51,17 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
 
   useEffect(() => {
     void load();
-    void loadTraffic(rangeRef.current);
-  }, [load, loadTraffic]);
+  }, [load]);
+
+  // 图画出来之后就不再退回「正在读取」
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    const id = window.setTimeout(() => setWaited(true), STATS_WAIT_MS);
+    return () => window.clearTimeout(id);
+  }, []);
+  const [drawn, setDrawn] = useState(false);
+  if (!drawn && data && (traffic.stats || traffic.error || waited)) setDrawn(true);
+  const shown = drawn ? data : null;
 
   useEffect(() => {
     if (!auto) return;
@@ -68,10 +73,10 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
       }
       setPaused(false);
       void load();
-      void loadTraffic(rangeRef.current);
+      setRound((n) => n + 1);
     }, REFRESH_MS);
     return () => window.clearInterval(id);
-  }, [auto, load, loadTraffic]);
+  }, [auto, load]);
 
   const attention = data?.attention ?? [];
   const pools = data?.pools ?? [];
@@ -86,7 +91,7 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   return (
     <div className="stack">
       <div className="toolbar overview-bar">
-        {data ? (
+        {shown ? (
           <Segmented legend="看成" name="overview-view" value={view} onChange={(v) => { setView(v); updateParams("overview", { view: v === "table" ? v : undefined }); }} options={[{ id: "map", label: "分层图" }, { id: "table", label: "表格" }]} />
         ) : null}
         {traffic.error?.status === 404 && !traffic.stats ? null : (
@@ -97,14 +102,14 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
           <label className="check">
             <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> 每 30 秒自动刷新
           </label>
-          <button type="button" className="btn" onClick={() => { setManual((n) => n + 1); void load(); void loadTraffic(rangeRef.current); }}>
+          <button type="button" className="btn" onClick={() => { setManual((n) => n + 1); void load(); setRound((n) => n + 1); }}>
             立即刷新
           </button>
         </span>
       </div>
       <LoadError what="总览" error={error} onRetry={() => void load()} />
-      {!data && !error ? <Loading label="正在读取总览" lines={4} /> : null}
-      {data ? (
+      {!shown && !error ? <><VerdictSpace /><Loading label="正在读取总览" lines={4} /></> : null}
+      {shown ? (
         <>
           {unreadable.length > 0 ? (
             <Notice tone="alarm">
@@ -113,19 +118,20 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
           ) : null}
           <Board
             ctx={ctx}
-            data={data}
+            data={shown}
             stats={traffic.stats}
-            waiting={!traffic.stats && !traffic.error}
+            statsError={traffic.error}
+            staleAt={error ? at : undefined}
             statsMissing={missing}
             view={view}
             tick={tick}
             manual={manual}
             sel={params.get("sel")}
-            range={range === "1h" ? undefined : range}
+            range={range}
             attentionPanel={<AttentionList items={attention} pools={pools} />}
-            table={<><PoolTable pools={pools} attention={attention} generatedAt={data.generated_at} />{traffic.stats ? <Backends s={traffic.stats} range={range} /> : null}</>}
+            table={<><PoolTable pools={pools} attention={attention} generatedAt={shown.generated_at} />{traffic.stats ? <Backends s={traffic.stats} range={range} /> : null}</>}
+            traffic={(pool) => <Traffic all={traffic} pool={pool} count={pools.length} range={range} round={round} />}
           />
-          <Traffic state={traffic} onRetry={() => void loadTraffic(rangeRef.current)} />
           {withErrors.length > 0 ? <TechDetails>{withErrors.map((p) => `${p.name}：${p.keeper_error}`).join("\n")}</TechDetails> : null}
         </>
       ) : null}
@@ -153,7 +159,8 @@ function AttentionList({ items, pools }: { items: AttentionItem[]; pools: PoolOv
       </div>
       {items.length === 0 ? (
         <p className="panel-note all-good">
-          <Badge tone="ok">正常</Badge> 现在没有需要处理的事。
+          现在没有需要处理的事。
+          <span className="muted">点图上的一样东西，这里换成它的详情和能做的事。</span>
         </p>
       ) : (
         <ul className="attn-list">

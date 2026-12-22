@@ -11,6 +11,7 @@
 //   viewer      查看者
 //   empty       空：各张表都没有行
 //   quiet       几乎没有流量：每张表一两行
+//   lull        三个池都正常，没有「需要处理」；最近 3 小时没有请求，更早的有；别的表照 normal
 //   poolDown    sfintl 池的看守读不到（总览里 keeper_error），它的撤销表与操作封禁表 502
 //   poolDownFresh 同 poolDown，但「需要处理」里还没有「看守读不到」（读不到不到一分钟）
 //   keeperStale sfintl 的看守数据过期（最近一次看是 10 分钟前，状态 stale）
@@ -318,6 +319,13 @@ async function api(req, res, url, scenario) {
           p.certificates = [];
           delete p.nearest_certificate;
           if (p.limiter) Object.assign(p.limiter, { rules: 0, buckets: 0, active_blocks: 0, blocks_older_than_7_days: 0 });
+        }
+      }
+      if (scenario.name === "lull") {
+        data.attention = [];
+        for (const p of data.pools) {
+          for (const c of [...p.certificates, p.nearest_certificate]) if (c.days_left < 60) Object.assign(c, { days_left: 300, not_after: new Date(Date.now() + 300 * 86400_000).toISOString() });
+          if (p.limiter) p.limiter.blocks_older_than_7_days = 0;
         }
       }
       if (quiet) {

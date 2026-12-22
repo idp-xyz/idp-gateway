@@ -1,7 +1,7 @@
 // 分层图的模型：纯函数，直接测（src/pages/overview/map/model.ts）。
 import { expect, test } from "@playwright/test";
 import type { AttentionItem, PoolOverview, StatsReport } from "../src/api";
-import { accepts, buildLanes, flowWidth, laneFlows, MAX_WIDTH, openAtFirst, parseSel, routeGroups, selKey, stack, type Drag, type Sel } from "../src/pages/overview/map/model";
+import { accepts, buildLanes, flowWidth, laneFlows, MAX_WIDTH, openAtFirst, parseSel, quietPools, routeGroups, selKey, stack, type Drag, type Sel } from "../src/pages/overview/map/model";
 
 const pool = (name: string, kind: "ingress" | "egress") => ({ name, kind, keeper: {} }) as unknown as PoolOverview;
 const back = (p: string, backend: string | null, requests: number, forwarded: number) => ({ pool: p, backend, requests, forwarded, gateway_5xx: 0, gateway_5xx_ratio: 0, p95_ms: 10, p95_capped: false });
@@ -86,6 +86,21 @@ test("which pools start open: all of a few, none on a phone, only the ones to ha
   expect(openAtFirst(many, ["b", "c", "d", "e"].map((n) => need(n, "action")), false)).toEqual(["b", "c", "d"]);
   const down = { ...pool("f", "egress"), keeper: { health: "unreachable" } } as unknown as PoolOverview;
   expect(openAtFirst([...many.slice(0, 5), down], [], false)).toEqual(["f"]);
+});
+
+test("a pool with a counted 0 and nothing wrong starts as one line; not known is not 0, and a pool with something wrong is never folded away", () => {
+  const few = [pool("out", "egress"), pool("in", "ingress")];
+  expect(openAtFirst(few, [], false, ["out"])).toEqual(["in"]);
+  expect(openAtFirst(few, [], false, ["in", "out"])).toEqual([]);
+  expect(openAtFirst([pool("in", "ingress")], [], false, ["in"])).toEqual(["in"]); // 只有一个池：不收
+  const many = ["a", "b", "c", "d", "e"].map((n) => pool(n, "egress"));
+  expect(openAtFirst(many, [], false, ["a", "b"])).toEqual(["c"]);
+  expect(openAtFirst(many, [], false, ["a", "b", "c", "d", "e"])).toEqual(["a"]);
+  const zero = { ...stats, backends: [], callers: { items: [] }, pools: few.map((p) => ({ name: p.name, log_configured: true, no_data: false })) } as unknown as StatsReport;
+  expect(quietPools(buildLanes(few, zero, true), [])).toEqual(["in", "out"]);
+  expect(quietPools(buildLanes(few, zero, true), [need("in", "watch")])).toEqual(["out"]);
+  expect(quietPools(buildLanes(few, null, false), [])).toEqual([]);
+  expect(quietPools(buildLanes(few, stats, true), [])).toEqual([]);
 });
 
 test("a failing backend is marked from the attention list and comes first, so it is never hidden behind 'the other ones'", () => {

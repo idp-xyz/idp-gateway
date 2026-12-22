@@ -10,6 +10,7 @@ export const RANGES: { id: RangeId; label: string; ms: number }[] = [
   { id: "1h", label: "1 小时", ms: 3600_000 },
   { id: "24h", label: "24 小时", ms: 24 * 3600_000 },
 ];
+export const RANGE_TEXT: Record<RangeId, string> = { "15m": "过去 15 分钟", "1h": "过去 1 小时", "24h": "过去 24 小时" };
 export const rangeOf = (raw: string | null): RangeId => (RANGES.some((r) => r.id === raw) ? (raw as RangeId) : "1h");
 
 // 这些数能不能当数用。alive 为假（日志收集没在跑）或者范围里一个格子也没有，都是「没有数据」，并说为什么。
@@ -95,6 +96,21 @@ export const barTitle = (b: Bar): string => {
   if (b.requests === null) return `${start} 起 ${len}：还没有算出来`;
   return `${start} 起 ${len}：请求 ${n0(b.requests)}，成功 ${n0(b.ok)}，其余 ${n0(b.other)}${b.settled ? "" : "（还会变）"}${b.partial ? "（这段里日志收集没有听满）" : ""}`;
 };
+
+// 这段时间里有多少分钟日志收集没有在听（图里的缺口加起来）
+export const missingMinutes = (bars: Bar[]): number => Math.round(bars.filter((b) => b.gap).reduce((a, b) => a + b.seconds, 0) / 60);
+
+// 确实一个请求也没有：有数据、是 0、中间没有缺口。有缺口时不能说「没有」，只能说有数据的那些分钟里没有。
+export const nothingCame = (s: StatsReport): boolean => availability(s).ok && s.summary.requests === 0 && missingMinutes(barsOf(s)) === 0;
+
+// 顶栏结论里的那半句
+export function trafficLine(s: StatsReport, range: RangeId): string {
+  if (!availability(s).ok) return "没有流量数据";
+  const n = s.summary.requests as number;
+  const gap = missingMinutes(barsOf(s));
+  const tail = gap > 0 ? `（其中 ${n0(gap)} 分钟没有数据）` : "";
+  return n === 0 ? `${RANGE_TEXT[range]}没有请求${tail}` : `${RANGE_TEXT[range]} ${n0(n)} 个请求，${pct(s.summary.classes?.ok ?? 0, n)} 成功${tail}`;
+}
 
 // 范围里每个池：一个池的数据到哪里、有没有数据。给「没有数据」的原因用。
 export function granularityText(seconds: number): string {

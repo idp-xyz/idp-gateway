@@ -289,17 +289,26 @@ table.releases td { vertical-align: middle; }
 .detail-box { position: sticky; left: 0; width: min(calc(100vw - 4.5rem), 60rem); white-space: normal; overflow-wrap: anywhere; }
 
 /* ---- 总览的流量数字（工作包 3 的页面）：四个数、每分钟请求量的图、调用方 ---- */
-.traffic-head { align-items: flex-end; justify-content: space-between; }
-.traffic-head .field { margin: 0; }
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--s-3); }
+.traffic { container: traffic / inline-size; }
+.traffic-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-3); color: var(--c-text-2); }
+.traffic-head h2 { color: var(--c-text); }
+.traffic-head strong { color: var(--c-text); }
+.traffic-head .btn-link { padding: 0; }
+.traffic-until { margin-left: auto; font-size: var(--fs-sm); }
+.traffic-none { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-3); color: var(--c-text-2); }
+.traffic-none strong { color: var(--c-text); font-weight: 600; }
+/* 换了池或时间范围、新的还没到：留着的是上一份 */
+.is-old { opacity: 0.45; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: var(--s-3); }
 .kpi { background: var(--c-panel); border: 1px solid var(--c-line); border-radius: var(--r-lg); padding: var(--s-3) var(--s-4); display: flex; flex-direction: column; gap: var(--s-1); min-width: 0; }
 .kpi-label { font-size: var(--fs-sm); color: var(--c-text-2); }
 .kpi-value { font-size: var(--fs-2xl); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; overflow-wrap: anywhere; }
 .kpi-nodata { color: var(--c-text-2); font-weight: 500; }
 .kpi-sub { font-size: var(--fs-sm); color: var(--c-text-3); overflow-wrap: anywhere; }
-.kpi-note { font-size: var(--fs-xs); color: var(--c-text-2); margin-top: auto; padding-top: var(--s-1); }
 .traffic-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); align-items: start; }
-@media (min-width: 80rem) { .traffic-split { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); } }
+/* 「被拦下的」要写原因，给它两份宽：不把另外三格撑高 */
+@container traffic (min-width: 48rem) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 2.2fr); } }
+@container traffic (min-width: 48rem) { .traffic-split { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); } }
 .callers-foot { padding-top: var(--s-2); font-size: var(--fs-sm); }
 .callers-foot p { margin: 0 0 var(--s-1); }
 .num { text-align: right; font-variant-numeric: tabular-nums; }

@@ -5,12 +5,16 @@ import { start, visit, waitContent } from "./helpers";
 
 // 总览与限流与封禁各量一次（ADR-0032 工作包 1 的要求）；请求页（工作包 2）量打开、点一行选中、再按一个键。
 const VIEWS = [
-  { id: "overview", hash: "/overview", action: "立即刷新" },
-  { id: "limits-blocks", hash: "/limits?pool=ingress&tab=blocks", action: "tab:额度规则" },
-  { id: "requests", hash: "/requests?pool=ingress", action: "row:" },
+  // 总览在四种屏幕上量：顶栏的结论、收成一行的池、图下面的流量都是读到了才有的，最容易把别的往下推
+  { id: "overview", hash: "/overview", action: "立即刷新", size: [1280, 720], scenario: "normal" },
+  { id: "overview", hash: "/overview", action: "立即刷新", size: [1366, 768], scenario: "lull" },
+  { id: "overview", hash: "/overview", action: "立即刷新", size: [2560, 1305], scenario: "normal" },
+  { id: "overview", hash: "/overview", action: "立即刷新", size: [390, 844], scenario: "lull" },
+  { id: "limits-blocks", hash: "/limits?pool=ingress&tab=blocks", action: "tab:额度规则", size: [1280, 720], scenario: "normal" },
+  { id: "requests", hash: "/requests?pool=ingress", action: "row:", size: [1280, 720], scenario: "normal" },
 ] as const;
-for (const { id, hash, action } of VIEWS) {
-  test(`web vitals on ${id}`, async ({ page, context }) => {
+for (const { id, hash, action, size: [width, height], scenario } of VIEWS) {
+  test(`web vitals on ${id}, ${width} wide, ${scenario}`, async ({ page, context }) => {
     await page.addInitScript(() => {
       const w = window as unknown as { __v: { lcp: number; cls: number; inp: number } };
       w.__v = { lcp: 0, cls: 0, inp: 0 };
@@ -18,7 +22,8 @@ for (const { id, hash, action } of VIEWS) {
       new PerformanceObserver((l) => l.getEntries().forEach((e) => { const s = e as PerformanceEntry & { hadRecentInput: boolean; value: number }; if (!s.hadRecentInput) w.__v.cls += s.value; })).observe({ type: "layout-shift", buffered: true });
       new PerformanceObserver((l) => l.getEntries().forEach((e) => { if ((e as PerformanceEventTiming).interactionId) w.__v.inp = Math.max(w.__v.inp, e.duration); })).observe({ type: "event", durationThreshold: 16, buffered: true } as PerformanceObserverInit);
     });
-    const s = await start(page, context, "normal");
+    const s = await start(page, context, scenario);
+    await page.setViewportSize({ width, height });
     await visit(s, hash);
     await waitContent(page, id);
     // 互动：点一下主要的按钮，再按一个键
@@ -29,7 +34,7 @@ for (const { id, hash, action } of VIEWS) {
     await page.keyboard.press("Tab");
     await page.waitForTimeout(300);
     const v = await page.evaluate(() => (window as unknown as { __v: { lcp: number; cls: number; inp: number } }).__v);
-    console.log(`vitals ${id}: LCP ${v.lcp.toFixed(0)} ms, CLS ${v.cls.toFixed(4)}, INP ${v.inp.toFixed(0)} ms`);
+    console.log(`vitals ${id} ${width} ${scenario}: LCP ${v.lcp.toFixed(0)} ms, CLS ${v.cls.toFixed(4)}, INP ${v.inp.toFixed(0)} ms`);
     expect(v.lcp, "LCP").toBeGreaterThan(0);
     expect(v.lcp, "LCP").toBeLessThan(2500);
     expect(v.cls, "CLS").toBeLessThan(0.1);

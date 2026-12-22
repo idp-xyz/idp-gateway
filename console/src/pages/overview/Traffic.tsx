@@ -1,16 +1,30 @@
 // 总览上的流量数字（ADR-0032 工作包 3 的页面）：时间范围、四个数、每分钟请求量的图、调用最多的调用方。
 // 数据来自 GET /v1/stats（gateway-logd 落盘的计数）：没有数据时写「没有数据」和原因，不写 0；真的 0 就是 0。
-import { useId } from "react";
-import type { Failure, StatsReport } from "../../api";
+import { useId, useRef, useState } from "react";
+import type { StatsReport } from "../../api";
 import { hrefOf } from "../../router";
 import { useCallerNames } from "../../names";
 import { Loading, LoadError, Notice, Time, fmtClock, fmtShort } from "../../ui";
-import { availability, barTitle, barsOf, blockedLine, dataUntil, gapRuns, granularityText, n0, niceMax, pct, ticksOf, type Bar } from "./traffic";
+import { availability, barTitle, barsOf, blockedLine, dataUntil, gapRuns, granularityText, missingMinutes, n0, niceMax, nothingCame, pct, RANGE_TEXT, ticksOf, type Bar, type RangeId } from "./traffic";
+import { useStats, type StatsState } from "./useStats";
 
-export type TrafficState = { stats: StatsReport | null; error: Failure | null };
+// 图上选中了东西，这里就只算那个池（多于一个池时），也能改回所有池合计。
+// 一个请求也没有的时候不摆一排 0：说一句，再往前看 24 小时。
+export function Traffic({ all, pool, count, range, round }: { all: StatsState & { retry: () => void }; pool: string; count: number; range: RangeId; round: number }) {
+  const [together, setTogether] = useState(""); // 选着这个池、但要看合计
+  const picked = count > 1 ? pool : "";
+  const scope = picked && together !== picked ? picked : "";
+  const own = useStats(scope ? { pool: scope, range } : null, round);
+  const { stats, error, retry } = scope ? own : all;
+  const quiet = !!stats && nothingCame(stats);
+  const day = useStats(quiet && range !== "24h" ? { pool: scope || undefined, range: "24h" } : null, round);
+  // 换池、换范围、往前看 24 小时的时候，读到之前留着上一份（变淡）：下面不会先塌下去再撑开
+  const body = quiet ? (day.stats && !nothingCame(day.stats) ? day.stats : null) : stats;
+  const pending = (!stats && !error) || (quiet && range !== "24h" && !day.stats && !day.error);
+  const last = useRef<{ s: StatsReport; pool: string } | null>(null);
+  if (!pending) last.current = body && { s: body, pool: scope };
+  const view = last.current;
 
-export function Traffic({ state, onRetry }: { state: TrafficState; onRetry: () => void }) {
-  const { stats, error } = state;
   // 控制台没有配流量读口（404）：一句话，不是出错。
   if (error && error.status === 404 && !stats) {
     return (
@@ -20,23 +34,34 @@ export function Traffic({ state, onRetry }: { state: TrafficState; onRetry: () =
       </section>
     );
   }
+  const until = stats ? dataUntil(stats) : null;
   return (
-    <section className="stack" aria-labelledby="traffic-h">
-      <h2 id="traffic-h">流量</h2>
-      {error && !stats ? <LoadError what="流量数字" error={error} onRetry={onRetry} /> : null}
-      {error && stats ? <p className="muted" role="status">流量数字这一次没刷新成功，下面是上一次读到的。<button type="button" className="btn btn-link" onClick={onRetry}>重试</button></p> : null}
-      {!stats && !error ? <Loading label="正在读取流量数字" lines={3} /> : null}
-      {stats ? <Body s={stats} /> : null}
+    <section className="stack traffic" aria-labelledby="traffic-h" data-scope={scope || "all"}>
+      <div className="traffic-head">
+        <h2 id="traffic-h">流量</h2>
+        {count > 1 ? <span role="status">{scope ? <>只算 <strong>{scope}</strong></> : `${count} 个池合计`}</span> : null}
+        {picked ? <button type="button" className="btn btn-link" onClick={() => setTogether(scope ? picked : "")}>{scope ? "看所有池合计" : `只看 ${picked}`}</button> : null}
+        {stats ? <span className="traffic-until">{until ? `数据到 ${fmtClock(until)}` : "没有记录的时刻"}{availability(stats).ok && stats.summary.changing ? "，最近几分钟还会变" : ""}</span> : null}
+      </div>
+      {error && !stats ? <LoadError what="流量数字" error={error} onRetry={retry} /> : null}
+      {error && stats ? <p className="muted" role="status">流量数字这一次没刷新成功，下面是上一次读到的。<button type="button" className="btn btn-link" onClick={retry}>重试</button></p> : null}
+      {quiet ? (
+        <p className="traffic-none">
+          <strong>{RANGE_TEXT[range]}没有请求</strong>
+          <span>日志收集一直在跑，不是漏记。{body ? "下面是过去 24 小时的。" : range === "24h" ? "" : day.stats ? "过去 24 小时也没有。" : day.error ? "过去 24 小时的没有读到。" : ""}</span>
+        </p>
+      ) : null}
+      {pending && !view ? <Loading label="正在读取流量数字" lines={3} /> : null}
+      {view ? <div className={`stack${pending ? " is-old" : ""}`} aria-busy={pending || undefined}><Body s={view.s} pool={view.pool} /></div> : null}
     </section>
   );
 }
 
-function Body({ s }: { s: StatsReport }) {
+function Body({ s, pool }: { s: StatsReport; pool: string }) {
   const avail = availability(s);
-  const until = dataUntil(s);
   const bars = barsOf(s);
-  const missingMinutes = Math.round(bars.filter((b) => b.gap).reduce((a, b) => a + b.seconds, 0) / 60);
-  const partial = missingMinutes > 0 && avail.ok;
+  const missing = missingMinutes(bars);
+  const partial = missing > 0 && avail.ok;
   return (
     <>
       {!avail.ok ? (
@@ -44,28 +69,22 @@ function Body({ s }: { s: StatsReport }) {
           <strong>没有数据。</strong> {avail.reason}。下面的数字不是 0，是不知道。
         </Notice>
       ) : null}
-      <Kpis s={s} avail={avail.ok} reason={avail.ok ? "" : avail.reason} until={until} />
+      <Kpis s={s} avail={avail.ok} reason={avail.ok ? "" : avail.reason} />
       {partial ? (
         <p className="muted" role="status">
-          这段时间里有 {n0(missingMinutes)} 分钟日志收集没有在听（图里的缺口），数字只含有数据的分钟。
+          这段时间里有 {n0(missing)} 分钟日志收集没有在听（图里的缺口），数字只含有数据的分钟。
         </p>
       ) : null}
       <div className="traffic-split">
         <Chart s={s} bars={bars} />
-        <Callers s={s} />
+        <Callers s={s} pool={pool} />
       </div>
     </>
   );
 }
 
-function Kpis({ s, avail, reason, until }: { s: StatsReport; avail: boolean; reason: string; until: string | null }) {
+function Kpis({ s, avail, reason }: { s: StatsReport; avail: boolean; reason: string }) {
   const sum = s.summary;
-  const note = (
-    <span className="kpi-until">
-      {until ? <>数据到 {fmtClock(until)}</> : "没有记录的时刻"}
-      {avail && sum.changing ? "，最近几分钟还会变" : ""}
-    </span>
-  );
   const blocked = sum.classes ? sum.classes.blocked + sum.classes.unauthenticated : 0;
   const forwardedNone = sum.forwarded === 0;
   // 图上的「停下」是所有没转给后端的；这里只数判定拒绝和令牌没过的。差的那些写出来，两个数才对得上
@@ -81,7 +100,6 @@ function Kpis({ s, avail, reason, until }: { s: StatsReport; avail: boolean; rea
       )}
       <div className="kpi-sub">{value === null ? "原因见上面的说明" : sub}</div>
       {hint && value !== null ? <div className="kpi-sub">{hint}</div> : null}
-      <div className="kpi-note">{note}</div>
     </div>
   );
   const reqs = avail ? (sum.requests as number) : null;
@@ -203,7 +221,7 @@ function Chart({ s, bars }: { s: StatsReport; bars: Bar[] }) {
   );
 }
 
-function Callers({ s }: { s: StatsReport }) {
+function Callers({ s, pool }: { s: StatsReport; pool: string }) {
   const c = s.callers;
   const down = !availability(s).ok;
   const items = down ? [] : c.items.slice(0, 5);
@@ -240,7 +258,9 @@ function Callers({ s }: { s: StatsReport }) {
                     ) : (
                       <a href={route(i.pool, i.id)} className="clip-fill caller-link" title={nameOf(i) ? `在请求页查 ${nameOf(i)!.name}（编号 ${i.id}）` : `在请求页查 ${i.id}`}>{nameOf(i)?.name ?? i.id}</a>
                     )}
-                    <span className="cell-sub">{i.pool}{nameOf(i) ? <> · 编号 <span className="trunc trunc-sm" title={i.id ?? undefined}>{i.id}</span></> : ""}{i.subject && i.subject !== i.id ? ` · 发起：${i.subject}` : ""}</span>
+                    {pool ? null : <span className="cell-sub">{i.pool}</span>}
+                    {nameOf(i) ? <span className="cell-sub">编号 <span className="trunc trunc-sm" title={i.id ?? undefined}>{i.id}</span></span> : null}
+                    {i.subject && i.subject !== i.id ? <span className="cell-sub">发起：{i.subject}</span> : null}
                   </td>
                   <td className="num">{n0(i.requests)}</td>
                   <td className="num">{n0(i.denied)}</td>

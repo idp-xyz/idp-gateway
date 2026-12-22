@@ -42,6 +42,8 @@
   position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4);
   margin: 0 calc(-1 * var(--s-5)); padding: 0.625rem var(--s-5); min-height: 3.25rem; background: var(--c-panel); border-bottom: 1px solid var(--c-line);
 }
+/* 占满标题和搜索之间：内容多了在自己里面折行，不把搜索挤到下一行 */
+.scope { flex: 1 1 0; min-width: 0; }
 .scope:empty { display: none; }
 .scope .field { flex-direction: row; align-items: center; gap: var(--s-2); padding-left: var(--s-4); border-left: 1px solid var(--c-line); }
 .scope select { width: auto; min-width: 11rem; font-weight: 600; }
@@ -83,7 +85,6 @@ kbd { font-family: var(--font-sans); font-size: var(--fs-xs); padding: 0 0.3125r
   .side-nav ul { justify-content: space-between; gap: 0; }
   .side-nav a { padding: 0 0.4375rem; }
   .side-nav svg { display: none; }
-  .scope { min-width: 0; flex: 1 1 0; }
   .scope .field { border-left: 0; padding-left: 0; }
   .scope .field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .scope select { min-width: 0; width: 100%; }

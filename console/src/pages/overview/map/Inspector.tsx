@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import type { Block, ReleaseView } from "../../../api";
 import { buildChecks, CHECK_TEXT, CHECK_TONE } from "../../../poolinfo";
 import { hrefOf } from "../../../router";
-import { attentionText, heaviest, limitLine, lookup, poolState, POOL_STATE_TEXT, whoText } from "../../../wording";
+import { attentionLink, attentionText, limitLine, lookup, poolState, POOL_STATE_TEXT, whoText } from "../../../wording";
 import { Badge, CopyButton, LoadError, Person, Time, ago, until } from "../../../ui";
 import { Meter } from "../../callers/Meter";
 import { fillText } from "../../callers/words";
@@ -46,7 +46,7 @@ export function Inspector({ sel, api, attention, generatedAt }: { sel: Sel; api:
   else body = <BackendView lane={lane} id={sel.id} api={api} />;
   return (
     <aside className="panel inspector" aria-label="详情">
-      <Back.Provider value={<button type="button" className="btn btn-link insp-back" onClick={() => api.select(null)}>回到需要处理{attention > 0 ? `（${attention}）` : ""}</button>}>{body}</Back.Provider>
+      <Back.Provider value={<button type="button" className="btn btn-link insp-back" onClick={() => api.select(null)}>{attention > 0 ? `回到需要处理（${attention}）` : "关掉详情"}</button>}>{body}</Back.Provider>
     </aside>
   );
 }
@@ -84,11 +84,28 @@ function When<T>({ load, what, retry, children }: { load: Load<T>; what: string;
 function PoolView({ lane, api, generatedAt }: { lane: Lane; api: BoardApi; generatedAt: string }) {
   const { pool } = lane;
   const state = poolState(pool, api.attention);
-  const top = heaviest(pool.name, api.attention);
+  const items = api.attention.filter((i) => i.pool === pool.name);
   return (
     <>
       <Head where={pool.kind === "ingress" ? "入口池" : "出站池"} title={pool.name} mark={<Badge tone={STATE_TONE[state]}>{POOL_STATE_TEXT[state]}</Badge>} />
-      {top ? <p>{attentionText(top).title}</p> : null}
+      {items.length > 0 ? (
+        <section>
+          <h3>要看的 {items.length} 项</h3>
+          <ul className="insp-list">
+            {items.map((i) => {
+              const t = attentionText(i);
+              const link = attentionLink(i, pool.kind === "ingress");
+              return (
+                <li key={i.kind} data-kind={i.kind}>
+                  <div className="insp-line"><strong>{t.title}</strong></div>
+                  {t.consequence ? <div>{t.consequence}</div> : null}
+                  {link.page === "pool" ? null : <a className="link-inline" href={hrefOf(link.page, link.params)}>{link.label}</a>}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
       <section>
         <h3>这个池靠什么在跑</h3>
         <ul className="insp-checks">
@@ -245,7 +262,7 @@ function RoutesView({ lane, api }: { lane: Lane; api: BoardApi }) {
   return (
     <>
       <Head where={p} title="路由和发布" />
-      <p>{LAYERS[2].about[pool.kind]}</p>
+      <p>来自现在在用的那一次发布{mode === "fabric" ? "，由 API Fabric 发的。改路由和回滚都在 Fabric 里做。" : "。改路由要重新发布。"}</p>
       {outcome ? <RollbackOutcomeNotice outcome={outcome} onReload={api.reload} boxRef={box} /> : null}
       <When load={d.releases} what="发布历史" retry={api.reload}>
         {() => (
@@ -272,9 +289,9 @@ function RoutesView({ lane, api }: { lane: Lane; api: BoardApi }) {
               ))}
             </ul>
             {moreOlder}
-            <p className="muted">
-              {mode === "ready" ? "把以前的一版拖到「现在在用」，或者点它的按钮，就是回滚。" : mode === "fabric" ? "这个池由 API Fabric 发布，回滚在 Fabric 里做。" : mode === "off" ? "这个池的看守没有打开回滚，要在服务器上用命令做。" : mode === "unsure" ? "读不到 Fabric 的状态，先不给回滚。" : ""}
-            </p>
+            {mode === "ready" || mode === "off" || mode === "unsure" ? (
+              <p className="muted">{mode === "ready" ? "把以前的一版拖到「现在在用」，或者点它的按钮，就是回滚。" : mode === "off" ? "这个池的看守没有打开回滚，要在服务器上用命令做。" : "读不到 Fabric 的状态，先不给回滚。"}</p>
+            ) : null}
           </section>
         )}
       </When>
