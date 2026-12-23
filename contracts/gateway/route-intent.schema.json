@@ -175,6 +175,7 @@
   "oneOf": [
     {
       "title": "Internal or external client accessing a published IDP API",
+      "description": "Governance vocabulary only: nothing takes a single INGRESS intent any more. API Fabric publishes all routes of an application as one set (POST /v1/route-sets/{backend_key}, ADR-0039; contracts/fabric/route-publication-intent.openapi.yaml).",
       "properties": {
         "traffic_class": {
           "const": "INGRESS"

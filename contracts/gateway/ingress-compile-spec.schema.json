@@ -19,7 +19,7 @@
       "items": { "$ref": "#/$defs/backend" }
     },
     "routes": {
-      "description": "May be empty only when a backend is opened to API Fabric: its routes arrive later, through gateway-fabric.",
+      "description": "May be empty only when a backend is opened to API Fabric: its routes arrive later, through gateway-fabric, as one set per backend.",
       "type": "array",
       "items": { "$ref": "#/$defs/route" }
     }
@@ -165,7 +165,7 @@
           "default": "STRIP"
         },
         "fabric": {
-          "description": "Opens this backend to API Fabric (ADR-0039): its routes are published as RouteIntents through gateway-fabric, and only inside what is written here. Routes of this backend in this document are the ones to start from: gateway-fabric takes them over the first time it publishes, afterwards it is the only writer. Left out: the backend's routes are the ones in this document and an intent naming it is refused. API Fabric cannot change this object.",
+          "description": "Opens this backend to API Fabric (ADR-0039): it publishes all routes of the backend as one set through gateway-fabric, and only inside what is written here. Routes of this backend in this document serve until the first such publication, which replaces them; a route of the set with the same path shape keeps their names. Left out: the backend's routes are the ones in this document and a set naming it is refused. API Fabric cannot change this object.",
           "type": "object",
           "additionalProperties": false,
           "required": ["path_prefixes"],
@@ -184,6 +184,17 @@
               "minItems": 1,
               "uniqueItems": true,
               "items": { "type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] }
+            },
+            "authz_profile": {
+              "description": "Authorization profile of the routes API Fabric publishes for this backend. Left out: public-oidc-jwt-v1. A route that takes over a hand-written one of the same path shape keeps that one's.",
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 100
+            },
+            "policy_bundle_ref": {
+              "description": "Policy bundle of the routes API Fabric publishes for this backend. Left out: policy:ingress-standard-v1.",
+              "type": "string",
+              "pattern": "^policy:[a-z0-9][a-z0-9._/-]{2,127}$"
             }
           }
         },

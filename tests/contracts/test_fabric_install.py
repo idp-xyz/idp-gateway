@@ -182,14 +182,18 @@ class Unit(unittest.TestCase):
 
     def test_the_ingress_unit_is_the_egress_one_without_the_egress_flags(self):
         def unit(*extra):
-            args = ['unit', '--pool-name', 'p', '--root', '/r', '--user', 'u', '--group', 'g', '--listen', '1.2.3.4:5', '--target-id', 't', '--identity', 'i',
+            args = ['unit', '--pool-name', 'p', '--root', '/r', '--user', 'u', '--group', 'g', '--listen', '1.2.3.4:5', '--identity', 'i',
                     '--readback-port', '2', '--staging-image', 'img', '--staging-port', '3', *extra]
             return subprocess.run([sys.executable, '-B', str(R / 'deploy/install/install/mkfabric.py'), *args], capture_output=True, text=True, check=True).stdout
-        egress, ingress = unit('--authz-port', '9'), unit()
+        egress, ingress = unit('--authz-port', '9', '--target-id', 't'), unit()
         flags = lambda doc: re.findall(r'--([a-z-]+)', doc.split('ExecStart=', 1)[1].split('Restart=', 1)[0])
-        egress_only = ['bindings', 'authz-policy-file', 'authz', 'authz-name']
+        egress_only = ['target-id', 'bindings', 'authz-policy-file', 'authz', 'authz-name']
         self.assertEqual(flags(ingress), [f for f in flags(egress) if f not in egress_only])
         self.assertEqual(sorted(set(flags(egress)) - set(flags(ingress))), sorted(egress_only))
+        for half in (('--authz-port', '9'), ('--target-id', 't')):
+            with self.assertRaises(subprocess.CalledProcessError) as refused:
+                unit(*half)
+            self.assertIn('入口池的每次发布自己说目标', refused.exception.stderr)
         # 每一行（除最后一行）仍以续行符结尾，命令没有断开
         command = ingress.split('ExecStart=', 1)[1].split('\nRestart=', 1)[0].splitlines()
         self.assertTrue(all(line.endswith(' \\') for line in command[:-1]) and not command[-1].endswith('\\'))
@@ -371,6 +375,35 @@ class OpenedBackends(unittest.TestCase):
         hand = [sum(1 for r in spec['routes'] if r['backend'] == b['key']) for b in spec['backends']]
         self.assertEqual(mkfabric.opened_backends(spec), [f'shipment：/v1 /v2（GET），手写的路由 {hand[0]} 条', f'orders：/（所有方法），手写的路由 {hand[1]} 条'])
 
+    def test_the_excerpt_for_fabric_has_the_opened_backends_and_no_address(self):
+        spec = self.spec()
+        spec['backends'][0]['fabric'] = {'path_prefixes': ['/v1'], 'methods': ['GET', 'POST']}
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'spec.json').write_text(json.dumps(spec), encoding='utf-8')
+            subprocess.run([sys.executable, '-B', str(R / 'deploy/install/install/mkfabric.py'), 'ingress-target', '--spec', f'{tmp}/spec.json',
+                            '--out', f'{tmp}/target.json'], check=True, capture_output=True)
+            raw = (Path(tmp) / 'target.json').read_text(encoding='utf-8')
+        doc = json.loads(raw)
+        self.assertEqual(doc, {'format': 'idp-ingress-target/v1', 'gateway_pool': 'ingress-test', 'gateway_environment': 'TEST', 'backends': [
+            {'backend_key': 'shipment', 'public_hostname': 'api.cargopai.example', 'backend_service_ref': 'service:cargopai/shipment-api',
+             'path_prefixes': ['/v1'], 'methods': ['GET', 'POST'],
+             'handwritten_routes': [{'path': '/v1/shipments', 'methods': ['GET', 'HEAD']},
+                                    {'path': '/v1/shipments/{shipment_id}', 'methods': ['GET', 'HEAD']}]}]})
+        for secret in ('upstream', 'shipment-api.example', 'jwt', 'audience', 'issuer', 'limiter', 'orders'):
+            self.assertNotIn(secret, raw)
+        spec['backends'][1]['fabric'] = {'path_prefixes': ['/']}
+        self.assertEqual(mkfabric.ingress_target(spec)['backends'][1]['methods'], [])
+
+    def test_names_the_published_routes_a_narrowed_scope_closes(self):
+        def route(path, *methods):
+            return {'logical_path': path, 'allowed_methods': list(methods)}
+        spec = {'backends': [{'key': 'shop', 'fabric': {'path_prefixes': ['/v1'], 'methods': ['GET']}}, {'key': 'open', 'fabric': {'path_prefixes': ['/']}},
+                             {'key': 'closed'}]}
+        state = {'ingress_taken': {'shop': {'routes': [route('/v1/a', 'GET', 'POST'), route('/v1/b/', 'GET'), route('/v1x', 'GET'), route('/v2', 'GET', 'POST')]},
+                                   'open': {'routes': [route('/anything', 'DELETE')]}, 'closed': {'routes': [route('/v1/a', 'GET')]}}}
+        self.assertEqual(mkfabric.outside_scope(spec, state), ['shop：POST /v1/a', 'shop：GET /v1x', 'shop：GET POST /v2'])
+        self.assertEqual(mkfabric.outside_scope(spec, {}), [])
+
     def test_refuses_a_spec_that_opens_nothing_and_an_egress_one(self):
         with self.assertRaises(mkfabric.Refused):
             mkfabric.opened_backends(self.spec())
@@ -407,9 +440,11 @@ class FabricSiteChecks(unittest.TestCase):
             done = self.run_install(**ingress)
             self.assertEqual(done.returncode, 2)
             self.assertIn('FABRIC_AUTHZ_PORT 只给出站池', done.stderr)
-            self.assertIn('未知步骤', self.run_install(**ingress, FABRIC_AUTHZ_PORT=None).stderr)
-            done = self.run_install(**ingress, FABRIC_AUTHZ_PORT=None, FABRIC_TARGET_ID=None)
-            self.assertIn('就要写 FABRIC_TARGET_ID', done.stderr)
+            done = self.run_install(**ingress, FABRIC_AUTHZ_PORT=None)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn('入口池不写 FABRIC_TARGET_ID：每次发布自己说目标', done.stderr)
+            self.assertIn('未知步骤', self.run_install(**ingress, FABRIC_AUTHZ_PORT=None, FABRIC_TARGET_ID=None).stderr)
+        self.assertIn('就要写 FABRIC_TARGET_ID', self.run_install(FABRIC_TARGET_ID=None).stderr)
         self.assertIn('就要写 FABRIC_AUTHZ_PORT', self.run_install(FABRIC_AUTHZ_PORT=None).stderr)
 
     def test_the_identity_must_be_in_the_trust_domain_idp_xyz(self):

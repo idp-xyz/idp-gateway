@@ -87,7 +87,10 @@ var intentFields = map[string]struct{}{
 	"upstream_sni": {}, "provider_account_strategy": {}, "route_priority": {},
 }
 
-// Intent 是 RouteIntent 里本进程要核的字段。出站和入口各用各的那些，另一支的留空。
+var egressOnlyFields = []string{"provider_id", "operation_id", "upstream_hostname", "upstream_port", "upstream_tls", "upstream_sni",
+	"redirect_policy", "provider_account_strategy", "credential_binding_ref"}
+
+// Intent 是出站 RouteIntent 里本进程要核的字段。
 type Intent struct {
 	IntentID                string
 	GatewayPool             string
@@ -112,12 +115,6 @@ type Intent struct {
 	PolicyBundleRef         string
 	RoutePriority           int
 	HasRoutePriority        bool
-
-	// 入口（INGRESS）那一支的，见 ingress.go。
-	PublicHostname    string
-	BackendServiceRef string
-	BackendKey        string
-	APIAssetRef       string
 }
 
 // Envelope 是规范化之后的 RoutePublicationIntent。Hash 是规范化 JSON 的 SHA-256。
@@ -165,7 +162,7 @@ func ParseEnvelope(data []byte) (Envelope, error) {
 	}, nil
 }
 
-// envelopeHead 是发布和撤下共有的三项：幂等键、发布引用、目标。
+// envelopeHead 是单条意图和整套发布共有的三项：幂等键、发布引用、目标。
 func envelopeHead(obj map[string]any) (key, release, target string, err error) {
 	key, ok := asString(obj["idempotency_key"])
 	if !ok || !reIdempotency.MatchString(key) {
@@ -187,8 +184,14 @@ func parseIntent(value any) (Intent, error) {
 	if !ok {
 		return Intent{}, invalid("schema")
 	}
+	// 单条的入口意图没有谁收了（ADR-0039）：入口按整套发布。出站池的答法与以前一样：带着出站字段的是不认得的字段。
 	if class, _ := asString(obj["traffic_class"]); class == "INGRESS" {
-		return parseIngressIntent(obj)
+		for _, key := range egressOnlyFields {
+			if _, ok := obj[key]; ok {
+				return Intent{}, invalid("unknown_field")
+			}
+		}
+		return Intent{}, invalid("traffic_class")
 	}
 	if err := unknownFields(obj, intentFields); err != nil {
 		return Intent{}, err
@@ -269,7 +272,7 @@ func parseIntent(value any) (Intent, error) {
 	return in, nil
 }
 
-// parseIntentHead 是两支共有的开头：编号、池、流量类、环境，池名里的类和环境要与意图写的相同。
+// parseIntentHead 是意图的开头：编号、池、流量类、环境，池名里的类和环境要与意图写的相同。
 func parseIntentHead(obj map[string]any) (Intent, error) {
 	var in Intent
 	var err error
@@ -300,7 +303,7 @@ func parseIntentHead(obj map[string]any) (Intent, error) {
 	return in, nil
 }
 
-// parseIntentTail 是两支共有的其余几项：授权档、批准、代次、传输、策略包、优先级。
+// parseIntentTail 是意图的其余几项：授权档、批准、代次、传输、策略包、优先级。
 func parseIntentTail(obj map[string]any, in *Intent) error {
 	var err error
 	if in.AuthzProfile, err = needString(obj, "authz_profile"); err != nil || len(in.AuthzProfile) < 3 || len(in.AuthzProfile) > 100 {

@@ -2,16 +2,31 @@ package domain
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-const ingressTarget = "fabric-target-ingress"
+const target = "fabric-target-ingress"
 
-// ingressBase 是契约里的入口规格示例，把 shipment 这个后端划给 Fabric（change 可以再改）。
+// ingressSpec 是契约里的入口规格示例，两个后端都划给 Fabric（change 可以再改）。
+func ingressSpec(t *testing.T, change func(map[string]any)) []byte {
+	t.Helper()
+	raw, err := os.ReadFile("../../../contracts/gateway/ingress-compile-spec.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mutateEnvelope(t, raw, func(doc map[string]any) {
+		doc["backends"].([]any)[0].(map[string]any)["fabric"] = map[string]any{"path_prefixes": []any{"/v1"}, "methods": []any{"GET", "HEAD", "POST"}}
+		doc["backends"].([]any)[1].(map[string]any)["fabric"] = map[string]any{"path_prefixes": []any{"/"}}
+		if change != nil {
+			change(doc)
+		}
+	})
+}
+
 func ingressBase(t *testing.T, change func(map[string]any)) IngressBase {
 	t.Helper()
 	base, err := ParseIngressBase(ingressSpec(t, change))
@@ -21,80 +36,270 @@ func ingressBase(t *testing.T, change func(map[string]any)) IngressBase {
 	return base
 }
 
-func ingressSpec(t *testing.T, change func(map[string]any)) []byte {
-	t.Helper()
-	raw, err := os.ReadFile("../../../contracts/gateway/ingress-compile-spec.example.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return mutateEnvelope(t, raw, func(doc map[string]any) {
-		doc["backends"].([]any)[0].(map[string]any)["fabric"] = map[string]any{"path_prefixes": []any{"/v1"}, "methods": []any{"GET", "HEAD", "POST"}}
-		if change != nil {
-			change(doc)
-		}
-	})
+func entry(path string, methods ...any) map[string]any {
+	return map[string]any{"path": path, "methods": append([]any{}, methods...)}
 }
 
-func ingressEnvelope(t *testing.T, change func(intent map[string]any)) Envelope {
+// setBody 是 shipment 的一套：默认带上两条手写路由要的全部方法。
+func setBody(t *testing.T, change func(body, set map[string]any)) []byte {
 	t.Helper()
-	env, err := ParseEnvelope(ingressRaw(t, change))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return env
-}
-
-func ingressRaw(t *testing.T, change func(intent map[string]any)) []byte {
-	t.Helper()
-	raw, err := os.ReadFile("../../../contracts/gateway/route-intent.ingress.example.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var intent map[string]any
-	if err := json.Unmarshal(raw, &intent); err != nil {
-		t.Fatal(err)
-	}
+	set := map[string]any{"gateway_pool": "ingress-test", "environment": "TEST", "public_hostname": "api.cargopai.example",
+		"backend_service_ref": "service:cargopai/shipment-api", "api_asset_ref": "apiasset:cargopai/shipment/v1",
+		"approval_ref": "APPROVAL-0001", "expected_generation": 0,
+		"routes": []any{entry("/v1/shipments", "GET", "HEAD"), entry("/v1/shipments/{shipmentId}", "HEAD", "GET")}}
+	body := map[string]any{"idempotency_key": "fabric-op:0000000001:1", "release_ref": "fabric-release:1", "target_id": target, "route_set": set}
 	if change != nil {
-		change(intent)
+		change(body, set)
 	}
-	out, err := json.Marshal(map[string]any{
-		"idempotency_key": "pub-shipment-get-0001", "release_ref": "fabric-release-0001", "target_id": ingressTarget, "intent": intent,
-	})
+	raw, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return raw
+}
+
+func routeSet(t *testing.T, change func(body, set map[string]any)) RouteSet {
+	t.Helper()
+	set, err := ParseRouteSet("shipment", setBody(t, change))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return set
+}
+
+func withRoutes(routes ...any) func(_, set map[string]any) {
+	return func(_, set map[string]any) { set["routes"] = append([]any{}, routes...) }
+}
+
+func described(routes []IngressRoute) []string {
+	out := []string{}
+	for _, r := range routes {
+		out = append(out, r.RouteID+" "+strings.Join(r.AllowedMethods, ",")+" "+r.LogicalPath)
 	}
 	return out
 }
 
-func TestIngressEnvelope(t *testing.T) {
-	env := ingressEnvelope(t, nil)
-	in := env.Intent
-	if in.TrafficClass != "INGRESS" || in.BackendKey != "shipment" || in.LogicalPath != "/v1/shipments/{shipment_id}" ||
-		in.APIAssetRef == "" || in.PolicyBundleRef == "" || in.AuthzProfile == "" || in.ApprovalRef == "" || in.Transport != "HTTP" {
-		t.Fatalf("字段没有读全：%+v", in)
-	}
-	for name, change := range map[string]func(map[string]any){
-		"没有 backend_key": func(in map[string]any) { delete(in, "backend_key") },
-		"模板不是整段":         func(in map[string]any) { in["logical_path"] = "/v1/s-{id}" },
-		"同名模板两次":         func(in map[string]any) { in["logical_path"] = "/v1/{id}/x/{id}" },
-		"编码的字符":          func(in map[string]any) { in["logical_path"] = "/v1/%2e%2e" },
-		"方法重复":           func(in map[string]any) { in["allowed_methods"] = []any{"GET", "GET"} },
-		"没有方法":           func(in map[string]any) { in["allowed_methods"] = []any{} },
-		"池名是出站的":         func(in map[string]any) { in["gateway_pool"] = "egress-test" },
-		"环境对不上池名":        func(in map[string]any) { in["environment"] = "PROD" },
+func TestRouteSetSchema(t *testing.T) {
+	good := string(setBody(t, nil))
+	for name, body := range map[string]string{
+		"多一个顶层成员":   strings.Replace(good, `{"idempotency_key"`, `{"x":1,"idempotency_key"`, 1),
+		"多一个集合成员":   strings.Replace(good, `"gateway_pool"`, `"x":1,"gateway_pool"`, 1),
+		"路由多一个成员":   strings.Replace(good, `"path":"/v1/shipments"`, `"x":1,"path":"/v1/shipments"`, 1),
+		"重复的键":      strings.Replace(good, `"gateway_pool"`, `"gateway_pool":"a","gateway_pool"`, 1),
+		"尾随内容":      good + "{}",
+		"不是 JSON":   "{",
+		"代次是字符串":    strings.Replace(good, `"expected_generation":0`, `"expected_generation":"0"`, 1),
+		"代次是负数":     strings.Replace(good, `"expected_generation":0`, `"expected_generation":-1`, 1),
+		"路径不是字符串":   strings.Replace(good, `"path":"/v1/shipments"`, `"path":1`, 1),
+		"方法是空的":     strings.Replace(good, `"methods":["GET","HEAD"]`, `"methods":[]`, 1),
+		"方法重复":      strings.Replace(good, `"methods":["GET","HEAD"]`, `"methods":["GET","GET"]`, 1),
+		"方法不认得":     strings.Replace(good, `"methods":["GET","HEAD"]`, `"methods":["TRACE"]`, 1),
+		"认下的不是数组":   strings.Replace(good, `"gateway_pool"`, `"acknowledged_closures":"x","gateway_pool"`, 1),
+		"认下的是 null": strings.Replace(good, `"gateway_pool"`, `"acknowledged_closures":null,"gateway_pool"`, 1),
+		"没有 routes": strings.Replace(good, `"routes"`, `"Routes"`, 1),
+		"幂等键太短":     strings.Replace(good, `fabric-op:0000000001:1`, `short`, 1),
+		"资产引用不合格":   strings.Replace(good, `apiasset:`, `asset:`, 1),
+		"批准号带环境变量":  strings.Replace(good, `APPROVAL-0001`, `${APPROVAL}`, 1),
 	} {
-		if _, err := ParseEnvelope(ingressRaw(t, change)); codeOf(err) != "schema" {
+		if _, err := ParseRouteSet("shipment", []byte(body)); codeOf(err) != "schema" {
 			t.Errorf("%s：得到 %q", name, codeOf(err))
 		}
 	}
-	if _, err := ParseEnvelope(ingressRaw(t, func(in map[string]any) { in["provider_id"] = "ups" })); codeOf(err) != "unknown_field" {
-		t.Errorf("入口的意图带了出站字段：%q", codeOf(err))
+	many := []any{}
+	for i := range maxSetRoutes + 1 {
+		many = append(many, entry("/v1/r"+strconv.Itoa(i), "GET"))
+	}
+	if _, err := ParseRouteSet("shipment", setBody(t, withRoutes(many...))); codeOf(err) != "schema" {
+		t.Errorf("超过 1000 条：%v", err)
+	}
+	a, b := routeSet(t, nil), routeSet(t, nil)
+	other, _ := ParseRouteSet("orders", setBody(t, nil))
+	if a.Hash != b.Hash || a.Hash == other.Hash {
+		t.Fatal("摘要应当只随正文和后端变")
+	}
+}
+
+func TestRouteSetProblems(t *testing.T) {
+	base := ingressBase(t, nil)
+	served := map[string]Publication{"shipment": {TargetID: target}} // 发布过空的一套：不再要认下，也不被别的目标占着
+	for name, c := range map[string]struct {
+		key    string
+		change func(_, set map[string]any)
+		want   []Problem
+	}{
+		"照示例":        {"shipment", nil, nil},
+		"别的池":        {"shipment", func(_, s map[string]any) { s["gateway_pool"] = "ingress-test-b" }, []Problem{{"pool_mismatch", "", ""}}},
+		"别的环境":       {"shipment", func(_, s map[string]any) { s["environment"] = "PROD" }, []Problem{{"pool_mismatch", "", ""}}},
+		"没有这个后端":     {"billing", nil, []Problem{{"backend_unknown", "", ""}}},
+		"主机名不是这个后端的": {"shipment", func(_, s map[string]any) { s["public_hostname"] = "x.example" }, []Problem{{"backend_mismatch", "", ""}}},
+		"服务引用不对":     {"shipment", func(_, s map[string]any) { s["backend_service_ref"] = "service:x/y" }, []Problem{{"backend_mismatch", "", ""}}},
+		"表达不了": {"shipment", withRoutes(entry("/v1/{a}.json", "GET"), entry("/v1/$batch", "GET")),
+			[]Problem{{"path_not_expressible", "/v1/{a}.json", ""}, {"path_not_expressible", "/v1/$batch", ""}}},
+		"路径没开放": {"shipment", withRoutes(entry("/admin/users", "GET"), entry("/{x}/users", "GET"), entry("/v10/users", "GET")),
+			[]Problem{{"path_not_opened", "/admin/users", ""}, {"path_not_opened", "/{x}/users", ""}, {"path_not_opened", "/v10/users", ""}}},
+		"方法没开放": {"shipment", withRoutes(entry("/v1/a", "DELETE", "GET", "PUT")),
+			[]Problem{{"method_not_opened", "/v1/a", "DELETE"}, {"method_not_opened", "/v1/a", "PUT"}}},
+		"同一条路径两次": {"shipment", withRoutes(entry("/v1/a", "GET"), entry("/v1/a", "POST")), []Problem{{"duplicate_route", "/v1/a", ""}}},
+		"同形状同方法": {"shipment", withRoutes(entry("/v1/a/{x}", "GET", "POST"), entry("/v1/a/{y}", "POST")),
+			[]Problem{{"duplicate_route", "/v1/a/{y}", "POST"}}},
+		"同形状不同方法可以": {"shipment", withRoutes(entry("/v1/a/{x}", "GET"), entry("/v1/a/{y}", "POST")), nil},
+	} {
+		set, err := ParseRouteSet(c.key, setBody(t, c.change))
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if _, got := base.Plan(set, served); !reflect.DeepEqual(got, c.want) && len(got)+len(c.want) != 0 {
+			t.Errorf("%s：%v，想要 %v", name, got, c.want)
+		}
+	}
+	closed := ingressBase(t, func(doc map[string]any) { delete(doc["backends"].([]any)[1].(map[string]any), "fabric") })
+	orders, _ := ParseRouteSet("orders", setBody(t, withRoutes(entry("/v1/{a}.json", "GET"))))
+	if _, got := closed.Plan(orders, nil); !reflect.DeepEqual(got, []Problem{{"backend_not_opened_to_fabric", "", ""}, {"path_not_expressible", "/v1/{a}.json", ""}}) {
+		t.Errorf("没划给 Fabric 的后端：%v", got)
+	}
+}
+
+func TestRouteSetProblemsAreAllFoundAtOnce(t *testing.T) {
+	base := ingressBase(t, nil)
+	set := routeSet(t, func(_, s map[string]any) {
+		s["environment"], s["public_hostname"] = "PROD", "x.example"
+		s["routes"] = []any{entry("/v1/x{a}", "GET"), entry("/admin", "PUT"), entry("/v1/a", "GET"), entry("/v1/a", "GET")}
+	})
+	_, got := base.Plan(set, map[string]Publication{})
+	want := []Problem{{"pool_mismatch", "", ""}, {"backend_mismatch", "", ""}, {"path_not_expressible", "/v1/x{a}", ""},
+		{"path_not_opened", "/admin", ""}, {"method_not_opened", "/admin", "PUT"}, {"duplicate_route", "/v1/a", ""},
+		{"handwritten_route_would_close", "/v1/shipments", "GET"}, {"handwritten_route_would_close", "/v1/shipments", "HEAD"},
+		{"handwritten_route_would_close", "/v1/shipments/{shipment_id}", "GET"}, {"handwritten_route_would_close", "/v1/shipments/{shipment_id}", "HEAD"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestHandwrittenClosuresNeedAcknowledging(t *testing.T) {
+	base := ingressBase(t, nil)
+	routes := withRoutes(entry("/v1/shipments/{id}", "GET"))
+	_, got := base.Plan(routeSet(t, routes), nil)
+	want := []Problem{{"handwritten_route_would_close", "/v1/shipments", "GET"}, {"handwritten_route_would_close", "/v1/shipments", "HEAD"},
+		{"handwritten_route_would_close", "/v1/shipments/{shipment_id}", "HEAD"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v", got)
+	}
+	// 认下的路径也按形状比；认下没关掉的东西、写得不成样子的，不算错。
+	_, got = base.Plan(routeSet(t, func(b, s map[string]any) {
+		routes(b, s)
+		s["acknowledged_closures"] = []any{"GET /v1/shipments", "HEAD /v1/shipments", "HEAD /v1/shipments/{anything}", "GET /v1/nothing", "junk"}
+	}), nil)
+	if len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+	// 发布过一次之后只看这一套。
+	if _, got := base.Plan(routeSet(t, routes), map[string]Publication{"shipment": {TargetID: target}}); len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestBackendHeldByTheTargetThatPublishedIt(t *testing.T) {
+	base := ingressBase(t, nil)
+	held := map[string]Publication{"shipment": {TargetID: "fabric-target-other", Routes: []IngressRoute{{Backend: "shipment"}}}}
+	if _, got := base.Plan(routeSet(t, nil), held); !reflect.DeepEqual(got, []Problem{{"backend_held_by_another_target", "", ""}}) {
+		t.Fatalf("%v", got)
+	}
+	held["shipment"] = Publication{TargetID: "fabric-target-other"}
+	if _, got := base.Plan(routeSet(t, nil), held); len(got) != 0 {
+		t.Fatalf("空的一套不占着后端：%v", got)
+	}
+}
+
+func TestRouteSetNamesDefaultsAndOrder(t *testing.T) {
+	base := ingressBase(t, nil)
+	pub, problems := base.Plan(routeSet(t, withRoutes(
+		entry("/v1/shipments/{shipmentId}", "HEAD", "GET"), entry("/v1/shipments", "POST", "HEAD", "GET"), entry("/v1/labels/{labelId}", "POST"))), nil)
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	_, labels := RouteNames("shipment", "/v1/labels/{labelId}")
+	want := []string{labels + " POST /v1/labels/{labelid}", "public-shipments-get GET,HEAD,POST /v1/shipments",
+		"public-shipment-item GET,HEAD /v1/shipments/{shipmentid}"}
+	if !reflect.DeepEqual(described(pub.Routes), want) {
+		t.Fatalf("%v", described(pub.Routes))
+	}
+	if r := pub.Routes[1]; r.IntentID != "gwi-public-001" || r.ApprovalRef != "APPROVAL-0001" || r.APIAssetRef != "apiasset:cargopai/shipment/v1" || r.Transport != "HTTP" {
+		t.Fatalf("%+v", r)
+	}
+	if r := pub.Routes[0]; r.AuthzProfile != defaultAuthzProfile || r.PolicyBundleRef != defaultPolicyBundle || r.IntentID != "gwi-"+labels {
+		t.Fatalf("%+v", r)
+	}
+	// fabric 里写了授权档和策略包的，新路由用它；手写路由接下来的仍用手写的。
+	own := ingressBase(t, func(doc map[string]any) {
+		f := doc["backends"].([]any)[0].(map[string]any)["fabric"].(map[string]any)
+		f["authz_profile"], f["policy_bundle_ref"] = "profile-x", "policy:other-v1"
+	})
+	pub, _ = own.Plan(routeSet(t, withRoutes(entry("/v1/new", "GET"), entry("/v1/shipments", "GET", "HEAD"))), map[string]Publication{"shipment": {}})
+	if pub.Routes[0].AuthzProfile != "profile-x" || pub.Routes[0].PolicyBundleRef != "policy:other-v1" || pub.Routes[1].AuthzProfile != "public-oidc-jwt-v1" {
+		t.Fatalf("%+v", pub.Routes)
+	}
+}
+
+// 一个手写名字只给一条：同形状的两条里，给方法重合多的那条，另一条按路径起名。
+func TestHandwrittenNameGoesToOneRouteOnly(t *testing.T) {
+	base := ingressBase(t, nil)
+	pub, problems := base.Plan(routeSet(t, withRoutes(entry("/v1/shipments/{a}", "POST"), entry("/v1/shipments/{b}", "GET", "HEAD"))),
+		map[string]Publication{"shipment": {}})
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	_, a := RouteNames("shipment", "/v1/shipments/{a}")
+	if got := []string{pub.Routes[0].RouteID, pub.Routes[1].RouteID}; !reflect.DeepEqual(got, []string{a, "public-shipment-item"}) {
+		t.Fatal(got)
+	}
+}
+
+// 接手两个开放后端里的一个：另一个照旧走规格里手写的；收回范围之后手写的又算数。
+func TestSpecTakesOverOneBackendOnly(t *testing.T) {
+	base := ingressBase(t, nil)
+	pub, problems := base.Plan(routeSet(t, nil), nil)
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	served := map[string]Publication{"shipment": pub}
+	routesOf := func(base IngressBase, served map[string]Publication) map[string][]string {
+		raw, err := base.Spec(served)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Backends []map[string]any `json:"backends"`
+			Routes   []IngressRoute   `json:"routes"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Backends) != 2 {
+			t.Fatal(err)
+		}
+		out := map[string][]string{}
+		for _, r := range doc.Routes {
+			out[r.Backend] = append(out[r.Backend], r.RouteID)
+		}
+		return out
+	}
+	hand := routesOf(base, nil)
+	got := routesOf(base, served)
+	if !reflect.DeepEqual(got["orders"], hand["orders"]) || len(got["orders"]) != 4 || len(got["shipment"]) != 2 {
+		t.Fatal(got)
+	}
+	served["shipment"] = Publication{TargetID: target, Routes: []IngressRoute{}}
+	if got := routesOf(base, served); len(got["shipment"]) != 0 || len(got["orders"]) != 4 {
+		t.Fatalf("空的一套：%v", got)
+	}
+	closed := ingressBase(t, func(doc map[string]any) { delete(doc["backends"].([]any)[0].(map[string]any), "fabric") })
+	if got := routesOf(closed, served); !reflect.DeepEqual(got, hand) {
+		t.Fatalf("收回之后：%v", got)
 	}
 }
 
 func TestIngressBaseNeedsAnOpenedBackend(t *testing.T) {
 	_, err := ParseIngressBase(ingressSpec(t, func(doc map[string]any) {
-		delete(doc["backends"].([]any)[0].(map[string]any), "fabric")
+		for _, b := range doc["backends"].([]any) {
+			delete(b.(map[string]any), "fabric")
+		}
 	}))
 	if codeOf(err) != "no_backend_is_opened_to_fabric" {
 		t.Fatalf("得到 %v", err)
@@ -104,152 +309,40 @@ func TestIngressBaseNeedsAnOpenedBackend(t *testing.T) {
 	}
 }
 
-func TestIngressCheck(t *testing.T) {
-	base := ingressBase(t, nil)
-	for name, c := range map[string]struct {
-		code   string
-		change func(map[string]any)
-	}{
-		"照示例":           {"", nil},
-		"别的池":           {"pool_mismatch", func(in map[string]any) { in["gateway_pool"] = "ingress-test-b" }},
-		"没有这个后端":        {"backend_unknown", func(in map[string]any) { in["backend_key"] = "billing" }},
-		"后端没有划给 Fabric": {"backend_not_opened_to_fabric", func(in map[string]any) { in["backend_key"] = "orders" }},
-		"主机名不是这个后端的":    {"backend_mismatch", func(in map[string]any) { in["public_hostname"] = "other.cargopai.example" }},
-		"服务引用不是这个后端的":   {"backend_mismatch", func(in map[string]any) { in["backend_service_ref"] = "service:cargopai/other" }},
-		"方法没有开放":        {"method_not_opened", func(in map[string]any) { in["allowed_methods"] = []any{"DELETE"} }},
-		"路径没有开放":        {"path_not_opened", func(in map[string]any) { in["logical_path"] = "/admin/users" }},
-		"模板借前缀的壳":       {"path_not_opened", func(in map[string]any) { in["logical_path"] = "/{x}/users" }},
-		"前缀按整段比":        {"path_not_opened", func(in map[string]any) { in["logical_path"] = "/v10/users" }},
-	} {
-		if got := codeOf(base.Check(ingressEnvelope(t, c.change).Intent)); got != c.code {
-			t.Errorf("%s：得到 %q，想要 %q", name, got, c.code)
-		}
-	}
-}
-
-func paths(routes []ActiveRoute) []string {
-	var out []string
-	for _, r := range routes {
-		mark := ""
-		if r.Handwritten {
-			mark = " 手写"
-		}
-		out = append(out, r.RouteID+" "+strings.Join(r.AllowedMethods, ",")+" "+r.LogicalPath+mark)
-	}
-	return out
-}
-
-// 第一次发布：手写的路由全部还在，同一个形状的那条被接过来；没有划出去的后端照旧。
-func TestIngressMergeTakesOverHandwrittenRoutes(t *testing.T) {
-	handmade := func(id, path string, methods ...any) map[string]any {
-		return map[string]any{"intent_id": "gwi-hand-" + id, "route_id": "hand-" + id, "backend": "shipment", "logical_path": path,
-			"allowed_methods": methods, "api_asset_ref": "apiasset:cargopai/shipment/v1", "authz_profile": "public-oidc-jwt-v1",
-			"approval_ref": "HAND-0001", "expected_generation": 0, "transport": "HTTP", "policy_bundle_ref": "policy:ingress-standard-v1"}
-	}
-	base := ingressBase(t, func(doc map[string]any) {
-		var kept []any
-		for _, raw := range doc["routes"].([]any) {
-			if raw.(map[string]any)["backend"] != "shipment" {
-				kept = append(kept, raw)
-			}
-		}
-		doc["routes"] = append(kept, handmade("list", "/v1/shipments", "GET", "HEAD"), handmade("one", "/v1/shipments/{id}", "GET", "POST"))
-	})
-	start := base.Effective(nil, nil)
-	if want := []string{"hand-list GET,HEAD /v1/shipments 手写", "hand-one GET,POST /v1/shipments/{id} 手写"}; !reflect.DeepEqual(paths(start), want) {
-		t.Fatalf("起点 %v", paths(start))
-	}
-	// 意图写 GET、HEAD，模板名不同、形状相同：从手写那条接走 GET，它剩下 POST。
-	spec, next, err := MergeIngress(base, start, ingressEnvelope(t, func(in map[string]any) { in["intent_id"] = "gwi-shipment-get" }), ingressTarget)
+// 单条的入口意图没有谁收了。
+func TestEnvelopeTakesNoIngressIntent(t *testing.T) {
+	raw, err := os.ReadFile("../../../contracts/gateway/route-intent.ingress.example.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"hand-list GET,HEAD /v1/shipments 手写", "shipment-get GET,HEAD /v1/shipments/{shipment_id}", "hand-one POST /v1/shipments/{id} 手写"}
-	if !reflect.DeepEqual(paths(next), want) {
-		t.Fatalf("接手之后 %v", paths(next))
-	}
-	var doc struct {
-		Backends []map[string]any `json:"backends"`
-		Routes   []IngressRoute   `json:"routes"`
-	}
-	if err := json.Unmarshal(spec, &doc); err != nil {
-		t.Fatal(err)
-	}
-	others := 0
-	for _, route := range doc.Routes {
-		if route.Backend == "orders" {
-			others++
-		}
-	}
-	if others == 0 || len(doc.Routes) != others+3 || len(doc.Backends) != 2 || doc.Backends[0]["fabric"] == nil || strings.Contains(string(spec), "handwritten") {
-		t.Fatalf("整份规格不对：%s", spec)
-	}
-	// 接手过了：规格里手写的那些不再算数，只看有效集。
-	if got := base.Effective(next, []string{"shipment"}); !reflect.DeepEqual(got, next) {
-		t.Fatalf("接手之后还在读手写的：%v", paths(got))
-	}
-	// 同一个 intent_id 再来一次是换掉，原地。
-	_, again, err := MergeIngress(base, next, ingressEnvelope(t, func(in map[string]any) {
-		in["intent_id"], in["allowed_methods"] = "gwi-shipment-get", []any{"GET"}
-	}), ingressTarget)
-	if err != nil || len(again) != 3 || again[1].RouteID != "shipment-get" || len(again[1].AllowedMethods) != 1 {
-		t.Fatalf("替换 %v %v", paths(again), err)
-	}
-	// 别的意图不能占 Fabric 已经发布的形状和方法；换个方法可以。
-	if _, _, err := MergeIngress(base, next, ingressEnvelope(t, func(in map[string]any) { in["intent_id"] = "gwi-shipment-other" }), ingressTarget); codeOf(err) != "route_taken_by_another_intent" {
-		t.Fatalf("得到 %v", err)
-	}
-	// 撤下：去掉那一条，别的不动；不在有效集里的，说得出来。
-	_, left, err := WithdrawIngress(base, next, "gwi-shipment-get")
-	if err != nil || !reflect.DeepEqual(paths(left), []string{want[0], want[2]}) {
-		t.Fatalf("撤下之后 %v %v", paths(left), err)
-	}
-	if _, _, err := WithdrawIngress(base, left, "gwi-shipment-get"); !errors.Is(err, ErrNotActive) {
-		t.Fatalf("得到 %v", err)
-	}
-	// 后端不再划给 Fabric：记着的那些不算数，规格里手写的又生效。
-	closed := base
-	closed.backends = map[string]ingressBackend{}
-	for key, b := range base.backends {
-		b.Fabric = nil
-		closed.backends[key] = b
-	}
-	if got := closed.Effective(next, []string{"shipment"}); len(got) != 0 {
-		t.Fatalf("收回之后还有 %v", paths(got))
+	body := `{"idempotency_key":"pub-shipment-get-0001","release_ref":"fabric-release-0001","target_id":"` + target + `","intent":` + string(raw) + `}`
+	if _, err := ParseEnvelope([]byte(body)); codeOf(err) != "traffic_class" {
+		t.Fatalf("%v", err)
 	}
 }
 
-func TestWithdrawalBody(t *testing.T) {
-	good := `{"idempotency_key":"wd-shipment-get-0001","release_ref":"fabric-release-0002","target_id":"fabric-target-ingress","approval_ref":"APPROVAL-0002","expected_generation":3}`
-	w, err := ParseWithdrawal("gwi-shipment-get", []byte(good))
-	if err != nil || w.ExpectedGeneration != 3 || w.ApprovalRef != "APPROVAL-0002" {
-		t.Fatalf("%+v %v", w, err)
+// 装机的人把范围改小：范围外的路径和方法不再带着走，留下的原样；收回的后端整套不带。
+func TestCarryKeepsWhatTheScopeStillOpens(t *testing.T) {
+	route := func(path string, methods ...string) IngressRoute {
+		return IngressRoute{Backend: "shop", LogicalPath: path, AllowedMethods: methods}
 	}
-	other, err := ParseWithdrawal("gwi-shipment-list", []byte(good))
-	if err != nil || other.Hash == w.Hash {
-		t.Fatal("撤另一条意图，摘要应当不同")
+	served := map[string]Publication{
+		"shop":   {TargetID: "t", ReleaseRef: "r", Routes: []IngressRoute{route("/v1/a", "GET", "POST"), route("/v1/b", "POST"), route("/v2/c", "GET"), route("/v1x", "GET")}},
+		"closed": {TargetID: "t", ReleaseRef: "r", Routes: []IngressRoute{route("/v1/a", "GET")}},
+		"gone":   {TargetID: "t", ReleaseRef: "r", Routes: []IngressRoute{route("/v1/a", "GET")}},
 	}
-	for name, c := range map[string][2]string{
-		"缺 approval_ref": {strings.Replace(good, `"approval_ref":"APPROVAL-0002",`, "", 1), "schema"},
-		"代次是负数":          {strings.Replace(good, `:3}`, `:-1}`, 1), "schema"},
-		"多了一个字段":         {strings.Replace(good, `:3}`, `:3,"intent":{}}`, 1), "unknown_field"},
-		"键重复":            {strings.Replace(good, `:3}`, `:3,"target_id":"x"}`, 1), "duplicate_key"},
-	} {
-		if _, err := ParseWithdrawal("gwi-shipment-get", []byte(c[0])); codeOf(err) != c[1] {
-			t.Errorf("%s：得到 %q，想要 %q", name, codeOf(err), c[1])
-		}
+	base := IngressBase{backends: map[string]ingressBackend{
+		"shop": {Key: "shop", Fabric: &ingressScope{PathPrefixes: []string{"/v1"}, Methods: []string{"GET"}}}, "closed": {Key: "closed"}}}
+	got := base.Carry(served)
+	want := map[string]Publication{"shop": {TargetID: "t", ReleaseRef: "r", Routes: []IngressRoute{route("/v1/a", "GET")}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
 	}
-	if _, err := ParseWithdrawal("../x", []byte(good)); codeOf(err) != "schema" {
-		t.Errorf("路径里的编号没有核：%v", err)
+	if len(served["shop"].Routes) != 4 || len(served["shop"].Routes[0].AllowedMethods) != 2 {
+		t.Fatal("记着的那一套被改了")
 	}
-}
-
-func TestRouteIDOf(t *testing.T) {
-	if got := routeIDOf("gwi-myshop-get-order"); got != "myshop-get-order" {
-		t.Fatal(got)
-	}
-	long := "gwi-" + strings.Repeat("a", 90)
-	if got := routeIDOf(long); !reRouteID.MatchString(got) || got == routeIDOf(long+"b") {
-		t.Fatal(got)
+	base.backends["shop"] = ingressBackend{Key: "shop", Fabric: &ingressScope{PathPrefixes: []string{"/"}}}
+	if got := base.Carry(served); !reflect.DeepEqual(got["shop"], served["shop"]) {
+		t.Fatalf("范围没有收窄：%+v", got)
 	}
 }

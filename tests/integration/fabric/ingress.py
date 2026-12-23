@@ -1,9 +1,9 @@
-"""Loopback evidence for publishing and withdrawing INGRESS routes through gateway-fabric (ADR-0039).
+"""Loopback evidence for publishing an application's routes as a whole set into an INGRESS pool through gateway-fabric (ADR-0039).
 Not an acceptance pass.
 
 The pool gateway is the locked agentgateway 1.7.0 binary; gateway-fabric stages every candidate in a scratch
 container of the locked image, as on a host. There is no front, no limiter and no Gatekeeper: tests/integration/ingress
-covers those. The upstream is a TLS stand-in on the loopback.
+covers those. The upstream is a TLS stand-in on the loopback. All paths are synthetic.
 
     .venv/bin/python tests/integration/fabric/ingress.py
     .venv/bin/python tests/integration/fabric/ingress.py --control closed-backend
@@ -27,9 +27,10 @@ from jwt import encode as jwt_encode
 
 import run as base
 
-TARGET = "fabric-target:ingress-test"
-SHOP_HOST, HAND_HOST = "shop.idp.test", "hand.idp.test"
-SHOP_AUD, HAND_AUD = "shop-api", "hand-api"
+TARGET, OTHER_TARGET = "fabric-target:ingress-test", "fabric-target:ingress-other"
+# key -> (hostname, audience). `shop` has hand-written routes and is opened, `hand` is not opened, `big` is opened and has none.
+BACKENDS = {"shop": ("shop.idp.test", "shop-api"), "hand": ("hand.idp.test", "hand-api"), "big": ("big.idp.test", "big-api")}
+SHOP_AUD, HAND_AUD, BIG_AUD = "shop-api", "hand-api", "big-api"
 TOKENS = {}
 HITS = []
 HIT_LOCK = threading.Lock()
@@ -61,7 +62,7 @@ def issue_material():
         "x": base.b64_coord(numbers.x), "y": base.b64_coord(numbers.y),
     }]}), encoding="utf-8")
     now = int(time.time())
-    for audience in (SHOP_AUD, HAND_AUD):
+    for audience in (SHOP_AUD, HAND_AUD, BIG_AUD):
         TOKENS[audience] = jwt_encode(
             {"iss": base.ISSUER, "aud": audience, "sub": "caller-1", "tenant_id": "tenant-1", "exp": now + 3600, "nbf": now - 60},
             base.pem_key(sign), algorithm="ES256", headers={"kid": "suite", "typ": "JWT"})
@@ -73,22 +74,28 @@ def route(name, backend, path, *methods):
             "approval_ref": "HAND-0001", "expected_generation": 0, "transport": "HTTP", "policy_bundle_ref": "policy:ingress-standard-v1"}
 
 
-def pool_base(opened=True):
-    def backend(key, host, audience):
-        return {"key": key, "backend_service_ref": f"service:suite/{key}-api", "hostname": host, "audiences": [audience],
-                "caller_token": "STRIP", "upstream_host": base.UPSTREAM_NAME, "upstream_port": base.UPSTREAM,
-                "upstream_tls": "VERIFY_REQUIRED", "route_timeout": "5s", "max_request_body": "1m"}
-    shop, hand = backend("shop", SHOP_HOST, SHOP_AUD), backend("hand", HAND_HOST, HAND_AUD)
-    (shop if opened else hand)["fabric"] = {"path_prefixes": ["/v1"], "methods": ["GET", "HEAD", "POST"]}
+def pool_base(opened=("shop", "big")):
+    def backend(key):
+        host, audience = BACKENDS[key]
+        out = {"key": key, "backend_service_ref": f"service:suite/{key}-api", "hostname": host, "audiences": [audience],
+               "caller_token": "STRIP", "upstream_host": base.UPSTREAM_NAME, "upstream_port": base.UPSTREAM,
+               "upstream_tls": "VERIFY_REQUIRED", "route_timeout": "5s", "max_request_body": "1m"}
+        if key in opened:
+            out["fabric"] = {"path_prefixes": ["/v1"], "methods": ["GET", "HEAD", "POST"]}
+        return out
+    routes = [route("items-list", "shop", "/v1/items", "GET"), route("items-one", "shop", "/v1/items/{id}", "GET", "POST"),
+              route("ping", "hand", "/v1/ping", "GET")]
+    # A backend that is neither opened nor named by a route does not compile.
+    if "big" not in opened:
+        routes.append(route("big-ping", "big", "/v1/ping", "GET"))
     return {
         "traffic_class": "INGRESS",
         "pool": {"name": "ingress-test", "environment": "TEST", "listen_port": base.LISTEN, "bind_address": "127.0.0.1",
                  "admin_addr": f"127.0.0.1:{base.ADMIN}", "stats_addr": f"127.0.0.1:{base.STATS}", "readiness_addr": f"127.0.0.1:{base.READY}",
                  "readback_port": base.READBACK, "publisher_identity": base.PUBLISHER_ID, "tls_dir": "tls",
                  "jwt_issuer": base.ISSUER, "jwks_file": "tls/jwks.json"},
-        "backends": [shop, hand],
-        "routes": [route("items-list", "shop", "/v1/items", "GET"), route("items-one", "shop", "/v1/items/{id}", "GET", "POST"),
-                   route("ping", "hand", "/v1/ping", "GET")],
+        "backends": [backend(key) for key in BACKENDS],
+        "routes": routes,
     }
 
 
@@ -125,17 +132,17 @@ def start_upstream():
 
 
 def fabric_argv(*extra):
-    """run.py's arguments without the four that only an egress pool takes."""
+    """run.py's arguments without the ones only an egress pool takes."""
     argv = base.fabric_argv(base.WORK / "unused", base.WORK / "unused")
     out, skip = [], False
     for item in argv:
         if skip:
             skip = False
             continue
-        if item in ("--bindings", "--authz-policy-file", "--authz", "--authz-name"):
+        if item in ("--target-id", "--bindings", "--authz-policy-file", "--authz", "--authz-name"):
             skip = True
             continue
-        out.append(TARGET if item == base.TARGET else item)
+        out.append(item)
     return out + list(extra)
 
 
@@ -146,8 +153,9 @@ def start_fabric():
     base.wait_listen(proc, log, (base.FABRIC,), seconds=15)
 
 
-def call(method, path, host=SHOP_HOST, audience=SHOP_AUD):
+def call(method, path, backend="shop"):
     """The status the pool gives, and how many requests reached the stand-in meanwhile."""
+    host, audience = BACKENDS[backend]
     with HIT_LOCK:
         before = len(HITS)
     conn = http.client.HTTPConnection("127.0.0.1", base.LISTEN, timeout=8)
@@ -164,32 +172,55 @@ def call(method, path, host=SHOP_HOST, audience=SHOP_AUD):
         return status, len(HITS) - before
 
 
-def envelope(name, path, methods, generation, attempt=1, **overrides):
-    intent = {"intent_id": f"gwi-{name}", "gateway_pool": "ingress-test", "traffic_class": "INGRESS", "environment": "TEST",
-              "logical_path": path, "allowed_methods": methods, "public_hostname": SHOP_HOST, "backend_service_ref": "service:suite/shop-api",
-              "backend_key": "shop", "api_asset_ref": "apiasset:suite/shop/v1", "authz_profile": "public-oidc-jwt-v1",
-              "approval_ref": "APPROVAL-0001", "expected_generation": generation, "transport": "HTTP",
-              "policy_bundle_ref": "policy:ingress-standard-v1"}
-    intent.update(overrides)
-    return {"idempotency_key": f"pub-{name}-{attempt:08d}", "release_ref": f"fabric-release:{name}/{attempt}", "target_id": TARGET, "intent": intent}
+def entry(path, *methods):
+    return {"path": path, "methods": list(methods or ("GET",))}
 
 
-def withdraw(intent_id, generation, attempt=1, **overrides):
-    body = {"idempotency_key": f"wd-{intent_id}-{attempt:08d}", "release_ref": f"fabric-release:withdraw/{attempt}", "target_id": TARGET,
-            "approval_ref": "APPROVAL-0002", "expected_generation": generation, **overrides}
-    return base.fabric_request("POST", f"/v1/route-intents/{intent_id}/withdrawal", json.dumps(body))[:2]
+def set_body(n, generation, routes, backend="shop", ack=(), target=TARGET, **overrides):
+    route_set = {"gateway_pool": "ingress-test", "environment": "TEST", "public_hostname": BACKENDS[backend][0],
+                 "backend_service_ref": f"service:suite/{backend}-api", "api_asset_ref": f"apiasset:suite/{backend}/v1",
+                 "approval_ref": "APPROVAL-0001", "expected_generation": generation, "routes": list(routes)}
+    if ack:
+        route_set["acknowledged_closures"] = list(ack)
+    route_set.update(overrides)
+    return {"idempotency_key": f"fabric-op:{backend}:{n:08d}", "release_ref": f"fabric-release:{backend}/{n}", "target_id": target,
+            "route_set": route_set}
 
 
-def settle(intent_id, want, seconds=60):
-    """Wait for `want`: after a withdrawal the last publication's ACTIVE may still be what an early read shows."""
-    end = time.monotonic() + seconds
-    view = {}
+def post_set(body, backend="shop", cert="fabric-client"):
+    status, answer, _raw = base.fabric_request("POST", f"/v1/route-sets/{backend}", json.dumps(body), cert=cert)
+    return status, answer
+
+
+def view(backend="shop"):
+    status, answer, _raw = base.fabric_request("GET", f"/v1/route-sets/{backend}/status", timeout=10)
+    return status, answer
+
+
+def settle(body, backend="shop", seconds=60):
+    """The status once the publication `body` has an outcome."""
+    end, answer = time.monotonic() + seconds, {}
     while time.monotonic() < end:
-        _status, view = base.wait_state(intent_id, seconds=10)
-        if view.get("state") == want:
+        _status, answer = view(backend)
+        latest = answer.get("latest") or {}
+        if latest.get("idempotency_key") == body["idempotency_key"] and latest.get("state") in ("ACTIVE", "REVOKED", "REJECTED", "FAILED", "PARTIAL", "UNKNOWN"):
             break
-        time.sleep(0.2)
-    return view
+        time.sleep(0.05)
+    return answer
+
+
+def publish(results, what, body, backend="shop", want="ACTIVE"):
+    status, answer = post_set(body, backend)
+    results.check(f"{what}: 202 {'WITHDRAW_REQUESTED' if want == 'REVOKED' else 'DRAFT'}",
+                  status == 202 and answer.get("state") == ("WITHDRAW_REQUESTED" if want == "REVOKED" else "DRAFT"))
+    if status != 202:
+        results.note(what, {"status": status, "answer": answer})
+        return {}
+    got = settle(body, backend)
+    latest = got.get("latest") or {}
+    results.check(f"{what}: {want} with equal digests", latest.get("state") == want and bool(latest.get("desired_digest"))
+                  and latest.get("desired_digest") == latest.get("observed_digest"))
+    return got
 
 
 class Watch:
@@ -213,101 +244,169 @@ class Watch:
         self.thread.join(10)
 
 
-def run_suite(results):
-    ping = lambda: call("GET", "/v1/ping", HAND_HOST, HAND_AUD)
+PING = lambda: call("GET", "/v1/ping", "hand")  # noqa: E731
+FIRST = [entry("/v1/items"), entry("/v1/items/{itemId}"), entry("/v1/orders", "POST")]
+ACK = ["POST /v1/items/{id}"]
+BIG = [entry(path) for i in range(43) for path in (f"/v1/res{i}", f"/v1/res{i}/{{resId}}", f"/v1/res{i}/{{resId}}/parts")]
 
-    results.case("FI-01", "a hand-written pool: its routes serve, a path nobody published is 404")
+
+def rows():
+    return {(r["route_id"], tuple(r["allowed_methods"]), r["logical_path"]) for r in base.load_state()["ingress_taken"]["shop"]["routes"]}
+
+
+def run_suite(results):
+    results.case("FI-01", "a hand-written pool: its routes serve, the status says so")
     results.check("GET /v1/items, GET and POST /v1/items/{id}, and the other backend's /v1/ping are 200 and reach the stand-in",
-                  [call("GET", "/v1/items"), call("GET", "/v1/items/7"), call("POST", "/v1/items/7"), ping()] == [(200, 1)] * 4)
+                  [call("GET", "/v1/items"), call("GET", "/v1/items/7"), call("POST", "/v1/items/7"), PING()] == [(200, 1)] * 4)
     results.check("POST /v1/orders is 404 and does not reach it", call("POST", "/v1/orders") == (404, 0))
+    status, got = view()
+    results.check("status: HANDWRITTEN, two routes, generation 0, latest null",
+                  status == 200 and got == {"backend_key": "shop", "generation": 0, "latest": None,
+                                            "serving": {"source": "HANDWRITTEN", "release_ref": "", "target_id": "", "route_count": 2}})
+    results.check("no status for a backend that is not opened, or unknown", view("hand")[0] == 404 and view("nothing")[0] == 404)
     gateway = base.gateway_pid()
 
-    results.case("FI-02", "the first publication opens its route and loses none of the hand-written ones")
-    with Watch("GET", "/v1/items") as watch:
-        status, accepted, _raw = base.post_json(envelope("orders-create", "/v1/orders", ["POST"], 0))
-        view = settle("gwi-orders-create", "ACTIVE")
-    results.check("202 DRAFT, then ACTIVE with equal digests", status == 202 and accepted.get("state") == "DRAFT" and view.get("state") == "ACTIVE"
-                  and bool(view.get("desired_digest")) and view["desired_digest"] == view.get("observed_digest"))
-    results.check("POST /v1/orders is 200, GET /v1/orders is still 404", call("POST", "/v1/orders") == (200, 1) and call("GET", "/v1/orders") == (404, 0))
-    results.check("every hand-written route still serves", [call("GET", "/v1/items"), call("GET", "/v1/items/7"), call("POST", "/v1/items/7"), ping()] == [(200, 1)] * 4)
-    results.check("no request to a hand-written route failed during the switch", len(watch.statuses) > 20 and set(watch.statuses) == {200})
-    results.note("requests during the switch", len(watch.statuses))
+    results.case("FI-02", "the first set replaces the backend's hand-written routes; what it would close must be acknowledged")
+    before = base.config_sha()
+    status, answer = post_set(set_body(1, 0, FIRST))
+    results.check("422 handwritten_route_would_close, naming the hand-written path and method",
+                  status == 422 and answer.get("reason") == "handwritten_route_would_close" and answer.get("problem_count") == 1
+                  and answer.get("problems") == [{"reason": "handwritten_route_would_close", "path": "/v1/items/{id}", "method": "POST"}])
+    results.check("nothing changed", base.config_sha() == before and base.load_state()["generation"] == 0)
+    body = set_body(1, 0, FIRST, ack=ACK)  # the refused attempt did not take the key
+    with Watch("GET", "/v1/items") as watch, Watch("GET", "/v1/items/7") as item, Watch("GET", "/v1/ping", "hand") as other:
+        got = publish(results, "acknowledged", body)
+    results.check("serving: FABRIC, this release and target, three routes, generation 1", got.get("generation") == 1 and got.get("serving") ==
+                  {"source": "FABRIC", "release_ref": "fabric-release:shop/1", "target_id": TARGET, "route_count": 3})
+    results.check("POST /v1/orders is 200; the acknowledged POST /v1/items/7 is 404", call("POST", "/v1/orders") == (200, 1) and call("POST", "/v1/items/7") == (404, 0))
+    results.check("routes that stay never failed during the switch, nor did the other backend",
+                  all(len(w.statuses) > 20 and set(w.statuses) == {200} for w in (watch, item, other)))
+    results.note("requests during the switch", len(watch.statuses) + len(item.statuses) + len(other.statuses))
     results.check("the gateway process is the same one", base.gateway_pid() == gateway)
     state = base.load_state()
-    results.check("the hand-written routes of the opened backend are recorded as taken over",
-                  state.get("ingress_taken") == ["shop"] and [r["route_id"] for r in state["ingress_active"] if r.get("handwritten")] == ["hand-items-list", "hand-items-one"])
-    results.check("a finished record keeps no copy of the configuration", all(not r.get("gateway_yaml") for r in state["records"]))
+    names = {r[2]: r[0] for r in rows()}
+    results.check("the routes of the same shape keep the hand-written names",
+                  names["/v1/items"] == "hand-items-list" and names["/v1/items/{itemid}"] == "hand-items-one" and names["/v1/orders"].startswith("shop-v1-orders-"))
+    results.check("only this backend is taken over; a finished record keeps no copy of the configuration",
+                  list(state["ingress_taken"]) == ["shop"] and all(not r.get("gateway_yaml") and not r.get("new_taken") for r in state["records"]))
 
-    results.case("FI-03", "an intent for a hand-written route takes it over: same path shape, no gap, the method it does not name stays")
-    with Watch("GET", "/v1/items/7") as watch:
-        status, _accepted, _raw = base.post_json(envelope("items-get", "/v1/items/{item_id}", ["GET"], 1))
-        view = settle("gwi-items-get", "ACTIVE")
-    results.check("ACTIVE", status == 202 and view.get("state") == "ACTIVE")
-    results.check("GET /v1/items/7 never failed while it changed hands", len(watch.statuses) > 20 and set(watch.statuses) == {200})
-    results.check("POST /v1/items/7, still hand-written, serves", call("POST", "/v1/items/7") == (200, 1))
-    rows = {r["route_id"]: (r["allowed_methods"], bool(r.get("handwritten"))) for r in base.load_state()["ingress_active"]}
-    results.check("the active set says who owns what", rows.get("items-get") == (["GET"], False) and rows.get("hand-items-one") == (["POST"], True))
-
-    results.case("FI-04", "what the gateway did not open is refused with 422, and nothing changes")
+    results.case("FI-03", "a second set adds and drops in one publication; replay, and a set that changes nothing")
+    second = set_body(2, 1, [entry("/v1/items"), entry("/v1/items/{itemId}"), entry("/v1/invoices", "GET", "HEAD")])
+    with Watch("GET", "/v1/items/7") as watch, Watch("GET", "/v1/ping", "hand") as other:
+        publish(results, "second set", second)
+    results.check("the dropped route is 404, the new one 200", call("POST", "/v1/orders") == (404, 0) and call("GET", "/v1/invoices") == (200, 1))
+    results.check("the kept route and the other backend never failed", all(len(w.statuses) > 20 and set(w.statuses) == {200} for w in (watch, other)))
+    status, answer = post_set(second)
+    results.check("the same request again: the same 202, nothing done", status == 202 and answer.get("state") == "DRAFT" and base.load_state()["generation"] == 2
+                  and len(base.load_state()["records"]) == 2)
+    status, answer = post_set({**second, "release_ref": "fabric-release:shop/other"})
+    results.check("the same key with another body: 409 idempotency_key_reused", status == 409 and answer.get("reason") == "idempotency_key_reused")
     before = base.config_sha()
-    for label, reason, body in (
-        ("a path outside the prefixes", "path_not_opened", envelope("admin", "/admin/users", ["GET"], 2)),
-        ("a template in place of the prefix", "path_not_opened", envelope("any", "/{x}/users", ["GET"], 2)),
-        ("a method that is not opened", "method_not_opened", envelope("items-del", "/v1/items/{id}", ["DELETE"], 2)),
-        ("the backend that is not opened", "backend_not_opened_to_fabric", envelope(
-            "ping2", "/v1/ping2", ["GET"], 2, backend_key="hand", public_hostname=HAND_HOST, backend_service_ref="service:suite/hand-api")),
-        ("another backend's hostname", "backend_mismatch", envelope("steal", "/v1/steal", ["GET"], 2, public_hostname=HAND_HOST)),
-        ("a shape another intent holds", "route_taken_by_another_intent", envelope("items-get-2", "/v1/items/{other}", ["GET"], 2)),
-        ("another pool", "pool_mismatch", envelope("elsewhere", "/v1/x", ["GET"], 2, gateway_pool="ingress-test-b")),
-        ("an intent without backend_key", "schema", envelope("nokey", "/v1/x", ["GET"], 2, backend_key=None)),
+    same = set_body(3, 2, second["route_set"]["routes"])
+    got = publish(results, "a set that changes nothing", same)
+    results.check("accepted: serving names the new release, the configuration is byte for byte the same",
+                  got.get("serving", {}).get("release_ref") == "fabric-release:shop/3" and got.get("generation") == 3 and base.config_sha() == before)
+
+    results.case("FI-04", "what is wrong is refused, all at once, and nothing changes")
+    for label, reason, body, backend in (
+        ("another pool", "pool_mismatch", set_body(10, 3, FIRST, gateway_pool="ingress-test-b"), "shop"),
+        ("an unknown backend", "backend_unknown", set_body(11, 3, FIRST), "nothing"),
+        ("the backend that is not opened", "backend_not_opened_to_fabric", set_body(12, 3, [entry("/v1/a")], backend="hand"), "hand"),
+        ("another backend's hostname", "backend_mismatch", set_body(13, 3, FIRST, public_hostname=BACKENDS["hand"][0]), "shop"),
+        ("another target's backend", "backend_held_by_another_target", set_body(14, 3, FIRST, target=OTHER_TARGET), "shop"),
+        ("a missing member", "schema", {k: v for k, v in set_body(15, 3, FIRST).items() if k != "release_ref"}, "shop"),
     ):
-        if body["intent"].get("backend_key") is None:
-            del body["intent"]["backend_key"]
-        status, answer, _raw = base.post_json(body)
-        results.check(f"{label}: 422 {reason}", status == 422 and answer.get("reason") == reason)
+        status, answer = post_set(body, backend)
+        results.check(f"{label}: 422 {reason}", status == 422 and answer.get("reason") == reason and answer.get("problem_count") == 1)
         if answer.get("reason") != reason:
             results.note(label, {"status": status, "answer": answer})
-    results.check("a stale generation is 409", base.post_json(envelope("late", "/v1/late", ["GET"], 0))[0] == 409)
-    results.check("another workload's certificate is 401", base.fabric_request("POST", "/v1/route-intents/gwi-items-get/withdrawal", "{}", cert="other")[0] == 401)
-    results.check("the configuration did not change", base.config_sha() == before)
+    status, answer = post_set(set_body(16, 3, [entry("/admin"), entry("/{x}/users"), entry("/v1/a.{ext}"), entry("/v1/a", "DELETE"),
+                                                entry("/v1/b"), entry("/v1/b", "POST")]))
+    want = [("path_not_opened", "/admin", ""), ("path_not_opened", "/{x}/users", ""), ("path_not_expressible", "/v1/a.{ext}", ""),
+            ("method_not_opened", "/v1/a", "DELETE"), ("duplicate_route", "/v1/b", "")]
+    results.check("every problem of one set is listed", status == 422 and answer.get("problem_count") == 5
+                  and [(p["reason"], p["path"], p["method"]) for p in answer.get("problems", [])] == want)
+    status, answer = post_set(set_body(17, 0, FIRST))
+    results.check("a stale generation is 409", status == 409 and answer.get("reason") == "generation_conflict")
+    results.check("another workload's certificate is 401", post_set(set_body(18, 3, FIRST), cert="other")[0] == 401)
+    status, answer, _raw = base.post_json({"idempotency_key": "pub-single-intent-0001"})
+    results.check("POST /v1/route-intents is 422 use_route_sets", status == 422 and answer == {"error": "invalid", "reason": "use_route_sets"})
+    results.check("there is no withdrawal", base.fabric_request("POST", "/v1/route-intents/gwi-hand-items-list/withdrawal", "{}")[0] == 404)
+    results.check("the configuration and the generation did not change", base.config_sha() == before and base.load_state()["generation"] == 3)
 
-    results.case("FI-05", "a withdrawal closes the route it names and no other")
-    with Watch("GET", "/v1/items/7") as watch:
-        status, accepted = withdraw("gwi-orders-create", 2)
-        view = settle("gwi-orders-create", "REVOKED")
-    results.check("202 WITHDRAW_REQUESTED, then REVOKED", status == 202 and accepted.get("state") == "WITHDRAW_REQUESTED" and view.get("state") == "REVOKED")
-    results.check("POST /v1/orders is 404 and does not reach the application", call("POST", "/v1/orders") == (404, 0))
-    results.check("the other routes never failed", len(watch.statuses) > 20 and set(watch.statuses) == {200} and ping() == (200, 1))
-    results.check("the same request again answers the same and does nothing", withdraw("gwi-orders-create", 2) == (202, accepted) and base.load_state()["generation"] == 3)
-    status, answer = withdraw("gwi-orders-create", 3, attempt=2)
-    results.check("a second withdrawal is 409 intent_not_active", status == 409 and answer.get("reason") == "intent_not_active")
+    results.case("FI-05", "an empty set takes the application off the ingress and nothing else; a set brings it back")
+    with Watch("GET", "/v1/ping", "hand") as other:
+        got = publish(results, "empty set", set_body(4, 3, []), want="REVOKED")
+    results.check("serving: NONE, no route", got.get("serving") == {"source": "NONE", "release_ref": "fabric-release:shop/4", "target_id": TARGET, "route_count": 0})
+    results.check("every route of the application is 404", [call("GET", p) for p in ("/v1/items", "/v1/items/7", "/v1/invoices")] == [(404, 0)] * 3)
+    results.check("the other backend never failed", len(other.statuses) > 20 and set(other.statuses) == {200})
+    publish(results, "back to the first set, from another target (an empty set holds nothing)",
+            set_body(5, 4, FIRST, target=OTHER_TARGET))
+    results.check("its routes serve again", [call("GET", "/v1/items"), call("GET", "/v1/items/7"), call("POST", "/v1/orders")] == [(200, 1)] * 3)
 
-    results.case("FI-06", "after a restart the published set is still the set, whatever the base's hand-written routes now say")
+    results.case("FI-06", "restarts: in the middle of a publication, and with the pool's spec changed")
+    body = set_body(6, 5, [entry("/v1/items"), entry("/v1/restarted")], target=OTHER_TARGET)
+    status, _answer = post_set(body)
+    base.retire("fabric.log")  # killed
+    interrupted = base.load_state()["records"][-1]["state"]
     changed = pool_base()
     changed["routes"] = [r for r in changed["routes"] if r["backend"] == "hand"] + [route("sneaked", "shop", "/v1/sneaked", "GET")]
     write_base(changed)
     start_fabric()
-    status, _accepted, _raw = base.post_json(envelope("orders-create", "/v1/orders", ["POST"], 3, attempt=2))
-    view = settle("gwi-orders-create", "ACTIVE")
-    results.check("the withdrawn route can be published again", status == 202 and view.get("state") == "ACTIVE" and call("POST", "/v1/orders") == (200, 1))
-    results.check("a route written into the base by hand after the take-over is not served", call("GET", "/v1/sneaked") == (404, 0))
-    results.check("the routes taken over before still are", [call("GET", "/v1/items"), call("GET", "/v1/items/7"), call("POST", "/v1/items/7"), ping()] == [(200, 1)] * 4)
+    base.fabric_request("GET", "/v1/route-sets/shop/status")
+    got = settle(body)
+    results.note("state when gateway-fabric was killed", interrupted)
+    results.check("202, killed before an outcome, and ACTIVE after the restart",
+                  status == 202 and interrupted not in ("ACTIVE", "FAILED", "REJECTED") and (got.get("latest") or {}).get("state") == "ACTIVE")
+    results.check("the published set is still the set; a route written into the spec by hand is not served",
+                  call("GET", "/v1/restarted") == (200, 1) and call("GET", "/v1/sneaked") == (404, 0))
 
-    results.case("FI-07", "a taken-over hand-written route can be withdrawn too")
-    status, _accepted = withdraw("gwi-hand-items-list", 4)
-    view = settle("gwi-hand-items-list", "REVOKED")
-    results.check("REVOKED, and GET /v1/items is 404 while /v1/items/7 serves",
-                  status == 202 and view.get("state") == "REVOKED" and call("GET", "/v1/items") == (404, 0) and call("GET", "/v1/items/7") == (200, 1))
+    results.case("FI-07", f"{len(BIG)} routes in one publication")
+    with Watch("GET", "/v1/items") as watch, Watch("GET", "/v1/ping", "hand") as other:
+        start = time.monotonic()
+        got = publish(results, f"{len(BIG)} routes", set_body(1, 6, BIG, backend="big"), backend="big")
+        seconds = time.monotonic() - start
+    results.note("seconds from POST to ACTIVE", round(seconds, 2))
+    base.say(f"    {len(BIG)} routes: {seconds:.2f} s from POST to ACTIVE")
+    results.check("route_count is 129", got.get("serving", {}).get("route_count") == 129 == len(BIG))
+    paths = [e["path"].replace("{resId}", "42") for e in BIG]
+    results.check("every one of them serves", [call("GET", p, "big") for p in paths] == [(200, 1)] * len(BIG))
+    results.check("no other backend's request failed meanwhile", all(len(w.statuses) > 20 and set(w.statuses) == {200} for w in (watch, other)))
 
-    results.case("FI-08", "gateway-fabric does not start with the wrong flags for its pool")
-    proc = subprocess.run(base.fabric_argv(base.WORK / "unused", base.WORK / "unused"), cwd=base.WORK, env=base.go_env(), capture_output=True, text=True, timeout=20)
-    results.check("the egress flags with an ingress base: exit 1 and a plain reason", proc.returncode == 1 and "is an ingress pool: it takes no --bindings" in proc.stderr)
+    results.case("FI-08", "the scope is narrowed in the spec: what is outside closes with the next publication, whichever backend it is for")
+    narrowed = pool_base()
+    narrowed["backends"][0]["fabric"]["path_prefixes"] = ["/v1/items"]
+    write_base(narrowed)
+    start_fabric()
+    results.check("before it, everything still serves", [call("GET", "/v1/items"), call("GET", "/v1/restarted")] == [(200, 1)] * 2 and view()[1]["serving"]["route_count"] == 2)
+    publish(results, "another backend publishes", set_body(2, 7, BIG[:2], backend="big"), backend="big")
+    results.check("the route outside is closed, the one inside serves", call("GET", "/v1/restarted") == (404, 0) and call("GET", "/v1/items") == (200, 1))
+    serving = view()[1]["serving"]
+    results.check("the status counts what really serves, under the same release", serving["route_count"] == 1 and serving["release_ref"] == "fabric-release:shop/6")
+
+    results.case("FI-09", "the scope is taken out of the spec: the backend's hand-written routes serve again")
+    closed = pool_base(opened=("big",))
+    write_base(closed)
+    start_fabric()
+    results.check("no status for it any more", view()[0] == 404)
+    publish(results, "another backend publishes", set_body(3, 8, BIG[:1], backend="big"), backend="big")
+    results.check("the hand-written routes of the closed backend serve, Fabric's do not",
+                  call("POST", "/v1/items/7") == (200, 1) and call("GET", "/v1/items") == (200, 1) and call("GET", "/v1/restarted") == (404, 0))
+    results.check("its published set is forgotten", list(base.load_state()["ingress_taken"]) == ["big"])
+
+    results.case("FI-10", "gateway-fabric does not start with the wrong flags for its pool")
+    for label, argv, text in (
+        ("the egress flags with an ingress base", base.fabric_argv(base.WORK / "unused", base.WORK / "unused"), "is an ingress pool: it takes no --bindings"),
+        ("--target-id with an ingress base", fabric_argv("--target-id", TARGET), "takes no --target-id. Every publication names its target"),
+    ):
+        proc = subprocess.run(argv, cwd=base.WORK, env=base.go_env(), capture_output=True, text=True, timeout=20)
+        results.check(f"{label}: exit 1 and a plain reason", proc.returncode == 1 and text in proc.stderr)
 
 
 def run_control(results):
     results.case("control-closed-backend", "FI-02 must fail when the backend is not opened to Fabric in the pool's own spec")
     before = base.config_sha()
-    status, answer, _raw = base.post_json(envelope("orders-create", "/v1/orders", ["POST"], 0))
+    status, answer = post_set(set_body(1, 0, FIRST, ack=ACK))
     results.check("422 backend_not_opened_to_fabric", status == 422 and answer.get("reason") == "backend_not_opened_to_fabric")
     results.check("the route is not open and the configuration did not change", call("POST", "/v1/orders") == (404, 0) and base.config_sha() == before)
 
@@ -325,7 +424,7 @@ def prepare(opened):
     for name in ("state", "history", "staging-work"):
         base.mkdir0700(base.WORK / name)
     issue_material()
-    write_base(pool_base(opened))
+    write_base(pool_base(("shop", "big") if opened else ("big",)))
     base.build("./cmd/gateway-control", base.WORK / "gateway-control")
     base.build("./cmd/gateway-fabric", base.WORK / "gateway-fabric")
     compile_initial()
@@ -336,7 +435,7 @@ def prepare(opened):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Ingress publication loopback evidence. Not an acceptance pass.")
+    parser = argparse.ArgumentParser(description="Ingress route-set loopback evidence. Not an acceptance pass.")
     parser.add_argument("--control", choices=("closed-backend",), help="negative control; not part of the default run")
     args = parser.parse_args()
     atexit.register(base.cleanup)

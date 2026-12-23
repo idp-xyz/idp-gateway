@@ -28,38 +28,48 @@ def fields(source, struct):
 
 
 class FabricOpenAPI(unittest.TestCase):
-    def test_only_the_three_paths(self):
-        paths = {"/v1/route-intents", "/v1/route-intents/{intent_id}/status", "/v1/route-intents/{intent_id}/withdrawal"}
+    def test_only_these_paths(self):
+        paths = {"/v1/route-intents", "/v1/route-intents/{intent_id}/status", "/v1/route-sets/{backend_key}", "/v1/route-sets/{backend_key}/status"}
         self.assertEqual(set(DOC["paths"]), paths)
         for path in paths:
             self.assertIn(f'"{path}"', HANDLER)
 
-    def test_withdrawal_body_matches_the_document(self):
-        schema = DOC["components"]["schemas"]["RouteWithdrawal"]
-        source = (ROOT / "internal/fabricpub/domain/ingress.go").read_text(encoding="utf-8")
-        listed = re.search(r"withdrawalFields = map\[string\]struct\{\}\{(.*?)\n\}", source, re.S).group(1)
-        self.assertEqual(set(re.findall(r'"([a-z_]+)"', listed)), set(schema["properties"]))
-        self.assertEqual(set(schema["required"]), set(schema["properties"]))
-        publication = DOC["components"]["schemas"]["RoutePublicationIntent"]["properties"]
+    def test_route_set_body_matches_the_document(self):
+        source = (ROOT / "internal/fabricpub/domain/routeset.go").read_text(encoding="utf-8")
+        schemas = DOC["components"]["schemas"]
+        for name, schema, optional in (("setBodyFields", "RouteSetPublication", set()), ("setFields", "RouteSet", {"acknowledged_closures"}),
+                                       ("setRouteFields", "RouteSetRoute", set())):
+            listed = re.search(rf"{name}\s*=\s*\[\]string\{{(.*?)\}}", source).group(1)
+            self.assertEqual(set(re.findall(r'"([a-z_]+)"', listed)), set(schemas[schema]["properties"]), schema)
+            self.assertEqual(set(schemas[schema]["required"]), set(schemas[schema]["properties"]) - optional, schema)
+            self.assertFalse(schemas[schema]["additionalProperties"])
         for shared in ("idempotency_key", "release_ref", "target_id"):
             for rule in ("minLength", "maxLength", "pattern"):
-                self.assertEqual(schema["properties"][shared].get(rule), publication[shared].get(rule), shared)
-        accepted = lambda path: DOC["paths"][path]["post"]["responses"]["202"]["content"]["application/json"]["schema"]
-        self.assertEqual(accepted("/v1/route-intents/{intent_id}/withdrawal")["required"], accepted("/v1/route-intents")["required"])
+                self.assertEqual(schemas["RouteSetPublication"]["properties"][shared].get(rule),
+                                 schemas["RoutePublicationIntent"]["properties"][shared].get(rule), shared)
+        order = (ROOT / "internal/fabricpub/domain/routeset.go").read_text(encoding="utf-8").split("var methodOrder = []string{", 1)[1].split("}", 1)[0]
+        self.assertEqual(set(re.findall(r'"([A-Z]+)"', order)), set(schemas["RouteSetRoute"]["properties"]["methods"]["items"]["enum"]))
 
-    def test_ingress_intent_fields_match_the_schema(self):
-        """What gateway-fabric accepts for INGRESS is what the RouteIntent schema allows for INGRESS."""
-        import json
-        schema = json.loads((ROOT / "contracts/gateway/route-intent.schema.json").read_text(encoding="utf-8"))
-        branch = next(b for b in schema["oneOf"] if b["properties"]["traffic_class"]["const"] == "INGRESS")
-        egress_only = {name for item in schema["$defs"]["carries_egress_only_field"]["anyOf"] for name in item["required"]}
-        banned = egress_only | {name for item in branch["not"]["anyOf"] for name in item.get("required", [])}
-        source = (ROOT / "internal/fabricpub/domain/ingress.go").read_text(encoding="utf-8")
-        listed = re.search(r"ingressIntentFields = map\[string\]struct\{\}\{(.*?)\n\}", source, re.S).group(1)
-        accepted = set(re.findall(r'"([a-z_]+)"', listed))
-        self.assertEqual(accepted & banned, set())
-        self.assertTrue(set(schema["required"]) | set(branch["required"]) <= accepted, (set(schema["required"]) | set(branch["required"])) - accepted)
-        self.assertTrue(accepted <= set(schema["properties"]), accepted - set(schema["properties"]))
+    def test_every_reason_of_a_refused_set_is_in_the_document(self):
+        source = "".join((ROOT / "internal/fabricpub" / name).read_text(encoding="utf-8")
+                         for name in ("domain/routeset.go", "application/routeset.go", "application/service.go"))
+        sent = set(re.findall(r'add\("([a-z_]+)"', source)) | {"schema", "compile_refused"}
+        self.assertEqual(sent, set(DOC["components"]["schemas"]["RouteSetReason"]["enum"]))
+
+    def test_route_set_answers_match_the_document(self):
+        schemas = DOC["components"]["schemas"]
+        status = schemas["RouteSetStatus"]
+        accepted = DOC["paths"]["/v1/route-sets/{backend_key}"]["post"]["responses"]["202"]["content"]["application/json"]["schema"]
+        domain = (ROOT / "internal/fabricpub/domain/routeset.go").read_text(encoding="utf-8")
+        for struct, schema, source in (("setAcceptedBody", accepted, HANDLER), ("setStatusBody", status, HANDLER),
+                                       ("servingBody", status["properties"]["serving"], HANDLER),
+                                       ("latestBody", status["properties"]["latest"]["oneOf"][1], HANDLER),
+                                       ("setRefusedBody", schemas["RouteSetRefusal"], HANDLER),
+                                       ("Problem", schemas["RouteSetRefusal"]["properties"]["problems"]["items"], domain)):
+            sent = fields(source, struct)
+            self.assertEqual(set(sent), set(schema["properties"]), struct)
+            self.assertEqual(set(sent), set(schema["required"]), struct)
+            self.assertFalse(any(sent.values()), struct)
 
     def test_response_fields_match_the_document(self):
         accepted = DOC["paths"]["/v1/route-intents"]["post"]["responses"]["202"]["content"]["application/json"]["schema"]

@@ -28,6 +28,8 @@ const ingressLimiterPath = "/v1/limit"
 // 不收 0（nginx 里 0 是不限）也不收 g：「没人选过」正是这个字段要消灭的状态。
 var reIngressMaxRequestBody = regexp.MustCompile(`^([1-9][0-9]{0,2}k|([1-9]|[1-5][0-9]|6[0-4])m)$`)
 
+var reIngressPolicyBundle = regexp.MustCompile(`^policy:[a-z0-9][a-z0-9._/-]{2,127}$`)
+
 // 入口路由名与契约的 route_id 相同。多个方法时再加小写方法，那个名字可以更长。
 var reIngressRouteID = regexp.MustCompile(`^[a-z][a-z0-9-]{2,63}$`)
 
@@ -189,6 +191,9 @@ type IngressBackend struct {
 type IngressFabric struct {
 	PathPrefixes []string `json:"path_prefixes"`
 	Methods      []string `json:"methods,omitempty"`
+	// Fabric 发布的路由带的授权档和策略包；不写用缺省（public-oidc-jwt-v1、policy:ingress-standard-v1）。
+	AuthzProfile    string `json:"authz_profile,omitempty"`
+	PolicyBundleRef string `json:"policy_bundle_ref,omitempty"`
 }
 
 // IngressRoute 是一条入口路由。公开主机名不在这里，它跟着 backend 指名的那个后端。
@@ -509,6 +514,12 @@ func (f *IngressFabric) problems() []string {
 		return nil
 	}
 	var out []string
+	if f.AuthzProfile != "" && (len(f.AuthzProfile) < 3 || len(f.AuthzProfile) > 100) {
+		out = append(out, "fabric.authz_profile must be 3 to 100 characters")
+	}
+	if f.PolicyBundleRef != "" && !reIngressPolicyBundle.MatchString(f.PolicyBundleRef) {
+		out = append(out, "fabric.policy_bundle_ref must match ^policy:[a-z0-9][a-z0-9._/-]{2,127}$")
+	}
 	if len(f.PathPrefixes) == 0 {
 		out = append(out, "fabric.path_prefixes must not be empty; / opens every path")
 	}

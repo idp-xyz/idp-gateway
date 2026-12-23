@@ -25,10 +25,9 @@ type State struct {
 	Idempotency map[string]Idempotency  `json:"idempotency"`
 	Active      []domain.AcceptedIntent `json:"active"`
 
-	// 入口池用下面两项，不用 Active（ADR-0039）。IngressActive 是划给 Fabric 的那些后端现在有的路由；
-	// IngressTaken 是已经从手写规格接手过的后端：不在里面的，路由还从规格里读。出站池的文件里没有它们。
-	IngressActive []domain.ActiveRoute `json:"ingress_active,omitempty"`
-	IngressTaken  []string             `json:"ingress_taken,omitempty"`
+	// 入口池用这一项，不用 Active（ADR-0039）：按后端记由 Fabric 发布、现在生效的那一套（目标、发布引用、路由；空的一套也记）。
+	// 不在里面的后端还走手写规格。出站池的文件里没有它。
+	IngressTaken map[string]domain.Publication `json:"ingress_taken,omitempty"`
 }
 
 // Normalize 把缺了的集合补成空的，免得调用方再判 nil。
@@ -73,10 +72,11 @@ type Record struct {
 	NewActive       []domain.AcceptedIntent `json:"new_active,omitempty"`
 	CreatedUnixNano int64                   `json:"created_unix_nano"`
 
-	// Withdraw 为真：这一条是撤下，不是发布。NewIngress、NewTaken 是它生效之后入口池的 IngressActive、IngressTaken。
-	Withdraw   bool                 `json:"withdraw,omitempty"`
-	NewIngress []domain.ActiveRoute `json:"new_ingress,omitempty"`
-	NewTaken   []string             `json:"new_taken,omitempty"`
+	// 下面几项只有入口池的整套发布有。Revoke 为真：发布的是空的一套，状态走撤下那几个词。
+	// NewTaken 是生效之后的 IngressTaken：编进这份配置的每一套。
+	TargetID string                        `json:"target_id,omitempty"`
+	Revoke   bool                          `json:"revoke,omitempty"`
+	NewTaken map[string]domain.Publication `json:"new_taken,omitempty"`
 }
 
 // Idempotency 把一把键绑在第一次收下的正文上。

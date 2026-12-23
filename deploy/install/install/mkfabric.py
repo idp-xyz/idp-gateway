@@ -4,13 +4,16 @@
     mkfabric.py base      --spec 编译规格 --policy authz/policy.json --issuer 签发者 --caller-host 调用方主机名 --out pool-base.json
     mkfabric.py bindings  --spec 编译规格 --workload-id 网关身份 [--signer-ref signer:…] --out bindings.json
     mkfabric.py check     --snapshot 手写快照 --policy authz/policy.json --compiled-gateway 编出的 yaml --compiled-policy 编出的登记表
-    mkfabric.py ingress   <pool-base.json>             入口池：核对有后端交给 Fabric，并列出每一个（ADR-0039）
+    mkfabric.py ingress   <pool-base.json> [--state state.json]   入口池：核对有后端交给 Fabric，并列出每一个（ADR-0039）；
+                                                       给了状态文件，再列出 Fabric 发布过而现在不在开放范围里的路由
+    mkfabric.py ingress-target --spec 入口规格 --out 文件   入口池：贴进 Fabric 登记目标用的那一段，只有交给 Fabric 的后端；
+                                                       不含密钥和应用的地址。读运维者自己写的规格就行（layout 之前）
     mkfabric.py open      <state.json>                 打印还没有结局的记录条数（0 才算没有在途的发布）
-    mkfabric.py unit      --pool-name … --root … --user … --group … --listen … --target-id … --identity …
+    mkfabric.py unit      --pool-name … --root … --user … --group … --listen … [--target-id …] --identity …
                           --readback-port … [--authz-port …] --staging-image … --staging-port …
                           [--ops-listen host:port --ops-client-ca 文件 --ops-identity URI]   → 标准输出是单元
                           --ops-*（ADR-0032 决策 10）三项一起给才开状态口；不给就一字不加
-                          --authz-port 不给就是入口池：不带 --bindings 和 --authz*（ADR-0039）
+                          --authz-port 不给就是入口池：不带 --target-id、--bindings 和 --authz*（ADR-0039）
 
 池的输入是 deploy/providers/<承运商>/compile-spec.json（样例值）加本机的值：签发者、调用方主机名来自 site.env，
 租户、客户端和账户来自这个池已经在用的 authz/policy.json。这样编出来的登记表和那份文件里的行是同一批行，
@@ -176,6 +179,37 @@ def opened_backends(spec):
     return lines
 
 
+def outside_scope(spec, state):
+    """Fabric 发布过、现在开放的范围之外的路由：随 Fabric 的下一次发布（哪个后端都算）关掉。规则与 gateway-fabric 的 Carry 相同。"""
+    out = []
+    for b in spec['backends']:
+        if not b.get('fabric'):
+            continue
+        prefixes, methods = b['fabric']['path_prefixes'], b['fabric'].get('methods') or []
+        for r in (state.get('ingress_taken') or {}).get(b['key'], {}).get('routes') or []:
+            path = r['logical_path'].rstrip('/')
+            inside = any(p == '/' or path == p or path.startswith(p + '/') for p in prefixes)
+            closed = [m for m in r['allowed_methods'] if not inside or (methods and m not in methods)]
+            if closed:
+                out.append(f"{b['key']}：{' '.join(closed)} {r['logical_path']}")
+    return out
+
+
+def ingress_target(spec):
+    """贴进 Fabric 的那一段：池名、环境和每个交给 Fabric 的后端。methods 空列表表示方法都开放。"""
+    opened_backends(spec)  # 不是入口规格、一个后端也没开放，在这里拒绝
+    return {
+        'format': 'idp-ingress-target/v1',
+        'gateway_pool': spec['pool']['name'],
+        'gateway_environment': spec['pool']['environment'],
+        'backends': [{'backend_key': b['key'], 'public_hostname': b['hostname'], 'backend_service_ref': b['backend_service_ref'],
+                      'path_prefixes': b['fabric']['path_prefixes'], 'methods': b['fabric'].get('methods') or [],
+                      'handwritten_routes': [{'path': r['logical_path'], 'methods': r['allowed_methods']}
+                                             for r in spec['routes'] if r['backend'] == b['key']]}
+                     for b in spec['backends'] if b.get('fabric')],
+    }
+
+
 def open_records(state):
     return sum(1 for r in state.get('records', []) if r.get('state') not in TERMINAL)
 
@@ -224,7 +258,8 @@ OPS_FLAGS = ('ops-listen', 'ops-client-ca', 'ops-identity')
 # 状态口跟在 ExecStart 的最后一行后面；用的是 --tls-cert/--tls-key 那一张服务端证书（gateway-fabric 的 ops.go）。
 _LAST = '--staging-container-port 8443\nRestart=always\n'
 # 入口池的 gateway-fabric 不带的几项（给了它不肯起来）。
-_EGRESS_ONLY = (' --bindings {root}/fabric/bindings.json',
+_EGRESS_ONLY = ('    --target-id {target} \\\n',
+                ' --bindings {root}/fabric/bindings.json',
                 '    --authz-policy-file {root}/authz/policy/policy.json --authz 127.0.0.1:{authz_port} --authz-name gatekeeper.idp.test \\\n')
 
 
@@ -240,12 +275,13 @@ def main(argv=None):
     p = sub.add_parser('check')
     for k in ('snapshot', 'policy', 'compiled-gateway', 'compiled-policy'):
         p.add_argument('--' + k, required=True)
-    p = sub.add_parser('ingress'); p.add_argument('base')
+    p = sub.add_parser('ingress'); p.add_argument('base'); p.add_argument('--state', default='')
+    p = sub.add_parser('ingress-target'); p.add_argument('--spec', required=True); p.add_argument('--out', required=True)
     p = sub.add_parser('open'); p.add_argument('state')
     p = sub.add_parser('unit')
-    for k in ('pool-name', 'root', 'user', 'group', 'listen', 'target-id', 'identity', 'readback-port', 'staging-image', 'staging-port'):
+    for k in ('pool-name', 'root', 'user', 'group', 'listen', 'identity', 'readback-port', 'staging-image', 'staging-port'):
         p.add_argument('--' + k, required=True)
-    p.add_argument('--authz-port', default='')
+    p.add_argument('--authz-port', default=''); p.add_argument('--target-id', default='')
     for k in OPS_FLAGS:
         p.add_argument('--' + k, default='')
     a = ap.parse_args(argv)
@@ -274,17 +310,27 @@ def main(argv=None):
         elif a.cmd == 'ingress':
             for line in opened_backends(_load(a.base)):
                 print('交给 Fabric 的后端', line)
+            outside = outside_scope(_load(a.base), _load(a.state)) if a.state else []
+            if outside:
+                print(f'注意：Fabric 发布过的路由有 {len(outside)} 条不在现在开放的范围里，随 Fabric 的下一次发布关掉（发布哪个后端都算）：')
+                for line in outside:
+                    print('  -', line)
+        elif a.cmd == 'ingress-target':
+            _write(a.out, ingress_target(_load(a.spec)))
+            print('ingress-target:', a.out)
         elif a.cmd == 'open':
             print(open_records(_load(a.state)))
         elif a.cmd == 'unit':
             root = a.root.rstrip('/')
             assert os.path.isabs(root), '--root 要是绝对路径'
+            if bool(a.authz_port) != bool(a.target_id):
+                raise Refused('--target-id 与 --authz-port 只给出站池，两个一起给：入口池的每次发布自己说目标（ADR-0039）')
             unit = UNIT.format(name=a.pool_name, root=root, user=a.user, group=a.group, listen=a.listen, target=a.target_id,
                                identity=a.identity, authz_port=a.authz_port, readback=a.readback_port,
                                image=a.staging_image, staging_port=a.staging_port)
             if not a.authz_port:
                 for part in _EGRESS_ONLY:
-                    part = part.format(root=root, authz_port='')
+                    part = part.format(root=root, authz_port='', target=a.target_id)
                     assert unit.count(part) == 1, 'UNIT 里只给出站池的几项变了，这里要跟着改'
                     unit = unit.replace(part, '')
             ops = [getattr(a, k.replace('-', '_')) for k in OPS_FLAGS]

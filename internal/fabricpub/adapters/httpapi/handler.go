@@ -1,4 +1,4 @@
-// Package httpapi 实现 Fabric 发布意图的三个路径。
+// Package httpapi 实现 Fabric 的发布路径：出站池的单条意图，入口池的整套路由（ADR-0039）。
 // 契约是 contracts/fabric/route-publication-intent.openapi.yaml。
 package httpapi
 
@@ -9,9 +9,11 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 
 	"go.idp.xyz/idp-gateway/internal/fabricpub/application"
+	"go.idp.xyz/idp-gateway/internal/fabricpub/domain"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls"
 )
 
@@ -20,8 +22,10 @@ const (
 	PathSubmit = "/v1/route-intents"
 	// PathStatus 是 GET 查询一条意图的路径，写在这里好跟契约对照。
 	PathStatus = "/v1/route-intents/{intent_id}/status"
-	// PathWithdraw 是 POST 撤下一条意图的路径（ADR-0039，只有入口池支持）。
-	PathWithdraw = "/v1/route-intents/{intent_id}/withdrawal"
+	// PathRouteSet 是 POST 发布一个后端整套路由的路径（只有入口池有）。
+	PathRouteSet = "/v1/route-sets/{backend_key}"
+	// PathRouteSetStatus 是 GET 查一个后端状态的路径。
+	PathRouteSetStatus = "/v1/route-sets/{backend_key}/status"
 
 	maxBody = 1 << 20
 )
@@ -29,8 +33,11 @@ const (
 // API 是处理器要的应用服务。*application.Service 满足它。
 type API interface {
 	Submit(ctx context.Context, rawBody []byte) (application.SubmitResult, error)
-	Withdraw(ctx context.Context, intentID string, rawBody []byte) (application.SubmitResult, error)
 	Status(ctx context.Context, intentID string) (application.StatusView, bool, error)
+	// Ingress 报告这是不是入口池：整套路径只有入口池有，出站池上是 404。
+	Ingress() bool
+	SubmitRouteSet(ctx context.Context, backendKey string, rawBody []byte) (application.RouteSetResult, error)
+	RouteSetStatus(ctx context.Context, backendKey string) (application.RouteSetView, bool, error)
 }
 
 type handler struct {
@@ -52,6 +59,46 @@ type statusBody struct {
 	DesiredDigest  string `json:"desired_digest"`
 	ObservedDigest string `json:"observed_digest"`
 	State          string `json:"state"`
+}
+
+// setAcceptedBody 是整套发布的 202。
+type setAcceptedBody struct {
+	BackendKey string `json:"backend_key"`
+	ReleaseRef string `json:"release_ref"`
+	State      string `json:"state"`
+}
+
+type servingBody struct {
+	Source     string `json:"source"`
+	ReleaseRef string `json:"release_ref"`
+	TargetID   string `json:"target_id"`
+	RouteCount int    `json:"route_count"`
+}
+
+type latestBody struct {
+	IdempotencyKey string `json:"idempotency_key"`
+	ReleaseRef     string `json:"release_ref"`
+	TargetID       string `json:"target_id"`
+	State          string `json:"state"`
+	DesiredDigest  string `json:"desired_digest"`
+	ObservedDigest string `json:"observed_digest"`
+	ReceivedAt     string `json:"received_at"`
+}
+
+// setStatusBody 是整套状态的 200；从没发布过时 latest 是 null。
+type setStatusBody struct {
+	BackendKey string      `json:"backend_key"`
+	Generation int         `json:"generation"`
+	Serving    servingBody `json:"serving"`
+	Latest     *latestBody `json:"latest"`
+}
+
+// setRefusedBody 是整套发布的 422。
+type setRefusedBody struct {
+	Error        string           `json:"error"`
+	Reason       string           `json:"reason"`
+	Problems     []domain.Problem `json:"problems"`
+	ProblemCount int              `json:"problem_count"`
 }
 
 type errorBody struct {
@@ -77,48 +124,110 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == PathSubmit {
-		h.accept(w, r, h.api.Submit)
+		h.accept(w, r)
 		return
 	}
-	if id, ok := intentID(r.URL.Path, "/status"); ok {
+	if id, ok := segment(r.URL.Path, "/v1/route-intents/", "/status"); ok {
 		h.status(w, r, id)
 		return
 	}
-	if id, ok := intentID(r.URL.Path, "/withdrawal"); ok {
-		h.accept(w, r, func(ctx context.Context, body []byte) (application.SubmitResult, error) {
-			return h.api.Withdraw(ctx, id, body)
-		})
-		return
+	if h.api.Ingress() {
+		if key, ok := segment(r.URL.Path, "/v1/route-sets/", "/status"); ok {
+			h.setStatus(w, r, key)
+			return
+		}
+		if key, ok := segment(r.URL.Path, "/v1/route-sets/", ""); ok {
+			h.acceptSet(w, r, key)
+			return
+		}
 	}
 	writeJSON(w, http.StatusNotFound, errorBody{Error: "not_found"})
 }
 
-// accept 收下一次发布或撤下：两者的正文上限、应答和报错相同。
-func (h *handler) accept(w http.ResponseWriter, r *http.Request, call func(context.Context, []byte) (application.SubmitResult, error)) {
+// readBody 读 POST 的正文；读不了时 reason 说为什么。方法不对时自己答了 405，ok 为假。
+func readBody(w http.ResponseWriter, r *http.Request) (body []byte, reason string, ok bool) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeJSON(w, http.StatusMethodNotAllowed, errorBody{Error: "method_not_allowed"})
-		return
+		return nil, "", false
 	}
 	if r.ContentLength > maxBody {
-		writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: "invalid", Reason: "body_too_large"})
-		return
+		return nil, "body_too_large", true
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if err != nil {
-		writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: "invalid", Reason: "body_unreadable"})
-		return
+		return nil, "body_unreadable", true
 	}
 	if len(body) > maxBody {
-		writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: "invalid", Reason: "body_too_large"})
+		return nil, "body_too_large", true
+	}
+	return body, "", true
+}
+
+func (h *handler) accept(w http.ResponseWriter, r *http.Request) {
+	body, reason, ok := readBody(w, r)
+	if !ok {
 		return
 	}
-	result, err := call(r.Context(), body)
+	if reason != "" {
+		writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: "invalid", Reason: reason})
+		return
+	}
+	result, err := h.api.Submit(r.Context(), body)
 	if err != nil {
 		writeCallError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, acceptedBody{IntentID: result.IntentID, ReleaseRef: result.ReleaseRef, State: string(result.State)})
+}
+
+func (h *handler) acceptSet(w http.ResponseWriter, r *http.Request, backendKey string) {
+	body, reason, ok := readBody(w, r)
+	if !ok {
+		return
+	}
+	if reason != "" {
+		// 整套的 422 只有一种形状；正文读不成或超限就是不合格式。
+		writeJSON(w, http.StatusUnprocessableEntity, setRefusedBody{Error: "invalid", Reason: "schema",
+			Problems: []domain.Problem{{Reason: "schema"}}, ProblemCount: 1})
+		return
+	}
+	result, err := h.api.SubmitRouteSet(r.Context(), backendKey, body)
+	if err != nil {
+		var call *application.CallError
+		if errors.As(err, &call) && call.Status == http.StatusUnprocessableEntity {
+			writeJSON(w, http.StatusUnprocessableEntity, setRefusedBody{Error: "invalid", Reason: safeReason(call.Reason),
+				Problems: call.Problems, ProblemCount: call.ProblemCount})
+			return
+		}
+		writeCallError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, setAcceptedBody{BackendKey: result.BackendKey, ReleaseRef: result.ReleaseRef, State: string(result.State)})
+}
+
+func (h *handler) setStatus(w http.ResponseWriter, r *http.Request, backendKey string) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeJSON(w, http.StatusMethodNotAllowed, errorBody{Error: "method_not_allowed"})
+		return
+	}
+	view, found, err := h.api.RouteSetStatus(r.Context(), backendKey)
+	if err != nil {
+		writeCallError(w, err)
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusNotFound, errorBody{Error: "not_found"})
+		return
+	}
+	body := setStatusBody{BackendKey: view.BackendKey, Generation: view.Generation, Serving: servingBody{
+		Source: view.Serving.Source, ReleaseRef: view.Serving.ReleaseRef, TargetID: view.Serving.TargetID, RouteCount: view.Serving.RouteCount}}
+	if l := view.Latest; l != nil {
+		body.Latest = &latestBody{IdempotencyKey: l.IdempotencyKey, ReleaseRef: l.ReleaseRef, TargetID: l.TargetID, State: string(l.State),
+			DesiredDigest: l.DesiredDigest, ObservedDigest: l.ObservedDigest, ReceivedAt: l.ReceivedAt.UTC().Format(time.RFC3339)}
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (h *handler) status(w http.ResponseWriter, r *http.Request, intentID string) {
@@ -142,8 +251,8 @@ func (h *handler) status(w http.ResponseWriter, r *http.Request, intentID string
 	})
 }
 
-func intentID(path, suffix string) (string, bool) {
-	rest, ok := strings.CutPrefix(path, "/v1/route-intents/")
+func segment(path, prefix, suffix string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, prefix)
 	if !ok {
 		return "", false
 	}

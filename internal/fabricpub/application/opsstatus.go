@@ -66,10 +66,12 @@ func (s *Service) OpsStatus(ctx context.Context) (OpsStatusView, error) {
 			view.Active = append(view.Active, OpsActive{IntentID: item.IntentID, OperationID: item.OperationID, Method: item.Method, LogicalPath: item.LogicalPath})
 		}
 		if s.ingress != nil {
-			// 入口的意图没有 operation_id，这里放路由名；路径写成调用方看到的样子（/<后端 key> 加后端自己的路径），几个后端才分得开。
-			for _, item := range s.ingress.Effective(st.IngressActive, st.IngressTaken) {
-				view.Active = append(view.Active, OpsActive{IntentID: item.IntentID, OperationID: item.RouteID,
-					Method: strings.Join(item.AllowedMethods, " "), LogicalPath: "/" + item.Backend + item.LogicalPath})
+			// 入口的路由没有 operation_id，这里放路由名；路径写成调用方看到的样子（/<后端 key> 加后端自己的路径），几个后端才分得开。
+			for _, key := range s.ingress.Opened() {
+				for _, item := range s.ingress.Routes(key, st.IngressTaken) {
+					view.Active = append(view.Active, OpsActive{IntentID: item.IntentID, OperationID: item.RouteID,
+						Method: strings.Join(item.AllowedMethods, " "), LogicalPath: "/" + item.Backend + item.LogicalPath})
+				}
 			}
 		}
 		return errReadOnly

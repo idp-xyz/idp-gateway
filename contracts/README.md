@@ -22,6 +22,6 @@
 - **发布信封**：`fabric/route-publication-intent.openapi.yaml` 的请求体是 `RoutePublicationIntent`（`idempotency_key`、`release_ref`、`target_id` + 内嵌 `intent`），RouteIntent 仍只有 `gateway/route-intent.schema.json` 一份定义；示例见 `fabric/route-publication-intent.example.json`。
 - **发布状态只有一套**：同一文件的 `ReleaseState` 是唯一词表，与 G03 §3 一致；Console 上的 REVIEW/ROLLOUT/RECONCILED/REVERTED 是它的展示标签。
 - **RouteIntent**：INGRESS 与 AI 分支不再允许携带 `upstream_*`、`redirect_policy`、`operation_id`。
-- **入口的发布**（ADR-0039）：INGRESS 意图必带 `backend_key`；`fabric/route-publication-intent.openapi.yaml` 多一个 `POST /v1/route-intents/{intent_id}/withdrawal`（只有入口池收）。池开放给 Fabric 的后端写在 `gateway/ingress-compile-spec.schema.json` 的 `backends[].fabric`。
+- **入口的发布**（ADR-0039）：一个应用（池的一个后端）的全部路由作为一套，`POST /v1/route-sets/{backend_key}` 一次换完，空的一套是拿下；状态 `GET /v1/route-sets/{backend_key}/status`。都在 `fabric/route-publication-intent.openapi.yaml`。入口池不收单条意图（`POST /v1/route-intents` 是 422 `use_route_sets`），`route-intent.schema.json` 的 INGRESS 分支只作治理词汇。路由起名与 `deploy/install/install/mkroutes.py` 相同，对照向量是 `fabric/route-naming.golden.json`。池开放给 Fabric 的后端写在 `gateway/ingress-compile-spec.schema.json` 的 `backends[].fabric`。
 - **诊断事件**：`sanitized_headers` 由黑名单改为白名单（名称小写），值不得形似凭证；`NOT_SENT`/`NOT_OBSERVED` 的阶段不得带状态码、头或正文。
 - `tests/contracts/test_contract_consistency.py` 与 `test_bypass_regressions.py` 固定以上各条。

@@ -4,23 +4,26 @@ hand-written backends, is handed to Fabric for one of them, and taken back.
 
 Everything is done with the real install.sh of a bundle; a caller probes both backends every 0.25 s from the first step to the last. Checked from outside:
 
-  * `layout`, `config`, `fabric` change nothing in the running pool; `fabric` refuses a spec that opens no backend and a spec newer than the snapshot
-  * gateway-fabric starts from the ExecStart of the generated unit (no egress flags in it)
-  * the first Fabric publish adds its route and keeps the hand-written ones, of the backend it takes over and of the other one
-  * a route outside what the pool opened is refused (422) and nothing moves
+  * `layout`, `config`, `fabric` change nothing in the running pool; `fabric` refuses a spec that opens no backend and a spec newer than the snapshot;
+    FABRIC_TARGET_ID in an ingress site.env is refused; `fabric` writes ingress-target.json, what the owner pastes into Fabric
+  * gateway-fabric starts from the ExecStart of the generated unit (no egress flags and no --target-id in it)
+  * a first set that would close a hand-written method is refused until it is acknowledged; acknowledged, it replaces the backend's routes and
+    leaves the other backend's
+  * a path outside what the pool opened is refused (422) and nothing moves
   * `start` on such a pool brings containers up and does not publish: the configuration Fabric published stays
-  * a withdrawal removes the route again
+  * after the scope is narrowed in the spec, `fabric` names the published routes outside it
+  * a second set drops a route; the first set again; the empty set takes the application off
   * `fabric-rollback` refuses while gateway-fabric runs; afterwards the pool is on the hand-written snapshot and the state file is set aside
-  * no caller of the hand-written routes saw anything but 200
+  * the other backend's hand-written route, probed every 0.25 s, never saw anything but 200; the handed-over backend's saw 404 only while the set was empty
 
   fabric_ingress_rehearsal.py --bundle <bundle> --work <dir> [--keep]
 
 Docker names start with idp-gateway-up- (the pool is built by capacity_upgrade_rehearsal.py), so it cannot run at the same time as the scripts that use it.
-Fabric is stood in by this script: it POSTs route intents over mTLS with a client certificate that `install.sh fabric` signed from its request.
+Fabric is stood in by this script: it POSTs route sets over mTLS with a client certificate that `install.sh fabric` signed from its request.
 """
 from __future__ import annotations
 
-import argparse, json, re, sys, time
+import argparse, json, sys, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -46,12 +49,13 @@ class IngressPool(fp.FabricPool):
         return p
 
 
-def envelope(name: str, path: str, generation: int, methods=('GET',), attempt=1) -> dict:
-    intent = {'intent_id': f'gwi-{name}', 'gateway_pool': '', 'traffic_class': 'INGRESS', 'environment': '', 'logical_path': path,
-              'allowed_methods': list(methods), 'public_hostname': '', 'backend_service_ref': '', 'backend_key': 'app',
-              'api_asset_ref': 'apiasset:rehearsal/fabric', 'authz_profile': 'public-oidc-jwt-v1', 'approval_ref': 'APPROVAL-R-0001',
-              'expected_generation': generation, 'transport': 'HTTP', 'policy_bundle_ref': 'policy:ingress-standard-v1'}
-    return {'idempotency_key': f'pub-{name}-{attempt:08d}', 'release_ref': f'fabric-release:{name}/{attempt}', 'target_id': TARGET, 'intent': intent}
+def entry(path: str, *methods: str) -> dict:
+    return {'path': path, 'methods': list(methods or ('GET',))}
+
+
+FIRST = [entry('/v1/items'), entry('/v2/things')]
+SECOND = [entry('/v1/items'), entry('/v2/others/{otherId}')]
+ACK = ['POST /v1/items']
 
 
 def main() -> int:
@@ -82,7 +86,7 @@ def main() -> int:
         print('-- handing the backend `app` to Fabric', flush=True)
         p.make_fabric_client()
         with open(p.site, 'a') as f:
-            f.write(f"FABRIC_LISTEN=127.0.0.1:{p.ports['fabric']}\nFABRIC_TARGET_ID={TARGET}\nFABRIC_SERVER_NAME={fp.FABRIC_NAME}\n"
+            f.write(f"FABRIC_LISTEN=127.0.0.1:{p.ports['fabric']}\nFABRIC_SERVER_NAME={fp.FABRIC_NAME}\n"
                     f'FABRIC_IDENTITY={fp.FABRIC_IDENTITY}\nFABRIC_CLIENT_DIR={p.client_dir}\nFABRIC_CLIENT_CSR={p.csr}\n')
         steps = {}
 
@@ -93,6 +97,11 @@ def main() -> int:
                 p.fix_logd_address(env.logd_port)
             return r
 
+        site = p.site.read_text()
+        p.site.write_text(site + f'FABRIC_TARGET_ID={TARGET}\n')
+        r = step('layout')
+        check(r.returncode == 2 and '入口池不写 FABRIC_TARGET_ID' in r.stderr, 'FABRIC_TARGET_ID in an ingress site.env is refused', r.stderr[-300:])
+        p.site.write_text(site)
         check(step('layout').returncode == 0 and step('config').returncode == 0, 'layout and config with FABRIC_* in site.env', steps['layout'].stderr[-300:])
         r = step('fabric')
         check(r.returncode != 0 and '没有一个后端写了 fabric' in r.stderr, 'fabric refuses a spec that opens no backend', r.stderr[-300:])
@@ -113,7 +122,11 @@ def main() -> int:
         check(config() == hand, 'the running configuration has not moved')
         units = p.F / 'units'
         unit = (units / f'{p.pool_name}-fabric.service').read_text()
-        check('--authz' not in unit and '--bindings' not in unit, 'the unit has no egress flags')
+        check('--authz' not in unit and '--bindings' not in unit and '--target-id' not in unit, 'the unit has no egress flags')
+        excerpt = json.loads((p.F / 'ingress-target.json').read_text())
+        check([b['backend_key'] for b in excerpt['backends']] == ['app'] and excerpt['format'] == 'idp-ingress-target/v1'
+              and excerpt['backends'][0]['handwritten_routes'] == [{'path': '/v1/items', 'methods': ['GET', 'POST']}]
+              and '贴进 Fabric' in steps['fabric'].stdout, 'ingress-target.json lists the opened backend and its hand-written routes', json.dumps(excerpt))
         check((units / f'{p.pool_name}-keep.service').read_text() == p.unit_text, "the keeper's unit is the one in use")
         check(oct((p.F / 'pool-base.json').stat().st_mode & 0o777) == '0o600', 'pool-base.json (it holds the OTLP token) is for the pool account only')
 
@@ -123,51 +136,89 @@ def main() -> int:
         common = {'gateway_pool': base['pool']['name'], 'environment': base['pool']['environment'], 'public_hostname': app['hostname'],
                   'backend_service_ref': app['backend_service_ref']}
 
-        def post(name, path, methods=('GET',), attempt=1):
-            body = envelope(name, path, p.state().get('generation', 0), methods, attempt)
-            body['intent'].update(common)
-            return p.fabric_request('POST', '/v1/route-intents', json.dumps(body).encode())
+        def post(n, routes, ack=()):
+            route_set = {**common, 'api_asset_ref': 'apiasset:rehearsal/fabric', 'approval_ref': 'APPROVAL-R-0001',
+                         'expected_generation': p.state().get('generation', 0), 'routes': routes}
+            if ack:
+                route_set['acknowledged_closures'] = list(ack)
+            body = {'idempotency_key': f'fabric-op:rehearsal:{n:04d}', 'release_ref': f'fabric-release:rehearsal/{n}', 'target_id': TARGET,
+                    'route_set': route_set}
+            return p.fabric_request('POST', '/v1/route-sets/app', json.dumps(body).encode())
 
-        def settle(name, want, seconds=60):
+        def settle(n, want, seconds=90):
             end, view = time.time() + seconds, {}
             while time.time() < end:
-                _st, view = p.fabric_request('GET', f'/v1/route-intents/gwi-{name}/status')
-                if view.get('state') == want:
+                _st, view = p.fabric_request('GET', '/v1/route-sets/app/status')
+                latest = view.get('latest') or {}
+                if latest.get('idempotency_key') == f'fabric-op:rehearsal:{n:04d}' and latest.get('state') == want:
                     break
                 time.sleep(0.2)
             return view
 
-        check(get('/app/v2/things') == 404, 'the new path is 404 before')
-        st, body = post('things', '/v2/things')
-        check(st == 202 and settle('things', 'ACTIVE').get('state') == 'ACTIVE', 'the first publish is ACTIVE', f'{st} {body}')
-        check(get('/app/v2/things') == 200, 'the new path is served')
-        check(get('/app/v1/items') == 200 and get('/shop/v1/items', 'shop') == 200, 'the hand-written routes of both backends still are')
+        def publish(n, routes, what, want='ACTIVE', ack=()):
+            began = time.time()
+            st, body = post(n, routes, ack)
+            view = settle(n, want)
+            check(st == 202 and (view.get('latest') or {}).get('state') == want, what, f'{st} {body} {view}')
+            print(f'       {time.time() - began:.2f} s from POST to {want}', flush=True)
+            return view
+
+        things, post_items = (lambda: get('/app/v2/things')), lambda: cur.http_call(
+            p.ports['callers'], 'POST', '/app/v1/items', {**bearer('app'), 'Content-Type': 'application/json'}, b'{}')[0]
+        check(things() == 404 and post_items() == 200, 'before: the new path is 404, the hand-written POST serves')
+        _st, view = p.fabric_request('GET', '/v1/route-sets/app/status')
+        check(view.get('serving', {}).get('source') == 'HANDWRITTEN' and view.get('latest') is None, 'status: HANDWRITTEN', json.dumps(view))
+        st, body = post(1, FIRST)
+        check(st == 422 and body.get('problems') == [{'reason': 'handwritten_route_would_close', 'path': '/v1/items', 'method': 'POST'}]
+              and config() == hand, 'the unacknowledged take-over is refused and nothing moves', f'{st} {body}')
+        view = publish(1, FIRST, 'acknowledged, the first set is ACTIVE', ack=ACK)
+        check(view['serving']['source'] == 'FABRIC' and view['serving']['route_count'] == 2, 'status: FABRIC, two routes', json.dumps(view))
+        check(things() == 200 and post_items() == 404, 'the new path is served, the acknowledged POST is closed')
+        check(get('/app/v1/items') == 200 and get('/shop/v1/items', 'shop') == 200, 'the kept route and the other backend serve')
         published = config()
-        check(published != hand and len(re.findall(rb'^- name: ', published, re.M)) == len(re.findall(rb'^- name: ', hand, re.M)) + 1, 'one route more in the configuration')
-        st, body = post('admin', '/admin/users')
-        check(st == 422 and config() == published, 'a path the pool did not open is refused and nothing moves', f'{st} {body}')
+        st, body = post(2, [*FIRST, entry('/admin/users')])
+        check(st == 422 and body.get('reason') == 'path_not_opened' and config() == published, 'a path the pool did not open is refused and nothing moves', f'{st} {body}')
 
         print('-- the operator runs start on it', flush=True)
         r = step('start')
         check(r.returncode == 0 and '不发布' in r.stdout, 'start says it does not publish', (r.stdout + r.stderr)[-600:])
-        check(config() == published and get('/app/v2/things') == 200, "Fabric's configuration stays")
+        check(config() == published and things() == 200, "Fabric's configuration stays")
 
-        print('-- Fabric withdraws it', flush=True)
-        st, body = p.fabric_request('POST', '/v1/route-intents/gwi-things/withdrawal', json.dumps(
-            {'idempotency_key': 'wd-things-00000001', 'release_ref': 'fabric-release:withdraw/1', 'target_id': TARGET, 'approval_ref': 'APPROVAL-R-0002',
-             'expected_generation': p.state()['generation']}).encode())
-        check(st == 202 and settle('things', 'REVOKED').get('state') == 'REVOKED' and get('/app/v2/things') == 404, 'withdrawn: 404 again', f'{st} {body}')
+        print('-- the operator narrows what the backend opens, then changes their mind', flush=True)
+        app['fabric'] = {**SCOPE, 'path_prefixes': ['/v1']}
+        spec_file.write_text(json.dumps(spec, indent=1))
+        check(step('layout').returncode == 0 and step('config').returncode == 0, 'layout and config with a narrower scope', steps['layout'].stderr[-300:])
+        r = step('fabric')
+        check(r.returncode == 0 and '不在现在开放的范围里' in r.stdout and '  - app：GET /v2/things\n' in r.stdout, 'fabric names the published route that would close',
+              (r.stdout + r.stderr)[-600:])
+        app['fabric'] = SCOPE
+        spec_file.write_text(json.dumps(spec, indent=1))
+        check(step('layout').returncode == 0 and step('config').returncode == 0, 'layout and config with the scope as it was')
+        r = step('fabric')
+        check(r.returncode == 0 and '不在现在开放的范围里' not in r.stdout, 'fabric names none', (r.stdout + r.stderr)[-600:])
+        check(config() == published and things() == 200, 'nothing in the running pool moved')
+
+        print('-- Fabric drops a route, goes back, takes the application off', flush=True)
+        publish(3, SECOND, 'the second set is ACTIVE')
+        check(things() == 404 and get('/app/v2/others/7') == 200, 'the dropped route is 404, the added one serves')
+        publish(4, FIRST, 'the first set again is ACTIVE')
+        check(things() == 200 and get('/app/v2/others/7') == 404, 'as after the first publication')
+        empty_from = time.time()
+        view = publish(5, [], 'the empty set is REVOKED', want='REVOKED')
+        check(view['serving']['source'] == 'NONE' and things() == 404 and get('/app/v1/items') == 404 and get('/shop/v1/items', 'shop') == 200,
+              'the application is off the ingress, the other backend is not', json.dumps(view))
+        publish(6, FIRST, 'and back')
+        empty_until = time.time()
+        check(things() == 200 and get('/app/v1/items') == 200, 'it serves again')
 
         print('-- the operator takes it back', flush=True)
-        st, body = post('things', '/v2/things', attempt=2)
-        check(st == 202 and settle('things', 'ACTIVE').get('state') == 'ACTIVE' and get('/app/v2/things') == 200, 'published once more', f'{st} {body}')
         r = step('fabric-rollback')
-        check(r.returncode == 3 and '还在跑' in r.stderr and get('/app/v2/things') == 200, 'fabric-rollback refuses while gateway-fabric runs', r.stderr[-300:])
+        check(r.returncode == 3 and '还在跑' in r.stderr and things() == 200, 'fabric-rollback refuses while gateway-fabric runs', r.stderr[-300:])
         p.stop_fabric_proc()
         r = step('fabric-rollback')
         check(r.returncode == 0, 'fabric-rollback', (r.stdout + r.stderr)[-600:])
         check(config() == hand, 'the configuration is the hand-written one, byte for byte')
-        check(get('/app/v2/things') == 404 and get('/app/v1/items') == 200, "Fabric's route is gone, the hand-written one is not")
+        check(things() == 404 and get('/app/v1/items') == 200 and post_items() == 200, "Fabric's routes are gone, the hand-written one is back")
         check(not (p.F / 'state/state.json').exists() and len(list((p.F / 'state').glob('state.json.rolled-back-*'))) == 1, 'the state file is set aside, not deleted')
         r = step('start')
         check(r.returncode == 0 and '不发布' not in r.stdout, 'start publishes again', (r.stdout + r.stderr)[-600:])
@@ -178,7 +229,10 @@ def main() -> int:
         for pr in probers:
             report = probe_report(pr, t0)
             bad = [x for x in pr.results if x[1] != 200]
-            check(len(pr.results) > 50 and not bad, f'{pr.name_}: {len(pr.results)} requests, all 200', json.dumps(report, default=str)[:600])
+            if pr.name_ == 'app':  # its route is gone while the set is empty
+                bad = [x for x in bad if not (x[1] == 404 and empty_from <= x[0] <= empty_until)]
+            check(len(pr.results) > 50 and not bad, f'{pr.name_}: {len(pr.results)} requests, ' + ('all 200' if pr.name_ == 'shop' else '200 except while the set was empty'),
+                  json.dumps(report, default=str)[:600])
     finally:
         if not a.keep:
             env.cleanup()

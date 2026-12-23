@@ -42,6 +42,9 @@ func loadPool(o options) (poolInput, error) {
 		if !o.ingress {
 			return poolInput{}, errors.New("--pool-base is an ingress pool: it takes no --bindings, --authz-policy-file, --authz, --authz-name or --authz-ca")
 		}
+		if o.targetID != "" {
+			return poolInput{}, errors.New("--pool-base is an ingress pool: it takes no --target-id. Every publication names its target, and a backend belongs to the target that published it last (docs/adr/ADR-0039.md)")
+		}
 		base, err := domain.ParseIngressBase(raw)
 		if err != nil {
 			return poolInput{}, fmt.Errorf("--pool-base: %w", err)
@@ -57,7 +60,11 @@ func loadPool(o options) (poolInput, error) {
 		return poolInput{name: base.Name, readbackPort: head.Pool.ReadbackPort, ingress: &base}, nil
 	}
 	if o.ingress {
-		return poolInput{}, errors.New("missing required flags: --bindings, --authz-policy-file, --authz, --authz-name (--pool-base is not an ingress pool)")
+		missing := "--bindings, --authz-policy-file, --authz, --authz-name"
+		if o.targetID == "" {
+			missing = "--target-id, " + missing
+		}
+		return poolInput{}, errors.New("missing required flags: " + missing + " (--pool-base is not an ingress pool: an egress pool takes publications for the one target named by --target-id)")
 	}
 	base, err := domain.ParsePoolBase(raw)
 	if err != nil {

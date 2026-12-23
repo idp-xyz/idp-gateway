@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"go.idp.xyz/idp-gateway/internal/fabricpub/application"
 	"go.idp.xyz/idp-gateway/internal/fabricpub/domain"
@@ -54,31 +55,64 @@ func TestDuplicateHostAndOversize(t *testing.T) {
 	}
 }
 
-func TestWithdrawal(t *testing.T) {
-	api := &fakeAPI{}
+func TestRouteSets(t *testing.T) {
+	api := &fakeAPI{ingress: true}
 	h := mustHandler(t, api)
 	leaf := tlstest.NewCA(t, "ca").Issue("fabric", []string{fabricID})
-	const path = "/v1/route-intents/gwi-example-001/withdrawal"
+	const path = "/v1/route-sets/myapp"
 	rr := call(t, h, leaf, http.MethodPost, path, `{"a":1}`)
-	if rr.Code != http.StatusAccepted || decode(t, rr.Body.Bytes())["state"] != "WITHDRAW_REQUESTED" || len(api.withdrawn) != 1 || api.withdrawn[0] != `gwi-example-001 {"a":1}` {
-		t.Fatal(rr.Code, rr.Body.String(), api.withdrawn)
+	if rr.Code != http.StatusAccepted || decode(t, rr.Body.Bytes())["state"] != "DRAFT" || len(api.sets) != 1 || api.sets[0] != `myapp {"a":1}` {
+		t.Fatal(rr.Code, rr.Body.String(), api.sets)
 	}
-	assertKeys(t, rr.Body.Bytes(), "intent_id", "release_ref", "state")
-	rr = call(t, h, leaf, http.MethodGet, path, "")
-	if rr.Code != http.StatusMethodNotAllowed || rr.Header().Get("Allow") != http.MethodPost {
+	assertKeys(t, rr.Body.Bytes(), "backend_key", "release_ref", "state")
+	if rr = call(t, h, leaf, http.MethodGet, path, ""); rr.Code != http.StatusMethodNotAllowed || rr.Header().Get("Allow") != http.MethodPost {
 		t.Fatal(rr.Code, rr.Header())
 	}
-	api.statusErr = &application.CallError{Status: 422, Reason: "withdrawal_not_supported"}
-	if rr = call(t, h, leaf, http.MethodPost, path, `{}`); rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "withdrawal_not_supported") {
+	api.statusErr = &application.CallError{Status: 422, Reason: "path_not_opened", ProblemCount: 7,
+		Problems: []domain.Problem{{Reason: "path_not_opened", Path: "/x"}}}
+	rr = call(t, h, leaf, http.MethodPost, path, `{}`)
+	if rr.Code != http.StatusUnprocessableEntity || rr.Body.String() != `{"error":"invalid","reason":"path_not_opened","problems":[{"reason":"path_not_opened","path":"/x","method":""}],"problem_count":7}` {
 		t.Fatal(rr.Code, rr.Body.String())
 	}
-	for _, wrong := range []string{"/v1/route-intents/withdrawal", "/v1/route-intents//withdrawal", "/v1/route-intents/a/b/withdrawal", path + "/"} {
+	api.statusErr = &application.CallError{Status: 409, Reason: "publish_in_progress"}
+	if rr = call(t, h, leaf, http.MethodPost, path, `{}`); rr.Code != http.StatusConflict || rr.Body.String() != `{"error":"conflict","reason":"publish_in_progress"}` {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	api.statusErr = nil
+	seen := len(api.sets)
+	rr = call(t, h, leaf, http.MethodPost, path, strings.Repeat("A", maxBody+1))
+	if rr.Code != http.StatusUnprocessableEntity || decode(t, rr.Body.Bytes())["reason"] != "schema" || decode(t, rr.Body.Bytes())["problem_count"] != 1.0 || len(api.sets) != seen {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+
+	if rr = call(t, h, leaf, http.MethodGet, path+"/status", ""); rr.Code != http.StatusNotFound {
+		t.Fatal(rr.Code)
+	}
+	api.setView = &application.RouteSetView{BackendKey: "myapp", Generation: 4, Serving: application.RouteSetServing{Source: "HANDWRITTEN", RouteCount: 3}}
+	rr = call(t, h, leaf, http.MethodGet, path+"/status", "")
+	if rr.Code != http.StatusOK || rr.Body.String() != `{"backend_key":"myapp","generation":4,"serving":{"source":"HANDWRITTEN","release_ref":"","target_id":"","route_count":3},"latest":null}` {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	api.setView.Latest = &application.RouteSetLatest{State: domain.StateActive, ReceivedAt: time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)}
+	rr = call(t, h, leaf, http.MethodGet, path+"/status", "")
+	latest, _ := decode(t, rr.Body.Bytes())["latest"].(map[string]any)
+	if len(latest) != 7 || latest["received_at"] != "2026-12-23T12:00:00Z" {
+		t.Fatal(rr.Body.String())
+	}
+	if rr = call(t, h, leaf, http.MethodPost, path+"/status", "{}"); rr.Code != http.StatusMethodNotAllowed {
+		t.Fatal(rr.Code)
+	}
+	for _, wrong := range []string{"/v1/route-sets", "/v1/route-sets/", "/v1/route-sets/a/b", "/v1/route-sets//status", "/v1/route-intents/gwi-example-001/withdrawal"} {
 		if rr = call(t, h, leaf, http.MethodPost, wrong, `{}`); rr.Code != http.StatusNotFound {
 			t.Errorf("%s: %d", wrong, rr.Code)
 		}
 	}
-	if len(api.withdrawn) != 2 || api.submits != 0 {
-		t.Fatal(api.withdrawn, api.submits)
+	// 出站池没有这两条路径。
+	api.ingress = false
+	for method, p := range map[string]string{http.MethodPost: path, http.MethodGet: path + "/status"} {
+		if rr = call(t, h, leaf, method, p, `{}`); rr.Code != http.StatusNotFound || rr.Body.String() != `{"error":"not_found"}` {
+			t.Errorf("%s: %d %s", p, rr.Code, rr.Body.String())
+		}
 	}
 }
 
@@ -208,7 +242,9 @@ type fakeAPI struct {
 	view      application.StatusView
 	found     bool
 	submits   int
-	withdrawn []string
+	ingress   bool
+	sets      []string
+	setView   *application.RouteSetView
 }
 
 func (f *fakeAPI) Submit(context.Context, []byte) (application.SubmitResult, error) {
@@ -219,12 +255,21 @@ func (f *fakeAPI) Submit(context.Context, []byte) (application.SubmitResult, err
 	return f.submit, nil
 }
 
-func (f *fakeAPI) Withdraw(_ context.Context, intentID string, body []byte) (application.SubmitResult, error) {
-	f.withdrawn = append(f.withdrawn, intentID+" "+string(body))
+func (f *fakeAPI) Ingress() bool { return f.ingress }
+
+func (f *fakeAPI) SubmitRouteSet(_ context.Context, key string, body []byte) (application.RouteSetResult, error) {
+	f.sets = append(f.sets, key+" "+string(body))
 	if f.statusErr != nil {
-		return application.SubmitResult{}, f.statusErr
+		return application.RouteSetResult{}, f.statusErr
 	}
-	return application.SubmitResult{IntentID: intentID, ReleaseRef: "rel-2", State: domain.StateWithdrawRequested}, nil
+	return application.RouteSetResult{BackendKey: key, ReleaseRef: "rel", State: domain.StateDraft}, nil
+}
+
+func (f *fakeAPI) RouteSetStatus(context.Context, string) (application.RouteSetView, bool, error) {
+	if f.setView == nil {
+		return application.RouteSetView{}, false, nil
+	}
+	return *f.setView, true, nil
 }
 
 func (f *fakeAPI) Status(context.Context, string) (application.StatusView, bool, error) {

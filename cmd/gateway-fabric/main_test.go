@@ -76,7 +76,7 @@ func TestIngressPoolTakesNoEgressFlags(t *testing.T) {
 		}
 		return append(out, staging...)
 	}
-	egressOnly := []string{"--bindings", "--authz-policy-file", "--authz", "--authz-name"}
+	egressOnly := []string{"--target-id", "--bindings", "--authz-policy-file", "--authz", "--authz-name"}
 	for _, name := range egressOnly {
 		if _, err := parse(without(name), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "missing required flags: "+name) {
 			t.Errorf("少了 %s：%v", name, err)
@@ -84,7 +84,7 @@ func TestIngressPoolTakesNoEgressFlags(t *testing.T) {
 	}
 	ingress, err := parse(without(egressOnly...), &bytes.Buffer{})
 	if err != nil || !ingress.ingress {
-		t.Fatalf("四项都不给是入口池：%v", err)
+		t.Fatalf("几项都不给是入口池：%v", err)
 	}
 	if _, err := parse(append(without(egressOnly...), "--authz-ca", "ca.pem"), &bytes.Buffer{}); err == nil {
 		t.Error("只给 --authz-ca 应当拒绝")
@@ -111,8 +111,14 @@ func TestIngressPoolTakesNoEgressFlags(t *testing.T) {
 	if _, err := loadPool(ingress); err == nil || !strings.Contains(err.Error(), "OUTSIDE_FABRIC_SCOPE") {
 		t.Errorf("%v", err)
 	}
+	ingress.poolBase = ingressBaseFile(t, map[string]any{"path_prefixes": []any{"/v1"}})
+	ingress.targetID = "fabric-target:ingress-test"
+	if _, err := loadPool(ingress); err == nil || !strings.Contains(err.Error(), "takes no --target-id. Every publication names its target") {
+		t.Errorf("入口池给了 --target-id：%v", err)
+	}
+	ingress.targetID = ""
 	ingress.poolBase = "../../deploy/providers/wanbexpress/compile-spec.json"
-	if _, err := loadPool(ingress); err == nil || !strings.Contains(err.Error(), "missing required flags: --bindings") {
+	if _, err := loadPool(ingress); err == nil || !strings.Contains(err.Error(), "missing required flags: --target-id, --bindings") {
 		t.Errorf("出站的底稿少了出站的参数：%v", err)
 	}
 }
@@ -139,7 +145,7 @@ func ingressBaseFile(t *testing.T, fabric map[string]any) string {
 	return path
 }
 
-// 入口的底稿并进一条意图之后编得出来，编出来的就是那条路由；编译器拒绝的原样变成 422 的原因。
+// 入口的底稿换上一套路由之后编得出来，编出来的就是那些路由；编译器拒绝的原样变成 422 的原因。
 func TestCompileAdapterCompilesIngress(t *testing.T) {
 	raw, err := os.ReadFile(ingressBaseFile(t, map[string]any{"path_prefixes": []any{"/v1"}}))
 	if err != nil {
@@ -150,20 +156,27 @@ func TestCompileAdapterCompilesIngress(t *testing.T) {
 		t.Fatal(err)
 	}
 	adapter := compileAdapter{validator: okValidator{}, ingress: true}
-	route := func(path string) domain.Envelope {
-		return domain.Envelope{TargetID: "t", Intent: domain.Intent{
-			IntentID: "gwi-labels-create", GatewayPool: "ingress-test", TrafficClass: "INGRESS", Environment: "TEST", BackendKey: "shipment",
-			LogicalPath: path, AllowedMethods: []string{"POST"}, PublicHostname: "api.cargopai.example", BackendServiceRef: "service:cargopai/shipment-api",
-			APIAssetRef: "apiasset:cargopai/shipment/v1", AuthzProfile: "public-oidc-jwt-v1", ApprovalRef: "APPROVAL-1", Transport: "HTTP",
-			PolicyBundleRef: "policy:ingress-standard-v1"}}
+	publication, problems := base.Plan(domain.RouteSet{BackendKey: "shipment", GatewayPool: "ingress-test", Environment: "TEST",
+		PublicHostname: "api.cargopai.example", BackendServiceRef: "service:cargopai/shipment-api", APIAssetRef: "apiasset:cargopai/shipment/v1",
+		ApprovalRef: "APPROVAL-1", Routes: []domain.SetRoute{{Path: "/v1/labels/{labelId}", Methods: []string{"POST"}}},
+		Acknowledged: []string{"GET /v1/shipments", "HEAD /v1/shipments", "GET /v1/shipments/{x}", "HEAD /v1/shipments/{x}"}}, nil)
+	if len(problems) != 0 {
+		t.Fatal(problems)
 	}
-	spec, _, err := domain.MergeIngress(base, base.Effective(nil, nil), route("/v1/labels/{label_id}"), "t")
+	spec, err := base.Spec(map[string]domain.Publication{"shipment": publication})
 	if err != nil {
 		t.Fatal(err)
 	}
 	bundle, err := adapter.ValidateAndCompile(context.Background(), spec)
-	if err != nil || !strings.Contains(string(bundle.GatewayYAML), "labels-create") || len(bundle.PolicyJSON) != 0 {
+	if err != nil || !strings.Contains(string(bundle.GatewayYAML), "shipment-v1-labels-labelid-") || len(bundle.PolicyJSON) != 0 {
 		t.Fatalf("%v", err)
+	}
+	empty, err := base.Spec(map[string]domain.Publication{"shipment": {Routes: []domain.IngressRoute{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.ValidateAndCompile(context.Background(), empty); err != nil {
+		t.Fatalf("空的一套编不出来：%v", err)
 	}
 	if _, err := adapter.ValidateAndCompile(context.Background(), []byte(`{"traffic_class":"INGRESS"}`)); !errors.Is(err, ports.ErrRefused) {
 		t.Fatalf("%v", err)
@@ -682,5 +695,39 @@ func TestHistoryPoolFlag(t *testing.T) {
 	_, err = parse(append(requiredArgs(t), "--staging-binary", "/bin/true", "--staging-lock-file", "lock.json", "--history-pool", "bad name/"), &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "--history-pool") {
 		t.Fatal(err)
+	}
+}
+
+// 一个后端发布过之后范围被改小，别的后端照样发布得出去：范围外的那些随这一次关掉，不会让编译器不收整个池。
+func TestNarrowedScopeDoesNotBlockTheOtherBackends(t *testing.T) {
+	raw, err := os.ReadFile(ingressBaseFile(t, map[string]any{"path_prefixes": []any{"/v1"}, "methods": []any{"GET", "HEAD"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := domain.ParseIngressBase(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := func(id, path string, methods ...string) domain.IngressRoute {
+		return domain.IngressRoute{IntentID: "gwi-" + id, RouteID: id, Backend: "shipment", LogicalPath: path, AllowedMethods: methods,
+			APIAssetRef: "apiasset:cargopai/shipment/v1", AuthzProfile: "public-oidc-jwt-v1", ApprovalRef: "APPROVAL-1", Transport: "HTTP",
+			PolicyBundleRef: "policy:ingress-standard-v1"}
+	}
+	served := map[string]domain.Publication{"shipment": {Routes: []domain.IngressRoute{route("kept", "/v1/kept", "GET", "POST"), route("outside", "/v2/outside", "GET")}}}
+	adapter := compileAdapter{validator: okValidator{}, ingress: true}
+	compile := func(served map[string]domain.Publication) (string, error) {
+		spec, err := base.Spec(served)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bundle, err := adapter.ValidateAndCompile(context.Background(), spec)
+		return string(bundle.GatewayYAML), err
+	}
+	if _, err := compile(served); !errors.Is(err, ports.ErrRefused) {
+		t.Fatalf("原样带着走，编译器应当不收：%v", err)
+	}
+	config, err := compile(base.Carry(served))
+	if err != nil || !strings.Contains(config, "/v1/kept") || strings.Contains(config, "/v2/outside") {
+		t.Fatalf("%v", err)
 	}
 }

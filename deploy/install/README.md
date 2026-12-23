@@ -467,9 +467,9 @@ install.sh <site.env> certs                     # 再看一眼
 
 ## 入口池接上 gateway-fabric
 
-[ADR-0039](../../docs/adr/ADR-0039.md)。入口池里指定的后端，路由改由 API Fabric 发布和撤下；没指定的照旧手写。**Fabric 一侧现在还不会发入口的意图**（要做的四件事列在那篇里），它做好之前这一节用不上。
+[ADR-0039](../../docs/adr/ADR-0039.md)。入口池里指定的后端，路由改由 API Fabric 发布，一个应用的全部路由作为一套一次换完；没指定的照旧手写。**Fabric 一侧现在还不会发**（要做的几件事列在那篇里），它做好之前这一节用不上。
 
-与出站池不同的地方：没有 `gateway-authz`，所以没有登记表、叠加文件和 `FABRIC_AUTHZ_PORT`；接手时手写的路由一条不少，没有空窗；接上之后 `start` 不拒绝，只是不发布。
+与出站池不同的地方：没有 `gateway-authz`，所以没有登记表、叠加文件和 `FABRIC_AUTHZ_PORT`；不写 `FABRIC_TARGET_ID`（每次发布自己说目标，写了会被拒绝）；接上之后 `start` 不拒绝，只是不发布。
 
 **步骤**（动手之前不用停看守）：
 
@@ -479,15 +479,17 @@ install.sh <site.env> certs                     # 再看一眼
    "fabric": {"path_prefixes": ["/v1"], "methods": ["GET", "POST"]}
    ```
 
-2. `site.env` 加 `FABRIC_LISTEN`、`FABRIC_TARGET_ID`、`FABRIC_SERVER_NAME`、`FABRIC_IDENTITY`、`FABRIC_CLIENT_DIR`、`FABRIC_CLIENT_CSR`（意思与出站池相同）；要控制台看得到，再加 `FABRIC_OPS_PORT`，然后重跑 `ops`。写了 `KEEPER_OPS_ROLLBACK` 的先去掉：接 Fabric 的池不能从控制台回滚。
+2. `site.env` 加 `FABRIC_LISTEN`、`FABRIC_SERVER_NAME`、`FABRIC_IDENTITY`、`FABRIC_CLIENT_DIR`、`FABRIC_CLIENT_CSR`（意思与出站池相同）；要控制台看得到，再加 `FABRIC_OPS_PORT`，然后重跑 `ops`。写了 `KEEPER_OPS_ROLLBACK` 的先去掉：接 Fabric 的池不能从控制台回滚。
 3. `install.sh <site.env> layout`、`config`、`fabric`。三步都不动在跑的池。`fabric` 会列出交出去的每个后端；规格里一个都没写、或者规格改了还没跑 `config`，它就停。
-4. 照它最后说的装单元、起 `<POOL_NAME>-fabric.service`，把地址、证书和后端的几项交给 Fabric 团队。
+4. 照它最后说的装单元、起 `<POOL_NAME>-fabric.service`，把地址和证书交给 Fabric 团队，把 `$ROOT/fabric/ingress-target.json` 贴进 Fabric 登记这个入口目标。要在装机之前先看这一段：`python3 install/mkfabric.py ingress-target --spec <INGRESS_SPEC> --out <文件>`。
 
-**以后改后端**（加一个、改超时、改开放范围）：改 `INGRESS_SPEC`，`layout`、`config`、`fabric`、`start`，再 `systemctl restart <POOL_NAME>-fabric.service`；网关里的部分随 Fabric 的下一次发布生效。交出去的后端，再往规格里手写路由不生效。
+**第一次发布。** 某个后端第一次由 Fabric 发布时，它手写的路由整个换成发的那一套；这一套少了手写路由的某个方法，发布被拒绝并逐个列出，认下了才收。
+
+**以后改后端**（加一个、改超时、改开放范围）：改 `INGRESS_SPEC`，`layout`、`config`、`fabric`、`start`，再 `systemctl restart <POOL_NAME>-fabric.service`；网关里的部分随 Fabric 的下一次发布生效。发布过的后端，再往规格里手写路由不生效。范围改小了，`fabric` 逐条列出发布过而落在范围外的路由：它们随下一次发布关掉，发布哪个后端都算。
 
 **退回。** 先在 Fabric 一侧停用目标，`systemctl stop <POOL_NAME>-fabric.service`，再 `install.sh <site.env> fabric-rollback`：池回到手写快照，Fabric 新发的路由随之没有，状态文件挪开不删。
 
-**演练过的**（开发机，2026-12-23，`tests/integration/bodies/fabric_ingress_rehearsal.py`；真的 `install.sh`、docker、看守，Fabric 用替身）：一个在跑的、两个后端的池，交出一个，发布、撤下、再发布、`start`、退回；每 0.25 秒各打一次两个后端手写的路由，从头到尾全是 200。没有做：真机，systemd 与 root 下的单元，真的 Fabric。
+**演练过的**（开发机，2026-12-23，`tests/integration/bodies/fabric_ingress_rehearsal.py`；真的 `install.sh`、docker、看守，Fabric 用替身）：一个在跑的、两个后端的池，交出一个；不认下就接手被拒，认下后发布、少一条的第二套、换回第一套、空的一套、再发回来、`start`、退回。每 0.25 秒各打一次两个后端手写的路由：没交出的那个全程 200，交出的那个只在空的一套生效时是 404。范围改小时 `fabric` 点出会关掉的那条。连跑三遍都过，一次发布约三到五秒。没有做：真机，systemd 与 root 下的单元，真的 Fabric。
 
 ## 外部客户的接入
 

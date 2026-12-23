@@ -1,11 +1,11 @@
 // Command gateway-fabric 是 API Fabric 的发布意图适配器（docs/adr/ADR-0020.md，入口池见 ADR-0039）。
 //
-// 它在 mTLS 上提供三个路径：POST /v1/route-intents、GET /v1/route-intents/{intent_id}/status，
-// 和只给入口池的 POST /v1/route-intents/{intent_id}/withdrawal。
+// 它在 mTLS 上提供的路径：出站池是 POST /v1/route-intents、GET /v1/route-intents/{intent_id}/status；
+// 入口池是 POST /v1/route-sets/{backend_key}、GET /v1/route-sets/{backend_key}/status（POST /v1/route-intents 答 use_route_sets）。
 // 出站池：一条意图先并进 --pool-base 描述的那一家承运商的当前有效集，用锁定的 agentgateway --validate-only
 // 校验，再先换 gateway-authz 的策略文件、确认 policy_version，然后经现有发布器把整份快照送到池上。
-// 入口池：--pool-base 是池的入口编译规格（traffic_class 是 INGRESS），意图并进规格里划给 Fabric 的后端；没有策略文件要换，
-// 所以 --bindings 和 --authz* 不给，给了就拒绝。
+// 入口池：--pool-base 是池的入口编译规格（traffic_class 是 INGRESS），一个后端的整套路由换进规格里划给 Fabric 的后端；
+// 没有策略文件要换，所以 --bindings 和 --authz* 不给，--target-id 也不给（每次发布自己说目标），给了就拒绝。
 //
 // 跨限界上下文的装配只发生在这个命令里。internal/fabricpub 不导入 routecompile、gatewayconfig 或 egressauthz。
 //
@@ -123,7 +123,7 @@ func parse(args []string, output io.Writer) (options, error) {
 	add(&o.tlsKey, "tls-key", "本服务的私钥（PEM）", true)
 	add(&o.clientCA, "client-ca", "签发 Fabric 工作负载证书的 CA（PEM）", true)
 	add(&o.fabricIdentity, "fabric-identity", "唯一允许调用这两个路径的客户端 SPIFFE URI", true)
-	add(&o.targetID, "target-id", "本进程接受的 Fabric target_id", true)
+	add(&o.targetID, "target-id", "本进程接受的 Fabric target_id；只有出站池给", false)
 	add(&o.poolBase, "pool-base", "只读的编译规格：出站池是一家承运商的目录，入口池是它的入口编译规格", true)
 	add(&o.bindings, "bindings", "只读的 CredentialBinding JSON，一个对象或一个数组；只有出站池给", false)
 	add(&o.stateDir, "state-dir", "已经存在的状态目录，权限必须是 0700", true)
@@ -175,6 +175,9 @@ func parse(args []string, output io.Writer) (options, error) {
 	}
 	o.ingress = len(absent) == len(egressOnly) && o.authzCA == ""
 	if !o.ingress {
+		if o.targetID == "" {
+			missing = append(missing, "--target-id")
+		}
 		missing = append(missing, absent...)
 	}
 	if len(missing) > 0 {
@@ -191,7 +194,7 @@ func parse(args []string, output io.Writer) (options, error) {
 	if err := checkListen(o.readBack, "--read-back"); err != nil {
 		return o, err
 	}
-	if len(o.targetID) < 4 || len(o.targetID) > 160 || strings.ContainsAny(o.targetID, " \t\r\n") {
+	if o.targetID != "" && (len(o.targetID) < 4 || len(o.targetID) > 160 || strings.ContainsAny(o.targetID, " \t\r\n")) {
 		return o, errors.New("--target-id must be 4 to 160 characters without whitespace")
 	}
 	if strings.ContainsAny(o.fabricIdentity, " \t\r\n") || !strings.Contains(o.fabricIdentity, "://") {

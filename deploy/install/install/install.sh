@@ -68,8 +68,8 @@
 #              要先有 KEEPER_OPS_PORT，Fabric 的池（写了任何 FABRIC_*）拒绝：单一写入者是 gateway-fabric。
 #              FABRIC_OPS_PORT：只给接 Fabric 的池；gateway-fabric 的状态口（--ops-listen）的回环端口，fabric 步骤给单元加三项 --ops-*，
 #              服务端证书就是 gateway-fabric 那张（DNS 名 FABRIC_SERVER_NAME）；控制台经池清单的 fabric_status 读。
-#   FABRIC_*   写了 FABRIC_LISTEN 就是声明这个池接 gateway-fabric：另要 FABRIC_TARGET_ID FABRIC_SERVER_NAME FABRIC_IDENTITY
-#              FABRIC_CLIENT_DIR FABRIC_CLIENT_CSR；出站池还要 FABRIC_AUTHZ_PORT，CARRIER=sfintl 时再要 FABRIC_SIGNER_REF（每项的意思在 site.env.example）
+#   FABRIC_*   写了 FABRIC_LISTEN 就是声明这个池接 gateway-fabric：另要 FABRIC_SERVER_NAME FABRIC_IDENTITY
+#              FABRIC_CLIENT_DIR FABRIC_CLIENT_CSR；出站池还要 FABRIC_TARGET_ID、FABRIC_AUTHZ_PORT（入口池写了这两个就拒绝），CARRIER=sfintl 时再要 FABRIC_SIGNER_REF（每项的意思在 site.env.example）
 #   POOL_NAME  docker compose 的项目名、发布历史里的 --pool、systemd 单元的基名；小写字母、数字、_ -（compose 项目名的写法），至多 64 个字符
 #   CARRIER    wanbexpress 或 sfintl
 #   CARRIER=sfintl 时另要：SF_CARRIER_URL SF_EGRESS_HOST(名字:端口)；SF_PLAIN_HTTP_HOST 可空。CARRIER=wanbexpress 时不读 SF_*
@@ -161,11 +161,12 @@ FILES="$FILES${EXTRA_COMPOSE:+ $EXTRA_COMPOSE}"
 FABRIC=
 if [ -n "${FABRIC_LISTEN:-}" ]; then
   [ "$KIND" = egress ] || [ -z "${FABRIC_AUTHZ_PORT:-}" ] || { echo "site.env：FABRIC_AUTHZ_PORT 只给出站池（入口池没有 gateway-authz）" >&2; exit 2; }
-  for v in FABRIC_TARGET_ID FABRIC_SERVER_NAME FABRIC_IDENTITY $([ "$KIND" = ingress ] || echo FABRIC_AUTHZ_PORT) FABRIC_CLIENT_DIR FABRIC_CLIENT_CSR; do
+  [ "$KIND" = egress ] || [ -z "${FABRIC_TARGET_ID:-}" ] || { echo "site.env：入口池不写 FABRIC_TARGET_ID：每次发布自己说目标，一个后端归最后发布它的那个目标（ADR-0039）。去掉这一行" >&2; exit 2; }
+  for v in $([ "$KIND" = ingress ] || echo FABRIC_TARGET_ID) FABRIC_SERVER_NAME FABRIC_IDENTITY $([ "$KIND" = ingress ] || echo FABRIC_AUTHZ_PORT) FABRIC_CLIENT_DIR FABRIC_CLIENT_CSR; do
     [ -n "${!v:-}" ] || { echo "site.env：写了 FABRIC_LISTEN 就要写 $v" >&2; exit 2; }
   done
   [[ "$FABRIC_LISTEN" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] || { echo "site.env：FABRIC_LISTEN 写成 IPv4地址:端口（Fabric 的 docker 网络的网关地址）" >&2; exit 2; }
-  [[ "$FABRIC_TARGET_ID" =~ ^[^[:space:]]{4,160}$ ]] || { echo "site.env：FABRIC_TARGET_ID 4 到 160 个字符，不带空白" >&2; exit 2; }
+  [ "$KIND" = ingress ] || [[ "$FABRIC_TARGET_ID" =~ ^[^[:space:]]{4,160}$ ]] || { echo "site.env：FABRIC_TARGET_ID 4 到 160 个字符，不带空白" >&2; exit 2; }
   [[ "$FABRIC_SERVER_NAME" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { echo "site.env：FABRIC_SERVER_NAME 写成带点的小写域名" >&2; exit 2; }
   [[ "$FABRIC_IDENTITY" =~ ^spiffe://[^[:space:]]+$ ]] || { echo "site.env：FABRIC_IDENTITY 写成 spiffe:// 开头的 URI" >&2; exit 2; }
   [[ "$FABRIC_IDENTITY" =~ ^spiffe://idp\.xyz/[^[:space:]]+$ ]] || { echo "site.env：FABRIC_IDENTITY 要在信任域 idp.xyz 里（spiffe://idp.xyz/…）：新身份一律用 idp.xyz（2026-12-03 定），旧的 idp.test 只留给池里已有的身份" >&2; exit 2; }
@@ -771,7 +772,10 @@ fabric)
   # 底稿就是那份入口规格。同一个编译器编同一份规格，编出来的要与 config 写的快照一个字节不差；不同就是规格改了还没跑 config。
   # 规格里可能有 OTLP 的令牌，只给池的账号读。
   install -m 0600 "$SPEC" "$F/pool-base.json"; own "$RUN_USER:" "$F/pool-base.json"
-  python3 -I "$HERE/install/mkfabric.py" ingress "$F/pool-base.json"
+  python3 -I "$HERE/install/mkfabric.py" ingress "$F/pool-base.json" $([ ! -s "$F/state/state.json" ] || echo --state "$F/state/state.json")
+  # 贴进 Fabric 登记目标的那一段：只有交给 Fabric 的后端，没有密钥和应用的地址。
+  python3 -I "$HERE/install/mkfabric.py" ingress-target --spec "$F/pool-base.json" --out "$F/ingress-target.json"
+  chmod 0644 "$F/ingress-target.json"
   out="$(as_run "$ROOT/bin/gateway-control" compile --spec "$F/pool-base.json" --output-gateway "$F/check/gateway.yaml" --output-policy "$F/check/policy.json")" || { echo "fabric: 规格编不出来：$out" >&2; exit 1; }
   cmp -s "$F/check/gateway.yaml" "$SNAPSHOT" || { echo "fabric: $SPEC 编出来的与 $SNAPSHOT 不同：先跑 config；什么也没有动" >&2; exit 1; }
   else
@@ -798,7 +802,7 @@ fabric)
   # 6. 单元：gateway-fabric 的，加上池的开机单元与看守按带叠加文件的这一组重做（看守的 --compose-file 少了叠加文件，
   #    它起回来的 gateway-authz 就是没有策略目录的那个）。只生成，不装进 /etc/systemd/system。
   python3 -I "$HERE/install/mkfabric.py" unit --pool-name "$POOL_NAME" --root "$ROOT" --user "$RUN_USER" --group "$(id -gn "$RUN_USER")" \
-    --listen "$FABRIC_LISTEN" --target-id "$FABRIC_TARGET_ID" --identity "$FABRIC_IDENTITY" ${FABRIC_AUTHZ_PORT:+--authz-port "$FABRIC_AUTHZ_PORT"} \
+    --listen "$FABRIC_LISTEN" ${FABRIC_TARGET_ID:+--target-id "$FABRIC_TARGET_ID"} --identity "$FABRIC_IDENTITY" ${FABRIC_AUTHZ_PORT:+--authz-port "$FABRIC_AUTHZ_PORT"} \
     --readback-port "$READBACK_PORT" --staging-image "$GATEWAY_IMAGE" --staging-port "$STAGING_PORT" \
     ${FOPS:+--ops-listen "127.0.0.1:$FABRIC_OPS_PORT" --ops-client-ca "$ROOT/pki/ops-ca.crt" --ops-identity spiffe://idp.xyz/ops-console} > "$F/units/$POOL_NAME-fabric.service"
   set -- $FILES; shift
@@ -808,9 +812,9 @@ fabric)
 fabric: 准备好了，池里还什么都没有动。往下：
   1. 把 $F/units/$POOL_NAME-fabric.service 装进 /etc/systemd/system/；看守的单元与在用的不同时（开着 KEEPER_OPS_ROLLBACK 的池）停看守、一起换；
      daemon-reload，enable --now $POOL_NAME-fabric.service。已经接上过的池（改了规格再来）：systemctl restart $POOL_NAME-fabric.service
-  2. 交给 Fabric 团队：地址 $FABRIC_LISTEN、server_name $FABRIC_SERVER_NAME、端点 CA $F/tls/endpoint-ca.crt、客户端证书 $FABRIC_CLIENT_DIR/fabric-client.crt、
-     target_id $FABRIC_TARGET_ID，以及交给它的后端：key、hostname、backend_service_ref、开放的路径和方法（$F/pool-base.json 的 backends）
-  池里的路由在 Fabric 第一次发布之前不变；那一次发布把这些后端手写的路由一起接过去，一条不少。
+  2. 交给 Fabric 团队：地址 $FABRIC_LISTEN、server_name $FABRIC_SERVER_NAME、端点 CA $F/tls/endpoint-ca.crt、客户端证书 $FABRIC_CLIENT_DIR/fabric-client.crt
+  3. 把 $F/ingress-target.json 的内容贴进 Fabric 登记这个入口目标（交出的后端、开放的路径和方法、现在手写的路由；没有密钥和应用的地址）
+  池里的路由在 Fabric 第一次发布之前不变；一个后端第一次发布时换掉它的全部手写路由，要关掉的手写接口得逐个认下；别的后端照旧。
 MSG
   else cat <<MSG
 fabric: 准备好了，池里还什么都没有动。往下：

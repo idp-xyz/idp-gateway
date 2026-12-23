@@ -1,0 +1,565 @@
+{
+ "generated_by": "tests/contracts/test_route_naming.py --write (deploy/install/install/mkroutes.py)",
+ "vectors": [
+  {
+   "key": "app",
+   "path": "/v1/items",
+   "logical_path": "/v1/items",
+   "intent_id": "gwi-app-v1-items-a72e76a9",
+   "route_id": "app-v1-items-a72e76a9"
+  },
+  {
+   "key": "app",
+   "path": "/v1/items/",
+   "logical_path": "/v1/items/",
+   "intent_id": "gwi-app-v1-items-2fb9b7f8",
+   "route_id": "app-v1-items-2fb9b7f8"
+  },
+  {
+   "key": "app",
+   "path": "/v1/items/{itemId}",
+   "logical_path": "/v1/items/{itemid}",
+   "intent_id": "gwi-app-v1-items-itemid-7fc91ed5",
+   "route_id": "app-v1-items-itemid-7fc91ed5"
+  },
+  {
+   "key": "app",
+   "path": "/v1/items/{item_id}",
+   "logical_path": "/v1/items/{item_id}",
+   "intent_id": "gwi-app-v1-items-item-id-9b129faf",
+   "route_id": "app-v1-items-item-id-9b129faf"
+  },
+  {
+   "key": "app",
+   "path": "/v1/items/{ItemID}",
+   "logical_path": "/v1/items/{itemid}",
+   "intent_id": "gwi-app-v1-items-itemid-936392c2",
+   "route_id": "app-v1-items-itemid-936392c2"
+  },
+  {
+   "key": "app",
+   "path": "/v1/items/{id}/parts/{partId}",
+   "logical_path": "/v1/items/{id}/parts/{partid}",
+   "intent_id": "gwi-app-v1-items-id-parts-partid-b24c6417",
+   "route_id": "app-v1-items-id-parts-partid-b24c6417"
+  },
+  {
+   "key": "app",
+   "path": "/v1/pairs/{id}/{id}",
+   "logical_path": "/v1/pairs/{id}/{id_2}",
+   "intent_id": "gwi-app-v1-pairs-id-id-9f8cb4b9",
+   "route_id": "app-v1-pairs-id-id-9f8cb4b9"
+  },
+  {
+   "key": "app",
+   "path": "/v1/pairs/{Id}/{id}/{ID}",
+   "logical_path": "/v1/pairs/{id}/{id_2}/{id_3}",
+   "intent_id": "gwi-app-v1-pairs-id-id-id-60a01ff1",
+   "route_id": "app-v1-pairs-id-id-id-60a01ff1"
+  },
+  {
+   "key": "app",
+   "path": "/v1/shops/{shop-id}/orders/{order.id}",
+   "logical_path": "/v1/shops/{shop_id}/orders/{order_id}",
+   "intent_id": "gwi-app-v1-shops-shop-id-orders-order-id-6e2951d4",
+   "route_id": "app-v1-shops-shop-id-orders-order-id-6e2951d4"
+  },
+  {
+   "key": "app",
+   "path": "/v1/x/{2fa}",
+   "logical_path": "/v1/x/{p2fa}",
+   "intent_id": "gwi-app-v1-x-2fa-ddf709df",
+   "route_id": "app-v1-x-2fa-ddf709df"
+  },
+  {
+   "key": "app",
+   "path": "/v1/x/{_private}",
+   "logical_path": "/v1/x/{p_private}",
+   "intent_id": "gwi-app-v1-x-private-a3bfdc97",
+   "route_id": "app-v1-x-private-a3bfdc97"
+  },
+  {
+   "key": "app",
+   "path": "/v1/x/{-}",
+   "logical_path": "/v1/x/{p_}",
+   "intent_id": "gwi-app-v1-x-6dc1f479",
+   "route_id": "app-v1-x-6dc1f479"
+  },
+  {
+   "key": "app",
+   "path": "/v1/x/{名字}",
+   "logical_path": "/v1/x/{p__}",
+   "intent_id": "gwi-app-v1-x-2673b4cb",
+   "route_id": "app-v1-x-2673b4cb"
+  },
+  {
+   "key": "app",
+   "path": "/v1/x/{İd}",
+   "logical_path": "/v1/x/{i_d}",
+   "intent_id": "gwi-app-v1-x-i-d-92a57d9a",
+   "route_id": "app-v1-x-i-d-92a57d9a"
+  },
+  {
+   "key": "app",
+   "path": "/v1/x/{a b}",
+   "logical_path": "/v1/x/{a_b}",
+   "intent_id": "gwi-app-v1-x-a-b-61cd131c",
+   "route_id": "app-v1-x-a-b-61cd131c"
+  },
+  {
+   "key": "app",
+   "path": "/v1/x/{a$b}",
+   "logical_path": "/v1/x/{a_b}",
+   "intent_id": "gwi-app-v1-x-a-b-4f84761e",
+   "route_id": "app-v1-x-a-b-4f84761e"
+  },
+  {
+   "key": "app",
+   "path": "/v1/x/{aVeryLongTemplateNameThatGoesPastTheLimit}",
+   "logical_path": "/v1/x/{averylongtemplatenamethatgoespas}",
+   "intent_id": "gwi-app-v1-x-averylongtemplatenamethatgoespastthelimit-70451e19",
+   "route_id": "app-v1-x-averylongtemplatenamethatgoespastthelimit-70451e19"
+  },
+  {
+   "key": "app",
+   "path": "/v1/x/{aVeryLongTemplateNameThatGoesPastTheLimit}/{aVeryLongTemplateNameThatGoesPastTheLimit}",
+   "logical_path": "/v1/x/{averylongtemplatenamethatgoespas}/{averylongtemplatenamethatgoesp_2}",
+   "intent_id": "gwi-app-v1-x-averylongtemplatenamethatgoespastthelimit-aver-9683dc94",
+   "route_id": "app-v1-x-averylongtemplatenamethatgoespastthelimit-aver-9683dc94"
+  },
+  {
+   "key": "app",
+   "path": "/v1/dashed-name/with.dot/and_underscore/~tilde",
+   "logical_path": "/v1/dashed-name/with.dot/and_underscore/~tilde",
+   "intent_id": "gwi-app-v1-dashed-name-with-dot-and-underscore-tilde-cf435f92",
+   "route_id": "app-v1-dashed-name-with-dot-and-underscore-tilde-cf435f92"
+  },
+  {
+   "key": "app",
+   "path": "/v1/--/x",
+   "logical_path": "/v1/--/x",
+   "intent_id": "gwi-app-v1-x-20da3ecd",
+   "route_id": "app-v1-x-20da3ecd"
+  },
+  {
+   "key": "app",
+   "path": "/v1/CamelCase/Segment",
+   "logical_path": "/v1/CamelCase/Segment",
+   "intent_id": "gwi-app-v1-camelcase-segment-57cd29df",
+   "route_id": "app-v1-camelcase-segment-57cd29df"
+  },
+  {
+   "key": "app",
+   "path": "/~",
+   "logical_path": "/~",
+   "intent_id": "gwi-app-root-4af935f7",
+   "route_id": "app-root-4af935f7"
+  },
+  {
+   "key": "app",
+   "path": "/_/-",
+   "logical_path": "/_/-",
+   "intent_id": "gwi-app-root-e979369f",
+   "route_id": "app-root-e979369f"
+  },
+  {
+   "key": "app",
+   "path": "/v2/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/{tailId}",
+   "logical_path": "/v2/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/{tailid}",
+   "intent_id": "gwi-app-v2-very-long-segment-very-long-segment-very-long-se-013db7f5",
+   "route_id": "app-v2-very-long-segment-very-long-segment-very-long-se-013db7f5"
+  },
+  {
+   "key": "app",
+   "path": "/v1/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "logical_path": "/v1/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "intent_id": "gwi-app-v1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-33535cab",
+   "route_id": "app-v1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-33535cab"
+  },
+  {
+   "key": "app",
+   "path": "/",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "v1/items",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1//items",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/items//",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "//",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/.hidden",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/..",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/{a}.json",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/x{a}",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/{a}{b}",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/{}",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/{a/b}",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/{a",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/a}",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/a b",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/a%20b",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/a:b",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/café",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/a?b=1",
+   "logical_path": null
+  },
+  {
+   "key": "app",
+   "path": "/v1/$batch",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/items",
+   "logical_path": "/v1/items",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-items-a72e76a9",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-items-a72e76a9"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/items/",
+   "logical_path": "/v1/items/",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-items-2fb9b7f8",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-items-2fb9b7f8"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/items/{itemId}",
+   "logical_path": "/v1/items/{itemid}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-items-itemid-7fc91ed5",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-items-itemid-7fc91ed5"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/items/{item_id}",
+   "logical_path": "/v1/items/{item_id}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-items-item-id-9b129faf",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-items-item-id-9b129faf"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/items/{ItemID}",
+   "logical_path": "/v1/items/{itemid}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-items-itemid-936392c2",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-items-itemid-936392c2"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/items/{id}/parts/{partId}",
+   "logical_path": "/v1/items/{id}/parts/{partid}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-items-id-parts-part-b24c6417",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-items-id-parts-part-b24c6417"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/pairs/{id}/{id}",
+   "logical_path": "/v1/pairs/{id}/{id_2}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-pairs-id-id-9f8cb4b9",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-pairs-id-id-9f8cb4b9"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/pairs/{Id}/{id}/{ID}",
+   "logical_path": "/v1/pairs/{id}/{id_2}/{id_3}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-pairs-id-id-id-60a01ff1",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-pairs-id-id-id-60a01ff1"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/shops/{shop-id}/orders/{order.id}",
+   "logical_path": "/v1/shops/{shop_id}/orders/{order_id}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-shops-shop-id-order-6e2951d4",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-shops-shop-id-order-6e2951d4"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/x/{2fa}",
+   "logical_path": "/v1/x/{p2fa}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-x-2fa-ddf709df",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-x-2fa-ddf709df"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/x/{_private}",
+   "logical_path": "/v1/x/{p_private}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-x-private-a3bfdc97",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-x-private-a3bfdc97"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/x/{-}",
+   "logical_path": "/v1/x/{p_}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-x-6dc1f479",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-x-6dc1f479"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/x/{名字}",
+   "logical_path": "/v1/x/{p__}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-x-2673b4cb",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-x-2673b4cb"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/x/{İd}",
+   "logical_path": "/v1/x/{i_d}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-x-i-d-92a57d9a",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-x-i-d-92a57d9a"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/x/{a b}",
+   "logical_path": "/v1/x/{a_b}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-x-a-b-61cd131c",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-x-a-b-61cd131c"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/x/{a$b}",
+   "logical_path": "/v1/x/{a_b}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-x-a-b-4f84761e",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-x-a-b-4f84761e"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/x/{aVeryLongTemplateNameThatGoesPastTheLimit}",
+   "logical_path": "/v1/x/{averylongtemplatenamethatgoespas}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-x-averylongtemplate-70451e19",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-x-averylongtemplate-70451e19"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/x/{aVeryLongTemplateNameThatGoesPastTheLimit}/{aVeryLongTemplateNameThatGoesPastTheLimit}",
+   "logical_path": "/v1/x/{averylongtemplatenamethatgoespas}/{averylongtemplatenamethatgoesp_2}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-x-averylongtemplate-9683dc94",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-x-averylongtemplate-9683dc94"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/dashed-name/with.dot/and_underscore/~tilde",
+   "logical_path": "/v1/dashed-name/with.dot/and_underscore/~tilde",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-dashed-name-with-do-cf435f92",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-dashed-name-with-do-cf435f92"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/--/x",
+   "logical_path": "/v1/--/x",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-x-20da3ecd",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-x-20da3ecd"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/CamelCase/Segment",
+   "logical_path": "/v1/CamelCase/Segment",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-camelcase-segment-57cd29df",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-camelcase-segment-57cd29df"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/~",
+   "logical_path": "/~",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-root-4af935f7",
+   "route_id": "a-backend-key-of-thirty-two-char-root-4af935f7"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/_/-",
+   "logical_path": "/_/-",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-root-e979369f",
+   "route_id": "a-backend-key-of-thirty-two-char-root-e979369f"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v2/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/{tailId}",
+   "logical_path": "/v2/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/very-long-segment/{tailid}",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v2-very-long-segment-v-013db7f5",
+   "route_id": "a-backend-key-of-thirty-two-char-v2-very-long-segment-v-013db7f5"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "logical_path": "/v1/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "intent_id": "gwi-a-backend-key-of-thirty-two-char-v1-xxxxxxxxxxxxxxxxxxx-33535cab",
+   "route_id": "a-backend-key-of-thirty-two-char-v1-xxxxxxxxxxxxxxxxxxx-33535cab"
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "v1/items",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1//items",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/items//",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "//",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/.hidden",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/..",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/{a}.json",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/x{a}",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/{a}{b}",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/{}",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/{a/b}",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/{a",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/a}",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/a b",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/a%20b",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/a:b",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/café",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/a?b=1",
+   "logical_path": null
+  },
+  {
+   "key": "a-backend-key-of-thirty-two-char",
+   "path": "/v1/$batch",
+   "logical_path": null
+  }
+ ]
+}

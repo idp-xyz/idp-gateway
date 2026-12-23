@@ -2,8 +2,6 @@ package domain
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,20 +13,10 @@ import (
 // 网关这一侧只划范围：哪些后端交给 Fabric（fabric），其中哪些路径、哪些方法可以开放。范围写在池的入口规格里，Fabric 改不了。
 
 var (
-	reIngressPath     = regexp.MustCompile(`^(?:/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*|\{[a-z][a-z0-9_]{0,31}\}))+/?$`)
 	reIngressTemplate = regexp.MustCompile(`\{([^}]*)\}`)
 	reBackendKey      = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
-	reBackendService  = regexp.MustCompile(`^service:[a-z0-9][a-z0-9._/-]{2,127}$`)
 	reAPIAsset        = regexp.MustCompile(`^apiasset:[a-z0-9][a-z0-9._/-]{2,127}$`)
-	reRouteID         = regexp.MustCompile(`^[a-z][a-z0-9-]{2,63}$`)
 )
-
-var ingressIntentFields = map[string]struct{}{
-	"intent_id": {}, "gateway_pool": {}, "traffic_class": {}, "environment": {}, "logical_path": {},
-	"allowed_methods": {}, "public_hostname": {}, "backend_service_ref": {}, "backend_key": {}, "api_asset_ref": {},
-	"authz_profile": {}, "approval_ref": {}, "expected_generation": {}, "transport": {}, "policy_bundle_ref": {},
-	"contract_ref": {}, "route_priority": {},
-}
 
 // IngressBase 是只读的入口编译规格。池和后端原样带着，本包只看它要的几个字段；整份规格合不合规则由编译器在启动时核一遍。
 type IngressBase struct {
@@ -50,9 +38,12 @@ type ingressBackend struct {
 type ingressScope struct {
 	PathPrefixes []string `json:"path_prefixes"`
 	Methods      []string `json:"methods"`
+	// 下面两项是 Fabric 发布的路由带什么授权档和策略包；不写用缺省。Fabric 不送它们。
+	AuthzProfile    string `json:"authz_profile"`
+	PolicyBundleRef string `json:"policy_bundle_ref"`
 }
 
-// IngressRoute 是入口规格里的一条路由，字段与规格相同；另记它是不是从手写的规格接过来的。
+// IngressRoute 是入口规格里的一条路由，字段与规格相同。
 type IngressRoute struct {
 	IntentID           string   `json:"intent_id"`
 	RouteID            string   `json:"route_id"`
@@ -65,12 +56,6 @@ type IngressRoute struct {
 	ExpectedGeneration int      `json:"expected_generation"`
 	Transport          string   `json:"transport"`
 	PolicyBundleRef    string   `json:"policy_bundle_ref"`
-}
-
-// ActiveRoute 是有效集里属于 Fabric 的一条。Handwritten 为真：它来自接手之前的手写规格，Fabric 还没有发布过它。
-type ActiveRoute struct {
-	IngressRoute
-	Handwritten bool `json:"handwritten,omitempty"`
 }
 
 // ParseIngressBase 读取入口池的 --pool-base。至少要有一个后端划给了 Fabric，否则这个进程什么也发布不了。
@@ -136,132 +121,65 @@ func (b IngressBase) Opened() []string {
 	return out
 }
 
-// Effective 给出现在属于 Fabric 的那些路由。taken 是已经接手过的后端：它们的路由只看 active；还没有接手过的后端，
-// 从规格里手写的那些开始，所以接上 Fabric 的那一刻没有一条路由会消失。不再划给 Fabric 的后端，记着的那些不算数。
-func (b IngressBase) Effective(active []ActiveRoute, taken []string) []ActiveRoute {
-	owned := map[string]bool{}
-	for _, key := range taken {
-		owned[key] = true
-	}
-	out := []ActiveRoute{}
-	for _, item := range active {
-		if b.backends[item.Backend].Fabric != nil && owned[item.Backend] {
-			out = append(out, item)
-		}
-	}
+// IsOpened 报告这个后端是不是划给了 Fabric。
+func (b IngressBase) IsOpened(key string) bool { return b.backends[key].Fabric != nil }
+
+// handwritten 是规格里这个后端手写的路由。
+func (b IngressBase) handwritten(key string) []IngressRoute {
+	var out []IngressRoute
 	for _, route := range b.routes {
-		if b.backends[route.Backend].Fabric != nil && !owned[route.Backend] {
-			out = append(out, ActiveRoute{IngressRoute: route, Handwritten: true})
+		if route.Backend == key {
+			out = append(out, route)
 		}
 	}
 	return out
 }
 
-// Check 核对一条意图能不能放进这个池：池、环境、后端认得、交给了 Fabric、在划的范围之内。
-func (b IngressBase) Check(in Intent) error {
-	if in.TrafficClass != "INGRESS" || in.GatewayPool != b.Name || in.Environment != b.Environment {
-		return invalid("pool_mismatch")
+// Routes 是一个后端现在应当放行的路由：划给了 Fabric 并且发布过，就是发布的那一套（可以是空的）；否则是规格里手写的。
+// 范围从规格里拿掉之后，手写的又算数。
+func (b IngressBase) Routes(key string, served map[string]Publication) []IngressRoute {
+	if current, ok := served[key]; ok && b.IsOpened(key) {
+		return current.Routes
 	}
-	backend, ok := b.backends[in.BackendKey]
-	if !ok {
-		return invalid("backend_unknown")
-	}
-	if backend.Fabric == nil {
-		return invalid("backend_not_opened_to_fabric")
-	}
-	if in.PublicHostname != backend.Hostname || in.BackendServiceRef != backend.BackendServiceRef {
-		return invalid("backend_mismatch")
-	}
-	if len(backend.Fabric.Methods) > 0 {
-		for _, method := range in.AllowedMethods {
-			if !contains(backend.Fabric.Methods, method) {
-				return invalid("method_not_opened")
-			}
-		}
-	}
-	path := strings.TrimSuffix(in.LogicalPath, "/")
-	for _, prefix := range backend.Fabric.PathPrefixes {
-		// 整段比；模板段只等于它自己的写法，所以 /{x} 不在 /v1 之内：它也匹配得到 /admin。
-		if prefix == "/" || path == prefix || strings.HasPrefix(path, prefix+"/") {
-			return nil
-		}
-	}
-	return invalid("path_not_opened")
+	return b.handwritten(key)
 }
 
-// MergeIngress 把 incoming 并进有效集。同一个 intent_id 是换掉那一条；别的意图占着同一个后端、方法和形状的，拒绝；
-// 占着的那条是手写的，就从它手里接过来（它只剩别的方法，一个也不剩就去掉）。
-func MergeIngress(base IngressBase, effective []ActiveRoute, incoming Envelope, targetID string) ([]byte, []ActiveRoute, error) {
-	if incoming.TargetID != targetID {
-		return nil, nil, invalid("catalog")
-	}
-	if err := base.Check(incoming.Intent); err != nil {
-		return nil, nil, err
-	}
-	in := incoming.Intent
-	fresh := ActiveRoute{IngressRoute: IngressRoute{
-		IntentID: in.IntentID, RouteID: routeIDOf(in.IntentID), Backend: in.BackendKey, LogicalPath: in.LogicalPath,
-		AllowedMethods: append([]string(nil), in.AllowedMethods...), APIAssetRef: in.APIAssetRef, AuthzProfile: in.AuthzProfile,
-		ApprovalRef: in.ApprovalRef, ExpectedGeneration: in.ExpectedGeneration, Transport: in.Transport, PolicyBundleRef: in.PolicyBundleRef,
-	}}
-	next := make([]ActiveRoute, 0, len(effective)+1)
-	placed := false
-	place := func() {
-		if !placed {
-			next = append(next, fresh)
-			placed = true
-		}
-	}
-	for _, item := range effective {
-		if item.IntentID == fresh.IntentID {
-			place()
+// Carry 是下一次发布要带着走的：记着的每一套，去掉已经收回的后端，也去掉现在的范围之外的路径和方法。
+// 范围是装机的人定的上限，改小了就随下一次发布关掉；留着的话，编译器会因为它们不收整个池，别的后端跟着发布不了。
+func (b IngressBase) Carry(served map[string]Publication) map[string]Publication {
+	out := map[string]Publication{}
+	for key, current := range served {
+		scope := b.backends[key].Fabric
+		if scope == nil {
 			continue
 		}
-		if item.Backend == fresh.Backend && shapeOf(item.LogicalPath) == shapeOf(fresh.LogicalPath) {
-			var left []string
-			for _, method := range item.AllowedMethods {
-				if !contains(fresh.AllowedMethods, method) {
-					left = append(left, method)
-				}
+		kept := make([]IngressRoute, 0, len(current.Routes))
+		for _, route := range current.Routes {
+			if !scope.coversPath(route.LogicalPath) {
+				continue
 			}
-			if len(left) != len(item.AllowedMethods) {
-				if !item.Handwritten {
-					return nil, nil, invalid("route_taken_by_another_intent")
+			if len(scope.Methods) > 0 {
+				methods := []string{}
+				for _, method := range route.AllowedMethods {
+					if contains(scope.Methods, method) {
+						methods = append(methods, method)
+					}
 				}
-				place()
-				if len(left) == 0 {
+				if len(methods) == 0 {
 					continue
 				}
-				item.AllowedMethods = left
+				route.AllowedMethods = methods
 			}
+			kept = append(kept, route)
 		}
-		next = append(next, item)
+		current.Routes = kept
+		out[key] = current
 	}
-	place()
-	spec, err := base.spec(next)
-	return spec, next, err
+	return out
 }
 
-// WithdrawIngress 从有效集里去掉一条意图。手写的那些也撤得掉：接手之后它们与别的一样归 Fabric 管。
-func WithdrawIngress(base IngressBase, effective []ActiveRoute, intentID string) ([]byte, []ActiveRoute, error) {
-	next := make([]ActiveRoute, 0, len(effective))
-	for _, item := range effective {
-		if item.IntentID != intentID {
-			next = append(next, item)
-		}
-	}
-	if len(next) == len(effective) {
-		return nil, nil, ErrNotActive
-	}
-	spec, err := base.spec(next)
-	return spec, next, err
-}
-
-// ErrNotActive 表示要撤下的意图不在有效集里。
-var ErrNotActive = errors.New("intent_not_active")
-
-// spec 写出整份入口规格：没有划给 Fabric 的后端照规格里手写的路由，划给 Fabric 的照 routes。
-func (b IngressBase) spec(routes []ActiveRoute) ([]byte, error) {
+// Spec 写出整份入口规格：每个后端照 Routes。
+func (b IngressBase) Spec(served map[string]Publication) ([]byte, error) {
 	doc := struct {
 		TrafficClass string            `json:"traffic_class"`
 		Pool         json.RawMessage   `json:"pool"`
@@ -269,12 +187,12 @@ func (b IngressBase) spec(routes []ActiveRoute) ([]byte, error) {
 		Routes       []IngressRoute    `json:"routes"`
 	}{"INGRESS", b.pool, b.rawBackends, []IngressRoute{}}
 	for _, route := range b.routes {
-		if b.backends[route.Backend].Fabric == nil {
+		if !b.IsOpened(route.Backend) {
 			doc.Routes = append(doc.Routes, route)
 		}
 	}
-	for _, item := range routes {
-		doc.Routes = append(doc.Routes, item.IngressRoute)
+	for _, key := range b.Opened() {
+		doc.Routes = append(doc.Routes, b.Routes(key, served)...)
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -285,14 +203,15 @@ func (b IngressBase) spec(routes []ActiveRoute) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// routeIDOf 从 intent_id 得到网关里的路由名（日志和统计按它记）：去掉 gwi-；剩下的不能当名字时用它的摘要。
-func routeIDOf(intentID string) string {
-	name := strings.TrimPrefix(intentID, "gwi-")
-	if reRouteID.MatchString(name) {
-		return name
+// coversPath 按整段比前缀；模板段只等于它自己的写法，所以 /{x} 不在 /v1 之内：它也匹配得到 /admin。
+func (s *ingressScope) coversPath(logical string) bool {
+	path := strings.TrimSuffix(logical, "/")
+	for _, prefix := range s.PathPrefixes {
+		if prefix == "/" || path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
 	}
-	sum := sha256.Sum256([]byte(intentID))
-	return "r-" + hex.EncodeToString(sum[:8])
+	return false
 }
 
 func shapeOf(path string) string { return reIngressTemplate.ReplaceAllString(path, "{}") }
@@ -304,108 +223,4 @@ func contains(list []string, want string) bool {
 		}
 	}
 	return false
-}
-
-// parseIngressIntent 解析 INGRESS 那一支的 RouteIntent。
-func parseIngressIntent(obj map[string]any) (Intent, error) {
-	if err := unknownFields(obj, ingressIntentFields); err != nil {
-		return Intent{}, err
-	}
-	in, err := parseIntentHead(obj)
-	if err != nil {
-		return Intent{}, err
-	}
-	if in.LogicalPath, err = needPattern(obj, "logical_path", reIngressPath); err != nil {
-		return Intent{}, err
-	}
-	names := map[string]struct{}{}
-	for _, found := range reIngressTemplate.FindAllStringSubmatch(in.LogicalPath, -1) {
-		if _, dup := names[found[1]]; dup {
-			return Intent{}, invalid("schema")
-		}
-		names[found[1]] = struct{}{}
-	}
-	methods, ok := obj["allowed_methods"].([]any)
-	if !ok || len(methods) == 0 {
-		return Intent{}, invalid("schema")
-	}
-	for _, raw := range methods {
-		method, ok := asString(raw)
-		if _, allowed := allowedMethods[method]; !ok || !allowed || contains(in.AllowedMethods, method) {
-			return Intent{}, invalid("schema")
-		}
-		in.AllowedMethods = append(in.AllowedMethods, method)
-	}
-	if in.PublicHostname, err = needPattern(obj, "public_hostname", rePublicHost); err != nil {
-		return Intent{}, err
-	}
-	if in.BackendServiceRef, err = needPattern(obj, "backend_service_ref", reBackendService); err != nil {
-		return Intent{}, err
-	}
-	if in.BackendKey, err = needPattern(obj, "backend_key", reBackendKey); err != nil {
-		return Intent{}, err
-	}
-	if in.APIAssetRef, err = needPattern(obj, "api_asset_ref", reAPIAsset); err != nil {
-		return Intent{}, err
-	}
-	if raw, ok := obj["contract_ref"]; ok {
-		ref, ok := asString(raw)
-		if !ok || ref == "" || len(ref) > 160 || !plainText(ref) {
-			return Intent{}, invalid("schema")
-		}
-		in.ContractRef = ref
-	}
-	if err := parseIntentTail(obj, &in); err != nil {
-		return Intent{}, err
-	}
-	return in, nil
-}
-
-// Withdrawal 是一次撤下：把一条已经生效的意图从池里去掉（ADR-0039）。它不带路由，只说哪一条、凭什么、在哪个代次上。
-type Withdrawal struct {
-	IntentID           string
-	IdempotencyKey     string
-	ReleaseRef         string
-	TargetID           string
-	ApprovalRef        string
-	ExpectedGeneration int
-	Hash               string
-}
-
-var withdrawalFields = map[string]struct{}{
-	"idempotency_key": {}, "release_ref": {}, "target_id": {}, "approval_ref": {}, "expected_generation": {},
-}
-
-// ParseWithdrawal 严格解析撤下的正文；intent_id 在路径里。
-func ParseWithdrawal(intentID string, data []byte) (Withdrawal, error) {
-	if !reIntentID.MatchString(intentID) {
-		return Withdrawal{}, invalid("schema")
-	}
-	doc, err := parseDocument(data)
-	if err != nil {
-		return Withdrawal{}, err
-	}
-	obj, ok := asObject(doc.Value)
-	if !ok {
-		return Withdrawal{}, invalid("schema")
-	}
-	if err := unknownFields(obj, withdrawalFields); err != nil {
-		return Withdrawal{}, err
-	}
-	w := Withdrawal{IntentID: intentID}
-	if w.IdempotencyKey, w.ReleaseRef, w.TargetID, err = envelopeHead(obj); err != nil {
-		return Withdrawal{}, err
-	}
-	if w.ApprovalRef, err = needString(obj, "approval_ref"); err != nil || len(w.ApprovalRef) < 4 || len(w.ApprovalRef) > 128 {
-		return Withdrawal{}, invalid("schema")
-	}
-	generation, ok := asInt(obj["expected_generation"])
-	if !ok || generation < 0 {
-		return Withdrawal{}, invalid("schema")
-	}
-	w.ExpectedGeneration = generation
-	// 同一把键拿去撤另一条，或者拿发布用过的键来撤，都不是重放：摘要里带上动作和 intent_id。
-	sum := sha256.Sum256([]byte("withdraw\n" + intentID + "\n" + string(doc.Canonical)))
-	w.Hash = hex.EncodeToString(sum[:])
-	return w, nil
 }

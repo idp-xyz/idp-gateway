@@ -69,7 +69,7 @@ ACTIVE → SUPERSEDED（被更新的 ACTIVE 发布取代，含回滚发布）
 
 ## 4. 发布算法与并发一致性
 
-1. Fabric 发出具名已批准 `RoutePublicationIntent`：信封携带 `idempotency_key/release_ref/target_id`，内嵌的 `intent`（RouteIntent）携带 `approval_ref/expected_generation` 与 API 资产引用（`api_asset_ref` 或 `contract_ref`）；契约见 `contracts/fabric/route-publication-intent.openapi.yaml`。
+1. Fabric 发出具名已批准 `RoutePublicationIntent`：信封携带 `idempotency_key/release_ref/target_id`，内嵌的 `intent`（RouteIntent）携带 `approval_ref/expected_generation` 与 API 资产引用（`api_asset_ref` 或 `contract_ref`）；契约见 `contracts/fabric/route-publication-intent.openapi.yaml`。这是出站池的单条意图；入口池按应用整套发布（一个应用的全部路由一次换完，[ADR-0039](adr/ADR-0039.md)），不收单条。
 2. Gateway Publisher 服务端复核调用主体权限、来源和签名/可信通道，不把任意客户端的 Approval Flag 当权威事实。
 3. 将结构化意图与受控策略仓库合成完整 Snapshot；校验引用存在、上游目标白名单、TLS 要求、JWT 绑定、Header 策略及敏感字段。
 4. 产生确定性内容摘要，采用 CAS/乐观版本切换 Desired Generation；保存不可变制品和审计。
