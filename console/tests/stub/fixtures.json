@@ -143,6 +143,11 @@
     {
      "name": "ingress",
      "kind": "ingress",
+     "test_backends": [
+      "billing",
+      "standin",
+      "tracking"
+     ],
      "keeper": {
       "health": "healthy",
       "condition": "whole",

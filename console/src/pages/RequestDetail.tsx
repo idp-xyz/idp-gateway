@@ -19,6 +19,7 @@ export const RequestDetail = forwardRef<HTMLElement, {
   row: RequestRow | null;
   kind: PoolKind;
   pool: string;
+  testBackends?: string[];
   canWrite: boolean;
   act: Actions;
   // 封禁、额度或停用改过之后加一：重读「现在是什么在拦着它」
@@ -26,14 +27,14 @@ export const RequestDetail = forwardRef<HTMLElement, {
   onReread: () => void;
   names: ReturnType<typeof useCallerNames>;
   onSearch: (q: string) => void;
-}>(function RequestDetail({ row, kind, pool, canWrite, act, rev, onReread, names, onSearch }, ref) {
+}>(function RequestDetail({ row, kind, pool, testBackends, canWrite, act, rev, onReread, names, onSearch }, ref) {
   const gate = useGate(pool, kind, row, rev);
   // 没选中时不占地方：整个列表宽度留给路径
   if (!row) return null;
   const mark = markOf(row, kind);
   const verdict = verdictOf(row, kind);
   const journey = journeyOf(row, kind);
-  const fields = fieldsOf(row, kind);
+  const fields = fieldsOf(row, kind, testBackends);
   const method = row.gateway?.method ?? "";
   const path = row.gateway?.path ?? "";
   const subject = pick(row, "subject");

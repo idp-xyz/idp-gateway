@@ -118,6 +118,10 @@ test("the journey has only the steps that have a line, and only the gateway line
 test("fields: the caller and the ids, and trace id only when there is one", () => {
   const r = row({ gateway: gw(200, { tenant: "acme", route: "wanb-create" }), decisions: [authz("ALLOW", "ACTIVE_ACCOUNT_GRANT", { subject: "svc", account: "acct-1", operation_id: "createOrder", policy_version: "p-17", provider_id: "wanbexpress", route: "wanb-create" })] }, { trace_id: "a".repeat(32) });
   expect(fieldsOf(r, "egress").map((f) => f.label)).toEqual(["调用方", "租户", "后端与路由", "准入编号", "trace id", "账户", "操作", "策略版本"]);
+  // 只用来测试的后端写明；没给名单、不在名单里的不写
+  const at1 = row({ gateway: gw(200, { route: "echo" }), decisions: [lim("ALLOW", "WITHIN_LIMITS", { backend: "standin" })] });
+  const where = (tests?: string[]) => fieldsOf(at1, "ingress", tests).find((f) => f.label === "后端与路由")?.value;
+  expect([where(["standin"]), where(["other"]), where()]).toEqual(["standin（测试用） · echo", "standin · echo", "standin · echo"]);
   const no = row({ gateway: gw(401), decisions: [] });
   expect(fieldsOf(no, "ingress")).toEqual([{ label: "调用方", value: "—", copy: undefined, mono: true }]);
   expect(callerCell(r, "egress")).toEqual({ main: "acct-1", sub: "createOrder" });

@@ -6,7 +6,7 @@
 // 没有的不编：没有逐步的耗时（只有网关行有总耗时），没有「令牌有效」这一步（没有这样的行）。
 import type { LogEntry, RequestRow } from "./api";
 import { dayKey, dayLabel } from "./time";
-import { decisionSection, lookup, type Section } from "./wording";
+import { decisionSection, lookup, type Section, testText } from "./wording";
 
 export type PoolKind = "ingress" | "egress" | undefined;
 export type Tone = "ok" | "warn" | "alarm" | "unknown";
@@ -177,7 +177,8 @@ export function journeyOf(row: RequestRow, kind: PoolKind): Journey {
 // ---- 详情里的字段 ----
 export type Field = { label: string; value: string; copy?: string; mono?: boolean };
 
-export function fieldsOf(row: RequestRow, kind: PoolKind): Field[] {
+// testBackends：这个池只用来测试的后端，名字后面写明。
+export function fieldsOf(row: RequestRow, kind: PoolKind, testBackends: string[] = []): Field[] {
   const out: Field[] = [];
   const subject = pick(row, "subject");
   out.push({ label: "调用方", value: subject || "—", copy: subject ? "调用方" : undefined, mono: true });
@@ -185,7 +186,7 @@ export function fieldsOf(row: RequestRow, kind: PoolKind): Field[] {
   if (tenant) out.push({ label: "租户", value: tenant, copy: "租户", mono: true });
   const backend = pick(row, "backend") || pick(row, "provider_id");
   const route = pick(row, "route");
-  if (backend || route) out.push({ label: "后端与路由", value: [backend, route].filter(Boolean).join(" · ") });
+  if (backend || route) out.push({ label: "后端与路由", value: [testText(backend, testBackends.includes(backend)), route].filter(Boolean).join(" · ") });
   const asked = pick(row, "request_id");
   if (asked) out.push({ label: "请求编号", value: asked, copy: "请求编号", mono: true });
   const decision = pick(row, "decision_id");

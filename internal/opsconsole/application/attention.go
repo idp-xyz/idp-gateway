@@ -133,7 +133,7 @@ func (s *Service) backendErrorItems(ctx context.Context, pools []PoolOverview, n
 			if err != nil || !read.Alive.Present || now.Sub(read.Alive.At) > s.logStaleAfter() {
 				return
 			}
-			perPool[i] = backendErrorItem(p.Name, domain.UpstreamErrorsByBackend(read.Minutes, from))
+			perPool[i] = backendErrorItem(def, domain.UpstreamErrorsByBackend(read.Minutes, from))
 		}()
 	}
 	wg.Wait()
@@ -146,7 +146,7 @@ func (s *Service) backendErrorItems(ctx context.Context, pools []PoolOverview, n
 	return items
 }
 
-func backendErrorItem(pool string, counts []domain.UpstreamErrors) *AttentionItem {
+func backendErrorItem(pool domain.Pool, counts []domain.UpstreamErrors) *AttentionItem {
 	severity := SeverityWatch
 	var bad []map[string]any
 	for _, c := range counts {
@@ -156,12 +156,16 @@ func backendErrorItem(pool string, counts []domain.UpstreamErrors) *AttentionIte
 		if c.Ratio() >= backendErrorsActionRatio {
 			severity = SeverityAction
 		}
-		bad = append(bad, map[string]any{"backend": c.Backend, "forwarded": c.Forwarded, "errors": c.Errors, "ratio": c.Ratio()})
+		one := map[string]any{"backend": c.Backend, "forwarded": c.Forwarded, "errors": c.Errors, "ratio": c.Ratio()}
+		if pool.IsTestBackend(c.Backend) {
+			one["test"] = true
+		}
+		bad = append(bad, one)
 	}
 	if len(bad) == 0 {
 		return nil
 	}
-	return &AttentionItem{Kind: KindBackendErrors, Pool: pool, Severity: severity,
+	return &AttentionItem{Kind: KindBackendErrors, Pool: pool.Name, Severity: severity,
 		Facts: map[string]any{"window_seconds": int(backendErrorsWindow.Seconds()), "min_requests": backendErrorsMinRequests, "backends": bad}}
 }
 

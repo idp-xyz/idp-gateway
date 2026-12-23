@@ -3,13 +3,14 @@
 
     mkops.py pools --out <pools.json> --logs-dir <目录>
                    --pool <名字|种类|池的 ROOT|看守指标地址|入口池：限流服务管理口的端口；出站池：gateway-authz 操作员口的端口，没有就空
-                           [|看守操作员口的端口，没有就空|Fabric 状态口的端口，没有就空|Fabric 状态口的服务端证书名（FABRIC_SERVER_NAME）|RECORD_BODIES：0 是这个池不记头与正文，1 或空是记]> [--pool ...]
+                           [|看守操作员口的端口，没有就空|Fabric 状态口的端口，没有就空|Fabric 状态口的服务端证书名（FABRIC_SERVER_NAME）|RECORD_BODIES：0 是这个池不记头与正文，1 或空是记
+                           |TEST_BACKENDS：只用来测试的后端，空格隔开，只给入口池]> [--pool ...]
     mkops.py units --out-dir <目录> --root <OPS_ROOT> --console-user U --console-group G --logd-user U --logd-group G
                    --public-origin <来源> --issuer <URL> --audience <受众> --jwks-url <URL>
                    --console-listen <ip:端口> --logd-listen <ip:端口> --pools <逗号隔开的池名>
                    --retention-days N --max-size S [--bodies-retention-days N] [--jwks-file <路径>] [--callers-file <路径>]
 
-后三段可以不写（旧的五段写法照常）；写了看守操作员口的端口就多一项 keeper_ops（回环地址、名字 keeper-ops.idp.test、池的 CA），
+第六段起可以不写（旧的五段写法照常）；写了看守操作员口的端口就多一项 keeper_ops（回环地址、名字 keeper-ops.idp.test、池的 CA），
 写了 Fabric 状态口的端口（要有服务端证书名）就多一项 fabric_status（回环地址、那个名字、池的 CA；只给出站池）。控制台出示的客户端证书与读限流服务、
 gateway-authz 的是同一张。
 --callers-export-admin-url/-key-file/-tenants [--callers-export-oncalendar]：每天导出一次调用方名单的两个单元（idp-gateway-ops-callers-export.service 与 .timer）；
@@ -42,8 +43,8 @@ def pools(a):
     names = set()
     for spec in a.pool:
         parts = spec.split('|')
-        assert 5 <= len(parts) <= 9, f'--pool 要 5 到 9 段，得到 {len(parts)} 段：{spec!r}'
-        name, kind, root, keeper, admin, keeper_ops, fabric_ops, fabric_name, record_bodies = parts + [''] * (9 - len(parts))
+        assert 5 <= len(parts) <= 10, f'--pool 要 5 到 10 段，得到 {len(parts)} 段：{spec!r}'
+        name, kind, root, keeper, admin, keeper_ops, fabric_ops, fabric_name, record_bodies, test_backends = parts + [''] * (10 - len(parts))
         assert os.path.isabs(root), f'{name}：ROOT 要是绝对路径'
         assert POOL_NAME.match(name), f'池名 {name!r} 不合格'
         assert name not in names, f'池名 {name!r} 重复'
@@ -80,6 +81,10 @@ def pools(a):
         assert record_bodies in ('', '0', '1'), f'{name}：RECORD_BODIES 只能写 0 或 1，得到 {record_bodies!r}'
         if record_bodies == '0':
             entry['record_bodies'] = False
+        # 只用来测试的后端（site.env 的 TEST_BACKENDS）：控制台在名字旁边写「测试用」。不写与以前一字不差。
+        if tests := list(dict.fromkeys(test_backends.split())):
+            assert kind == 'ingress', f'{name}：TEST_BACKENDS 只给入口池'
+            entry['test_backends'] = tests
         out.append(entry)
     assert out, '至少一个池'
     with open(a.out, 'w', encoding='utf-8', newline='') as f:

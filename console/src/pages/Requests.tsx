@@ -18,6 +18,7 @@ import { rowRef } from "../lookup";
 import { useActions } from "./limits/actions";
 import { RequestDetail } from "./RequestDetail";
 import { Elsewhere } from "./requests/Elsewhere";
+import { testText } from "../wording";
 
 const MAX_RANGE_MS = 7 * 24 * 3600 * 1000;
 const MAX_Q_BYTES = 128;
@@ -383,9 +384,10 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   const wide = useAtLeast(120);
   const huge = useAtLeast(150);
   const nameOf = names.find;
+  const testBackends = list.find((p) => p.name === pool)?.test_backends;
   const columns = useMemo(
-    () => requestColumns({ narrow, wide, huge, kind: poolKind, nameOf, selected, onPick: (row) => pickRow.current(row) }),
-    [narrow, wide, huge, poolKind, nameOf, selected],
+    () => requestColumns({ narrow, wide, huge, kind: poolKind, testBackends, nameOf, selected, onPick: (row) => pickRow.current(row) }),
+    [narrow, wide, huge, poolKind, testBackends, nameOf, selected],
   );
   const pickRow = useRef(select);
   pickRow.current = select;
@@ -538,7 +540,7 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
                   <p className="muted">已经到这段时间的开头。</p>
                 ) : null}
               </div>
-              <RequestDetail ref={detailRef} row={selectedRow} kind={poolKind} pool={pool} canWrite={ctx.canWrite} act={act} rev={gateRev} onReread={() => setGateRev((n) => n + 1)} names={names} onSearch={(q) => apply({ q })} />
+              <RequestDetail ref={detailRef} row={selectedRow} kind={poolKind} pool={pool} testBackends={testBackends} canWrite={ctx.canWrite} act={act} rev={gateRev} onReread={() => setGateRev((n) => n + 1)} names={names} onSearch={(q) => apply({ q })} />
             </div>
           )}
         </>
@@ -563,7 +565,7 @@ function MarkRows({ marks, cols }: { marks: Mark[] | undefined; cols: number }) 
 const col = columnsOf<RequestRow>();
 
 // 窄屏两列：时间、调用方、耗时并成请求下面的一行小字；很宽的屏上路径用不完：1920 起多给后端（出站是操作）和路由，2400 起再多给判定编号。
-function requestColumns({ narrow, wide, huge, kind, nameOf, selected, onPick }: { narrow: boolean; wide: boolean; huge: boolean; kind: PoolKind; nameOf: ReturnType<typeof useCallerNames>["find"]; selected: string | null; onPick: (row: RequestRow) => void }): Column<RequestRow>[] {
+function requestColumns({ narrow, wide, huge, kind, testBackends = [], nameOf, selected, onPick }: { narrow: boolean; wide: boolean; huge: boolean; kind: PoolKind; testBackends?: string[]; nameOf: ReturnType<typeof useCallerNames>["find"]; selected: string | null; onPick: (row: RequestRow) => void }): Column<RequestRow>[] {
   const when = (row: RequestRow) => <time dateTime={row.at} title={row.at}>{fmtSecond(row.at)}</time>;
   const took = (row: RequestRow) => (row.duration_ms !== null && row.duration_ms !== undefined ? `${row.duration_ms.toLocaleString("en-US")} ms` : "—");
   // 名单里有就写名字，编号放进 title；出站池的是账户，不查
@@ -621,7 +623,7 @@ function requestColumns({ narrow, wide, huge, kind, nameOf, selected, onPick }: 
     request,
     result,
     ...(wide ? [
-      kind === "egress" ? plain("operation", "操作", "c-backend", (r) => pick(r, "operation_id")) : plain("backend", "后端", "c-backend", (r) => pick(r, "backend")),
+      kind === "egress" ? plain("operation", "操作", "c-backend", (r) => pick(r, "operation_id")) : plain("backend", "后端", "c-backend", (r) => testText(pick(r, "backend"), testBackends.includes(pick(r, "backend")))),
       plain("route", "路由", "c-route", (r) => pick(r, "route")),
     ] : []),
     ...(huge ? [col.display({

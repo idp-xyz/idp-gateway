@@ -3,8 +3,8 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import type { Block, ReleaseView } from "../../../api";
 import { buildChecks, CHECK_TEXT, CHECK_TONE } from "../../../poolinfo";
 import { hrefOf } from "../../../router";
-import { attentionLink, attentionText, limitLine, lookup, poolState, POOL_STATE_TEXT, whoText } from "../../../wording";
-import { Badge, CopyButton, LoadError, Person, Time, ago, until } from "../../../ui";
+import { attentionLink, attentionText, limitLine, lookup, poolState, POOL_STATE_TEXT, whoText, isTestBackend, testText } from "../../../wording";
+import { Badge, CopyButton, LoadError, Person, Time, ago, until, TestMark } from "../../../ui";
 import { Meter } from "../../callers/Meter";
 import { fillText } from "../../callers/usage";
 import { KIND_WORD } from "../../limits/BlocksTab";
@@ -303,7 +303,7 @@ function RoutesView({ lane, api }: { lane: Lane; api: BoardApi }) {
               {all.length > 8 ? <input type="search" aria-label="筛选路由" placeholder="方法、路径或后端" value={q} onChange={(e) => setQ(e.target.value)} /> : null}
               <ul className="insp-routes" aria-label="路由">
                 {someRoutes.map((r) => (
-                  <li key={r.name} title={r.name}><span className="mono">{routeLine(r)}</span><span className="muted">{r.backend}{r.timeout ? `，超时 ${timeoutText(r.timeout)}` : ""}</span></li>
+                  <li key={r.name} title={r.name}><span className="mono">{routeLine(r)}</span><span className="muted">{testText(r.backend, isTestBackend(lane.pool, r.app))}{r.timeout ? `，超时 ${timeoutText(r.timeout)}` : ""}</span></li>
                 ))}
               </ul>
               {moreRoutes}
@@ -332,7 +332,7 @@ function BackendView({ lane, id, api }: { lane: Lane; id: string; api: BoardApi 
   const blocks = d.blocks.kind === "ok" ? d.blocks.data.filter((x) => !x.expired && x.backend === id) : [];
   return (
     <>
-      <Head where={lane.pool.kind === "ingress" ? `${p} 后面的应用` : `${p} 后面的承运商`} title={id} mark={b?.erring ? <Badge tone={b.erring.level === "action" ? "alarm" : "warn"}>{ratioText(b.erring.ratio)} 出错</Badge> : undefined} />
+      <Head where={lane.pool.kind === "ingress" ? `${p} 后面的应用` : `${p} 后面的承运商`} title={id} mark={<span className="badges"><TestMark on={isTestBackend(lane.pool, id)} />{b?.erring ? <Badge tone={b.erring.level === "action" ? "alarm" : "warn"}>{ratioText(b.erring.ratio)} 出错</Badge> : null}</span>} />
       {b?.erring ? <p>最近 15 分钟转给它的请求里 {ratioText(b.erring.ratio)} 出错或超时。请求是放行了的，问题在它那边，不在网关的限制。</p> : null}
       {b ? (
         <dl className="fields">
@@ -371,7 +371,7 @@ function LayerPool({ layer, lane, api }: { layer: string; lane: Lane; api: Board
   );
   let rows: ReactNode[] = [];
   if (layer === "callers") rows = lane.callers.map((c) => pick(api.nameOf(p, c.id), n0(c.requests), { type: "caller", pool: p, id: c.id }));
-  else if (layer === "backends") rows = lane.backends.map((b) => pick(b.id, `P95 ${p95Text(b)}`, { type: "backend", pool: p, id: b.id }));
+  else if (layer === "backends") rows = lane.backends.map((b) => pick(testText(b.id, isTestBackend(lane.pool, b.id)), `P95 ${p95Text(b)}`, { type: "backend", pool: p, id: b.id }));
   else if (layer === "gate") rows = outcomeParts(lane.outcome).map((o) => pick(o.word, n0(o.count), { type: "gate", pool: p }));
   else rows = [pick(lane.pool.keeper.release ? `发布 #${lane.pool.keeper.release.id}` : "不知道在用的发布", d.routes.kind === "ok" ? `${d.routes.data.length} 条路由` : "读不到路由", { type: "routes", pool: p })];
   return (

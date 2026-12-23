@@ -188,6 +188,22 @@ func TestBackendErrorsThresholds(t *testing.T) {
 	}
 }
 
+// 池清单里写着只用来测试的后端：照样算、照样报，事实里多一项 test；别的后端没有这一项。总览的池里也带着这份名单。
+func TestBackendErrorsSayWhichBackendIsForTesting(t *testing.T) {
+	stub := &statsStub{alive: map[string]domain.AliveInfo{"/logs": {Present: true, At: t0}}, err: map[string]error{}, pools: map[string]domain.PoolStats{
+		"in": {Minutes: []domain.MinuteCell{{Minute: t0.Add(-5 * time.Minute), Backends: []domain.BackendCell{cell("standin", 0, 30, 0), cell("shop", 20, 10, 0)}}}}}}
+	e := statsEnv(t, stub, domain.Pool{Name: "in", Kind: domain.KindIngress, KeeperMetricsURL: "http://k", LogRoot: "/logs", TestBackends: []string{"standin"},
+		Limiter: &domain.LimiterTarget{AdminURL: "https://l", ServerName: "l"}})
+	item := find(e.at(0), application.KindBackendErrors)
+	want := []map[string]any{
+		{"backend": "standin", "forwarded": int64(30), "errors": int64(30), "ratio": 1.0, "test": true},
+		{"backend": "shop", "forwarded": int64(30), "errors": int64(10), "ratio": 1.0 / 3},
+	}
+	if item == nil || item.Severity != application.SeverityAction || !reflect.DeepEqual(item.Facts["backends"], want) {
+		t.Fatalf("%+v", item)
+	}
+}
+
 // 几个后端合成一项，重的在前，级别取最重的；窗口之外的分钟不算；没有后端的那一项不算。
 func TestBackendErrorsIsOneItemPerPoolOverTheWindow(t *testing.T) {
 	none := cell("", 0, 90, 0)

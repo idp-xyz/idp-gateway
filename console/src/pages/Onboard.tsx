@@ -5,7 +5,7 @@ import { getLimits, getPoolReleases, getReleaseRoutes, getRequestPage, type Fail
 import { requestHref } from "../lookup";
 import { markOf, pick } from "../requestwords";
 import { hrefOf } from "../router";
-import { Badge, CopyButton, Field, LoadError, Loading, Notice, PoolScope, Time, usePoolChoice, type Ctx } from "../ui";
+import { Badge, CopyButton, Field, LoadError, Loading, Notice, PoolScope, Time, usePoolChoice, type Ctx, TestMark } from "../ui";
 import { audiencesOf, cleanUrl, createCommand, credentialsFile, handout, slugOf, type Draft } from "./onboard/text";
 import { useRead } from "./pool/read";
 
@@ -52,7 +52,7 @@ export function Onboard({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
           <strong>读不到 {pool} 有哪些应用和受众。</strong> 这个池的守护程序还是旧版本，或者还没有生效的发布。升级这个池之后这一页就能用；在那之前照装机说明的「外部客户的接入」一节做。
         </Notice>
       ) : routes.kind === "ok" ? (
-        <Body key={pool} pool={pool} routes={routes.data} apps={apps} limits={limits.kind === "ok" ? limits.data : null} />
+        <Body key={pool} pool={pool} testBackends={pools.find((p) => p.name === pool)?.test_backends ?? []} routes={routes.data} apps={apps} limits={limits.kind === "ok" ? limits.data : null} />
       ) : failed ? null : (
         <Loading label="正在读取这个池的应用" lines={5} />
       )}
@@ -60,7 +60,7 @@ export function Onboard({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   );
 }
 
-function Body({ pool, routes, apps, limits }: { pool: string; routes: ReleaseRoutes; apps: SnapshotApp[]; limits: LimitTable | null }) {
+function Body({ pool, testBackends, routes, apps, limits }: { pool: string; testBackends: string[]; routes: ReleaseRoutes; apps: SnapshotApp[]; limits: LimitTable | null }) {
   const [name, setName] = useState("");
   const [tenant, setTenant] = useState("");
   const [picked, setPicked] = useState<string[]>(apps.length === 1 ? [apps[0].app] : []);
@@ -128,7 +128,7 @@ function Body({ pool, routes, apps, limits }: { pool: string; routes: ReleaseRou
               <label key={a.app} className="check">
                 <input type="checkbox" checked={picked.includes(a.app)} onChange={() => setPicked((p) => (p.includes(a.app) ? p.filter((x) => x !== a.app) : [...p, a.app]))} />
                 <span>
-                  {a.app} <span className="muted">{counts.get(a.app) ?? 0} 条路由，受众 {a.audiences.join("、")}</span>
+                  {a.app} <TestMark on={testBackends.includes(a.app)} /> <span className="muted">{counts.get(a.app) ?? 0} 条路由，受众 {a.audiences.join("、")}</span>
                 </span>
               </label>
             ))}

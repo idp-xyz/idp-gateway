@@ -90,12 +90,12 @@ JWKS_FILE="${JWKS_FILE:-$R/jwks/jwks.json}"
 # 每个池读出需要的几项。在子 shell 里读：site.env 是 shell 文件，不能让一个池的值漏到下一个。
 OTLPPOOLS=(); POOLSPECS=(); POOLROOTS=(); LOGPOOLS=(); NEGRESS_OPS=0; NEGRESS_PLAIN=0; OPSPORTS=()
 read_pools() {
-  local f name kind root keeper admin logd opsca opsport kport fport fname rbodies otlp
+  local f name kind root keeper admin logd opsca opsport kport fport fname rbodies otlp tests spec b
   for f in $POOL_SITE_ENVS; do
     [ -s "$f" ] || { echo "POOL_SITE_ENVS：$f 不存在或是空的" >&2; exit 2; }
-    IFS='|' read -r name kind root keeper admin logd opsca opsport kport fport fname rbodies otlp < <( . "$f"
+    IFS='|' read -r name kind root keeper admin logd opsca opsport kport fport fname rbodies otlp tests < <( . "$f"
       n="${LOG_POOL:-${POOL_NAME#idp-gateway-pool-}}"
-      echo "$n|${KIND:-egress}|$ROOT|${KEEPER_METRICS_LISTEN:-}|${LIMITER_ADMIN_PORT:-}|${LOGD_ADDR:-}|${OPS_CA_FILE:-}|${OPS_AUTHZ_PORT:-}|${KEEPER_OPS_PORT:-}|${FABRIC_OPS_PORT:-}|${FABRIC_SERVER_NAME:-}|${RECORD_BODIES:-1}|${OTLP_ADDR:-}" )
+      echo "$n|${KIND:-egress}|$ROOT|${KEEPER_METRICS_LISTEN:-}|${LIMITER_ADMIN_PORT:-}|${LOGD_ADDR:-}|${OPS_CA_FILE:-}|${OPS_AUTHZ_PORT:-}|${KEEPER_OPS_PORT:-}|${FABRIC_OPS_PORT:-}|${FABRIC_SERVER_NAME:-}|${RECORD_BODIES:-1}|${OTLP_ADDR:-}|${TEST_BACKENDS:-}" )
     [ -n "$root" ] && [ -n "$name" ] || { echo "POOL_SITE_ENVS：$f 读不出 ROOT 和 POOL_NAME" >&2; exit 2; }
     if [ -n "$logd" ] && [ "$logd" != "$LOGD_LISTEN" ]; then
       echo "ops.env：$f 的 LOGD_ADDR 是 $logd，与这里的 LOGD_LISTEN（$LOGD_LISTEN）不同：池的日志会发到没有人听的地址" >&2; exit 2
@@ -134,7 +134,17 @@ read_pools() {
     done
     # RECORD_BODIES：这个池记不记头与正文（ADR-0033）。install.sh 对同一个键做同样的检查，并把它写进池的规格，所以池的网关和控制台说的是一回事。
     [ "$rbodies" = 0 ] || [ "$rbodies" = 1 ] || { echo "POOL_SITE_ENVS：$f 的 RECORD_BODIES 只能写 0 或 1" >&2; exit 2; }
-    POOLSPECS+=(--pool "$name|$kind|$root|$keeper|$port|$kport|$fport|$fname|${rbodies#1}")
+    # TEST_BACKENDS：只用来测试的后端，控制台在它们的名字旁边写「测试用」。写错名字不会有任何标记，看不出来，所以对着池在用的规格核对。
+    if [ -n "$tests" ]; then
+      [ "$kind" = ingress ] || { echo "POOL_SITE_ENVS：$f 是出站池，不写 TEST_BACKENDS：出站池后面是承运商" >&2; exit 2; }
+      spec="$root/control/ingress-spec.json"
+      [ -s "$spec" ] || { echo "POOL_SITE_ENVS：$f 写了 TEST_BACKENDS，没有 $spec：先对这个池跑 layout" >&2; exit 2; }
+      for b in $tests; do
+        python3 -I -c 'import json,sys; sys.exit(sys.argv[2] not in [b["key"] for b in json.load(open(sys.argv[1], encoding="utf-8"))["backends"]])' "$spec" "$b" \
+          || { echo "POOL_SITE_ENVS：$f 的 TEST_BACKENDS 写了 $b，$spec 里没有这个后端" >&2; exit 2; }
+      done
+    fi
+    POOLSPECS+=(--pool "$name|$kind|$root|$keeper|$port|$kport|$fport|$fname|${rbodies#1}|$tests")
     POOLROOTS+=("$name=$root"); LOGPOOLS+=("$name")
   done
   local uniq; uniq="$(printf '%s\n' "${LOGPOOLS[@]}" | sort -u | wc -l)"

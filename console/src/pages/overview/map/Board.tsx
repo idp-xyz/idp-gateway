@@ -5,8 +5,8 @@ import type { Block, Failure, Overview, StatsReport } from "../../../api";
 import { useCallerNames } from "../../../names";
 import { buildChecks } from "../../../poolinfo";
 import { hrefOf, updateParams } from "../../../router";
-import { attentionText, errorLevel, heaviest, poolState, POOL_STATE_TEXT, shortId } from "../../../wording";
-import { Badge, isNarrow, type Ctx } from "../../../ui";
+import { attentionText, errorLevel, heaviest, poolState, POOL_STATE_TEXT, shortId, isTestBackend, testText } from "../../../wording";
+import { Badge, isNarrow, type Ctx, TestMark } from "../../../ui";
 import { closestBuckets } from "../../callers/words";
 import { useActions } from "../../limits/actions";
 import { KIND_WORD } from "../../limits/BlocksTab";
@@ -496,10 +496,11 @@ function BackendNode({ b, lane, api, drag, onDrop, common }: LaneProps & { b: La
   const can = accepts(drag, "backend", p);
   // 出错：最近 15 分钟过了阈值的（和「需要处理」是同一份判断，与选的时间范围无关）写一行、换边框；选的这段时间里的 5xx 按同一组比例上色
   const level = errorLevel(b.forwarded, b.e5xxRatio);
+  const test = isTestBackend(lane.pool, b.id);
   return (
     <div className="backend-slot">
-      <Node {...common} className={`n-backend${b.erring ? ` is-erring-${b.erring.level}` : ""}`} label={`后端 ${b.id}，${b.erring ? `最近 15 分钟 ${ratioText(b.erring.ratio)} 出错，` : ""}放行 ${n0(b.passed)} 个请求，P95 ${p95Text(b)}，5xx ${ratioText(b.e5xxRatio)}`} onSelect={() => api.select({ type: "backend", pool: p, id: b.id })} actions={api.backendActions(lane, b.id)}>
-        <span className="n-name" title={b.id}>{b.id}</span>
+      <Node {...common} className={`n-backend${b.erring ? ` is-erring-${b.erring.level}` : ""}`} label={`后端 ${testText(b.id, test)}，${b.erring ? `最近 15 分钟 ${ratioText(b.erring.ratio)} 出错，` : ""}放行 ${n0(b.passed)} 个请求，P95 ${p95Text(b)}，5xx ${ratioText(b.e5xxRatio)}`} onSelect={() => api.select({ type: "backend", pool: p, id: b.id })} actions={api.backendActions(lane, b.id)}>
+        <span className="n-line"><span className="n-name" title={b.id}>{b.id}</span><TestMark on={test} /></span>
         <span className="n-sub n-stats"><span title="放行、转给它的请求">{n0(b.passed)}</span><span>{p95Text(b)}</span><span className={level ? `n-err n-err-${level}` : undefined}>5xx {ratioText(b.e5xxRatio)}</span></span>
         {b.erring ? <span className={`n-sub n-err n-err-${b.erring.level}`}>{b.erring.level === "action" ? "✕" : "!"} 最近 15 分钟 {ratioText(b.erring.ratio)} 出错</span> : null}
       </Node>

@@ -76,6 +76,12 @@ test.describe("what needs attention", () => {
       expect(t.consequence ?? "", kind).not.toContain(kind);
     }
   });
+  test("a failing backend that is for testing is said to be one; the others are not", () => {
+    const one = (backend: string, test?: true) => ({ backend, forwarded: 90, errors: 25, ratio: 25 / 90, ...(test ? { test } : {}) });
+    expect(attentionText(item("backend_errors", { backends: [one("standin", true)] })).title).toContain("的后端 standin（测试用） ");
+    expect(attentionText(item("backend_errors", { backends: [one("shop")] })).title).not.toContain("测试用");
+    expect(attentionText(item("backend_errors", { backends: [one("shop"), one("standin", true)] })).list).toEqual([expect.stringMatching(/^shop：/), expect.stringMatching(/^standin（测试用）：/)]);
+  });
   test("a kind this version does not know is said as such, not hidden", () => {
     expect(attentionText(item("brand_new" as AttentionItem["kind"])).title).toContain("未收录");
   });

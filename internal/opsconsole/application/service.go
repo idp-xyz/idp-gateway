@@ -136,6 +136,8 @@ type PoolOverview struct {
 	// NearestCertificate 是最近到期的那一张（读成了的里面天数最小的）；一张也没有就没有这一项。池表的一行摘要用它。
 	NearestCertificate *NearestCertificate `json:"nearest_certificate,omitempty"`
 	Limiter            *LimiterSummary     `json:"limiter,omitempty"`
+	// TestBackends：池清单里写的只用来测试的后端。没有就没有这一项。
+	TestBackends []string `json:"test_backends,omitempty"`
 }
 
 // NearestCertificate 是池里最近到期的一张证书。
@@ -216,7 +218,7 @@ func (s *Service) Overview(ctx context.Context) []PoolOverview {
 }
 
 func (s *Service) overviewOf(ctx context.Context, p domain.Pool, now time.Time) PoolOverview {
-	o := PoolOverview{Name: p.Name, Kind: p.Kind, Certificates: []ports.Certificate{}}
+	o := PoolOverview{Name: p.Name, Kind: p.Kind, Certificates: []ports.Certificate{}, TestBackends: p.TestBackends}
 	if p.KeeperMetricsURL == "" {
 		o.Keeper = domain.KeeperStatus{Health: domain.HealthUnknown}
 		o.KeeperError = "no keeper metrics address in the pool list"

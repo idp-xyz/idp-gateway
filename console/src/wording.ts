@@ -74,11 +74,15 @@ const num = (v: unknown): number | undefined => (typeof v === "number" ? v : und
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
+// 只用来测试的后端：看得见标记的地方在名字旁边放 TestMark（ui.tsx），只能写字的地方用 testText。
+export const isTestBackend = (pool: Pick<PoolOverview, "test_backends"> | undefined, backend: string | undefined): boolean => (backend !== undefined && pool?.test_backends?.includes(backend)) || false;
+export const testText = (backend: string, test: boolean): string => (test ? `${backend}（测试用）` : backend);
+
 // backend_errors 里过了阈值的后端，后端给的次序：出错比例高的在前。图上的后端也用它标记，和「需要处理」是同一份判断。
-export type ErringBackend = { backend: string; forwarded: number; errors: number; ratio: number };
+export type ErringBackend = { backend: string; forwarded: number; errors: number; ratio: number; test: boolean };
 export function erringBackends(i: AttentionItem): ErringBackend[] {
   if (i.kind !== "backend_errors" || !Array.isArray(i.facts.backends)) return [];
-  return (i.facts.backends as Record<string, unknown>[]).map((b) => ({ backend: str(b.backend) ?? "?", forwarded: num(b.forwarded) ?? 0, errors: num(b.errors) ?? 0, ratio: num(b.ratio) ?? 0 }));
+  return (i.facts.backends as Record<string, unknown>[]).map((b) => ({ backend: str(b.backend) ?? "?", forwarded: num(b.forwarded) ?? 0, errors: num(b.errors) ?? 0, ratio: num(b.ratio) ?? 0, test: b.test === true }));
 }
 // 出错比例到多少算什么：与后端 attention.go 的 backendErrors* 相同（所有者 2026-12-22 定的）。样本不够时不判断。
 export const ERROR_MIN = 20;
@@ -246,9 +250,9 @@ export const ATTENTION: Record<AttentionKind, (i: AttentionItem) => AttentionTex
     const minutes = Math.round((num(i.facts.window_seconds) ?? 900) / 60);
     const line = (b: ErringBackend) => `${percent(b.ratio)} 出错或超时（转给它 ${b.forwarded.toLocaleString("en-US")} 个，${b.errors.toLocaleString("en-US")} 个没成）`;
     return {
-      title: bad.length === 1 ? `${i.pool} 的后端 ${bad[0].backend} ${percent(bad[0].ratio)} 的请求出错` : `${i.pool} 有 ${bad.length} 个后端在出错`,
+      title: bad.length === 1 ? `${i.pool} 的后端 ${testText(bad[0].backend, bad[0].test)} ${percent(bad[0].ratio)} 的请求出错` : `${i.pool} 有 ${bad.length} 个后端在出错`,
       consequence: "请求放行了，也转过去了，是后端自己答不上来或太慢。网关这边没有拦。",
-      list: bad.length > 1 ? bad.map((b) => `${b.backend}：${line(b)}。`) : undefined,
+      list: bad.length > 1 ? bad.map((b) => `${testText(b.backend, b.test)}：${line(b)}。`) : undefined,
       detail: `最近 ${minutes} 分钟${bad.length === 1 ? `：${line(bad[0])}` : ""}。`,
     };
   },

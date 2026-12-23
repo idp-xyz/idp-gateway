@@ -31,6 +31,11 @@ export function Badge({ tone, children, icon }: { tone: Tone; children: ReactNod
   );
 }
 
+// 只用来测试的后端，名字旁边的标记。它是一种归类，不是状态，所以没有图标，也不用状态的颜色。
+export function TestMark({ on = true }: { on?: boolean }) {
+  return on ? <span className="badge test-mark" title="我们自己放的测试应用，不是客户在用的业务">测试用</span> : null;
+}
+
 // ---- 提示条 ----
 
 // 提示条：图标、一段话、可选的一个按钮。warn 与 alarm 用 role=alert，其余 role=status。

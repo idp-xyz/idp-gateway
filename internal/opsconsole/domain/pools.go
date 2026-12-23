@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -32,6 +33,9 @@ type Pool struct {
 	// 网关一边由 install.sh 用同一个键写进规格）。不写是记。false 时控制台对没有 req_id 的请求说「这个池没有开这项记录」，不去找文件；
 	// 有 req_id 的请求（关掉之前记下的）照常去取。这只是控制台对开关的了解，网关那一边的开关在路由编译器里。
 	RecordBodies *bool `json:"record_bodies,omitempty"`
+	// TestBackends 是这个池后面只用来测试的应用（site.env 的 TEST_BACKENDS，ops.sh 写进来）：页面在它们的名字旁边写「测试用」，
+	// 别的什么也不改，流量、限流、告警照算。只有入口池有。
+	TestBackends []string `json:"test_backends,omitempty"`
 	// Limiter 只有入口池有。
 	Limiter *LimiterTarget `json:"limiter,omitempty"`
 	// Authz 只有出站池有，没有时用命令行里的 --authz 与 --authz-name。
@@ -99,6 +103,9 @@ func ParsePools(raw []byte) ([]Pool, error) {
 		default:
 			return nil, fmt.Errorf("pools: pool %q: kind must be egress or ingress", p.Name)
 		}
+		if err := p.checkTestBackends(); err != nil {
+			return nil, err
+		}
 		if err := p.checkOps(); err != nil {
 			return nil, err
 		}
@@ -108,6 +115,21 @@ func ParsePools(raw []byte) ([]Pool, error) {
 	}
 	return pools, nil
 }
+
+func (p Pool) checkTestBackends() error {
+	if len(p.TestBackends) > 0 && p.Kind != KindIngress {
+		return fmt.Errorf("pools: egress pool %q must not have test_backends", p.Name)
+	}
+	for i, b := range p.TestBackends {
+		if b == "" || slices.Contains(p.TestBackends[:i], b) {
+			return fmt.Errorf("pools: pool %q: test_backends has an empty or repeated name %q", p.Name, b)
+		}
+	}
+	return nil
+}
+
+// IsTestBackend：清单写着这个后端只用来测试。
+func (p Pool) IsTestBackend(backend string) bool { return slices.Contains(p.TestBackends, backend) }
 
 // RecordsBodies：这个池的清单写着记（不写也是记）。
 func (p Pool) RecordsBodies() bool { return p.RecordBodies == nil || *p.RecordBodies }
