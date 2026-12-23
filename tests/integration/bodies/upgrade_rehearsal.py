@@ -240,7 +240,9 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("content-length") or 0); self.rfile.read(n)
         out = json.dumps({"decision": True, "reason": "rebac:use"}).encode()
         self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(out))); self.end_headers(); self.wfile.write(out)
-ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), H).serve_forever()
+class S(ThreadingHTTPServer):
+    request_queue_size = 256   # the default of 5 overflows when two pools are probed: a retried SYN takes 1 s and gateway-authz waits 0.3 s
+S(("0.0.0.0", int(sys.argv[1])), H).serve_forever()
 '''
 
 

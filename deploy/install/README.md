@@ -395,7 +395,9 @@ install.sh <site.env> certs                     # 再看一眼
 
 **步骤**（每个池各做一遍；动手之前停这个池的看守）：
 
-1. 包要是带 `gateway-fabric` 的（五个二进制）；Fabric 一侧先登记目标，拿到 `target_id`。site.env 加上面几项。
+1. 包要是带 `gateway-fabric` 的（五个二进制）；Fabric 一侧先登记目标，拿到 `target_id`。登记要贴 pool-base，而 `fabric` 这一步写的那份还没有（它要 `target_id`），所以先单独编一份，写在池的目录之外，池里什么都不动：
+   `python3 -I <包>/install/mkfabric.py base --spec <包>/providers/<承运商>.compile-spec.json --policy $ROOT/authz/policy.json --issuer <ISSUER> --caller-host <CALLER_HOST> --out <文件>`。
+   不带记录正文的参数，所以里面没有 OTLP 令牌，可以交出去；目标用到的那几项与之后 `$ROOT/fabric/pool-base.json` 里的相同（演练里比过）。site.env 加上面几项；顺丰的池同时删掉 `KEEPER_OPS_ROLLBACK`（接 Fabric 的池不许有，`install.sh` 拒绝）。
 2. `install.sh <site.env> layout`。
 3. `install.sh <site.env> fabric`。这一步**池里什么都不动**，只准备并证明：
    - 备份 `authz/policy.json`、`control/snapshots/pool.yaml`、`.env` 到 `$ROOT/fabric/backup/`（只留第一次的）。
@@ -405,11 +407,13 @@ install.sh <site.env> certs                     # 再看一眼
    - 证书：Fabric 的客户端 CA 和客户端证书在 `FABRIC_CLIENT_DIR`（`mkpki.sh --fabric-client`，P-256，CA 五年，客户端证书一年，CA 私钥 0600，只留给 root；**客户端私钥由 Fabric 自己做，这里只签它的请求**，见「交给 Fabric 团队」），几个池共用，不是任何一个池的 CA；本池的服务端证书由本池的 CA 签（`mkpki.sh --server-leaf`，URI `spiffe://idp.xyz/gateway-fabric`，DNS 名 `FABRIC_SERVER_NAME`）。放 `$ROOT/fabric/tls/`：`server.{crt,key}`、`client-ca.crt`、`endpoint-ca.crt`（本池 CA，给 Fabric 验服务端用）。
    - `$ROOT/fabric/state/`（0700，池的账号），`$ROOT/authz/policy/policy.json`（现在登记表的一份拷贝；已经在就是 gateway-fabric 写过的，不覆盖）。
    - `$ROOT/fabric/units/`：`<POOL_NAME>-fabric.service`（gateway-fabric：池的账号，`After`/`PartOf` 池的开机单元，`Restart=always` 隔 5 秒，因为 Fabric 的网络没起来时绑不上地址），以及池的开机单元和看守按带叠加文件的这一组重做的两个（看守的 `--compose-file` 少了叠加文件，它起回来的 gateway-authz 就是没有策略目录的那个）。只生成，不装进 `/etc/systemd/system/`。
-4. `install.sh <site.env> start`：gateway-authz 重建一次（挂上策略目录和回环口），发布的是手写快照，此时它与登记表一致。演练里这一步调用方每个路由见到 **0.5 秒的 503**（两个 0.25 秒的轮询）。
+4. `install.sh <site.env> start`：gateway-authz 重建一次（挂上策略目录和回环口），发布的是手写快照，此时它与登记表一致。演练里这一步调用方每个路由见到 **0.5 秒的 503**（两个 0.25 秒的轮询）；顺丰形状的池 2026-12-23 量到 1.0 到 1.5 秒。
 5. 把 `$ROOT/fabric/units/` 里的三个单元换进 `/etc/systemd/system/`，`daemon-reload`，`enable --now <POOL_NAME>-fabric.service`，起看守。
 6. 交给 Fabric 团队：见下。
 
 **第一次激活的部分窗口（不预置状态，已接受）。** gateway-fabric 的有效集起始为空，第一条意图 ACTIVE 之后池里只有它这一条路由，其余的 404，直到它们各自的意图 ACTIVE。演练（万邦，四条意图按目录次序、Fabric 的读状态间隔 1、3、9、21 秒；每 0.25 秒打四条路由）：每条意图从 POST 到真正 ACTIVE 约 2.8 到 3.0 秒（另一个线程每 0.2 秒读，量得 2.77、2.98、2.92、3.01），Fabric 按间隔读到则是 4.07 到 4.12 秒；四条合计从第一笔 POST 到最后一条 ACTIVE 15.5 秒（Fabric 读到是 16.6 秒）。调用方看到的：`whoami` 一直 200；`parcels.create` 5.25 秒不是 200、`parcels.get` 9.5 秒、`parcels.delete` 13.75 秒，从第一次发布生效（POST 后约 1.1 秒）起；每条路由开头那 1.0 秒是 **403**（登记表先换成只有一行的那份，网关配置还没换），之后是 404（路由不在网关里）。顺丰的池按同样的节奏：一条意图 ACTIVE 2.78 秒、Fabric 读到 4.12 秒。别的路由有多久不可用，取决于 Fabric 发多少条意图和它们之间的间隔，一般每条约 4 秒；要避开，就挑没有调用方的时候做第一次激活，或者以后由我们预置状态（做成有测试的子命令，要改 Go，没做）。之后每次发布是热换，调用方没有看到失败。
+
+**顺丰形状的池与真的 Fabric（2026-12-23，`tests/integration/bodies/fabric_sfintl_rehearsal.py`，承运商和 PDP 是替身）。** 宿主机在用的包 `ca06ce4` 两遍、`40b2e5f` 一遍，各 106 项全过。`start`：每条路由 1.25 秒。第一次发布：`orders.create` 没有断，`orders.cancel` 6.0 到 6.5 秒、`agent-numbers.query` 11.3 到 11.8 秒、`labels.print` 16.5 到 16.8 秒；重接一样。之后的重新下发、下一版、填错一行、`gateway-fabric` 或 worker 中途停掉、阻断和退回，调用方没有看到失败；整池停了再起，约 6.5 到 7.5 秒。旁边的万邦池从头到尾没有失败。Fabric 要 `28a187f` 或之后的：之前的 worker 在一个池的 `gateway-fabric` 停着时，不送别的池的发布。
 
 **证明了相同。** 四条都 ACTIVE 之后：gateway-authz 在用的登记表与接之前的逐行、逐字段相同（连行的次序一样，只有 `version` 变成 `<原版本>-g<代次>-<八位摘要>`）；Fabric 报的最后一个 `desired_digest` 与 `observed_digest` 相等，且与手写快照发布时看守记下的 `expected_digest` 是同一个值（`5e526b3a…`）；在用的 `config.yaml` 与手写快照结构相同。看守（用生成的单元里的命令行直接跑）随 Fabric 的发布走：每分钟对一次账，`IN_SYNC`，`RESTORED` 是 0。
 
@@ -417,10 +421,10 @@ install.sh <site.env> certs                     # 再看一眼
 
 **退回手写快照。** `install.sh <site.env> fabric-rollback [--accept-open]`，先做的是你自己的事：
 
-1. 在 Fabric 一侧停用这个目标（不然它重试）；等 `state.json` 里没有没结局的记录（`BlocksNewPublish` 那几个状态），或者明知如此加 `--accept-open`。
+1. 在 Fabric 一侧对这个去向做访问阻断（要产品的安全管理员角色）：已经送出的那条跟到底，没送过的取消，之后的发布和重新下发都被拒绝。没有别的「停用」。阻断时若有一条已经送过、还没被受理，它会一直重试，等它有了结局再往下。等 `state.json` 里没有没结局的记录（`BlocksNewPublish` 那几个状态），或者明知如此加 `--accept-open`。
 2. `systemctl stop <POOL_NAME>-fabric.service`。脚本检查单元和进程，还在跑就拒绝（它的锁只在一次操作里持有，看锁看不出它还活着）。
 3. 脚本：把 `$ROOT/fabric/backup/policy.json` 原子换进 `authz/policy/policy.json`（先登记表，超集先行，与 Fabric 一样）；经回环口读 `/v1/egress/policy-version` 等到是备份的版本；再发布手写快照（同 `start` 的命令，`--note rollback-from-fabric`）；把 `state.json` 挪成 `state.json.rolled-back-<时间>`（不删）；删掉暂存容器 `<POOL_NAME>-scratch`。看守在跑也不妨，它随新的已确认记录走，不重启网关。
-4. 你再做：`systemctl disable --now <POOL_NAME>-fabric.service`；叠加文件、策略目录、回环口留着，但**登记表从此读 `authz/policy/policy.json`，不是 `authz/policy.json`**，手改登记表改前者（写临时文件再 `mv`）；Fabric 一侧目标保持停用，以后重接要先把目标的已知代次重设成新状态的代次（Fabric ADR-0009 的「从备份恢复」）。`pool/history` 里 gateway-fabric 写的条目是追加的，留着。
+4. 你再做：`systemctl disable --now <POOL_NAME>-fabric.service`；叠加文件、策略目录、回环口留着，但**登记表从此读 `authz/policy/policy.json`，不是 `authz/policy.json`**，手改登记表改前者（写临时文件再 `mv`）；Fabric 一侧保持阻断。以后重接：起 gateway-fabric，解除阻断，重新下发；网关的代次从 0 开始，与 Fabric 记的不同，目标停在 `GENERATION_CONFLICT`，在门户的「恢复目标」里填新状态的代次（`state.json` 的 `generation`，新的是 0），它就接着送。**重接与第一次激活一样有部分窗口。**`pool/history` 里 gateway-fabric 写的条目是追加的，留着。
 
 演练：Fabric 的集已经是全部四条时退回用了约 2 秒、调用方没有看到失败；只有一条 ACTIVE 时（另三条 404）退回把三条放回来，404 到退回发布完成为止。
 
@@ -428,7 +432,7 @@ install.sh <site.env> certs                     # 再看一眼
 
 **Fabric 的客户端证书。** 私钥由 Fabric 自己做，不经过这里：Fabric 在它那边跑 `deployments/compose/gateway-csr.sh spiffe://idp.xyz/fabric/publisher`（P-256，只带这一个 URI），把 `client.csr` 交来，写进 `FABRIC_CLIENT_CSR`；`fabric` 这一步只签它：请求的签名要对、公钥要是 EC P-256、SAN 要恰好是 `FABRIC_IDENTITY`，证书的主体（`CN=fabric-client`）与扩展由这里写，不抄请求里的。同一份请求再跑什么都不做；Fabric 换了私钥（请求的公钥变了）就失败并写明哪里不同，不悄悄重签，确认要换就把 `fabric-client.crt` 挪开再跑。目录里有旧做法留下的 `fabric-client.key` 也失败，先删它和证书。签回的证书交给 Fabric 存为 `secrets/gateway/client.pem`，端点 CA 存为 `secrets/gateway/<gateway_key>-ca.pem`（每个池一份），它们的 `chown`、`chmod` 他们自己做。
 
-**交给 Fabric 团队。** 每个池：地址（`FABRIC_LISTEN`，在 Fabric 的 compose 网络的网关地址上，那个网络的子网要钉死，宿主机防火墙要放行这个口，不对外）、`server_name`（`FABRIC_SERVER_NAME`）、端点 CA（`$ROOT/fabric/tls/endpoint-ca.crt`，本池 CA 的证书，Fabric 的 worker 只按它验服务端；存为 `secrets/gateway/<gateway_key>-ca.pem`）、客户端证书（`$FABRIC_CLIENT_DIR/fabric-client.crt`，两个池同一张；Fabric 存为 `secrets/gateway/client.pem`）、`target_id`（它们给我们的）、`environment` 是 `sandbox`、目录（`$ROOT/fabric/pool-base.json` 里的路由行，由 Fabric 一侧的人贴进门户）、`gateway_generation` 的初值（`$ROOT/fabric/state/state.json` 的 `generation`，新装是 0）、绑定引用（`gatekeeper:wanbexpress-test`；顺丰是 `gatekeeper:sfintl-test` 加 `FABRIC_SIGNER_REF`）。信封里 `upstream_hostname`：万邦是 `api-sbx.wanbexpress.com`，顺丰要写签名器带点的名字 `provider-signer.idp.test`（目录接受 `rewrite_authority`），`upstream_sni` 与它相同。客户端证书一年，到期前重签（把 `fabric-client.crt` 挪开再跑 `fabric`）；没有吊销表，要切断一个身份就改 `--fabric-identity` 重启。
+**交给 Fabric 团队。** 每个池：地址（`FABRIC_LISTEN`，在 Fabric 的 compose 网络的网关地址上，那个网络的子网要钉死，宿主机防火墙要放行这个口，不对外）、`server_name`（`FABRIC_SERVER_NAME`）、端点 CA（`$ROOT/fabric/tls/endpoint-ca.crt`，本池 CA 的证书，Fabric 的 worker 只按它验服务端；存为 `secrets/gateway/<gateway_key>-ca.pem`）、客户端证书（`$FABRIC_CLIENT_DIR/fabric-client.crt`，两个池同一张；Fabric 存为 `secrets/gateway/client.pem`）、`target_id`（它们给我们的）、`environment` 是 `sandbox`、目录（`$ROOT/fabric/pool-base.json` 里的路由行，由 Fabric 一侧的人贴进门户）、`gateway_generation` 的初值（`$ROOT/fabric/state/state.json` 的 `generation`，新装是 0）、绑定引用（`gatekeeper:wanbexpress-test`；顺丰是 `gatekeeper:sfintl-test` 加 `FABRIC_SIGNER_REF`）。信封里 `upstream_hostname`：万邦是 `api-sbx.wanbexpress.com`，顺丰是签名器，`provider-signer`（门户从 pool-base 抄的就是它）和带点的 `provider-signer.idp.test`（`rewrite_authority`）都收；登记表和配置里写的取自目录，两种发出来一样。客户端证书一年，到期前重签（把 `fabric-client.crt` 挪开再跑 `fabric`）；没有吊销表，要切断一个身份就改 `--fabric-identity` 重启。
 
 ## 备机
 

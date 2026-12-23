@@ -7,6 +7,7 @@ ADR-0033（记头与正文）的套件（`run.py`、`proofs.py` 等），以及�
 | `upgrade_rehearsal.py` | 从 `8d9bd01` 的包升级到记头与正文这一版（`--mode otlp`：再到 OTLP 通道）：入口池和顺丰池，`layout`、`config`、`start` |
 | `fabric_upgrade_rehearsal.py` | 同一次升级里由 gateway-fabric 发布的万邦池（Fabric 的本机套件，不是 `install.sh` 装出来的池） |
 | `fabric_otlp_rehearsal.py` | 由替身 Fabric 发布的万邦池（`fabric_pool.py` 用 `install.sh` 装出来的）切到 OTLP 通道、关记录 |
+| `fabric_sfintl_rehearsal.py` | 手工发布的顺丰池接上 `gateway-fabric`，由**真的** Fabric（`fabric-api`、`fabric-worker`，从 `--fabric-src` 的检出编）发布，旁边是同一个 Fabric 发布的万邦池：登记、`layout`、`fabric`、`start`、第一次发布、重新下发、下一版、填错一行、`gateway-fabric` 或 worker 中途停掉、整池重启、阻断、`fabric-rollback`、重接，全程每 0.25 秒打八条路由。顺丰的契约不在仓库里，用 `--contract` 给；要 Fabric 的测试库在跑（`make db-up`）。`--pause-at register,publish` 停下来等人在门户里点 |
 | `fabric_ingress_rehearsal.py` | 在跑的入口池接上 `gateway-fabric`（ADR-0039）：`layout`、`config`、`fabric`，发布、撤下、`start`、`fabric-rollback`，全程每 0.25 秒打两个后端手写的路由（`--bundle <包> --work <临时目录>`） |
 | `standby_rehearsal.py` | 主备（ADR-0040）：两个入口池当两台机器，前面一个带健康检查的替身负载均衡；同步封禁与限额、杀掉主机、接管、换回来（`--bundle <包> --work <临时目录>`） |
 | `otlp_switch_rehearsal.py`、`record_bodies_rehearsal.py` | 顺丰池在 OTLP 第二阶段与 `RECORD_BODIES=0` 之间来回；`RECORD_BODIES` 的开关 |

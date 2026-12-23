@@ -543,6 +543,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 256
 
     def __init__(self, address, carrier: Carrier):
         super().__init__(address, Handler)

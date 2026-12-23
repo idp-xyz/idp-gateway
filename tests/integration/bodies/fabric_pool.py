@@ -66,7 +66,9 @@ class H(BaseHTTPRequestHandler):
         out = json.dumps({"Data": {"ProcessCode": "PC-" + str(int(time.time() * 1000))[-9:]}, "Echo": "x" * 300}).encode()
         self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(out))); self.end_headers(); self.wfile.write(out)
     do_GET = do_POST = do_DELETE = handle_any
-ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), H).serve_forever()
+class S(ThreadingHTTPServer):
+    request_queue_size = 256
+S(("0.0.0.0", int(sys.argv[1])), H).serve_forever()
 '''
 CARRIER_PORT = 8080
 
