@@ -11,8 +11,8 @@ for (const width of [1280, 1440]) {
       await visit(s, p.hash);
       await waitContent(page, p.id);
       const sizes = await page.locator(".table-wrap").evaluateAll((els) => els.map((e) => ({ scroll: e.scrollWidth, client: e.clientWidth })));
-      // 规则表单页和修改记录（一件事一行的列表）没有表
-      if (!["rule-new", "rule-edit", "changes"].includes(p.id)) expect(sizes.length, "the page has at least one table").toBeGreaterThan(0);
+      // 规则表单页、接入客户和修改记录（一件事一行的列表）没有表
+      if (!["rule-new", "rule-edit", "changes", "onboard"].includes(p.id)) expect(sizes.length, "the page has at least one table").toBeGreaterThan(0);
       console.log(`tables ${p.id} @${width}: ${sizes.map((z) => `${z.scroll}/${z.client}`).join(" ")}`);
       for (const z of sizes) expect(z.scroll, `scrollWidth ${z.scroll} > clientWidth ${z.client}`).toBeLessThanOrEqual(z.client);
     });

@@ -50,6 +50,58 @@ paths:
           description: Expected generation conflict, or idempotency_key reused with a different body
         '422':
           description: Envelope or RouteIntent failed schema validation or preflight
+  /v1/route-intents/{intent_id}/withdrawal:
+    post:
+      operationId: withdrawRouteIntent
+      description: 'Take one active RouteIntent out of an INGRESS pool (ADR-0039). Idempotent on idempotency_key,
+        like a publication. An EGRESS pool answers 422 withdrawal_not_supported.
+
+
+        Progress is read from the status of the same intent_id: WITHDRAW_REQUESTED, REVOKING, REVOKED. A withdrawal
+        the pool did not take ends in REJECTED, FAILED, PARTIAL or UNKNOWN; the route then still serves, except that
+        under UNKNOWN nobody knows until it is reconciled.
+
+        '
+      security:
+      - WorkloadMTLS: []
+      parameters:
+      - name: intent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^gwi-[a-z0-9-]{3,64}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RouteWithdrawal'
+      responses:
+        '202':
+          description: Accepted, not yet applied
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - intent_id
+                - release_ref
+                - state
+                properties:
+                  intent_id:
+                    type: string
+                  release_ref:
+                    type: string
+                  state:
+                    description: WITHDRAW_REQUESTED on acceptance.
+                    $ref: '#/components/schemas/ReleaseState'
+        '409':
+          description: Expected generation conflict, idempotency_key reused with a different body, another publication
+            in progress, or the intent is not active (intent_not_active)
+        '422':
+          description: The body failed schema validation, the pool is not an INGRESS pool, or the pool would not
+            compile without the route
   /v1/route-intents/{intent_id}/status:
     get:
       operationId: getRouteIntentStatus
@@ -118,6 +170,39 @@ components:
           description: The route. approval_ref and expected_generation are carried here and nowhere else; the API
             asset is intent.api_asset_ref (INGRESS) or intent.contract_ref.
           $ref: '#/components/schemas/RouteIntent'
+    RouteWithdrawal:
+      type: object
+      additionalProperties: false
+      required:
+      - idempotency_key
+      - release_ref
+      - target_id
+      - approval_ref
+      - expected_generation
+      properties:
+        idempotency_key:
+          type: string
+          minLength: 16
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
+          description: Chosen by Fabric, unique per withdrawal attempt. A key used by a publication cannot be used here.
+        release_ref:
+          type: string
+          minLength: 4
+          maxLength: 160
+          description: Fabric release that takes the route out.
+        target_id:
+          type: string
+          minLength: 4
+          maxLength: 160
+        approval_ref:
+          type: string
+          minLength: 4
+          maxLength: 128
+          description: The approval of the withdrawal, not that of the publication.
+        expected_generation:
+          type: integer
+          minimum: 0
     ReleaseState:
       type: string
       description: 'Canonical release states (G03 §3).

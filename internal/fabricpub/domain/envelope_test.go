@@ -115,7 +115,9 @@ func TestEnvelopeRejectsShape(t *testing.T) {
 		{"two methods", mutateEnvelope(t, base, func(doc map[string]any) {
 			intentOf(t, doc)["allowed_methods"] = []any{"GET", "POST"}
 		}), "schema"},
-		{"ingress", mutateEnvelope(t, base, func(doc map[string]any) { intentOf(t, doc)["traffic_class"] = "INGRESS" }), "schema"},
+		{"ingress class on an egress intent", mutateEnvelope(t, base, func(doc map[string]any) { intentOf(t, doc)["traffic_class"] = "INGRESS" }), "unknown_field"},
+		{"ai", mutateEnvelope(t, base, func(doc map[string]any) { intentOf(t, doc)["traffic_class"] = "AI" }), "schema"},
+		{"backend key on an egress intent", mutateEnvelope(t, base, func(doc map[string]any) { intentOf(t, doc)["backend_key"] = "shipment" }), "unknown_field"},
 		{"prod plain", mutateEnvelope(t, base, func(doc map[string]any) {
 			in := intentOf(t, doc)
 			in["environment"] = "PROD"

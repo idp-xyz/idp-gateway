@@ -79,7 +79,7 @@ export function markOf(row: RequestRow, kind: PoolKind): Mark {
     }
     default:
       tone = "unknown";
-      label = row.gateway ? "其它" : "无网关行";
+      label = row.gateway ? "其它" : "没有网关的记录";
   }
   void kind;
   return { tone, status, label, unlisted, text: [status ?? "", label].filter((x) => x !== "").join(" ") };
@@ -95,7 +95,7 @@ export function verdictOf(row: RequestRow, kind: PoolKind): Verdict {
     case "ok":
       return row.forwarded === "yes"
         ? { text: `正常：请求放行并转给了${target}，网关应答 ${status}。` }
-        : { text: `正常：网关应答 ${status ?? "—"}。这条请求没有判定行，日志里看不出有没有转给${target}。` };
+        : { text: `正常：网关应答 ${status ?? "—"}。这条请求没有准入检查的记录，日志里看不出有没有转给${target}。` };
     case "upstream_error": {
       const base = `后端出错：请求放行并转给了${target}，${target}出错或超时，网关应答 ${status}。`;
       return { text: isWrite(row) ? `${base}这是写操作（${upper(row.gateway?.method)}），结果未知：${target}可能已经执行了，先别直接重试。` : base };
@@ -103,19 +103,19 @@ export function verdictOf(row: RequestRow, kind: PoolKind): Verdict {
     case "blocked":
     case "unauthenticated": {
       const deny = denyLine(row);
-      if (!deny) return { text: `令牌没过：网关在判定之前就拒绝了请求（${status ?? "—"}），没有走到判定。` };
+      if (!deny) return { text: `令牌没过：网关验令牌时就拒绝了请求（${status ?? "—"}），没有走到准入检查。` };
       const section: Section = decisionSection(deny.source, kind) === "limiter" ? "verdict_limiter" : "verdict_authz";
       const l = lookup(section, deny.reason);
       if (deny.reason && l.known) return { text: l.text.replace("{rule}", deny.refused_by ? `「${deny.refused_by}」` : "") };
-      return { text: `被拦下：判定拒绝了请求。请求没有转给${target}。`, unlisted: deny.reason || undefined };
+      return { text: `被拦下：准入检查拒绝了请求。请求没有转给${target}。`, unlisted: deny.reason || undefined };
     }
     default: {
       if (!row.gateway) {
         const last = row.decisions[row.decisions.length - 1];
-        const word = last ? `判定${lookup(decisionSection(last.source, kind) === "limiter" ? "limiter_result" : "authz_result", last.result).text}` : "判定";
-        return { text: `其它：只有判定行（${word}），没有网关行，不知道请求后来怎样了。` };
+        const word = last ? `准入检查${lookup(decisionSection(last.source, kind) === "limiter" ? "limiter_result" : "authz_result", last.result).text}` : "准入检查";
+        return { text: `其它：只有准入检查的记录（${word}），没有网关的记录，不知道请求后来怎样了。` };
       }
-      if (status !== undefined && status >= 500 && row.decisions.length === 0) return { text: `其它：网关应答 ${status}，没有判定行，看不出是不是${target}出的错。` };
+      if (status !== undefined && status >= 500 && row.decisions.length === 0) return { text: `其它：网关应答 ${status}，没有准入检查的记录，看不出是不是${target}出的错。` };
       if (status !== undefined && status >= 400) return { text: `其它：网关应答 ${status}，不是被限流或封禁。多半是没有匹配的路由，或${target}自己答的 ${status}。` };
       return { text: `其它：控制台不认得这条请求的结果（网关应答 ${status ?? "—"}），不在上面几类里。` };
     }
@@ -144,34 +144,34 @@ export function journeyOf(row: RequestRow, kind: PoolKind): Journey {
     const s = typeof g.status === "number" && g.status > 0 ? `网关应答 ${g.status}。` : undefined;
     steps.push({ key: "gateway", title: "网关收到请求", tone: "ok", text: s });
   } else {
-    steps.push({ key: "gateway", title: "没有对应的网关行", tone: "unknown", text: "只有判定行：判定确实发生过，网关行不在日志文件里（可能还没写进去）。" });
+    steps.push({ key: "gateway", title: "没有网关的记录", tone: "unknown", text: "准入检查确实做过，网关的那一条不在日志文件里（可能还没写进去）。" });
   }
   row.decisions.forEach((d, i) => {
     const limiter = decisionSection(d.source, kind) === "limiter";
     const result = lookup(limiter ? "limiter_result" : "authz_result", d.result).text || "没有结果";
     steps.push({
       key: `decision-${i}`,
-      title: `${limiter ? "限流判定" : "授权判定"}：${result}`,
+      title: `${limiter ? "限流检查" : "授权检查"}：${result}`,
       tone: decisionTone(d),
       text: d.refused_by ? `拒绝的规则：${d.refused_by}` : undefined,
       reason: d.reason ? { section: limiter ? "limiter_reason" : "authz_reason", code: d.reason } : undefined,
     });
   });
   // 有没有转给后端或承运商：后端按判定行算好的 forwarded
-  if (row.forwarded === "yes") steps.push({ key: "forward", title: `已转给${target}`, tone: "ok", text: "判定放行，网关把请求转给了它。" });
-  else if (row.forwarded === "no") steps.push({ key: "forward", title: `没有转给${target}`, tone: "unknown", text: "判定拒绝，网关没有转发。" });
+  if (row.forwarded === "yes") steps.push({ key: "forward", title: `已转给${target}`, tone: "ok", text: "检查放行，网关把请求转给了它。" });
+  else if (row.forwarded === "no") steps.push({ key: "forward", title: `没有转给${target}`, tone: "unknown", text: "检查拒绝，网关没有转发。" });
   else {
-    const why = !g ? "只有判定行，日志里看不出有没有转发。" : row.decisions.length === 0 ? "没有判定行，日志里看不出有没有转发。" : "日志里看不出有没有转发。";
+    const why = !g ? "只有准入检查的记录，日志里看不出有没有转发。" : row.decisions.length === 0 ? "没有准入检查的记录，日志里看不出有没有转发。" : "日志里看不出有没有转发。";
     steps.push({ key: "forward", title: `有没有转给${target}：不知道`, tone: "unknown", text: why });
   }
   // 只有网关行有耗时，是总共的一个数，写在最后；别的步骤没有，不编
   if (g) {
-    if (row.duration_ms !== null && row.duration_ms !== undefined) steps.push({ key: "total", title: `总共 ${row.duration_ms} 毫秒`, tone: "unknown", text: "网关行记的总耗时。各步没有单独的耗时。" });
-    else steps.push({ key: "total", title: "总耗时：日志里没有", tone: "unknown", text: "网关行没有写耗时（太快的请求不写）。" });
+    if (row.duration_ms !== null && row.duration_ms !== undefined) steps.push({ key: "total", title: `总共 ${row.duration_ms} 毫秒`, tone: "unknown", text: "网关记的总耗时。各步没有单独的耗时。" });
+    else steps.push({ key: "total", title: "总耗时：日志里没有", tone: "unknown", text: "网关没有写耗时（太快的请求不写）。" });
   }
   // 能走到判定说明令牌验过了：这是推断，不是一步；令牌里没有调用方的（UNAUTHENTICATED）不适用
   const reached = row.decisions.length > 0 && !row.decisions.some((d) => upper(d.reason) === "UNAUTHENTICATED");
-  return { steps, note: reached ? "能走到判定，说明令牌验过了（这是推断：日志里没有记令牌的这一步）。" : undefined };
+  return { steps, note: reached ? "能走到准入检查，说明令牌验过了（这是推断：日志里没有记令牌的这一步）。" : undefined };
 }
 
 // ---- 详情里的字段 ----
@@ -186,8 +186,10 @@ export function fieldsOf(row: RequestRow, kind: PoolKind): Field[] {
   const backend = pick(row, "backend") || pick(row, "provider_id");
   const route = pick(row, "route");
   if (backend || route) out.push({ label: "后端与路由", value: [backend, route].filter(Boolean).join(" · ") });
+  const asked = pick(row, "request_id");
+  if (asked) out.push({ label: "请求编号", value: asked, copy: "请求编号", mono: true });
   const decision = pick(row, "decision_id");
-  if (decision) out.push({ label: "判定编号", value: decision, copy: "判定编号", mono: true });
+  if (decision) out.push({ label: "准入编号", value: decision, copy: "准入编号", mono: true });
   if (row.trace_id) out.push({ label: "trace id", value: row.trace_id, copy: "trace id", mono: true });
   const account = pick(row, "account");
   if (account) out.push({ label: "账户", value: account, copy: "账户", mono: true });

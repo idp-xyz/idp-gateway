@@ -185,9 +185,9 @@ test("phone: columns fold under the first one with their names, sorting is a sel
   const row = page.locator("table.callers tbody tr").first();
   await expect(row.locator("td")).toHaveCount(2);
   await expect(row.locator(".folded")).toContainText("被拦下");
-  await page.getByLabel("调用方的排序").selectOption({ label: "后端出错，从少到多" });
+  await page.getByLabel("调用方的排序").selectOption({ label: "出错，比例低的在前" });
   await expect(page).toHaveURL(/sort=errors&dir=up/);
-  const n = (await page.locator("table.callers .folded-item", { hasText: "后端出错" }).allInnerTexts()).map((t) => Number(t.replace(/\D/g, "")));
+  const n = (await page.locator("table.callers .folded-item", { hasText: "出错" }).allInnerTexts()).map((t) => parseFloat(t.replace(/^\D+/, "")));
   expect(n.length).toBeGreaterThan(5);
   expect(n).toEqual([...n].sort((a, b) => a - b));
   await expect(page.locator(".pager-now")).toBeVisible();

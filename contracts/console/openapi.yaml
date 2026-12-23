@@ -199,7 +199,7 @@ paths:
           description: >
             One search box. Case-insensitive substring (not a regular expression, no wildcards, not whole words),
             at most 128 bytes after trimming, no control characters. A request matches when any of its lines has
-            one of these fields containing it: subject (the caller), tenant, path, backend, decision_id, account,
+            one of these fields containing it: subject (the caller), tenant, path, backend, decision_id, request_id (the X-Request-Id the caller got back, ADR-0038), account,
             operation_id, refused_by (the limit rule that refused it), or the trace id (the 32 hex characters in the decision line's traceparent, not the whole
             traceparent).
           schema: {type: string, maxLength: 128}
@@ -355,11 +355,17 @@ paths:
         edge, so a P95 there is a lower bound (p95_capped). A forwarded request with no duration_ms (gateway-logd
         does not write 0, so it ran in under 1 ms) counts as 0 ms, in the first bucket. The estimate interpolates
         linearly inside the bucket, so it is good to about one bucket.
+
+
+        Outcome says how far requests got, in four parts that add up to requests: passed, denied, unrouted, unchecked.
+        summary.outcome is the sum of the backends rows' outcome, so a page that adds rows and a page that shows the
+        total show the same number under the same word.
       parameters:
         - {in: query, name: pool, description: "One pool; leave out for every pool that has a log directory.", schema: {type: string}}
         - {in: query, name: since, schema: {type: string, format: date-time}}
         - {in: query, name: until, schema: {type: string, format: date-time}}
         - {in: query, name: callers, description: "How many of the busiest callers to list.", schema: {type: integer, minimum: 1, maximum: 50, default: 10}}
+        - {in: query, name: caller_trend, description: "Also give each caller listed its counts per step of callers.trend_step_seconds. Off by default - the overview reads this path twice a minute and does not need them.", schema: {type: boolean, default: false}}
       responses:
         "200":
           description: Traffic numbers
@@ -1218,6 +1224,16 @@ components:
         upstream_error: {type: integer}
         unauthenticated: {type: integer}
         other: {type: integer}
+    StatsOutcome:
+      type: object
+      additionalProperties: false
+      required: [passed, denied, unrouted, unchecked]
+      description: How far the requests got; the four add up to requests
+      properties:
+        passed: {type: integer, description: "Allowed by the check and handed on (or answered normally by a route that has no check). What the application behind answered, 4xx and 5xx included, does not matter here"}
+        denied: {type: integer, description: Class blocked plus unauthenticated}
+        unrouted: {type: integer, description: "No route matched, so no check was made and nobody refused it - mostly 404"}
+        unchecked: {type: integer, description: "The gateway itself answered 5xx because the check could not be made - mostly the limiter or the authorization service cannot be reached. Derived from the counts, so it is a lower bound; what is not counted here is in unrouted (rows with no backend) or passed"}
     StatsReport:
       type: object
       additionalProperties: false
@@ -1235,7 +1251,7 @@ components:
         summary:
           type: object
           additionalProperties: false
-          required: [requests, classes, gateway_5xx, gateway_5xx_ratio, forwarded, latency, blocked_reasons, minutes, covered_minutes, partial_minutes, changing]
+          required: [requests, classes, gateway_5xx, gateway_5xx_ratio, forwarded, outcome, latency, blocked_reasons, minutes, covered_minutes, partial_minutes, changing]
           properties:
             requests: {type: integer, nullable: true, description: "Null when no minute of the range has a cell (no data); 0 is a real zero"}
             classes:
@@ -1245,6 +1261,10 @@ components:
             gateway_5xx: {type: integer, nullable: true}
             gateway_5xx_ratio: {type: number, nullable: true, description: gateway_5xx over requests}
             forwarded: {type: integer, nullable: true, description: Requests forwarded to the backend or carrier (forwarded yes in /v1/requests)}
+            outcome:
+              nullable: true
+              allOf: [{$ref: "#/components/schemas/StatsOutcome"}]
+              description: Null when requests is null
             latency:
               type: object
               additionalProperties: false
@@ -1273,13 +1293,17 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [at, seconds, requests, ok, other, minutes, covered_minutes, settled, partial]
+            required: [at, seconds, requests, ok, other, forwarded, p50_ms, p95_ms, p95_capped, minutes, covered_minutes, settled, partial]
             properties:
               at: {type: string, format: date-time}
               seconds: {type: integer, description: Shorter than granularity_seconds only for the last point}
               requests: {type: integer, nullable: true, description: Null when no minute in the point has a cell}
               ok: {type: integer, nullable: true, description: Class ok - gateway status 200 to 399 and no denying decision}
               other: {type: integer, nullable: true, description: Everything but ok (requests minus ok)}
+              forwarded: {type: integer, nullable: true, description: Requests forwarded in the point; the latency below is theirs}
+              p50_ms: {type: number, nullable: true, description: Null when nothing was forwarded or there is no data}
+              p95_ms: {type: number, nullable: true}
+              p95_capped: {type: boolean, description: As in summary.latency}
               minutes: {type: integer}
               covered_minutes: {type: integer}
               settled: {type: boolean, description: False when some cell in the point is still changing}
@@ -1290,12 +1314,13 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [pool, backend, requests, forwarded, gateway_5xx, gateway_5xx_ratio, p95_ms, p95_capped]
+            required: [pool, backend, requests, forwarded, outcome, gateway_5xx, gateway_5xx_ratio, p95_ms, p95_capped]
             properties:
               pool: {type: string}
               backend: {type: string, nullable: true, description: Null is the "no decision" row - requests with no decision line, or whose decision lines name no backend}
               requests: {type: integer}
               forwarded: {type: integer}
+              outcome: {$ref: "#/components/schemas/StatsOutcome"}
               gateway_5xx: {type: integer}
               gateway_5xx_ratio: {type: number}
               p95_ms: {type: number, nullable: true}
@@ -1304,7 +1329,7 @@ components:
         callers:
           type: object
           additionalProperties: false
-          required: [from, to, items, other, truncated, changing]
+          required: [from, to, items, other, truncated, changing, trend_step_seconds]
           properties:
             from: {type: string, format: date-time, description: The whole UTC hours counted, start of the first}
             to: {type: string, format: date-time, description: End of the range of hours counted (exclusive)}
@@ -1325,6 +1350,19 @@ components:
                   requests: {type: integer}
                   denied: {type: integer, description: Class blocked or unauthenticated}
                   gateway_5xx: {type: integer}
+                  trend:
+                    type: object
+                    additionalProperties: false
+                    required: [requests, denied, gateway_5xx]
+                    description: >
+                      Only when caller_trend is true. One number per step of trend_step_seconds, from callers.from on;
+                      the three arrays have the same length, at most 60. Null is not known - gateway-logd was not
+                      listening, or the caller is not in that hour's table while others were merged into other. 0 is a
+                      real zero.
+                    properties:
+                      requests: {type: array, maxItems: 60, items: {type: integer, nullable: true}}
+                      denied: {type: array, maxItems: 60, items: {type: integer, nullable: true}}
+                      gateway_5xx: {type: array, maxItems: 60, items: {type: integer, nullable: true}}
             other:
               nullable: true
               type: object
@@ -1338,6 +1376,7 @@ components:
               description: Requests of callers beyond the per-hour cap, merged by gateway-logd; null when none
             truncated: {type: boolean, description: There are more callers than callers asked for}
             changing: {type: boolean, description: Some hour counted here is not over or not final}
+            trend_step_seconds: {type: integer, nullable: true, description: "How long one step of items[].trend is - the smallest of 1, 2, 3, 6, 12, 24 hours that gives at most 60 steps. Null without caller_trend"}
         pools:
           type: array
           items:
@@ -1670,6 +1709,18 @@ components:
         path: {type: string}
         backend: {type: string}
         timeout: {type: string}
+        app: {type: string, description: "Ingress only: the key of the application the route belongs to, the first segment of the public address"}
+    SnapshotApp:
+      description: What one ingress application asks of its callers (ADR-0041), read from the release's snapshot
+      type: object
+      additionalProperties: false
+      required: [app, hostname, issuer, audiences, json_errors]
+      properties:
+        app: {type: string}
+        hostname: {type: string, description: "The name the gateway selects the route by; the front sets it, callers do not"}
+        issuer: {type: string}
+        audiences: {type: array, items: {type: string}}
+        json_errors: {type: boolean, description: "The pool answers its own errors as JSON with a code and a request id (ADR-0038)"}
     ReleaseRoutes:
       type: object
       additionalProperties: false
@@ -1681,6 +1732,10 @@ components:
         routes:
           type: array
           items: {$ref: "#/components/schemas/SnapshotRoute"}
+        apps:
+          description: Ingress pools only; absent when the pool's keeper is older than ADR-0041
+          type: array
+          items: {$ref: "#/components/schemas/SnapshotApp"}
     RouteChange:
       type: object
       additionalProperties: false

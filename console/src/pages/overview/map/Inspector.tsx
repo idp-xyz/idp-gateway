@@ -6,7 +6,7 @@ import { hrefOf } from "../../../router";
 import { attentionLink, attentionText, limitLine, lookup, poolState, POOL_STATE_TEXT, whoText } from "../../../wording";
 import { Badge, CopyButton, LoadError, Person, Time, ago, until } from "../../../ui";
 import { Meter } from "../../callers/Meter";
-import { fillText } from "../../callers/words";
+import { fillText } from "../../callers/usage";
 import { KIND_WORD } from "../../limits/BlocksTab";
 import { WORD } from "../../limits/EgressTab";
 import type { Load } from "../../pool/read";
@@ -15,7 +15,7 @@ import { rollbackMode } from "../../pool/Releases";
 import { RollbackDialog, RollbackOutcomeNotice } from "../../pool/Rollback";
 import type { RollbackOutcome } from "../../pool/rollbackwords";
 import { canRollbackTo, commandText, releaseStateText, routeLine, timeoutText } from "../../pool/words";
-import { n0 } from "../traffic";
+import { n0, outcomeParts, share } from "../traffic";
 import { Drop, p95Text, ratioText, STATE_TONE, useDragOver, type BoardApi } from "./parts";
 import { LAYERS, type Lane, type Sel } from "./model";
 import type { Action } from "./Node";
@@ -77,7 +77,7 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
 function When<T>({ load, what, retry, children }: { load: Load<T>; what: string; retry: () => void; children: (d: T) => ReactNode }) {
   if (load.kind === "ok") return <>{children(load.data)}</>;
   if (load.kind === "loading") return <p className="muted" aria-busy="true">正在读取{what}…</p>;
-  if (load.kind === "none") return <p className="muted">这个池没有配{what}的读口。</p>;
+  if (load.kind === "none") return <p className="muted">控制台没有接上这个池的{what}。</p>;
   return <LoadError what={what} error={load.failure} onRetry={retry} />;
 }
 
@@ -134,13 +134,13 @@ function CallerView({ lane, id, api }: { lane: Lane; id: string; api: BoardApi }
   const near = api.closestOf(p, id);
   return (
     <>
-      <Head where={`${p} 的${inbound ? "调用方" : "账户"}`} title={n?.name ?? <span className="mono">{id}</span>} mark={block ? <Badge tone="alarm">{block.backend ? `只封后端 ${block.backend}` : "已封禁"}</Badge> : stop ? <Badge tone="alarm">已停用</Badge> : undefined} />
-      <div className="row"><span className="mono id-line">{id}</span><CopyButton value={id} label="编号" /></div>
+      <Head where={`${p} 的${inbound ? "调用方" : "账户"}`} title={n?.name ?? <><span className="mono">{id}</span> <CopyButton value={id} label={inbound ? "编号" : "账户"} /></>} mark={block ? <Badge tone="alarm">{block.backend ? `只封后端 ${block.backend}` : "已封禁"}</Badge> : stop ? <Badge tone="alarm">已停用</Badge> : undefined} />
+      {n ? <div className="row"><span className="mono id-line">{id}</span><CopyButton value={id} label="编号" /></div> : null}
       <dl className="fields">
         {n ? <Fact name="租户">{n.tenant_name || "—"}，{lookup("caller_kind", n.kind).text}</Fact> : null}
         {c?.subject && c.subject !== id ? <Fact name="发起">{c.subject}</Fact> : null}
-        {c ? <><Fact name="请求">{n0(c.requests)}</Fact><Fact name="被拦下">{n0(c.denied)}</Fact><Fact name="后端出错">{n0(c.e5xx)}</Fact></> : null}
-        {near ? <Fact name="剩余额度"><Meter c={near} /><span className="cell-sub">规则 {near.rule}，{fillText(near.bucket.seconds_to_full)}</span></Fact> : null}
+        {c ? <><Fact name="请求">{n0(c.requests)}</Fact><Fact name="被拦下">{n0(c.denied)}（{share(c.denied, c.requests)}）</Fact><Fact name="出错">{n0(c.e5xx)}（{share(c.e5xx, c.requests)}）</Fact></> : null}
+        {near ? <Fact name="额度用量"><Meter c={near} /><span className="cell-sub">规则 {near.rule}，{fillText(near.bucket.seconds_to_full)}</span></Fact> : null}
         {block ? <><Fact name="封禁理由">{block.reason}</Fact><Fact name="到期">{block.expires_at ? <>{until(block.expires_at)}</> : "不自动解封"}</Fact></> : null}
         {stop ? <Fact name="停用理由">{stop.reason}</Fact> : null}
       </dl>
@@ -174,8 +174,8 @@ function GateView({ lane, api }: { lane: Lane; api: BoardApi }) {
       <p>{LAYERS[1].about[lane.pool.kind]}</p>
       {lane.known ? (
         <dl className="fields">
-          <Fact name="放行">{n0(lane.forwarded)}</Fact>
-          <Fact name="停下">{n0(lane.stopped)}{lane.noDecision > 0 ? <span className="cell-sub">其中 {n0(lane.noDecision)} 个没走到判定：没匹配路由的 404、没过令牌的 401</span> : null}</Fact>
+          <Fact name="请求">{n0(lane.requests)}</Fact>
+          {outcomeParts(lane.outcome).map((o) => <Fact key={o.key} name={o.word}>{n0(o.count)}<span className="cell-sub">{o.about}</span></Fact>)}
         </dl>
       ) : null}
       {inbound ? (
@@ -290,7 +290,7 @@ function RoutesView({ lane, api }: { lane: Lane; api: BoardApi }) {
             </ul>
             {moreOlder}
             {mode === "ready" || mode === "off" || mode === "unsure" ? (
-              <p className="muted">{mode === "ready" ? "把以前的一版拖到「现在在用」，或者点它的按钮，就是回滚。" : mode === "off" ? "这个池的看守没有打开回滚，要在服务器上用命令做。" : "读不到 Fabric 的状态，先不给回滚。"}</p>
+              <p className="muted">{mode === "ready" ? "把以前的一版拖到「现在在用」，或者点它的按钮，就是回滚。" : mode === "off" ? "这个池的守护程序没有打开回滚，要在服务器上用命令做。" : "读不到 Fabric 的状态，先不给回滚。"}</p>
             ) : null}
           </section>
         )}
@@ -337,7 +337,8 @@ function BackendView({ lane, id, api }: { lane: Lane; id: string; api: BoardApi 
       {b ? (
         <dl className="fields">
           <Fact name="请求">{n0(b.requests)}</Fact>
-          <Fact name="转给它的">{n0(b.forwarded)}</Fact>
+          <Fact name="放行">{n0(b.passed)}</Fact>
+          <Fact name="被拦下">{n0(b.denied)}</Fact>
           <Fact name="P95 延迟">{p95Text(b)}</Fact>
           <Fact name="5xx">{n0(b.e5xx)}（{ratioText(b.e5xxRatio)}）</Fact>
         </dl>
@@ -371,7 +372,7 @@ function LayerPool({ layer, lane, api }: { layer: string; lane: Lane; api: Board
   let rows: ReactNode[] = [];
   if (layer === "callers") rows = lane.callers.map((c) => pick(api.nameOf(p, c.id), n0(c.requests), { type: "caller", pool: p, id: c.id }));
   else if (layer === "backends") rows = lane.backends.map((b) => pick(b.id, `P95 ${p95Text(b)}`, { type: "backend", pool: p, id: b.id }));
-  else if (layer === "gate") rows = [pick("放行", n0(lane.forwarded), { type: "gate", pool: p }), pick("停下", n0(lane.stopped), { type: "gate", pool: p })];
+  else if (layer === "gate") rows = outcomeParts(lane.outcome).map((o) => pick(o.word, n0(o.count), { type: "gate", pool: p }));
   else rows = [pick(lane.pool.keeper.release ? `发布 #${lane.pool.keeper.release.id}` : "不知道在用的发布", d.routes.kind === "ok" ? `${d.routes.data.length} 条路由` : "读不到路由", { type: "routes", pool: p })];
   return (
     <section>

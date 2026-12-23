@@ -89,6 +89,21 @@ const (
 // 后端在规格里选了 PREFIX_PATH 才放行，见 ingressRemovedHeaders。
 var ingressRemovedResponseHeaders = []string{"location", "set-cookie"}
 
+// caller_errors 的唯一取值（ADR-0038）。
+const callerErrorsJSON = "JSON"
+
+// 应答上的记号，front 靠它分出是谁答的，再把它去掉：backend 原样放行，gateway 换成统一的形状。用 set 写，
+// 应用自己送的同名头会被盖掉。请求没走到选定后端那一步就被拒的（令牌、路径、限流），应答上没有它。
+//
+// 选定后端之后网关自己造的 503、504（连不上、超时、应答读不懂）也经过这里，所以不能一律写 backend。
+// 2026-12-23 在锁定的 1.7.0 上量到：网关造的应答恰好只有 content-type: text/plain 一个头，应用的应答至少还有长度或日期。
+// 桥自己答的 502、504 对网关来说是后端的应答，桥在上面写了 x-idp-bridge-error（mkbridge.py，应用送来的同名头桥会去掉）。
+const (
+	ingressAnsweredByHeader = "x-idp-answered-by"
+	ingressAnsweredBy       = `response.code >= 500 && (size(response.headers) == 1 && response.headers["content-type"] == "text/plain" ` +
+		`|| "x-idp-bridge-error" in response.headers) ? "gateway" : "backend"`
+)
+
 func ingressRemovedHeaders(backend IngressBackend) []string {
 	if backend.ResponseLocation == responseLocationPrefixPath {
 		return []string{"set-cookie"}
@@ -129,6 +144,9 @@ type IngressPool struct {
 	RecordBodies *bool `json:"record_bodies,omitempty"`
 	// BodiesOTLP：头与正文走 OTLP（ADR-0033 工作包 4），不写就是只走 syslog。
 	BodiesOTLP *BodiesOTLP `json:"bodies_otlp,omitempty"`
+	// CallerErrors 写 JSON，调用方看到的报错是同一个形状，带请求编号（ADR-0038）。改写在 front（mkfront.py），
+	// 编译器只做两件事：访问日志里记 front 给的编号，应用的应答上写一个记号让 front 分得出谁答的。不写，编出来的一字不差。
+	CallerErrors string `json:"caller_errors,omitempty"`
 }
 
 // IngressLimiter 是到 gateway-limiter 的那一跳。这一跳是双向 TLS，证书用池的 tls_dir；
@@ -162,6 +180,15 @@ type IngressBackend struct {
 	// ResponseLocation：应答里的 Location 怎么办（ADR-0034 决定 2）。不写或 STRIP 是网关去掉它；
 	// PREFIX_PATH 是网关放行，front 只把以 / 开头的路径加上 /<key> 交给调用方，别的形式一律丢掉（mkfront.py）。
 	ResponseLocation string `json:"response_location,omitempty"`
+	// Fabric 给了，这个后端的路由由 API Fabric 经 gateway-fabric 发布（ADR-0039），只许在这里写的范围之内。
+	// 编译出来的配置里没有它；这份规格里属于这个后端的路由是起点，gateway-fabric 第一次发布时接过去。
+	Fabric *IngressFabric `json:"fabric,omitempty"`
+}
+
+// IngressFabric 是网关一侧给 API Fabric 划的范围：哪些路径、哪些方法可以开放。Fabric 改不了它。
+type IngressFabric struct {
+	PathPrefixes []string `json:"path_prefixes"`
+	Methods      []string `json:"methods,omitempty"`
 }
 
 // IngressRoute 是一条入口路由。公开主机名不在这里，它跟着 backend 指名的那个后端。
@@ -267,10 +294,13 @@ func ingressIssues(spec IngressSpec) []Issue {
 	if spec.TrafficClass != ClassIngress {
 		add("TRAFFIC_CLASS", "traffic_class must be INGRESS")
 	}
+	if spec.Pool.CallerErrors != "" && spec.Pool.CallerErrors != callerErrorsJSON {
+		add("CALLER_ERRORS", "caller_errors must be JSON or left out")
+	}
 	if spec.Pool.JWTIssuer == "" || strings.ContainsAny(spec.Pool.JWTIssuer, " \n\r\t") {
 		add("JWT_ISSUER", "jwt_issuer is empty or contains whitespace")
 	}
-	if len(spec.Routes) == 0 {
+	if len(spec.Routes) == 0 && !ingressFabricOpened(spec) {
 		add("NO_ROUTES", "at least one route is required")
 	}
 	if spec.Pool.ListenPort < 1 || spec.Pool.ListenPort > 65535 {
@@ -317,6 +347,10 @@ func ingressIssues(spec IngressSpec) []Issue {
 		hostnames[backend.Hostname] = struct{}{}
 	}
 
+	fabric := map[string]*IngressFabric{}
+	for _, backend := range spec.Backends {
+		fabric[backend.Key] = backend.Fabric
+	}
 	used := map[string]struct{}{}
 	seenName := map[string]struct{}{}
 	// 同一个后端、同一个方法、同一个形状：两条路由匹配同一批请求，哪条处理没有答案。
@@ -336,6 +370,9 @@ func ingressIssues(spec IngressSpec) []Issue {
 		shape, pathIssues := ingressPathShape(route.LogicalPath)
 		for _, issue := range pathIssues {
 			add(issue.Code, "route "+route.RouteID+": "+issue.Reason)
+		}
+		if len(pathIssues) == 0 && !fabric[route.Backend].covers(route) {
+			add("OUTSIDE_FABRIC_SCOPE", "route "+route.RouteID+" is outside what backend "+route.Backend+" opens to API Fabric (fabric.path_prefixes, fabric.methods)")
 		}
 		for i, name := range ingressEmittedNames(route) {
 			if _, ok := seenName[name]; ok {
@@ -357,7 +394,7 @@ func ingressIssues(spec IngressSpec) []Issue {
 		}
 	}
 	for _, backend := range spec.Backends {
-		if _, ok := used[backend.Key]; !ok {
+		if _, ok := used[backend.Key]; !ok && backend.Fabric == nil {
 			add("UNUSED_BACKEND", "backend "+backend.Key+" is named by no route")
 		}
 	}
@@ -452,7 +489,69 @@ func ingressBackendIssues(backend IngressBackend) []Issue {
 	if backend.UpstreamPort < 1 || backend.UpstreamPort > 65535 {
 		add("UPSTREAM_PORT", "upstream_port is out of range")
 	}
+	for _, reason := range backend.Fabric.problems() {
+		add("FABRIC_SCOPE", reason)
+	}
 	return issues
+}
+
+func ingressFabricOpened(spec IngressSpec) bool {
+	for _, backend := range spec.Backends {
+		if backend.Fabric != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *IngressFabric) problems() []string {
+	if f == nil {
+		return nil
+	}
+	var out []string
+	if len(f.PathPrefixes) == 0 {
+		out = append(out, "fabric.path_prefixes must not be empty; / opens every path")
+	}
+	seen := map[string]struct{}{}
+	for _, prefix := range f.PathPrefixes {
+		if prefix != "/" && !IsCanonicalPath(prefix) {
+			out = append(out, "fabric.path_prefixes item "+strconv.Quote(prefix)+" must be / or literal segments without a trailing slash")
+		}
+		if _, ok := seen[prefix]; ok {
+			out = append(out, "fabric.path_prefixes item "+strconv.Quote(prefix)+" is repeated")
+		}
+		seen[prefix] = struct{}{}
+	}
+	if f.Methods != nil && len(f.Methods) == 0 {
+		out = append(out, "fabric.methods must not be empty; leave it out to open every method")
+	}
+	for _, method := range f.Methods {
+		if _, ok := allowedMethods[method]; !ok {
+			out = append(out, "fabric.methods item "+strconv.Quote(method)+" is not a supported method")
+		}
+	}
+	return out
+}
+
+// covers 报告这条路由在不在划给 API Fabric 的范围里。没有划范围的后端不受限：它的路由就是这份规格里写的。
+// 前缀按整段比；模板段只等于它自己的写法，所以 /{x} 不在 /v1 之内：它也匹配得到 /admin。
+func (f *IngressFabric) covers(route IngressRoute) bool {
+	if f == nil {
+		return true
+	}
+	if len(f.Methods) > 0 {
+		for _, method := range route.AllowedMethods {
+			if !containsString(f.Methods, method) {
+				return false
+			}
+		}
+	}
+	for _, prefix := range f.PathPrefixes {
+		if under(strings.TrimSuffix(route.LogicalPath, "/"), prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func containsString(list []string, want string) bool {
@@ -568,9 +667,8 @@ func ingressPathMatch(logicalPath string) (kind, value string) {
 // intentRaws 按 tests/contracts/test_ingress_compile_spec.py 拼 RouteIntent。
 // 公开主机名和后端引用来自路由指名的后端，不来自路由上的另一个字段。预检用现成的 Evaluate，不另写一套。
 //
-// logical_path 不交给预检：RouteIntent 的路径 pattern 不许花括号，而且预检的前缀重叠
-// 检查是 pathPrefix 时代的（/v1/a 与 /v1/a/b 同方法即拒绝），入口现在是精确或锚定匹配，
-// 那一条不再适用。路径由 ingressIssues 按入口规格自己的规则管；这里换成每条路由
+// logical_path 不交给预检：预检的前缀重叠检查是 pathPrefix 时代的（/v1/a 与 /v1/a/b 同方法即拒绝），
+// 入口现在是精确或锚定匹配，那一条不再适用。路径由 ingressIssues 按入口规格自己的规则管；这里换成每条路由
 // 各一个不会互为前缀的占位（route_id 里没有斜杠），预检剩下的字段检查和同主机冲突检查照旧。
 func (s IngressSpec) intentRaws() []map[string]any {
 	backends := map[string]IngressBackend{}
@@ -593,6 +691,7 @@ func (s IngressSpec) intentRaws() []map[string]any {
 			"allowed_methods":     methods,
 			"public_hostname":     backend.Hostname,
 			"backend_service_ref": backend.BackendServiceRef,
+			"backend_key":         backend.Key,
 			"api_asset_ref":       route.APIAssetRef,
 			"authz_profile":       route.AuthzProfile,
 			"approval_ref":        route.ApprovalRef,
@@ -749,6 +848,11 @@ func ingressAccessLogFields(spec IngressSpec) []ypair {
 	if spec.Pool.Limiter != nil {
 		fields = append(fields, yp("limit_decision_id", ys(fixedAuthzDecision)))
 	}
+	if spec.Pool.CallerErrors == callerErrorsJSON {
+		// front 每个请求写一个（调用方自己送的到不了这里），应答里还给调用方：对方报这个编号，就找得到这一行。
+		// 日志在请求处理完才写：放行的请求那时头已经删过，编号从 metadata 取；没有走到后端的请求没有 metadata，头还在。
+		fields = append(fields, yp("request_id", ys(`default(metadata.request_id, request.headers["x-request-id"])`)))
+	}
 	// 头与正文（ADR-0033）：入口没有注入的承运商凭证，要防的主要是被拒绝的请求里调用方的令牌，规则与出站是同一份。
 	if recordBodies(spec.Pool.RecordBodies) {
 		fields = append(fields, bodyLogPairs(BodyLogging{OTLP: spec.Pool.BodiesOTLP})...)
@@ -809,6 +913,21 @@ func ingressBusinessRoute(spec IngressSpec, backend IngressBackend, name, method
 		yp("responseHeaderModifier", ym(yp("remove", stringSeq(ingressRemovedHeaders(backend))))),
 		yp("timeout", ym(yp("requestTimeout", ys(backend.RouteTimeout)))),
 	)
+	request := []ypair{
+		yp("replace", ys(ingressForwardFilter(backend))),
+		yp("set", ym(
+			yp(ingressSubjectHeader, ys("jwt.sub")),
+			yp(ingressTenantHeader, ys("jwt.tenant_id")),
+		)),
+	}
+	if spec.Pool.CallerErrors == callerErrorsJSON {
+		// 取的是 replace 之前的头（1.7.0 上量到）；它只给访问日志用，不送给应用。
+		request = append(request, yp("metadata", ym(yp("request_id", ys(`request.headers["x-request-id"]`)))))
+	}
+	transformations := []ypair{yp("request", ym(request...))}
+	if spec.Pool.CallerErrors == callerErrorsJSON {
+		transformations = append(transformations, yp("response", ym(yp("set", ym(yp(ingressAnsweredByHeader, ys(ingressAnsweredBy)))))))
+	}
 	return ym(
 		yp("name", ys(name)),
 		yp("gateways", stringSeq([]string{spec.Pool.Name})),
@@ -822,13 +941,7 @@ func ingressBusinessRoute(spec IngressSpec, backend IngressBackend, name, method
 			yp("host", ys(backend.UpstreamHost+":"+strconv.Itoa(backend.UpstreamPort))),
 			yp("policies", ym(
 				yp("backendTLS", certBundle(spec.Pool.TLSDir, authority)),
-				yp("transformations", ym(yp("request", ym(
-					yp("replace", ys(ingressForwardFilter(backend))),
-					yp("set", ym(
-						yp(ingressSubjectHeader, ys("jwt.sub")),
-						yp(ingressTenantHeader, ys("jwt.tenant_id")),
-					)),
-				)))),
+				yp("transformations", ym(transformations...)),
 			)),
 		))),
 	)

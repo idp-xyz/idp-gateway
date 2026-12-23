@@ -102,6 +102,7 @@ LATER_CT = f'{PROJECT}-later-app'
 BRIDGE_HOST_HEADER = 'bridged-app.example'       # the Host the application behind the bridge is shown
 SPARE_HOST_HEADER = 'spare-app.example'
 APP_UPSTREAM = 'bridged-app:8000'
+APP_SUBNET = '10.253.192.0/24'                   # fixed, like the pool's own in pool.yml: docker's default ranges run out on a shared machine
 APP_NETWORK = f'{PROJECT}-app'                   # stands for the application's docker network
 BRIDGE_ID = 'spiffe://idp.test/ingress-pool/backend-bridge'
 LIMITER_NAME = 'gateway-limiter.idp.test'        # the limiter's alias on the pool network (needs a dot); also its certificate's DNS name
@@ -138,7 +139,8 @@ FORBIDDEN_HEADERS = {'authorization', 'cookie', 'x-forwarded-for', 'x-not-regist
 CONTROLS = ['no-readback-route', 'backend-untrusted-ca', 'loose-segment-class', 'shared-audience',
             'no-subject-rule', 'bridge-no-client-check', 'front-normalising', 'no-limiter-hop', 'limiter-fail-open',
             'front-default-body', 'log-full-query', 'bridge-default-body', 'no-block-check', 'no-version-check',
-            'front-fixed-wait', 'bridge-fixed-wait', 'bridge-short-grace', 'location-raw', 'location-unchecked', 'gateway-keeps-location', 'gateway-keeps-cookie']
+            'front-fixed-wait', 'bridge-fixed-wait', 'bridge-short-grace', 'location-raw', 'location-unchecked', 'gateway-keeps-location', 'gateway-keeps-cookie',
+            'app-unmarked']
 
 # 限额。前两条是整套套件的底：高到 35 个老用例（同一个主体、两个后端、几百个请求）碰不到。
 # 后四条只管专用的租户（match.tenant），所以只有专用主体的请求会碰到低限额，用例才是确定的：
@@ -199,6 +201,7 @@ def settings(standin_cert: Path, standin_key: Path) -> dict:
         'BRIDGE_TLS_DIR': str(WORK / 'bridge-tls'),
         'BRIDGE_CONF': str(WORK / 'bridge/backend-bridge.nginx.conf'),
         'FRONT_CONF': str(WORK / 'front/ingress-front.nginx.conf'),
+        'FRONT_ERRORS': str(WORK / 'front/ingress-errors.js'),
         # gateway-limiter.yml 要的变量（install.sh 写进 .env 的那几个）。
         'GATEWAY_LIMITER': str(WORK / 'bin/gateway-limiter'),
         'GATEWAY_LIMITER_USER': f'{os.getuid()}:{os.getgid()}',
@@ -568,6 +571,7 @@ def spec_document() -> dict:
             'tls_dir': 'tls',
             'jwt_issuer': ISSUER,
             'jwks_file': 'tls/jwks.json',
+            'caller_errors': 'JSON',                    # ADR-0038: IN-68 to IN-70
             'limiter': {'host': LIMITER_NAME, 'port': LIMITER_PORT, 'tls_hostname': LIMITER_NAME, 'timeout': '1s'},
             'notes': 'Test spec for tests/integration/ingress. Host names, the issuer and the audiences are not product constants.',
         },
@@ -739,8 +743,9 @@ def build_front(control: str | None) -> None:
         if removed != len(spec_document()['backends']) or re.search(r'client_max_body_size (?!0;)', stripped):
             die('front-default-body did not leave only the default size')
         put(conf, stripped, 0o644)
-    nginx = docker('run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{conf}:/c.conf:ro',
-                   '--entrypoint', 'nginx', FRONT_IMAGE, '-t', '-c', '/c.conf', timeout=60)
+    nginx = docker('run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{conf}:/etc/front/nginx.conf:ro',
+                   '-v', f"{out / 'ingress-errors.js'}:/etc/front/errors.js:ro",
+                   '--entrypoint', 'nginx', FRONT_IMAGE, '-t', '-c', '/etc/front/nginx.conf', timeout=60)
     if nginx.returncode != 0:
         die('nginx -t on the generated front config: ' + nginx.stderr[-500:])
 
@@ -788,7 +793,8 @@ CLASS_LOOSE = '[A-Za-z0-9._~-][A-Za-z0-9._~-]{0,127}'
 
 def mutate(original: bytes, control: str | None) -> bytes:
     if control not in ('no-readback-route', 'loose-segment-class', 'shared-audience', 'no-subject-rule',
-                       'no-limiter-hop', 'limiter-fail-open', 'log-full-query', 'gateway-keeps-location', 'gateway-keeps-cookie'):
+                       'no-limiter-hop', 'limiter-fail-open', 'log-full-query', 'gateway-keeps-location', 'gateway-keeps-cookie',
+                       'app-unmarked'):
         return original
     document = yaml.safe_load(original)
     business = [route for route in document['routes'] if route.get('name') != 'read-back']
@@ -806,6 +812,11 @@ def mutate(original: bytes, control: str | None) -> bytes:
     elif control == 'no-limiter-hop':
         for route in business:
             route['policies'].pop('extAuthz')
+    elif control == 'app-unmarked':
+        # 网关不在应用的应答上写记号：front 分不出谁答的，应用自己的 text/plain 错误会被它改写。
+        for route in business:
+            for target in route['backends']:
+                target['policies']['transformations'].pop('response')
     elif control in ('gateway-keeps-location', 'gateway-keeps-cookie'):
         # 网关的移除名单少一项：留下 location（STRIP 的后端也会把应用的 Location 送出去）或 set-cookie。
         left = ['set-cookie'] if control == 'gateway-keeps-location' else ['location']
@@ -853,6 +864,8 @@ def mutate(original: bytes, control: str | None) -> bytes:
                 route['policies']['responseHeaderModifier']['remove'] != (['set-cookie'] if control == 'gateway-keeps-location' else ['location'])
                 for route in business)):
             die(control + ' did not change the gateway\'s removal list')
+        if control == 'app-unmarked' and (not business or 'x-idp-answered-by' in rendered.decode()):
+            die('app-unmarked left the mark in')
         if control == 'log-full-query':
             log = check['frontendPolicies']['accessLog']
             if 'remove' in log or 'http.path' in log['add']:
@@ -1177,6 +1190,15 @@ def exchange(backend: str | None, method: str, path: str, token: str | None = No
     after = read_records()
     seen = after['direct'][len(before['direct']):] + after['bridged'][len(before['bridged']):]
     return answer, seen
+
+
+def own_error(answer: dict) -> str | None:
+    """The code of an error in the pool's own format (ADR-0038), or None when the body is anything else."""
+    try:
+        doc = json.loads(answer['body'])
+        return doc['error']['code'] if doc['error']['message'] and re.fullmatch(r'[0-9a-f]{32}', doc['request_id']) else None
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def two_hosts() -> dict:
@@ -1633,9 +1655,9 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     after = read_records()
     results.note('status', raw['status'])
     results.note('status line', raw['status_line'])
-    results.note('nginx error page', b'<center>nginx</center>' in raw['body'])
+    results.note('front\'s own answer', raw['body'][:200].decode('latin1'))
     results.check('status 400', raw['status'] == 400)
-    results.check('the body is nginx\'s own error page', b'<center>nginx</center>' in raw['body'])
+    results.check('the body is front\'s own error (ADR-0038), code bad_request', own_error(raw) == 'bad_request')
     results.check('no stand-in received anything', before == after)
 
     results.case('IN-12', 'stop then up -d comes back through place and confirm, and both backends are served again')
@@ -1910,6 +1932,7 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     docker('rm', '-f', FILLER, timeout=30)
     filler = docker('run', '-d', '--name', FILLER, '--network', APP_NETWORK, '--label', f'com.docker.compose.project={PROJECT}',
                     TOOLS_IMAGE, 'sleep', '120', timeout=60)
+    down = call('GET', PATH['bridged'], bridged, backend='bridged')     # the bridge answers this one: it cannot reach the application
     restarted = compose('start', 'bridged-app', timeout=120)
     app_after = container('bridged-app')
     docker('rm', '-f', FILLER, timeout=30)
@@ -1927,6 +1950,9 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     bridge_after = container('backend-bridge')
     lines = [line for line in log_text('backend-bridge').splitlines() if 'dn="CN=gateway"' in line][-8:]
     results.note('warm-up status, stop exit, start exit, filler started', [warm, stopped.returncode, restarted.returncode, filler.returncode == 0])
+    results.note('while the application was stopped', [down['status'], down['body'][:200].decode('latin1')])
+    results.check('while the application was stopped: 502 service_unavailable in the pool\'s format, not the bridge\'s page (ADR-0038)',
+                  down['status'] == 502 and own_error(down) == 'service_unavailable' and 'x-idp-bridge-error' not in down['headers'])
     results.note('application address before and after', [app_before.get('ip'), app_after.get('ip')])
     results.note('status trail since the restart command began (seconds, status)', trail)
     results.note('seconds from the restart command to the first 200', first_ok)
@@ -2042,7 +2068,7 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
         answers.append((label, path, answer, seen))
         results.note(f'{label} ({path}): status', answer['status'])
         results.check(f'{label} ({path}): 404 from front\'s own error page and no stand-in received anything',
-                      answer['status'] == 404 and b'<center>nginx</center>' in answer['body'] and seen == [])
+                      answer['status'] == 404 and own_error(answer) == 'api_not_found' and seen == [])
     results.check('the gateway\'s access log has no line for any of them', quiet_since(before) == [])
 
     results.case('IN-33', 'the caller\'s Host is not looked at: a backend\'s internal hostname with another backend\'s prefix is served by the prefix')
@@ -2071,7 +2097,7 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
         answer, seen = exchange(None, 'GET', path, bridged)
         new = logged_since(before) if answer['status'] == 200 else quiet_since(before)
         results.note(f'{label} (GET {path}): status', answer['status'])
-        results.note(f'{label}: body is nginx\'s own page', b'<center>nginx</center>' in answer['body'])
+        results.note(f'{label}: the code of the error', own_error(answer))
         results.note(f'{label}: gateway access log (host, path)', [{key: line.get(key) for key in ('http.host', 'http.path')} for line in new])
         results.note(f'{label}: stand-in', [public_view(item) for item in seen])
         results.check(f'{label}: no request reached the direct stand-in', all(item['backend'] != 'direct' for item in seen))
@@ -2124,6 +2150,7 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     run_limit_cases(results)
     run_body_and_log_cases(results)
     run_timeout_and_location_cases(results)
+    run_caller_error_cases(results)
     run_block_cases(results)
     run_stop_case(results)
     run_bridge_stop_case(results)
@@ -2319,10 +2346,12 @@ def run_limit_cases(results: Results) -> None:
 
     results.case('IN-42', 'the access log line carries subject_ref and the limiter\'s decision id, for a served request and a limited one')
     sub = 'lim-log-s'
-    token = limit_token('bridged', sub, tenant['caller'])
+    # 2 in 60 seconds, not the 3 in 3 of the 'caller' tenant: reading the logs between two requests can take more than
+    # the second in which that one gives a request back, and then the fourth is served
+    token = limit_token('bridged', sub, tenant['reload'])
     for label, wanted in (('served', 200), ('limited', 429)):
         if label == 'limited':
-            run_burst('bridged', token, 2)    # three in all, the next is over the limit
+            run_burst('bridged', token, 1)    # two in all, the next is over the limit
         before, mark = len(access_lines()), limiter_mark()
         answer, _seen = exchange('bridged', 'GET', PATH['bridged'], token)
         rows = decision_rows(limiter_since(mark, 1))
@@ -2426,6 +2455,8 @@ def run_limit_cases(results: Results) -> None:
     results.check('valid tokens get 503 on both backends and the stand-ins received nothing',
                   all(answer['status'] == 503 and seen == [] for _backend, (answer, seen) in during)
                   and all(answer['status'] == 503 and seen == [] for answer, seen in again))
+    results.check('that 503 is the pool\'s own error, code service_unavailable (ADR-0038)',
+                  all(own_error(answer) == 'service_unavailable' for _backend, (answer, _seen) in during))
     results.check('a request without a token is still 401 (the token is checked before the limiter is asked)', tokenless[0]['status'] == 401)
     started_at = time.monotonic()
     docker('start', stopped_info.get('id', ''), timeout=60)
@@ -2504,10 +2535,8 @@ MIB = 1 << 20
 def run_body_and_log_cases(results: Results) -> None:
     """请求体上限按后端（max_request_body）和访问日志不带查询串。放在限流用例之后：它们用自己的主体，不碰限流的桶。"""
     direct, bridged = TOKENS['direct'], TOKENS['bridged']
-    fronts = ('<center>nginx</center>',)
-
     def refused_by_front(answer: dict, seen: list) -> bool:
-        return answer['status'] == 413 and fronts[0].encode() in answer['body'] and seen == []
+        return answer['status'] == 413 and own_error(answer) == 'body_too_large' and seen == []
 
     def intact(answer: dict, seen: list, backend: str, body: bytes) -> bool:
         row = seen[0] if len(seen) == 1 else {}
@@ -2636,7 +2665,7 @@ def run_timeout_and_location_cases(results: Results) -> None:
     new = logged_since(before)
     results.note(f'bridged, the application takes {bridged_seconds + 14} s: status, body, ms', [answer['status'], answer['body'][:80].decode('latin1'), answer['ms']])
     results.note('bridged, slower than the timeout: the gateway\'s access line', new)
-    results.check('bridged, slower than the timeout: 504 with the gateway\'s own text "request timeout"', answer['status'] == 504 and answer['body'].strip() == b'request timeout')
+    results.check('bridged, slower than the timeout: 504 answered by the gateway (service_timeout), and the gateway has its record', answer['status'] == 504 and own_error(answer) == 'service_timeout')
     results.check('bridged, slower than the timeout: not front\'s or the bridge\'s page', b'nginx' not in answer['body'] and b'<html' not in answer['body'].lower())
     results.check(f'bridged, slower than the timeout: the 504 came at about route_timeout ({bridged_seconds} s, between {bridged_seconds - 0.5} and {bridged_seconds + 1.5})',
                   (bridged_seconds - 0.5) * 1000 <= answer['ms'] <= (bridged_seconds + 1.5) * 1000)
@@ -2648,7 +2677,7 @@ def run_timeout_and_location_cases(results: Results) -> None:
     new = logged_since(before)
     results.note('direct (route_timeout 5s), the application takes 9 s: status, body, ms', [answer['status'], answer['body'][:80].decode('latin1'), answer['ms']])
     results.check('direct, 9 s with route_timeout 5s: the gateway\'s 504 "request timeout" at about 5 s, and its record has status 504',
-                  answer['status'] == 504 and answer['body'].strip() == b'request timeout' and 4500 <= answer['ms'] <= 6500
+                  answer['status'] == 504 and own_error(answer) == 'service_timeout' and 4500 <= answer['ms'] <= 6500
                   and len(new) == 1 and new[0].get('http.status') == '504')
 
     own = '/direct'
@@ -2742,6 +2771,75 @@ def run_timeout_and_location_cases(results: Results) -> None:
 # ADR-0031 工作包 1、2：封禁表和限额的管理接口。放在最后：它们改限流服务的限额和封禁，每个用例收尾时都还原，
 # 并且只用自己的主体和租户，不碰前面用例的桶。
 # ---------------------------------------------------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------------------------------------------------
+# ADR-0038：池自己答的错是同一个形状，带请求编号；应用答的一个字节不动。
+# ---------------------------------------------------------------------------------------------------------------------
+def run_caller_error_cases(results: Results) -> None:
+    direct = TOKENS['direct']
+    results.case('IN-68', 'errors the pool answers itself have one JSON shape, say why, and carry the request id that the gateway logged')
+    expired = MINT({'aud': AUD['direct'], 'sub': 'late-caller', 'tenant_id': 't', 'exp': int(time.time()) - 3600})
+    nosub = MINT({'aud': AUD['direct'], 'sub': None, 'tenant_id': 't'})
+    SECRETS.extend([('expired token of IN-68', expired), ('token without sub of IN-68', nosub)])
+    attempts = [
+        ('no token', 'direct', 'GET', PATH['direct'], None, 401, 'token_missing', 'Bearer'),
+        ('garbage token', 'direct', 'GET', PATH['direct'], 'abc', 401, 'token_invalid', 'Bearer error="invalid_token"'),
+        ('expired token', 'direct', 'GET', PATH['direct'], expired, 401, 'token_expired', 'Bearer error="invalid_token"'),
+        ('another backend\'s audience', 'direct', 'GET', PATH['direct'], TOKENS['bridged'], 401, 'token_invalid', 'Bearer error="invalid_token"'),
+        ('token without sub', 'direct', 'GET', PATH['direct'], nosub, 403, 'token_without_subject', None),
+        ('unregistered path', 'direct', 'GET', '/v1/nosuch', direct, 404, 'route_not_found', None),
+        ('unregistered method', 'direct', 'DELETE', PATH['direct'], direct, 404, 'route_not_found', None),
+    ]
+    ids = set()
+    for label, backend, method, path, token, status, code, challenge in attempts:
+        before = len(access_lines())
+        answer, seen = exchange(backend, method, path, token, extra={'X-Request-Id': 'chosen-by-the-caller'})
+        lines = logged_since(before)
+        doc = json.loads(answer['body']) if own_error(answer) else {}
+        results.note(label, {'status': answer['status'], 'body': answer['body'][:300].decode('latin1'), 'www-authenticate': answer['headers'].get('www-authenticate')})
+        results.check(f'{label}: {status} {code}, application/json, and nothing at a stand-in',
+                      answer['status'] == status and own_error(answer) == code and answer['headers'].get('content-type') == 'application/json' and seen == [])
+        results.check(f'{label}: WWW-Authenticate is {challenge}', answer['headers'].get('www-authenticate') == challenge)
+        results.check(f'{label}: the id is the same in the body, in X-Request-Id and in the gateway\'s record, and is not the caller\'s',
+                      bool(doc) and answer['header_names'].count('x-request-id') == 1 and answer['headers'].get('x-request-id') == doc.get('request_id')
+                      and [line.get('request_id') for line in lines] == [doc.get('request_id')] and doc.get('request_id') != 'chosen-by-the-caller')
+        ids.add(doc.get('request_id'))
+    results.check('every request had its own id', len(ids) == len(attempts) and None not in ids)
+    answer, _seen = exchange('direct', 'HEAD', PATH['direct'], None)
+    results.check('HEAD without a token: 401, no body, the challenge and an id',
+                  answer['status'] == 401 and answer['body'] == b'' and answer['headers'].get('www-authenticate') == 'Bearer'
+                  and re.fullmatch(r'[0-9a-f]{32}', answer['headers'].get('x-request-id') or '') is not None)
+    limited = limit_token('bridged', 'lim-caller-errors-s', LIMIT_TENANT['caller'])
+    answers = [call('GET', PATH['bridged'], limited, backend='bridged') for _ in range(4)]
+    last = json.loads(answers[-1]['body'] or b'{}') if own_error(answers[-1]) else {}
+    results.note('the fourth request of a caller limited to three', answers[-1]['body'][:400].decode('latin1'))
+    results.check('over the limit: 429 rate_limited with Retry-After, and the three fields the limiter always sent are still there',
+                  [a['status'] for a in answers] == [200, 200, 200, 429] and own_error(answers[-1]) == 'rate_limited' and refusal_ok(answers[-1])
+                  and last.get('result') == 'DENY' and last.get('decision_id') == answers[-1]['headers'].get('x-idp-decision-id'))
+
+    results.case('IN-69', 'errors the application answers reach the caller as it wrote them, also when they look like the gateway\'s (text/plain)')
+    for backend in ('direct', 'bridged'):
+        for status in (400, 401, 403, 404, 429, 500, 503, 504):
+            answer, seen = exchange(backend, 'GET', PATH[backend] + f'?status={status}', TOKENS[backend])
+            results.check(f'{backend} answers {status}: the caller gets its body byte for byte, text/plain, no challenge added',
+                          answer['status'] == status and answer['body'] == BODY and answer['headers'].get('content-type') == 'text/plain'
+                          and 'www-authenticate' not in answer['headers'] and len(seen) == 1)
+    results.check('the mark the gateway puts on them does not reach the caller, and the request id does',
+                  'x-idp-answered-by' not in answer['headers'] and re.fullmatch(r'[0-9a-f]{32}', answer['headers'].get('x-request-id') or '') is not None)
+
+    results.case('IN-70', 'a served request: X-Request-Id is returned and logged, the body is untouched, and the application does not get a header nobody listed')
+    before = len(access_lines())
+    answer, seen = exchange('bridged', 'GET', PATH['bridged'], TOKENS['bridged'], extra={'X-Request-Id': 'chosen-by-the-caller'})
+    lines = []
+    end = time.monotonic() + 8
+    while not any(line.get('request_id') == answer['headers'].get('x-request-id') for line in lines) and time.monotonic() < end:
+        lines = quiet_since(before, 0.4)
+    check_success(results, 'bridged', answer, seen, PATH['bridged'])
+    # a line of the case before may still be on its way: only the line with this id counts
+    results.check('one id, returned and logged', answer['header_names'].count('x-request-id') == 1
+                  and [line.get('request_id') for line in lines].count(answer['headers'].get('x-request-id')) == 1)
+    results.check('the application got no X-Request-Id: it is not in forward_request_headers', bool(seen) and 'x-request-id' not in (seen[0].get('headers') or {}))
+
 
 class AdminConnection(http.client.HTTPSConnection):
     """TLS to 127.0.0.1:<port> with the limiter's certificate name; the published port is on the loopback."""
@@ -3546,7 +3644,7 @@ def run(args, binary: Path, reported: dict, wall_start: float) -> int:
     snapshot = prepare(args.control, binary)
     say(f'pool {PROJECT} in {WORK}' + (f' control {args.control}' if args.control else ''))
     # 应用自己的网络：套件建，结束时删（compose 不管外部网络）。
-    made = docker('network', 'create', '--label', f'{PROJECT}.suite=1', APP_NETWORK)
+    made = docker('network', 'create', '--label', f'{PROJECT}.suite=1', '--subnet', APP_SUBNET, APP_NETWORK)
     if made.returncode != 0:
         die('could not create the application network: ' + made.stderr[-300:])
     first = compose('up', '-d', 'agentgateway', 'standin', 'bridged-app', 'backend-bridge', 'gateway-limiter', 'outsider', timeout=180)

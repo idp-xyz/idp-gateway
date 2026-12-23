@@ -24,6 +24,11 @@ type State struct {
 	Records     []Record                `json:"records"`
 	Idempotency map[string]Idempotency  `json:"idempotency"`
 	Active      []domain.AcceptedIntent `json:"active"`
+
+	// 入口池用下面两项，不用 Active（ADR-0039）。IngressActive 是划给 Fabric 的那些后端现在有的路由；
+	// IngressTaken 是已经从手写规格接手过的后端：不在里面的，路由还从规格里读。出站池的文件里没有它们。
+	IngressActive []domain.ActiveRoute `json:"ingress_active,omitempty"`
+	IngressTaken  []string             `json:"ingress_taken,omitempty"`
 }
 
 // Normalize 把缺了的集合补成空的，免得调用方再判 nil。
@@ -67,6 +72,11 @@ type Record struct {
 	HasPrevious     bool                    `json:"has_previous,omitempty"`
 	NewActive       []domain.AcceptedIntent `json:"new_active,omitempty"`
 	CreatedUnixNano int64                   `json:"created_unix_nano"`
+
+	// Withdraw 为真：这一条是撤下，不是发布。NewIngress、NewTaken 是它生效之后入口池的 IngressActive、IngressTaken。
+	Withdraw   bool                 `json:"withdraw,omitempty"`
+	NewIngress []domain.ActiveRoute `json:"new_ingress,omitempty"`
+	NewTaken   []string             `json:"new_taken,omitempty"`
 }
 
 // Idempotency 把一把键绑在第一次收下的正文上。
@@ -92,7 +102,7 @@ type CompiledBundle struct {
 	PolicyVersion string
 }
 
-// Compiler 校验并编译整份出站规格。拒绝时错误带 ErrRefused。
+// Compiler 校验并编译整份规格（出站或入口）。拒绝时错误带 ErrRefused。
 type Compiler interface {
 	ValidateAndCompile(ctx context.Context, specJSON []byte) (CompiledBundle, error)
 }

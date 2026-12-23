@@ -124,8 +124,8 @@ test("the five classes, one click each, against the real rows: each row's mark a
       ok: /^[23]\d\d$/,
       upstream_error: /^5\d\d 后端出错$/,
       unauthenticated: /^40[13] 令牌没过$/,
-      other: /^\d{3} (其它|无网关行)$/,
-      blocked: /^\d{3} (?!令牌没过|后端出错|其它|无网关行)\S+$/,
+      other: /^\d{3} (其它|没有网关的记录)$/,
+      blocked: /^\d{3} (?!令牌没过|后端出错|其它|没有网关的记录)\S+$/,
     };
     const readMarks = () => rowsOf(page).evaluateAll((els) => els.map((e) => (e.querySelector(".badge") as HTMLElement).innerText.replace(/^\S\s*/, "").trim()));
     // 点下去之后列表换成这一类的行：等到每一行的标记都合这一类（换之前是上一类的行）
@@ -179,7 +179,7 @@ test("a real rate-limited request: the words, the steps and the fields are the o
   await openFirst(page);
   const d = detailOf(page);
   await expect(d.locator(".verdict")).toContainText(/^被限流：超过了额度规则「.+」的上限，限流服务拒绝了请求（429）。请求没有转给后端。$/);
-  expect(await stepTitles(page)).toEqual(["网关收到请求", "限流判定：拒绝", "没有转给后端", "总共 3 毫秒"]);
+  expect(await stepTitles(page)).toEqual(["网关收到请求", "限流检查：拒绝", "没有转给后端", "总共 3 毫秒"]);
   await expect(d.locator('[data-step="decision-0"]')).toContainText("超过额度，被限流（429）");
   await expect(d.locator(".fields")).toContainText("real-req-b");
   await expect(d.locator(".fields")).toContainText(judged["ingress limited"].decision_id);
@@ -199,7 +199,7 @@ test("a real request refused by gateway-authz: the words, the steps, account and
   await openFirst(page);
   let d = detailOf(page);
   await expect(d.locator(".verdict")).toHaveText("出站被拒绝：账户已被停用。请求没有转给承运商。");
-  expect(await stepTitles(page)).toEqual(["网关收到请求", "授权判定：拒绝", "没有转给承运商", "总共 7 毫秒"]);
+  expect(await stepTitles(page)).toEqual(["网关收到请求", "授权检查：拒绝", "没有转给承运商", "总共 7 毫秒"]);
   await expect(d.locator('[data-step="decision-0"]')).toContainText("账户已被停用");
   await expect(d.locator(".fields")).toContainText("acct-2");
   await expect(d.locator(".fields")).toContainText("tracking.get");
@@ -232,7 +232,7 @@ test("a request that matched no route has a gateway line and no decision; a deci
   await search(page, "dec-no-gateway-line");
   await expect(rowsOf(page)).toHaveCount(1);
   await openFirst(page);
-  expect(await stepTitles(page)).toEqual(["没有对应的网关行", "限流判定：拒绝", "没有转给后端"]);
+  expect(await stepTitles(page)).toEqual(["没有网关的记录", "限流检查：拒绝", "没有转给后端"]);
   await expect(detailOf(page).locator(".verdict")).toContainText("被封禁：");
   await search(page, "dec-workload");
   await expect(rowsOf(page)).toHaveCount(1);
@@ -243,7 +243,7 @@ test("a request that matched no route has a gateway line and no decision; a deci
   await expect(rowsOf(page)).toHaveCount(1);
   await openFirst(page);
   await expect(detailOf(page).locator(".verdict")).toContainText("这是写操作（PUT），结果未知");
-  expect(await detailOf(page).locator(".step-title").allInnerTexts()).toEqual(["网关收到请求", "限流判定：放行", "已转给后端", "总共 9 毫秒"]);
+  expect(await detailOf(page).locator(".step-title").allInnerTexts()).toEqual(["网关收到请求", "限流检查：放行", "已转给后端", "总共 9 毫秒"]);
   await expect(page.locator("table.requests").getByText("未收录")).toHaveCount(0);
   await expectClean(s);
 });

@@ -59,6 +59,121 @@ func TestParseRejectsIncompleteArguments(t *testing.T) {
 	}
 }
 
+// 出站池才有的几项：要么全给，要么全不给；给没给要与 --pool-base 自己写的流量类对得上。
+func TestIngressPoolTakesNoEgressFlags(t *testing.T) {
+	staging := []string{"--staging-binary", "/bin/true", "--staging-lock-file", "lock.json"}
+	without := func(names ...string) []string {
+		var out []string
+		args := requiredArgs(t)
+		for i := 0; i < len(args); i += 2 {
+			drop := false
+			for _, name := range names {
+				drop = drop || args[i] == name
+			}
+			if !drop {
+				out = append(out, args[i], args[i+1])
+			}
+		}
+		return append(out, staging...)
+	}
+	egressOnly := []string{"--bindings", "--authz-policy-file", "--authz", "--authz-name"}
+	for _, name := range egressOnly {
+		if _, err := parse(without(name), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "missing required flags: "+name) {
+			t.Errorf("少了 %s：%v", name, err)
+		}
+	}
+	ingress, err := parse(without(egressOnly...), &bytes.Buffer{})
+	if err != nil || !ingress.ingress {
+		t.Fatalf("四项都不给是入口池：%v", err)
+	}
+	if _, err := parse(append(without(egressOnly...), "--authz-ca", "ca.pem"), &bytes.Buffer{}); err == nil {
+		t.Error("只给 --authz-ca 应当拒绝")
+	}
+	egress, err := parse(append(requiredArgs(t), staging...), &bytes.Buffer{})
+	if err != nil || egress.ingress {
+		t.Fatal(err)
+	}
+	const example = "../../contracts/gateway/ingress-compile-spec.example.json"
+	ingress.poolBase, egress.poolBase = example, example
+	if _, err := loadPool(egress); err == nil || !strings.Contains(err.Error(), "ingress pool: it takes no --bindings") {
+		t.Errorf("入口规格配上出站的参数：%v", err)
+	}
+	if _, err := loadPool(ingress); err == nil || !strings.Contains(err.Error(), "no_backend_is_opened_to_fabric") {
+		t.Errorf("没有一个后端划给 Fabric：%v", err)
+	}
+	ingress.poolBase = ingressBaseFile(t, map[string]any{"path_prefixes": []any{"/v1"}})
+	pool, err := loadPool(ingress)
+	if err != nil || pool.ingress == nil || pool.name != "ingress-test" || pool.readbackPort == 0 {
+		t.Fatalf("%+v %v", pool, err)
+	}
+	// 底稿自己就不合规则（手写的路由在划的范围之外）：启动时就说，不等到头一次发布。
+	ingress.poolBase = ingressBaseFile(t, map[string]any{"path_prefixes": []any{"/v2"}})
+	if _, err := loadPool(ingress); err == nil || !strings.Contains(err.Error(), "OUTSIDE_FABRIC_SCOPE") {
+		t.Errorf("%v", err)
+	}
+	ingress.poolBase = "../../deploy/providers/wanbexpress/compile-spec.json"
+	if _, err := loadPool(ingress); err == nil || !strings.Contains(err.Error(), "missing required flags: --bindings") {
+		t.Errorf("出站的底稿少了出站的参数：%v", err)
+	}
+}
+
+func ingressBaseFile(t *testing.T, fabric map[string]any) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../contracts/gateway/ingress-compile-spec.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["backends"].([]any)[0].(map[string]any)["fabric"] = fabric
+	raw, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "ingress.json")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// 入口的底稿并进一条意图之后编得出来，编出来的就是那条路由；编译器拒绝的原样变成 422 的原因。
+func TestCompileAdapterCompilesIngress(t *testing.T) {
+	raw, err := os.ReadFile(ingressBaseFile(t, map[string]any{"path_prefixes": []any{"/v1"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := domain.ParseIngressBase(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := compileAdapter{validator: okValidator{}, ingress: true}
+	route := func(path string) domain.Envelope {
+		return domain.Envelope{TargetID: "t", Intent: domain.Intent{
+			IntentID: "gwi-labels-create", GatewayPool: "ingress-test", TrafficClass: "INGRESS", Environment: "TEST", BackendKey: "shipment",
+			LogicalPath: path, AllowedMethods: []string{"POST"}, PublicHostname: "api.cargopai.example", BackendServiceRef: "service:cargopai/shipment-api",
+			APIAssetRef: "apiasset:cargopai/shipment/v1", AuthzProfile: "public-oidc-jwt-v1", ApprovalRef: "APPROVAL-1", Transport: "HTTP",
+			PolicyBundleRef: "policy:ingress-standard-v1"}}
+	}
+	spec, _, err := domain.MergeIngress(base, base.Effective(nil, nil), route("/v1/labels/{label_id}"), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := adapter.ValidateAndCompile(context.Background(), spec)
+	if err != nil || !strings.Contains(string(bundle.GatewayYAML), "labels-create") || len(bundle.PolicyJSON) != 0 {
+		t.Fatalf("%v", err)
+	}
+	if _, err := adapter.ValidateAndCompile(context.Background(), []byte(`{"traffic_class":"INGRESS"}`)); !errors.Is(err, ports.ErrRefused) {
+		t.Fatalf("%v", err)
+	}
+	adapter.validator = refuseValidator{}
+	if _, err := adapter.ValidateAndCompile(context.Background(), spec); !errors.Is(err, ports.ErrRefused) {
+		t.Fatalf("%v", err)
+	}
+}
+
 func TestCompileAdapterAcceptsProviderSpec(t *testing.T) {
 	raw, err := os.ReadFile("../../deploy/providers/wanbexpress/compile-spec.json")
 	if err != nil {

@@ -113,7 +113,8 @@ class PoolConsistency(unittest.TestCase):
 
 class PrefixOverlap(unittest.TestCase):
     def setUp(self):
-        self.parent = load('contracts/gateway/route-intent.ingress.example.json')
+        # literal on purpose: this rule is about one path being the prefix of another
+        self.parent = {**load('contracts/gateway/route-intent.ingress.example.json'), 'logical_path': '/v1/shipments'}
 
     def child(self, **changes):
         intent = copy.deepcopy(self.parent)

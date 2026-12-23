@@ -125,7 +125,7 @@ test.describe("the checks of a pool", () => {
   test("when the keeper's data is stale, the same, and the last seen time is written", () => {
     const stale: PoolOverview = { ...base, keeper: { ...base.keeper, health: "stale", last_look_at: "2026-12-09T07:00:00Z" } };
     for (const id of ["reconcile", "restart", "containers", "upstream", "tended"]) expect(state(stale, [], id), id).toBe("unknown");
-    expect(buildChecks(stale, []).find((c) => c.id === "containers")!.text).toMatch(/最后一次看到：三个常驻容器都在跑（\d{4}-\d\d-\d\d \d\d:\d\d:\d\d）/);
+    expect(buildChecks(stale, []).find((c) => c.id === "containers")!.text).toMatch(/最后一次检查时：三个常驻容器都在跑（\d{4}-\d\d-\d\d \d\d:\d\d:\d\d）/);
   });
   test("a restart waiting, a missing container, an unfollowed address, a certificate under 30 and under 7 days", () => {
     expect(state({ ...base, keeper: { ...base.keeper, reconcile_outcome: "RESTART_PENDING" } }, [], "restart")).toBe("warn");
@@ -165,7 +165,7 @@ test.describe("change events in words", () => {
   });
   test("what was not done says so, and says why when the code is known", () => {
     expect(describeEvent(ev({ result: "refused", target: "subject:X", console_record: { ref: "already_blocked" } })).note).toEqual({ text: "没有执行：这个对象已经被封了" });
-    expect(describeEvent(ev({ result: "failed", console_record: { ref: "downstream_unreachable" } })).note?.text).toBe("没有拿到确定的结果：控制台没有从下游得到应答");
+    expect(describeEvent(ev({ result: "failed", console_record: { ref: "downstream_unreachable" } })).note?.text).toBe("没有拿到确定的结果：控制台没有得到对方服务的应答");
     expect(describeEvent(ev({ result: "refused", console_record: { ref: "new_code" } })).note?.unknownCode).toBe("new_code");
     expect(describeEvent(ev({ result: "ok" })).note).toBeUndefined();
     expect(describeEvent(ev({ result: "refused", target: "a" })).what).toMatch(/^想封禁/);
@@ -173,7 +173,7 @@ test.describe("change events in words", () => {
   test("a pool rollback: where to, and which release is the new one when it went through", () => {
     expect(describeEvent(ev({ operation: "pool.rollback", target: "19", console_record: { ref: "22" } })).what).toBe("把池回滚到了发布 #19（发布历史里新的一条是 #22）");
     expect(describeEvent(ev({ operation: "pool.rollback", target: "19", result: "refused", console_record: { ref: "busy" } })).what).toBe("想把池回滚到发布 #19");
-    expect(describeEvent(ev({ operation: "pool.rollback", target: "19", result: "refused", console_record: { ref: "busy" } })).note?.text).toBe("没有执行：池正被另一次发布、回滚或看守的对账占着，什么也没有做");
+    expect(describeEvent(ev({ operation: "pool.rollback", target: "19", result: "refused", console_record: { ref: "busy" } })).note?.text).toBe("没有执行：池正被另一次发布、回滚或守护程序的核对占着，什么也没有做");
   });
   test("the egress operations", () => {
     expect(describeEvent(ev({ operation: "account.revoke", target: "acct-1" })).what).toBe("停用了账户 acct-1");
@@ -200,7 +200,7 @@ test.describe("what a failed write means", () => {
     expect(classifyWrite(fail(502, { error: "downstream_unreachable" }), "封禁")).toMatchObject({ kind: "unknown", reread: true });
     expect(classifyWrite(fail(502, { error: "downstream_error", downstream_status: 502, downstream: { outcome: "UNKNOWN" } }), "停用").kind).toBe("unknown");
     expect(classifyWrite(fail(0, {}), "封禁")).toMatchObject({ kind: "unknown", reread: true });
-    expect(classifyWrite(fail(502, { error: "downstream_unreachable" }), "封禁").todo).toContain("去列表里看一眼再决定要不要重做");
+    expect(classifyWrite(fail(502, { error: "downstream_unreachable" }), "封禁").todo).toContain("先去列表里确认，再决定要不要重做");
   });
   test("a restore that was not written, a 422 and the console's own record not written", () => {
     expect(classifyWrite(fail(502, { error: "downstream_error", downstream: { outcome: "LIFT_NOT_WRITTEN" } }), "恢复").kind).toBe("not_changed");

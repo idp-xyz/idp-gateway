@@ -3,13 +3,14 @@
 
     mkfront.py <入口编译规格.json> <输出目录>
 
-读的就是编译器读的那一份规格，只取 traffic_class、pool.listen_port、backends[].key、backends[].hostname、backends[].max_request_body、
+读的就是编译器读的那一份规格，只取 traffic_class、pool.listen_port、pool.caller_errors、backends[].key、backends[].hostname、backends[].max_request_body、
 backends[].route_timeout、backends[].response_location。其余字段（含未知字段）归编译器核，这里不管。
 
 输出（同样的输入得到同样的字节）：
   ingress-front.nginx.conf   对外只有一个域名：第一段路径是后端的 key，按请求行的原文切开，
                              后面的部分一个字节不改地交给网关，Host 换成那个后端的 hostname
   ingress-front.yml          compose 叠加文件，只把 front 服务的配置挂载换成上面那个文件
+  ingress-errors.js          只有规格写了 pool.caller_errors: "JSON" 才有：同目录的那一份原样拷过去，见下面「报错」
 
 为什么按请求行的原文切（ADR-0027「去前缀按请求行的原文切」）：location 里的 rewrite 或带 URI 的 proxy_pass
 都先让 nginx 把路径规范化（编码的斜杠变斜杠、.. 被折掉、// 并成 /）再转；那样网关拒绝什么就取决于 nginx 怎么规范化。
@@ -31,6 +32,10 @@ PREFIX_PATH 时网关放行，这个后端的 location 里把应用送来的 Loc
 只收以单个 / 开头、其后全是可打印 ASCII（没有空格和反斜杠）、不超过 4096 字节的路径，加上 /<key> 再给；
 绝对地址、//主机、相对写法、非 ASCII、控制字符、空值一律丢掉，调用方得不到 Location。写不出站外的地址，
 因为给出的值永远以 /<key>/ 或 /<key> 开头。Set-Cookie 不在这里管，网关永远去掉它。
+
+报错（ADR-0038）：规格写了 pool.caller_errors: "JSON"，front 给每个请求一个编号（$request_id，调用方自己送的 X-Request-Id 不用），
+连同请求交给网关记进访问日志，并在每个应答上还给调用方；网关、限流服务和 front 自己答的错换成同一个 JSON 形状，应用答的不动
+（怎么分，见 ingress-errors.js）。没写这一项的规格，生成的两个文件与以前一字不差，也没有第三个。
 """
 from __future__ import annotations
 
@@ -58,6 +63,11 @@ TIMEOUT = re.compile(rf'^{TIMEOUT_PATTERN}$')
 FRONT_FLOOR = 10
 FRONT_MARGIN = 1
 RESPONSE_LOCATIONS = ('STRIP', 'PREFIX_PATH')
+# pool.caller_errors 只有这一个取值；不写就是各处自己的写法（网关是纯文字，front 是 HTML）。
+CALLER_ERRORS = 'JSON'
+ERRORS_JS = 'ingress-errors.js'
+# front 自己会答的错：请求读不懂、没登记的前缀、正文太大、连不上网关、网关没有在时限内答。名字对着 ingress-errors.js 里的函数。
+OWN_ERRORS = (400, 404, 413, 502, 504)
 # Location 只收这一种：单个 / 开头（// 和 /\ 不收，浏览器把它们当成别的主机），其后是可打印 ASCII，没有空格（0x21 到 0x7e）和反斜杠，
 # 一共不超过 4096 字节。\x5c 是反斜杠，nginx 的引号字符串里不能直接写它。
 LOCATION_REGEX = r'^/(?![/\x5c])[\x21-\x5b\x5d-\x7e]{0,4095}$'
@@ -105,6 +115,9 @@ def load(path: str) -> dict:
     port = pool.get('listen_port') if isinstance(pool, dict) else None
     if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
         raise Invalid('pool.listen_port must be an integer from 1 to 65535')
+    errors = pool.get('caller_errors')
+    if errors is not None and errors != CALLER_ERRORS:
+        raise Invalid(f'pool.caller_errors must be {CALLER_ERRORS} or left out: {errors!r}')
     backends = doc.get('backends')
     if not isinstance(backends, list) or not backends:
         raise Invalid('backends must be a list with at least one entry')
@@ -138,7 +151,7 @@ def load(path: str) -> dict:
         if location not in RESPONSE_LOCATIONS:
             raise Invalid(f'{where}: response_location must be STRIP or PREFIX_PATH: {location!r}')
         clean.append({'key': key, 'host': host, 'size': size, 'timeout': timeout_seconds(timeout), 'prefix_location': location == 'PREFIX_PATH'})
-    return {'port': port, 'backends': clean}
+    return {'port': port, 'backends': clean, 'json_errors': errors == CALLER_ERRORS}
 
 
 def nginx_conf(doc: dict) -> str:
@@ -158,6 +171,12 @@ def nginx_conf(doc: dict) -> str:
             proxy_redirect off;
             proxy_hide_header Location;
             add_header Location $ig_location always;''' if item['prefix_location'] else ''
+        if doc['json_errors']:
+            # 一个 location 里写了自己的 add_header，server 一层的就不再继承，所以编号在这里再写一遍。
+            repeat = '\n            add_header X-Request-Id $request_id always;' if item['prefix_location'] else ''
+            location += f'''{repeat}
+            js_header_filter errors.header;
+            js_body_filter errors.body buffer_type=buffer;'''
         parts.append(f'''
         location = /_ig/{item['key']} {{
             internal;
@@ -175,6 +194,30 @@ def nginx_conf(doc: dict) -> str:
         "~{LOCATION_REGEX}" "/$ig_key$upstream_http_location";
     }}
 ''' if any(item['prefix_location'] for item in doc['backends']) else ''
+    # 报错的三段：装 njs 模块、装脚本、server 一层的编号与 front 自己的错误页。没选 JSON 时三段都是空的（文件与以前一字不差）。
+    json_errors = doc['json_errors']
+    load_module = 'load_module modules/ngx_http_js_module.so;\n' if json_errors else ''
+    errors_http = '''
+    # 报错的统一形状与请求编号（ADR-0038），脚本与这份文件在同一个目录。
+    js_path /etc/front/;
+    js_import errors from errors.js;
+    js_var $ig_error "";
+''' if json_errors else ''
+    # 不用命名 location：网址读不懂的请求（比如路径里有 %00）没有 URI，nginx 跳不进命名 location，会答 500（2026-12-23 量到）。
+    # 名字以下划线开头，与后端的 key（小写字母开头）撞不上；外面的请求够不到（internal）。
+    pages = '\n'.join(f'        error_page {code} /_ig_error/{code};' for code in OWN_ERRORS)
+    # 跳进来的请求还带着原来的正文，这里不再核一次大小：不写 0，没登记的前缀带着大正文得到的是 413 而不是 404（量到的）。
+    named = '\n'.join(f'        location = /_ig_error/{code} {{ internal; client_max_body_size 0; js_content errors.e{code}; }}' for code in OWN_ERRORS)
+    errors_server = f'''
+        # 每个请求一个编号：交给网关记下，也还给调用方。调用方自己送的 X-Request-Id 不用；应用应答里的同名头不外传，编号只有一个。
+        proxy_set_header X-Request-Id $request_id;
+        proxy_hide_header X-Request-Id;
+        proxy_hide_header X-Idp-Answered-By;
+        proxy_hide_header X-Idp-Bridge-Error;
+        add_header X-Request-Id $request_id always;
+{pages}
+{named}
+''' if json_errors else ''
     return f'''# 入口池的 front：由 mkfront.py 从入口编译规格生成，不要手改。出站池的 front 仍是 front.nginx.conf。
 #
 # 对外一个域名：调用方请求 /<后端 key>/<后端自己的路径>。这里按请求行的原文取出第一段当 key，
@@ -187,7 +230,7 @@ def nginx_conf(doc: dict) -> str:
 #
 # 其余各项与 front.nginx.conf 相同：它们是池 front 的值，见那份文件的说明。
 
-worker_processes 1;
+{load_module}worker_processes 1;
 # 每个转发的请求占两个连接（调用方的、去上游的），表 4096 约撑 2000 个并发请求；描述符的上限取表的两倍（ADR-0035）。
 worker_rlimit_nofile 8192;
 pid /tmp/nginx.pid;
@@ -221,7 +264,7 @@ http {{
         default "";
 {entries}
     }}
-{location_map}
+{location_map}{errors_http}
     server {{
         # compose.yml 把本机上收业务请求的那个地址映射到这个端口。
         listen 8080;
@@ -237,7 +280,7 @@ http {{
         proxy_send_timeout 10s;
         # 网关按逻辑主机名选路由；写的是按 key 查出的那个名字，不是调用方的 Host。
         proxy_set_header Host $ig_host;
-
+{errors_server}
         # 这个 location 只做两件事：没登记的 key 答 404，登记了的重定向到那个后端自己的 location。
         # 它不转发也不读请求体，所以这里的 0（不限）没有「放行」的意思；没登记的 key 的大请求因此得到 404，不是 413。
         # server 一层不设上限，别的 location 漏写时落到 nginx 的默认 1m，不会落到不限。
@@ -252,7 +295,8 @@ http {{
 '''
 
 
-def compose_overlay() -> str:
+def compose_overlay(json_errors: bool = False) -> str:
+    script = f'      - "./{ERRORS_JS}:/etc/front/errors.js:ro"\n' if json_errors else ''
     return '''# 入口池的 front 配置：叠加文件，与 compose.yml 一起用；由 mkfront.py 生成，不要手改。
 # 只用于入口池；出站池仍用 front.nginx.conf。
 # 只改 front 服务的配置挂载：容器里的路径与 compose.yml 的相同，所以这一条替换它的那一条，其余都不动。
@@ -260,7 +304,7 @@ services:
   front:
     volumes:
       - "./ingress-front.nginx.conf:/etc/front/nginx.conf:ro"
-'''
+''' + script
 
 
 def write_atomic(directory: str, name: str, text: str) -> None:
@@ -282,7 +326,13 @@ def main(argv: list[str]) -> int:
         return 1
     os.makedirs(argv[2], exist_ok=True)
     write_atomic(argv[2], 'ingress-front.nginx.conf', nginx_conf(doc))
-    write_atomic(argv[2], 'ingress-front.yml', compose_overlay())
+    write_atomic(argv[2], 'ingress-front.yml', compose_overlay(doc['json_errors']))
+    script = os.path.join(argv[2], ERRORS_JS)
+    if doc['json_errors']:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), ERRORS_JS), encoding='utf-8') as handle:
+            write_atomic(argv[2], ERRORS_JS, handle.read())
+    elif os.path.exists(script):
+        os.remove(script)   # 规格不再要它：留着会让人以为还在用
     print(f'mkfront: {len(doc["backends"])} backend(s) in {argv[2]}')
     return 0
 

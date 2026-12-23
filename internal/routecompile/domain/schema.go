@@ -15,6 +15,7 @@ var (
 	reOperationID    = regexp.MustCompile(`^[a-z][a-z0-9_.-]{2,127}$`)
 	reLogicalPath    = regexp.MustCompile(`^/(?:[A-Za-z0-9._~%-]+/?)*$`)
 	reHostname       = regexp.MustCompile(`^(?:[a-z0-9-]+\.)+[a-z]{2,}$`)
+	reIngressPath    = regexp.MustCompile(`^(?:/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*|\{[a-z][a-z0-9_]{0,31}\}))+/?$`)
 	reBackendService = regexp.MustCompile(`^service:[a-z0-9][a-z0-9._/-]{2,127}$`)
 	reAITarget       = regexp.MustCompile(`^ai:[a-z0-9][a-z0-9._/-]{2,127}$`)
 	rePolicyBundle   = regexp.MustCompile(`^policy:[a-z0-9][a-z0-9._/-]{2,127}$`)
@@ -31,7 +32,7 @@ var knownIntentFields = map[string]struct{}{
 	"provider_id": {}, "operation_id": {}, "logical_path": {}, "allowed_methods": {},
 	"upstream_hostname": {}, "upstream_port": {}, "authz_profile": {}, "approval_ref": {},
 	"expected_generation": {}, "contract_ref": {}, "credential_binding_ref": {},
-	"redirect_policy": {}, "public_hostname": {}, "backend_service_ref": {},
+	"redirect_policy": {}, "public_hostname": {}, "backend_service_ref": {}, "backend_key": {},
 	"ai_protocol": {}, "ai_target_ref": {}, "transport": {}, "route_priority": {},
 	"policy_bundle_ref": {}, "upstream_tls": {}, "upstream_sni": {},
 	"provider_account_strategy": {}, "api_asset_ref": {},
@@ -60,7 +61,12 @@ func schemaErrors(obj map[string]any, opts PreflightOptions) []string {
 	c.pattern("gateway_pool", reGatewayPool)
 	c.enum("traffic_class", classes)
 	c.enum("environment", environments)
-	c.pattern("logical_path", reLogicalPath)
+	// 只有入口的路径可以带 {name} 模板。
+	if stringField(obj, "traffic_class") == ClassIngress {
+		c.pattern("logical_path", reIngressPath)
+	} else {
+		c.pattern("logical_path", reLogicalPath)
+	}
 	c.strlen("authz_profile", 3, 100)
 	c.strlen("approval_ref", 4, 128)
 	c.intRange("expected_generation", 0, -1)
@@ -75,6 +81,7 @@ func schemaErrors(obj map[string]any, opts PreflightOptions) []string {
 	c.enumIf("redirect_policy", redirects)
 	c.hostnameIf("public_hostname")
 	c.patternIf("backend_service_ref", reBackendService)
+	c.patternIf("backend_key", reIngressBackendKey)
 	c.enumIf("ai_protocol", aiProtocols)
 	c.patternIf("ai_target_ref", reAITarget)
 	c.enumIf("transport", transports)
@@ -273,7 +280,7 @@ func (c *checker) branch() {
 	class := stringField(c.obj, "traffic_class")
 	switch class {
 	case ClassIngress:
-		c.requirePresent("public_hostname", "backend_service_ref", "allowed_methods", "api_asset_ref")
+		c.requirePresent("public_hostname", "backend_service_ref", "backend_key", "allowed_methods", "api_asset_ref")
 		c.forbid("provider_account_strategy", "credential_binding_ref", "ai_protocol", "ai_target_ref", "provider_id",
 			"upstream_hostname", "upstream_port", "upstream_tls", "upstream_sni", "redirect_policy", "operation_id")
 	case ClassEgress:
@@ -285,10 +292,10 @@ func (c *checker) branch() {
 		if v, ok := c.obj["redirect_policy"]; ok && v != RedirectDeny {
 			c.msg("redirect_policy: must be DENY")
 		}
-		c.forbid("backend_service_ref", "public_hostname", "ai_protocol", "ai_target_ref")
+		c.forbid("backend_service_ref", "backend_key", "public_hostname", "ai_protocol", "ai_target_ref")
 	case ClassAI:
 		c.requirePresent("ai_protocol", "ai_target_ref")
-		c.forbid("provider_account_strategy", "credential_binding_ref", "backend_service_ref", "public_hostname", "provider_id",
+		c.forbid("provider_account_strategy", "credential_binding_ref", "backend_service_ref", "backend_key", "public_hostname", "provider_id",
 			"upstream_hostname", "upstream_port", "upstream_tls", "upstream_sni", "redirect_policy", "operation_id")
 	default:
 		if class != "" {

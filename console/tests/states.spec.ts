@@ -47,7 +47,7 @@ test("poolDown: the unreachable pool says so once at the top, its cells say 'not
   await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   // 同一件事只说一遍：「需要处理」里有一项「看守读不到」，所以没有另一条总的提示
-  await expect(page.getByText("sfintl 的看守读不到")).toHaveCount(1);
+  await expect(page.getByText("sfintl 的守护程序读不到")).toHaveCount(1);
   await expect(page.getByText(/读不到 sfintl 的状态/)).toHaveCount(0);
   const row = page.getByRole("row", { name: /sfintl/ });
   await expect(row.getByText("读不到")).toHaveCount(2); // 状态、在用的发布
@@ -66,7 +66,7 @@ test("poolDown: the unreachable pool says so once at the top, its cells say 'not
     await expect(page.locator(`[data-check=${id}]`)).toHaveAttribute("data-state", "unknown");
   }
   await expect(page.locator("[data-check=keeper]")).toHaveAttribute("data-state", "bad");
-  await expect(page.locator("[data-check=containers]")).toContainText("看守读不到");
+  await expect(page.locator("[data-check=containers]")).toContainText("守护程序读不到");
   await expect(page.locator("[data-check=keeper]")).toContainText("控制台最后一次读到它是");
   await expect(page.locator(".check-row[data-state=good]")).toHaveCount(1); // 只有证书（读文件，不靠看守）
   await shot(page, "pool", "light", 1440, "poolDown");
@@ -85,7 +85,7 @@ test("poolDown, just started: no 'keeper down' item yet, so the one sentence is 
   await visit(s, "/overview?view=table");
   await waitContent(page, "overview");
   await expect(page.getByText(/读不到 sfintl 的状态/)).toHaveCount(1);
-  await expect(page.getByText("sfintl 的看守读不到")).toHaveCount(0);
+  await expect(page.getByText("sfintl 的守护程序读不到")).toHaveCount(0);
   await expect(page.getByRole("row", { name: /sfintl/ }).getByText("读不到")).toHaveCount(2);
 });
 

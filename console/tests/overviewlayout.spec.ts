@@ -143,7 +143,7 @@ test.describe("pools with nothing to show", () => {
     await expect(page.locator(".lane-body")).toHaveCount(0);
     scenario = "normal";
     await refresh(page);
-    await expect(lane(page, "ingress").locator(".lane-rate")).toContainText(/[\d,]+ 个请求，停下/); // 数字跟着变
+    await expect(lane(page, "ingress").locator(".lane-rate")).toContainText(/[\d,]+ 个请求，被拦下/); // 数字跟着变
     await expect(page.locator(".lane-body")).toHaveCount(0); // 版面不变
     await expect(page.locator(".lanes-bar")).not.toContainText("没有请求又正常的收成一行"); // 那句话不再是真的
     scenario = "lull";
@@ -225,7 +225,7 @@ test.describe("traffic under the map", () => {
     await expect(traffic(page).locator(".traffic-none")).toContainText("过去 1 小时没有请求");
     await expect(traffic(page).locator(".traffic-none")).toContainText("下面是过去 24 小时的");
     await expect(kpi(page, "requests").locator(".kpi-value")).toHaveText(/^\d{1,3}(,\d{3})+$/);
-    await expect(page.locator(".chart .panel-title small")).toContainText("每 15 分钟一根柱");
+    await expect(page.locator(".chart .panel-title small").first()).toContainText("每 15 分钟一根柱");
     await expectClean(s);
   });
 

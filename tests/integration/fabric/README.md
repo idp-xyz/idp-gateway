@@ -63,3 +63,27 @@
 | bad-binding | 对照成立。422，原因 `binding`。没有 202。parcels 404。代次 0。快照和策略文件未换 |
 
 这不是验收通过。黑盒没有重跑。正式门禁仍是 `NOT_RUN`。
+
+## 入口池（`ingress.py`，ADR-0039）
+
+```bash
+.venv/bin/python tests/integration/fabric/ingress.py
+.venv/bin/python tests/integration/fabric/ingress.py --control closed-backend
+```
+
+同一个 `gateway-fabric`，底稿是入口编译规格：没有 `gateway-authz`，没有绑定。池有两个后端：`shop` 开放给 Fabric（`/v1` 下的几种方法），另一个没有开放；两个都有手写的路由。端口、临时目录前缀和容器名与 `run.py` 相同，**两个不能同时跑**。
+
+| 用例 | 要看到的 |
+|---|---|
+| FI-01 | 接手之前：手写的路由放行，没人发布过的路径是 404 |
+| FI-02 | 第一次发布 `ACTIVE`，新路由放行；两个后端手写的路由一条不少，切换中没有失败的请求，网关不重启；状态文件记下接手了哪个后端、哪些还是手写的 |
+| FI-03 | 意图发布到手写路由占着的路径上：点名的方法归它，没点名的方法仍由手写的那条管，中间没有失败 |
+| FI-04 | 没开放的路径、方法、后端，对不上的主机名，别的意图占着的路由，别的池，缺 `backend_key`：都是 422，原因各一个；过时的代次 409；别的工作负载的证书 401；配置不变 |
+| FI-05 | 撤下：`WITHDRAW_REQUESTED` 之后 `REVOKED`，那条 404，别的没有失败；同一个请求再来答同样的话，不再做一次；再撤是 409 `intent_not_active` |
+| FI-06 | 重启之后有效集还在；撤下的能再发布；接手之后手写进底稿的路由不放行 |
+| FI-07 | 接手来的手写路由也能撤下 |
+| FI-08 | 入口的底稿配上出站的参数：退出码 1，说明原因 |
+
+`--control closed-backend` 在池的规格里不开放 `shop`（开放的是另一个）：FI-02 的发布必须是 422 `backend_not_opened_to_fabric`，路由没有打开，配置不变。
+
+2026-12-23，8 个用例、34/34 项；对照 2/2。用真的 `install.sh` 把一个在跑的入口池接上、再退回，见 `tests/integration/bodies/fabric_ingress_rehearsal.py`。

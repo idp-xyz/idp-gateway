@@ -24,7 +24,7 @@ export function Elsewhere({ id, pools }: { id: string; pools: PoolOverview[] }) 
               const m = markOf(h.row, pools.find((p) => p.name === h.pool)?.kind);
               return (
                 <li key={i}>
-                  <a className="link-inline" href={requestHref(h.pool, h.row)}>{h.pool}：{h.row.gateway?.method ?? ""} {h.row.gateway?.path ?? "只有判定行"}</a>
+                  <a className="link-inline" href={requestHref(h.pool, h.row)}>{h.pool}：{h.row.gateway?.method ?? ""} {h.row.gateway?.path ?? "只有准入检查的记录"}</a>
                   <Badge tone={m.tone}>{m.text}</Badge>
                   <span className="muted"><Time iso={h.row.at} /></span>
                 </li>

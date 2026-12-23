@@ -99,6 +99,8 @@ export type LogEntry = {
   error?: string;
   // 这个请求的头与正文在 <池>/<日>.bodies.jsonl 里的编号（ADR-0033）；老的行和没有开这项记录的池没有。
   req_id?: string;
+  // 应答里 X-Request-Id 给了调用方的编号（ADR-0038）；没有开统一报错的池没有。
+  request_id?: string;
   [key: string]: unknown;
 };
 // 结果类别、判定规则见 contracts/console/openapi.yaml 的 GET /v1/requests。
@@ -182,6 +184,10 @@ export type RequestQuery = {
 
 // 流量数字（GET /v1/stats，contracts/console/openapi.yaml 的 StatsReport）。null 是「没有数据」，不是 0。
 export type StatsCounts = { ok: number; blocked: number; upstream_error: number; unauthenticated: number; other: number };
+// 请求走到了哪一步：四份之和恰好是请求数。同一个词在大数、图、详情里都取这一份，不各算各的。
+export type StatsOutcome = { passed: number; denied: number; unrouted: number; unchecked: number };
+// 一个调用方每一段（trend_step_seconds）的数，从 callers.from 起；null 是不知道，不是 0。
+export type CallerTrend = { requests: (number | null)[]; denied: (number | null)[]; gateway_5xx: (number | null)[] };
 export type StatsReport = {
   generated_at: string;
   // null：所有配了日志目录的池。
@@ -197,6 +203,7 @@ export type StatsReport = {
     gateway_5xx: number | null;
     gateway_5xx_ratio: number | null;
     forwarded: number | null;
+    outcome: StatsOutcome | null;
     latency: { p50_ms: number | null; p95_ms: number | null; p95_capped: boolean };
     blocked_reasons: { reason: string; count: number }[];
     minutes: number;
@@ -211,20 +218,27 @@ export type StatsReport = {
     requests: number | null;
     ok: number | null;
     other: number | null;
+    // 转给了后端的，和它们的延迟；没有转过去的就没有延迟。
+    forwarded: number | null;
+    p50_ms: number | null;
+    p95_ms: number | null;
+    p95_capped: boolean;
     minutes: number;
     covered_minutes: number;
     settled: boolean;
     partial: boolean;
   }[];
-  backends: { pool: string; backend: string | null; requests: number; forwarded: number; gateway_5xx: number; gateway_5xx_ratio: number; p95_ms: number | null; p95_capped: boolean }[];
+  backends: { pool: string; backend: string | null; requests: number; forwarded: number; outcome: StatsOutcome; gateway_5xx: number; gateway_5xx_ratio: number; p95_ms: number | null; p95_capped: boolean }[];
   backends_truncated: boolean;
   callers: {
     from: string;
     to: string;
-    items: { pool: string; id: string | null; subject?: string; requests: number; denied: number; gateway_5xx: number }[];
+    items: { pool: string; id: string | null; subject?: string; requests: number; denied: number; gateway_5xx: number; trend?: CallerTrend }[];
     other: { requests: number; denied: number; gateway_5xx: number; merged_callers: number } | null;
     truncated: boolean;
     changing: boolean;
+    // 走势一格多久；没有要走势时是 null。
+    trend_step_seconds: number | null;
   };
   pools: {
     name: string;
@@ -242,7 +256,8 @@ export type StatsReport = {
   }[];
   collection: { alive: boolean; alive_at: string | null; started_at: string | null; age_seconds: number | null; stale_after_seconds: number };
 };
-export type StatsQuery = { pool?: string; since?: string; until?: string; callers?: number };
+// caller_trend：每个调用方再给一条走势。只有调用方页要。
+export type StatsQuery = { pool?: string; since?: string; until?: string; callers?: number; caller_trend?: "true" };
 
 export type Block = {
   id: string;
@@ -426,7 +441,7 @@ function describe(status: number, body: Record<string, unknown>, text: string): 
     const v = body[key];
     if (typeof v === "string" && v) parts.push(v);
   }
-  if (typeof body.downstream_status === "number") parts.push(`下游应答 ${body.downstream_status}`);
+  if (typeof body.downstream_status === "number") parts.push(`对方的服务应答 ${body.downstream_status}`);
   if (parts.length === 0 && text) parts.push(text.trim().slice(0, 200));
   return `HTTP ${status}${parts.length ? "：" + parts.join("；") : ""}`;
 }
@@ -533,8 +548,10 @@ export type PoolReleases = {
 };
 
 export type PathMatch = "exact" | "prefix" | "template" | "regex" | "";
-export type SnapshotRoute = { name: string; method: string; path_match: PathMatch; path: string; backend: string; timeout: string };
-export type ReleaseRoutes = { pool: string; release: number; snapshot: string; routes: SnapshotRoute[] };
+export type SnapshotRoute = { name: string; method: string; path_match: PathMatch; path: string; backend: string; timeout: string; app?: string };
+/** 一个入口应用对调用方的要求（ADR-0041） */
+export type SnapshotApp = { app: string; hostname: string; issuer: string; audiences: string[]; json_errors: boolean };
+export type ReleaseRoutes = { pool: string; release: number; snapshot: string; routes: SnapshotRoute[]; apps?: SnapshotApp[] };
 
 export type RouteField = "method" | "path" | "backend" | "timeout";
 export type RouteChange = { name: string; fields: RouteField[]; before: SnapshotRoute; after: SnapshotRoute };

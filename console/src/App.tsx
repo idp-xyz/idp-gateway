@@ -7,6 +7,7 @@ import { LoadError, Loading, Notice, TechDetails, type Ctx } from "./ui";
 import { Overview } from "./pages/Overview";
 import { Requests } from "./pages/Requests";
 import { Callers } from "./pages/Callers";
+import { Onboard } from "./pages/Onboard";
 import { Limits } from "./pages/Limits";
 import { RuleForm } from "./pages/RuleForm";
 import { Pool } from "./pages/Pool";
@@ -143,6 +144,7 @@ export function App() {
         {route.page === "overview" ? <Overview key={"overview" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "requests" ? <Requests key={"requests" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "callers" ? <Callers key={"callers" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
+        {route.page === "onboard" ? <Onboard key={"onboard" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "limits" ? <Limits key={"limits" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "rule" ? <RuleForm key={"rule" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "pool" ? <Pool key={"pool" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}

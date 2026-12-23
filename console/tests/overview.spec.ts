@@ -58,7 +58,7 @@ test("normal: the pool table has a row per pool with state, release, nearest cer
   await expect(page.getByText(/数据读于 \d{4}-/)).toBeVisible();
   // 旧总览里每个池的卡片（看守的各项、证书表、限流服务）搬到了池页
   await expect(page.getByRole("heading", { name: "证书" })).toHaveCount(0);
-  await expect(page.getByText("看守的状态")).toHaveCount(0);
+  await expect(page.getByText("守护程序的状态")).toHaveCount(0);
 });
 
 test("empty and quiet: a positive sentence, not an empty box", async ({ page, context }) => {
@@ -95,7 +95,7 @@ test("all eighteen kinds each render a title and a consequence, none shows as th
   await expect(page.locator('li.attn[data-kind="keeper_down"]')).toContainText("至少从");
   await expect(page.locator('li.attn[data-kind="keeper_stalled"]')).not.toContainText("从 ");
   // 核实过的后果
-  await expect(page.locator('li.attn[data-kind="keeper_down"]')).toContainText("池里的容器死了没有谁起回来，也没有谁对账");
+  await expect(page.locator('li.attn[data-kind="keeper_down"]')).toContainText("池里的容器停了没有谁拉起来，配置被改了也没有谁发现");
   await expect(page.locator('li.attn[data-kind="pool_not_whole"]')).toContainText("网关没在跑时请求得到 502");
   await expect(page.locator('li.attn[data-kind="pool_restart_pending"]')).toContainText("重启会中断这个池，什么时候做由人定");
   await expect(page.locator('li.attn[data-kind="tended_service_down"]')).toContainText("限流服务没在跑，经这个池的请求会被拒绝（503）");

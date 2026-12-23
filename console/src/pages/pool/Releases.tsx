@@ -33,7 +33,7 @@ import { canRollbackTo, checkSnapshot, commandText, parseConsoleNote, dash, hasT
 const READ_AT_MOST = 200;
 // 只有几行的表不摆筛选条
 const FEW = PAGE_SIZES[0];
-const NO_PORT = "这个池没有配发布历史的读口（池清单里没有写看守的操作员口），所以这里读不到它的路由和发布历史。";
+const NO_PORT = "控制台没有接上这个池的守护程序（池清单里没有写），所以这里读不到它的路由和发布历史。";
 
 // 回滚给不给：fabric（池由 Fabric 发布，只能看）、unsure（读不到 Fabric 状态，说不准）、checking（还在读）、
 // off（看守没开开关）、viewer（不是操作员：不给，也不多说）、ready（给）。
@@ -100,7 +100,7 @@ function SnapshotAgreement({ pool, releases }: { pool: PoolOverview; releases: R
       <div className="panel-note" data-snapshot="mismatch">
         <Notice tone="alarm">
           <strong>发布历史记的和池里正在跑的不一致。</strong> 历史里最后生效的是 #{check.history.number}（快照 <span className="mono">{check.history.snapshot}</span>），
-          看守报告池里正在跑的快照是 <span className="mono">{check.reported.slice(0, 12)}</span>。下面「路由」是历史里 #{check.history.number} 的，不一定是池里实际在跑的。
+          守护程序报告池里正在跑的快照是 <span className="mono">{check.reported.slice(0, 12)}</span>。下面「路由」是历史里 #{check.history.number} 的，不一定是池里实际在跑的。
         </Notice>
       </div>
     );
@@ -108,14 +108,14 @@ function SnapshotAgreement({ pool, releases }: { pool: PoolOverview; releases: R
   if (check.kind === "pending" && check.history) {
     return (
       <p className="panel-note muted" data-snapshot="pending">
-        <Badge tone="unknown">等看守再看</Badge> 历史里最后生效的 #{check.history.number}（<span className="mono">{check.history.snapshot}</span>）是在看守上一次看这个池之后才生效的，所以现在对不上是正常的；看守下一次看过之后，这一行会变成「一致」或者说明哪里不一致。
+        <Badge tone="unknown">等下一次检查</Badge> 历史里最后生效的 #{check.history.number}（<span className="mono">{check.history.snapshot}</span>）是在守护程序上一次检查之后才生效的，所以现在对不上是正常的；下一次检查过后，这一行会变成「一致」或者说明哪里不一致。
       </p>
     );
   }
   if (check.kind === "match" && check.history) {
     return (
       <p className="panel-note muted" data-snapshot="match">
-        <Badge tone="ok">一致</Badge> 历史里的 #{check.history.number} 与看守报告的池里正在跑的快照是同一份（<span className="mono">{check.history.snapshot}</span>）。
+        <Badge tone="ok">一致</Badge> 历史里的 #{check.history.number} 与守护程序报告的池里正在跑的快照是同一份（<span className="mono">{check.history.snapshot}</span>）。
       </p>
     );
   }
@@ -124,8 +124,8 @@ function SnapshotAgreement({ pool, releases }: { pool: PoolOverview; releases: R
       <Badge tone="unknown">没法对照</Badge> {!check.history
         ? "历史里没有生效过的发布。"
         : check.reported
-          ? "看守报告的快照写法认不得（应该是快照摘要的前 12 位十六进制），所以没法拿它和历史对照。"
-          : "看守没有报告池里正在跑的快照（读不到看守，或看守还没有确认过发布），所以没法拿它和历史对照。"}
+          ? "守护程序报告的快照写法认不得（应该是快照摘要的前 12 位十六进制），所以没法拿它和历史对照。"
+          : "守护程序没有报告池里正在跑的快照（读不到它，或它还没有确认过发布），所以没法拿它和历史对照。"}
     </p>
   );
 }
@@ -252,7 +252,7 @@ function RollbackNote({ mode, canWrite }: { mode: RollbackMode; canWrite: boolea
     case "fabric":
       return <p className="panel-note muted" data-rollback-note="fabric">这个池由 API Fabric 发布，回滚在 Fabric 里做，这里只能看。</p>;
     case "off":
-      return <p className="panel-note muted" data-rollback-note="off">这个池的看守没有打开回滚，所以这里不给回滚的按钮；回滚要在服务器上用 gateway-control rollback 命令做。</p>;
+      return <p className="panel-note muted" data-rollback-note="off">这个池的守护程序没有打开回滚，所以这里不给回滚的按钮；回滚要在服务器上用 gateway-control rollback 命令做。</p>;
     case "unsure":
       return canWrite ? <p className="panel-note muted" data-rollback-note="unsure">读不到 Fabric 的状态，不能确定这个池是不是由 Fabric 发布的，所以这里先不给回滚的按钮。</p> : null;
     default:

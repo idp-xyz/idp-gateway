@@ -92,6 +92,7 @@ services:
   front:
     volumes:
       - "${FRONT_CONF:?}:/etc/front/nginx.conf:ro"
+      - "${FRONT_ERRORS:?}:/etc/front/errors.js:ro"
 
   outsider:
     image: ${TOOLS_IMAGE:?}
@@ -106,5 +107,10 @@ services:
 
 # Created by pool.py before the pool starts and removed when it ends; the key is the network's name.
 networks:
+  # A fixed range: docker's default ones run out on a machine with many projects.
+  default:
+    ipam:
+      config:
+        - subnet: 10.253.191.0/24
   idp-gateway-ingress-test-app:
     external: true

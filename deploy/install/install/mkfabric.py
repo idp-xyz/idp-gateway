@@ -4,11 +4,13 @@
     mkfabric.py base      --spec 编译规格 --policy authz/policy.json --issuer 签发者 --caller-host 调用方主机名 --out pool-base.json
     mkfabric.py bindings  --spec 编译规格 --workload-id 网关身份 [--signer-ref signer:…] --out bindings.json
     mkfabric.py check     --snapshot 手写快照 --policy authz/policy.json --compiled-gateway 编出的 yaml --compiled-policy 编出的登记表
+    mkfabric.py ingress   <pool-base.json>             入口池：核对有后端交给 Fabric，并列出每一个（ADR-0039）
     mkfabric.py open      <state.json>                 打印还没有结局的记录条数（0 才算没有在途的发布）
     mkfabric.py unit      --pool-name … --root … --user … --group … --listen … --target-id … --identity …
-                          --readback-port … --authz-port … --staging-image … --staging-port …
+                          --readback-port … [--authz-port …] --staging-image … --staging-port …
                           [--ops-listen host:port --ops-client-ca 文件 --ops-identity URI]   → 标准输出是单元
                           --ops-*（ADR-0032 决策 10）三项一起给才开状态口；不给就一字不加
+                          --authz-port 不给就是入口池：不带 --bindings 和 --authz*（ADR-0039）
 
 池的输入是 deploy/providers/<承运商>/compile-spec.json（样例值）加本机的值：签发者、调用方主机名来自 site.env，
 租户、客户端和账户来自这个池已经在用的 authz/policy.json。这样编出来的登记表和那份文件里的行是同一批行，
@@ -162,6 +164,18 @@ def compare_gateway(hand_text, compiled_text):
     return out or ['结构不同']
 
 
+def opened_backends(spec):
+    """入口规格里交给 Fabric 的后端，各一行。一个也没有就拒绝：gateway-fabric 不肯起来，在这里先说。"""
+    if spec.get('traffic_class') != 'INGRESS':
+        raise Refused('这不是入口编译规格')
+    lines = [f"{b['key']}：{' '.join(b['fabric']['path_prefixes'])}（{' '.join(b['fabric'].get('methods') or ['所有方法'])}），"
+             f"手写的路由 {sum(1 for r in spec['routes'] if r['backend'] == b['key'])} 条"
+             for b in spec['backends'] if b.get('fabric')]
+    if not lines:
+        raise Refused('入口规格里没有一个后端写了 fabric：先在 INGRESS_SPEC 里给要交给 Fabric 的后端写上开放的路径（backends[].fabric），再跑 layout、config、fabric')
+    return lines
+
+
 def open_records(state):
     return sum(1 for r in state.get('records', []) if r.get('state') not in TERMINAL)
 
@@ -209,6 +223,9 @@ WantedBy={name}.service
 OPS_FLAGS = ('ops-listen', 'ops-client-ca', 'ops-identity')
 # 状态口跟在 ExecStart 的最后一行后面；用的是 --tls-cert/--tls-key 那一张服务端证书（gateway-fabric 的 ops.go）。
 _LAST = '--staging-container-port 8443\nRestart=always\n'
+# 入口池的 gateway-fabric 不带的几项（给了它不肯起来）。
+_EGRESS_ONLY = (' --bindings {root}/fabric/bindings.json',
+                '    --authz-policy-file {root}/authz/policy/policy.json --authz 127.0.0.1:{authz_port} --authz-name gatekeeper.idp.test \\\n')
 
 
 def main(argv=None):
@@ -223,10 +240,12 @@ def main(argv=None):
     p = sub.add_parser('check')
     for k in ('snapshot', 'policy', 'compiled-gateway', 'compiled-policy'):
         p.add_argument('--' + k, required=True)
+    p = sub.add_parser('ingress'); p.add_argument('base')
     p = sub.add_parser('open'); p.add_argument('state')
     p = sub.add_parser('unit')
-    for k in ('pool-name', 'root', 'user', 'group', 'listen', 'target-id', 'identity', 'authz-port', 'readback-port', 'staging-image', 'staging-port'):
+    for k in ('pool-name', 'root', 'user', 'group', 'listen', 'target-id', 'identity', 'readback-port', 'staging-image', 'staging-port'):
         p.add_argument('--' + k, required=True)
+    p.add_argument('--authz-port', default='')
     for k in OPS_FLAGS:
         p.add_argument('--' + k, default='')
     a = ap.parse_args(argv)
@@ -252,6 +271,9 @@ def main(argv=None):
                     print('  -', d, file=sys.stderr)
                 return 1
             print('check: 编出的网关配置与手写快照结构相同，编出的登记表与 authz/policy.json 是同一批行')
+        elif a.cmd == 'ingress':
+            for line in opened_backends(_load(a.base)):
+                print('交给 Fabric 的后端', line)
         elif a.cmd == 'open':
             print(open_records(_load(a.state)))
         elif a.cmd == 'unit':
@@ -260,6 +282,11 @@ def main(argv=None):
             unit = UNIT.format(name=a.pool_name, root=root, user=a.user, group=a.group, listen=a.listen, target=a.target_id,
                                identity=a.identity, authz_port=a.authz_port, readback=a.readback_port,
                                image=a.staging_image, staging_port=a.staging_port)
+            if not a.authz_port:
+                for part in _EGRESS_ONLY:
+                    part = part.format(root=root, authz_port='')
+                    assert unit.count(part) == 1, 'UNIT 里只给出站池的几项变了，这里要跟着改'
+                    unit = unit.replace(part, '')
             ops = [getattr(a, k.replace('-', '_')) for k in OPS_FLAGS]
             if any(ops):
                 if not all(ops):

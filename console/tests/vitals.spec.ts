@@ -16,6 +16,8 @@ const VIEWS = [
   { id: "changes", hash: "/changes", action: "下一页", size: [1440, 900], scenario: "many" },
   { id: "callers", hash: "/callers?pool=ingress", action: "下一页", size: [1440, 900], scenario: "many" },
   { id: "limits-blocks", hash: "/limits?pool=ingress&tab=blocks", action: "下一页", size: [390, 844], scenario: "many" },
+  // 应用读到了才有表单和右边的说明
+  { id: "onboard", hash: "/callers/onboard?pool=ingress", action: "查询", size: [1366, 768], scenario: "normal" },
 ] as const;
 for (const { id, hash, action, size: [width, height], scenario } of VIEWS) {
   test(`web vitals on ${id}, ${width} wide, ${scenario}`, async ({ page, context }) => {

@@ -52,6 +52,14 @@
  },
  "/v1/stats": {
   "TYPE $.pool stub=null real=null|string": "the stub's fixed answer is for all pools (pool null); the real run asks for all pools and for one (pool is the name)",
-  "TYPE $.callers.other stub=object real=null|object": "other is null when no hour of the range had more callers than gateway-logd's per-hour cap; the stub's fixed answer is one in which some did, the real run has both (a pool or a range with none)"
+  "TYPE $.callers.other stub=object real=null|object": "other is null when no hour of the range had more callers than gateway-logd's per-hour cap; the stub's fixed answer is one in which some did, the real run has both (a pool or a range with none)",
+  "OPTIONAL $.callers.items[].trend stub=always real=sometimes": "the stub's fixed answer is one asked with caller_trend=true; the real run asks with it and without it (then a row has no trend and trend_step_seconds is null)",
+  "TYPE $.callers.trend_step_seconds stub=number real=null|number": "the stub's fixed answer is one asked with caller_trend=true; the real run asks with it and without it (then a row has no trend and trend_step_seconds is null)",
+  "TYPE $.callers.items[].trend.requests[] stub=number real=null|number": "null is an hour in which the caller's number is not known (gateway-logd was not listening, or the caller was merged into 'other'); the stub's fixed answer covers one hour, a known one; its computed answers (stats.mjs) have the nulls and callers.spec.ts looks at them",
+  "TYPE $.callers.items[].trend.denied[] stub=number real=null|number": "null is an hour in which the caller's number is not known (gateway-logd was not listening, or the caller was merged into 'other'); the stub's fixed answer covers one hour, a known one; its computed answers (stats.mjs) have the nulls and callers.spec.ts looks at them",
+  "TYPE $.callers.items[].trend.gateway_5xx[] stub=number real=null|number": "null is an hour in which the caller's number is not known (gateway-logd was not listening, or the caller was merged into 'other'); the stub's fixed answer covers one hour, a known one; its computed answers (stats.mjs) have the nulls and callers.spec.ts looks at them"
+ },
+ "/v1/requests": {
+  "ONLY_STUB $.requests[].gateway.request_id string": "only a pool whose spec has caller_errors JSON gives its requests a number (ADR-0038); the ingress pool of this rig does not"
  }
 }

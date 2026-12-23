@@ -73,6 +73,8 @@ type Entry struct {
 	RevocationEpoch uint64 `json:"revocation_epoch,omitempty"`
 	Traceparent     string `json:"traceparent,omitempty"`
 	ReqID           string `json:"req_id,omitempty"` // ADR-0033：这个请求在 <池>/<日>.bodies.jsonl 里的编号；没有记头与正文的行没有它
+	// RequestID 是入口的 front 给这个请求的编号，应答里也还给了调用方（ADR-0038）：对方报来的就是它。只有开了 caller_errors 的入口池有。
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // Time 是 Ts 解出来的时间；写不成时间的行在规范化时就丢了，所以落盘的行总是解得出。

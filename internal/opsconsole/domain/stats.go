@@ -108,6 +108,45 @@ func classCounts(c [5]int64) ClassCounts {
 	return ClassCounts{OK: c[0], Blocked: c[1], UpstreamError: c[2], Unauthenticated: c[3], Other: c[4]}
 }
 
+// Outcome 是「这些请求走到了哪一步」，四份之和恰好是请求数。总览的几个大数、分层图的检查一层和后端的表都用这一份，
+// 所以同一个词在哪里都是同一个数。
+type Outcome struct {
+	// Passed：检查放行了（或没有检查的记录、但网关正常答了）。后面的应用自己答 4xx、5xx 也在这里：它确实收到了请求。
+	Passed int64 `json:"passed"`
+	// Denied：被拦下，即类别 blocked 加 unauthenticated（限流、封禁、停用、没有授权、令牌没过）。
+	Denied int64 `json:"denied"`
+	// Unrouted：没有匹配到路由，没走到检查，也没有被谁拦下（多半是 404）。
+	Unrouted int64 `json:"unrouted"`
+	// Unchecked：网关自己答了 5xx，检查没有做成（多半是连不上限流或授权服务）。
+	Unchecked int64 `json:"unchecked"`
+}
+
+func (o *Outcome) add(b Outcome) {
+	o.Passed += b.Passed
+	o.Denied += b.Denied
+	o.Unrouted += b.Unrouted
+	o.Unchecked += b.Unchecked
+}
+
+// outcomeOf 由一个后端（或没有后端的那一项）的计数分成四份。计数里没有逐条的请求，所以「网关自己答的 5xx」是推出来的：
+// 5xx 里去掉后面的应用出错的、再去掉被拦下的（拦下也可能答 5xx），剩下的才是。这是下界，不会把别的算进来。
+func outcomeOf(a *acc, noBackend bool) Outcome {
+	o := Outcome{Denied: a.classes[1] + a.classes[3]}
+	rest := a.n - o.Denied
+	answered := a.classes[0] + a.classes[2]
+	if noBackend {
+		answered = max(answered, a.forwarded())
+	}
+	o.Unchecked = max(0, min(a.e5xx-a.classes[2]-a.classes[1], rest-answered))
+	if noBackend {
+		o.Passed = answered
+		o.Unrouted = rest - answered - o.Unchecked
+	} else {
+		o.Passed = rest - o.Unchecked
+	}
+	return o
+}
+
 // ReasonCount 是被拦下的一个原因有多少。
 type ReasonCount struct {
 	Reason string `json:"reason"`
@@ -129,6 +168,7 @@ type StatsSummary struct {
 	Gateway5xx      *int64        `json:"gateway_5xx"`
 	Gateway5xxRatio *float64      `json:"gateway_5xx_ratio"`
 	Forwarded       *int64        `json:"forwarded"`
+	Outcome         *Outcome      `json:"outcome"`
 	Latency         Latency       `json:"latency"`
 	BlockedReasons  []ReasonCount `json:"blocked_reasons"`
 	// Minutes 是范围里有几个分钟（每个池各算）；CoveredMinutes 是有格子的；PartialMinutes 是其中 logd 没有听满一整分钟的。
@@ -147,6 +187,11 @@ type SeriesPoint struct {
 	Requests *int64 `json:"requests"`
 	OK       *int64 `json:"ok"`
 	Other    *int64 `json:"other"`
+	// Forwarded 是转给了后端的；P50、P95 是它们的延迟（由同一份直方图估，与合计里的一样）。没有转过去的就是 null。
+	Forwarded *int64   `json:"forwarded"`
+	P50       *float64 `json:"p50_ms"`
+	P95       *float64 `json:"p95_ms"`
+	P95Capped bool     `json:"p95_capped"`
 	// Minutes 是这一段里的分钟数（每个池各算），CoveredMinutes 是有格子的。
 	Minutes        int  `json:"minutes"`
 	CoveredMinutes int  `json:"covered_minutes"`
@@ -160,6 +205,7 @@ type BackendRow struct {
 	Backend         *string  `json:"backend"`
 	Requests        int64    `json:"requests"`
 	Forwarded       int64    `json:"forwarded"`
+	Outcome         Outcome  `json:"outcome"`
 	Gateway5xx      int64    `json:"gateway_5xx"`
 	Gateway5xxRatio float64  `json:"gateway_5xx_ratio"`
 	P95             *float64 `json:"p95_ms"`
@@ -174,6 +220,16 @@ type CallerRow struct {
 	Requests   int64   `json:"requests"`
 	Denied     int64   `json:"denied"`
 	Gateway5xx int64   `json:"gateway_5xx"`
+	// Trend 只在查询要了 caller_trend 时有。
+	Trend *CallerTrend `json:"trend,omitempty"`
+}
+
+// CallerTrend 是一个调用方每一段（TrendStepSeconds）的数，从 CallersBlock.From 起。三个数组一样长。
+// null 是不知道：那一段 gateway-logd 没在听；或者它那一小时不在表里、而那一小时有并进「其它」的，它可能在里面。0 是真的没有。
+type CallerTrend struct {
+	Requests   []*int64 `json:"requests"`
+	Denied     []*int64 `json:"denied"`
+	Gateway5xx []*int64 `json:"gateway_5xx"`
 }
 
 // CallersOther 是并进「其它」的合计。MergedCallers 是每小时并进去的调用方个数之和：同一个调用方在两个小时都被并进去，算两个。
@@ -195,6 +251,8 @@ type CallersBlock struct {
 	Truncated bool `json:"truncated"`
 	// Changing 为真：范围里有还没结束或还没定下来的小时，数之后还会变。
 	Changing bool `json:"changing"`
+	// TrendStepSeconds 是 items[].trend 一格多久（整小时）；没有要 caller_trend 时是 null。
+	TrendStepSeconds *int `json:"trend_step_seconds"`
 }
 
 // PoolInfo 是每个池数据到哪里。
@@ -249,6 +307,8 @@ type StatsQuery struct {
 	Pool         string
 	Since, Until time.Time
 	Callers      int
+	// CallerTrend：每个调用方再给一条按小时的走势。只有调用方页要，默认不给（总览每半分钟读一次，不该白长几十倍）。
+	CallerTrend bool
 }
 
 // ErrBadStatsQuery：参数不合边界。
@@ -291,6 +351,22 @@ func granularityFor(span time.Duration) int {
 		}
 	}
 	return granularities[len(granularities)-1]
+}
+
+// trendHours 是调用方走势一格可以是几小时：取最小的、使格数不超过 MaxTrendPoints 的。
+var trendHours = []int{1, 2, 3, 6, 12, 24}
+
+// MaxTrendPoints 是调用方走势最多多少格（7 天是 169 个整小时，3 小时一格）。
+const MaxTrendPoints = 60
+
+func trendStepFor(span time.Duration) time.Duration {
+	for _, h := range trendHours {
+		step := time.Duration(h) * time.Hour
+		if int(math.Ceil(span.Hours()/float64(h))) <= MaxTrendPoints {
+			return step
+		}
+	}
+	return time.Duration(trendHours[len(trendHours)-1]) * time.Hour
 }
 
 type acc struct {
@@ -369,6 +445,16 @@ func quantile(hist, edges []int64, q float64) (ms float64, capped, ok bool) {
 func round1(v float64) *float64 {
 	r := math.Round(v*10) / 10
 	return &r
+}
+
+func latencyOf(hist, edges []int64) (l Latency) {
+	if v, _, ok := quantile(hist, edges, 0.5); ok {
+		l.P50 = round1(v)
+	}
+	if v, capped, ok := quantile(hist, edges, 0.95); ok {
+		l.P95, l.P95Capped = round1(v), capped
+	}
+	return l
 }
 
 func iso(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -462,12 +548,13 @@ func BuildStats(q StatsQuery, now time.Time, edges []int64, staleAfter time.Dura
 			zero := 0.0
 			r.Summary.Gateway5xxRatio = &zero
 		}
-		if v, _, ok := quantile(total.hist, edges, 0.5); ok {
-			r.Summary.Latency.P50 = round1(v)
+		r.Summary.Latency = latencyOf(total.hist, edges)
+		// 各行之和，不是拿总数再算一遍：分层图把各行加起来，要和这里是同一个数。
+		var out Outcome
+		for key, a := range perBackend {
+			out.add(outcomeOf(a, noBackend[key]))
 		}
-		if v, capped, ok := quantile(total.hist, edges, 0.95); ok {
-			r.Summary.Latency.P95, r.Summary.Latency.P95Capped = round1(v), capped
-		}
+		r.Summary.Outcome = &out
 		for k, v := range total.reasons {
 			r.Summary.BlockedReasons = append(r.Summary.BlockedReasons, ReasonCount{k, v})
 		}
@@ -490,13 +577,15 @@ func BuildStats(q StatsQuery, now time.Time, edges []int64, staleAfter time.Dura
 			n, ok := bk.acc.n, bk.acc.classes[0]
 			other := n - ok
 			pt.Requests, pt.OK, pt.Other = &n, &ok, &other
+			fw, l := bk.acc.forwarded(), latencyOf(bk.acc.hist, edges)
+			pt.Forwarded, pt.P50, pt.P95, pt.P95Capped = &fw, l.P50, l.P95, l.P95Capped
 		}
 		r.Series = append(r.Series, pt)
 	}
 
 	// 后端
 	for key, a := range perBackend {
-		row := BackendRow{Pool: key[0], Requests: a.n, Forwarded: a.forwarded(), Gateway5xx: a.e5xx}
+		row := BackendRow{Pool: key[0], Requests: a.n, Forwarded: a.forwarded(), Outcome: outcomeOf(a, noBackend[key]), Gateway5xx: a.e5xx}
 		if !noBackend[key] {
 			b := key[1]
 			row.Backend = &b
@@ -504,9 +593,8 @@ func BuildStats(q StatsQuery, now time.Time, edges []int64, staleAfter time.Dura
 		if a.n > 0 {
 			row.Gateway5xxRatio = float64(a.e5xx) / float64(a.n)
 		}
-		if v, capped, ok := quantile(a.hist, edges, 0.95); ok {
-			row.P95, row.P95Capped = round1(v), capped
-		}
+		l := latencyOf(a.hist, edges)
+		row.P95, row.P95Capped = l.P95, l.P95Capped
 		r.Backends = append(r.Backends, row)
 	}
 	sort.Slice(r.Backends, func(i, j int) bool {
@@ -599,10 +687,69 @@ func buildCallers(q StatsQuery, pools []PoolStats) CallersBlock {
 		list, blk.Truncated = list[:q.Callers], true
 	}
 	blk.Items = append(blk.Items, list...)
+	if q.CallerTrend {
+		addTrends(&blk, from, to, pools)
+	}
 	if other.Requests > 0 || other.MergedCallers > 0 {
 		blk.Other = &other
 	}
 	return blk
+}
+
+// addTrends 给已经选出来的调用方各加一条走势。
+func addTrends(blk *CallersBlock, from, to time.Time, pools []PoolStats) {
+	step := trendStepFor(to.Sub(from))
+	n := int((to.Sub(from) + step - 1) / step)
+	seconds := int(step.Seconds())
+	blk.TrendStepSeconds = &seconds
+	byPool := map[string][]*CallerRow{}
+	for i := range blk.Items {
+		row := &blk.Items[i]
+		row.Trend = &CallerTrend{Requests: make([]*int64, n), Denied: make([]*int64, n), Gateway5xx: make([]*int64, n)}
+		byPool[row.Pool] = append(byPool[row.Pool], row)
+	}
+	put := func(at **int64, v int64) {
+		if *at == nil {
+			*at = new(int64)
+		}
+		**at += v
+	}
+	for _, p := range pools {
+		// 一小时里有分钟格子就是听着的：那一小时没有调用方表，是没有请求，不是不知道。
+		listened, tables := map[time.Time]bool{}, map[time.Time]bool{}
+		add := func(hour time.Time, cells map[string]CallerCell, merged bool) {
+			i := int(hour.Sub(from) / step)
+			for _, row := range byPool[p.Pool.Name] {
+				c, found := cells[deref(row.ID)]
+				if !found && merged {
+					continue
+				}
+				put(&row.Trend.Requests[i], c.N)
+				put(&row.Trend.Denied[i], c.Denied)
+				put(&row.Trend.Gateway5xx[i], c.E5xx)
+			}
+		}
+		for _, h := range p.Hours {
+			if h.Hour.Before(from) || !h.Hour.Before(to) {
+				continue
+			}
+			tables[h.Hour.UTC()] = true
+			cells := make(map[string]CallerCell, len(h.Callers))
+			for _, c := range h.Callers {
+				sum := cells[c.ID]
+				cells[c.ID] = CallerCell{N: sum.N + c.N, Denied: sum.Denied + c.Denied, E5xx: sum.E5xx + c.E5xx}
+			}
+			add(h.Hour, cells, h.Other != nil)
+		}
+		for _, m := range p.Minutes {
+			hour := m.Minute.UTC().Truncate(time.Hour)
+			if hour.Before(from) || !hour.Before(to) || listened[hour] || tables[hour] {
+				continue
+			}
+			listened[hour] = true
+			add(hour, nil, false)
+		}
+	}
 }
 
 // collectionOf：日志收集在不在跑。多个池可能在同一个目录（一个 gateway-logd），也可能各有各的：取其中最老的存活标记，

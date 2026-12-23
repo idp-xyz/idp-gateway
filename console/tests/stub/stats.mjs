@@ -27,6 +27,8 @@ const SETTLE_LAG = 6 * MINUTE;
 const STALE_AFTER = 120;
 const GRANULARITIES = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
 const MAX_POINTS = 120;
+const TREND_HOURS = [1, 2, 3, 6, 12, 24];
+const MAX_TREND_POINTS = 60;
 const MAX_RANGE = 7 * 24 * HOUR + 2 * MINUTE; // 与后端一样多给 2 分钟：范围向外取整，页面的钟与这边差几毫秒
 
 // 池：种类、请求量的基数（每分钟）、后端与份额、拦下的原因。
@@ -67,6 +69,8 @@ function split(total, weights) {
 }
 
 const HIST_WEIGHTS = [2, 5, 12, 20, 20, 15, 10, 7, 4, 2, 1.5, 0.8, 0.3, 0.1];
+// 延迟也有起伏：把份额往慢的档位或快的档位挪一点，几小时一个来回。
+const histOf = (n, m) => split(n, HIST_WEIGHTS.map((w, i) => w * Math.exp(0.12 * (i - 5) * (Math.sin((m / HOUR) * 0.9) + 0.5 * Math.sin((m / HOUR) * 5)))));
 
 function backendCell(poolName, pool, name, share, m, scale, noBackend = false) {
   const u = mix(poolName, name, m);
@@ -80,9 +84,9 @@ function backendCell(poolName, pool, name, share, m, scale, noBackend = false) {
   if (n <= 0) return null;
   const v = (k) => mix(poolName, name, m, k);
   let blocked = noBackend ? 0 : Math.round(n * 0.04 * v(1) * 2);
-  let unauth = noBackend ? n : Math.round(n * 0.02 * v(2) * 2);
+  let unauth = noBackend ? Math.floor(n * 0.6 + v(5)) : Math.round(n * 0.02 * v(2) * 2);
   let upstream = noBackend ? 0 : v(3) > 0.8 ? Math.max(1, Math.round(n * 0.03)) : 0;
-  let other = noBackend ? 0 : Math.round(n * 0.01 * v(4) * 2);
+  let other = noBackend ? n - unauth : Math.round(n * 0.01 * v(4) * 2); // 没有后端的：没匹配到路由的 404；有后端的：后端自己答的 4xx
   blocked = Math.min(blocked, n);
   unauth = Math.min(unauth, n - blocked);
   upstream = Math.min(upstream, n - blocked - unauth);
@@ -96,9 +100,20 @@ function backendCell(poolName, pool, name, share, m, scale, noBackend = false) {
   };
   if (blocked) addReasons(blocked, pool.reasons);
   if (unauth) reasons[noBackend ? "NO_DECISION" : pool.kind === "ingress" ? "UNAUTHENTICATED" : "NO_DECISION"] = unauth;
-  const forwarded = ok + upstream;
-  const hist = forwarded > 0 ? split(forwarded, HIST_WEIGHTS) : null;
+  const forwarded = noBackend ? 0 : ok + upstream + other;
+  const hist = forwarded > 0 ? histOf(forwarded, m) : null;
   return { backend: noBackend ? "" : name, noBackend, n, classes: [ok, blocked, upstream, unauth, other], e5xx: upstream, reasons, hist };
+}
+
+// 「走到了哪一步」的四份，照 internal/opsconsole/domain/stats.go 的 outcomeOf。
+function outcomeOf({ classes, e5, hist, n, backend }) {
+  const none = backend === null;
+  const denied = classes[1] + classes[3];
+  const rest = n - denied;
+  let answered = classes[0] + classes[2];
+  if (none) answered = Math.max(answered, hist.reduce((a, b) => a + b, 0));
+  const unchecked = Math.max(0, Math.min(e5 - classes[2] - classes[1], rest - answered));
+  return none ? { passed: answered, denied, unrouted: rest - answered - unchecked, unchecked } : { passed: rest - unchecked, denied, unrouted: 0, unchecked };
 }
 
 function minuteCell(poolName, m, scale, failing) {
@@ -202,7 +217,7 @@ export function backendErrorItems(scenario, now = Date.now()) {
       for (const c of minuteCell(pool, m, 1, true)) {
         if (c.noBackend) continue;
         const s = sums.get(c.backend) ?? { backend: c.backend, forwarded: 0, errors: 0 };
-        s.forwarded += c.classes[0] + c.classes[2];
+        s.forwarded += c.classes[0] + c.classes[2] + c.classes[4];
         s.errors += c.classes[2];
         sums.set(c.backend, s);
       }
@@ -229,6 +244,8 @@ export function stats(params, scenario, pool, now = Date.now()) {
   if (since == null) since = until - HOUR;
   if (since >= until || until - since > MAX_RANGE) return bad("bad query: the time range must be positive and at most 7 days");
   if (callersN < 1 || callersN > 50) return bad("bad query: callers must be 1 to 50");
+  if (params.get("caller_trend") && !["true", "false"].includes(params.get("caller_trend"))) return bad("caller_trend must be true or false");
+  const wantTrend = params.get("caller_trend") === "true";
   const from = Math.floor(since / MINUTE) * MINUTE;
   const to = Math.ceil(until / MINUTE) * MINUTE;
 
@@ -258,7 +275,7 @@ export function stats(params, scenario, pool, now = Date.now()) {
   const granularity = GRANULARITIES.find((g) => Math.ceil((to - from) / 1000 / g) <= MAX_POINTS) ?? GRANULARITIES.at(-1);
   const step = granularity * 1000;
   const nPoints = Math.ceil((to - from) / step);
-  const points = Array.from({ length: nPoints }, () => ({ n: 0, ok: 0, covered: 0, partial: false, unsettled: false }));
+  const points = Array.from({ length: nPoints }, () => ({ n: 0, ok: 0, covered: 0, partial: false, unsettled: false, hist: new Array(EDGES.length + 1).fill(0) }));
   const total = { n: 0, classes: [0, 0, 0, 0, 0], e5: 0, reasons: {}, hist: new Array(EDGES.length + 1).fill(0) };
   const perBackend = new Map();
   const poolInfos = [];
@@ -271,6 +288,9 @@ export function stats(params, scenario, pool, now = Date.now()) {
   const configured = names.length;
   const hourFrom = Math.floor(from / HOUR) * HOUR;
   const hourTo = Math.floor((to - 1) / HOUR) * HOUR + HOUR;
+  const trendStep = (TREND_HOURS.find((h) => Math.ceil((hourTo - hourFrom) / HOUR / h) <= MAX_TREND_POINTS) ?? 24) * HOUR;
+  const trendLen = Math.ceil((hourTo - hourFrom) / trendStep);
+  const hourTables = []; // { name, h, table }：走势在调用方选出来之后再填
 
   for (const name of names) {
     let covered = 0;
@@ -296,10 +316,11 @@ export function stats(params, scenario, pool, now = Date.now()) {
         total.e5 += b.e5xx;
         b.classes.forEach((v, i) => (total.classes[i] += v));
         for (const [k, v] of Object.entries(b.reasons)) total.reasons[k] = (total.reasons[k] ?? 0) + v;
-        if (b.hist) b.hist.forEach((v, i) => (total.hist[i] += v));
+        if (b.hist) b.hist.forEach((v, i) => ((total.hist[i] += v), (pt.hist[i] += v)));
         const key = name + "\0" + (b.noBackend ? "" : b.backend);
-        const row = perBackend.get(key) ?? { pool: name, backend: b.noBackend ? null : b.backend, n: 0, e5: 0, hist: new Array(EDGES.length + 1).fill(0) };
+        const row = perBackend.get(key) ?? { pool: name, backend: b.noBackend ? null : b.backend, n: 0, e5: 0, classes: [0, 0, 0, 0, 0], hist: new Array(EDGES.length + 1).fill(0) };
         perBackend.set(key, row);
+        b.classes.forEach((v, i) => (row.classes[i] += v));
         row.n += b.n;
         row.e5 += b.e5xx;
         if (b.hist) b.hist.forEach((v, i) => (row.hist[i] += v));
@@ -315,6 +336,7 @@ export function stats(params, scenario, pool, now = Date.now()) {
         if (c) cells.push(c.backends);
       }
       const t = hourCallers(name, h, cells, scenario);
+      if (cells.length) hourTables.push({ name, h, table: t }); // 有分钟格子就是听着的：没有调用方是 0，不是不知道
       if (!t) continue;
       if (h + HOUR > settledUntil) callersChanging = true;
       for (const r of t.kept) {
@@ -359,12 +381,18 @@ export function stats(params, scenario, pool, now = Date.now()) {
     const start = from + i * step;
     const end = Math.min(start + step, to);
     const minutes = ((end - start) / MINUTE) * configured;
+    const q50 = quantile(p.hist, 0.5);
+    const q95 = quantile(p.hist, 0.95);
     return {
       at: iso(start),
       seconds: (end - start) / 1000,
       requests: p.covered > 0 ? p.n : null,
       ok: p.covered > 0 ? p.ok : null,
       other: p.covered > 0 ? p.n - p.ok : null,
+      forwarded: p.covered > 0 ? p.hist.reduce((a, b) => a + b, 0) : null,
+      p50_ms: q50 ? round1(q50.ms) : null,
+      p95_ms: q95 ? round1(q95.ms) : null,
+      p95_capped: q95 ? q95.capped : false,
       minutes,
       covered_minutes: p.covered,
       settled: !p.unsettled,
@@ -375,11 +403,27 @@ export function stats(params, scenario, pool, now = Date.now()) {
   const backendRows = [...perBackend.values()]
     .map((r) => {
       const q = quantile(r.hist, 0.95);
-      return { pool: r.pool, backend: r.backend, requests: r.n, forwarded: r.hist.reduce((a, b) => a + b, 0), gateway_5xx: r.e5, gateway_5xx_ratio: r.n ? r.e5 / r.n : 0, p95_ms: q ? round1(q.ms) : null, p95_capped: q ? q.capped : false };
+      return { pool: r.pool, backend: r.backend, requests: r.n, forwarded: r.hist.reduce((a, b) => a + b, 0), outcome: outcomeOf(r), gateway_5xx: r.e5, gateway_5xx_ratio: r.n ? r.e5 / r.n : 0, p95_ms: q ? round1(q.ms) : null, p95_capped: q ? q.capped : false };
     })
     .sort((a, b) => b.requests - a.requests || (a.pool < b.pool ? -1 : a.pool > b.pool ? 1 : (a.backend ?? "") < (b.backend ?? "") ? -1 : 1));
 
   const callerList = [...callerRows.values()].sort((a, b) => b.requests - a.requests || (a.pool < b.pool ? -1 : a.pool > b.pool ? 1 : String(a.id) < String(b.id) ? -1 : 1));
+  const items = callerList.slice(0, callersN);
+  if (wantTrend)
+    for (const row of items) {
+      const line = () => new Array(trendLen).fill(null);
+      row.trend = { requests: line(), denied: line(), gateway_5xx: line() };
+      for (const { name, h, table } of hourTables) {
+        if (name !== row.pool) continue;
+        const c = table?.kept.find((k) => k.id === row.id);
+        if (!c && table?.other) continue; // 可能并进了「其它」：不知道
+        const i = Math.floor((h - hourFrom) / trendStep);
+        row.trend.requests[i] = (row.trend.requests[i] ?? 0) + (c?.n ?? 0);
+        row.trend.denied[i] = (row.trend.denied[i] ?? 0) + (c?.denied ?? 0);
+        row.trend.gateway_5xx[i] = (row.trend.gateway_5xx[i] ?? 0) + (c?.e5xx ?? 0);
+      }
+    }
+  const outcome = backendRows.reduce((a, b) => ({ passed: a.passed + b.outcome.passed, denied: a.denied + b.outcome.denied, unrouted: a.unrouted + b.outcome.unrouted, unchecked: a.unchecked + b.outcome.unchecked }), { passed: 0, denied: 0, unrouted: 0, unchecked: 0 });
   const aliveAt = alive;
   const collectionAlive = aliveAt != null && now - aliveAt <= STALE_AFTER * 1000;
   return {
@@ -397,6 +441,7 @@ export function stats(params, scenario, pool, now = Date.now()) {
         gateway_5xx: hasData ? total.e5 : null,
         gateway_5xx_ratio: hasData ? (total.n ? total.e5 / total.n : 0) : null,
         forwarded: hasData ? forwarded : null,
+        outcome: hasData ? outcome : null,
         latency: { p50_ms: p50 ? round1(p50.ms) : null, p95_ms: p95 ? round1(p95.ms) : null, p95_capped: p95 ? p95.capped : false },
         blocked_reasons: reasons,
         minutes: rangeMinutes * configured,
@@ -410,10 +455,11 @@ export function stats(params, scenario, pool, now = Date.now()) {
       callers: {
         from: iso(hourFrom),
         to: iso(hourTo),
-        items: callerList.slice(0, callersN),
+        items,
         other: othersAgg,
         truncated: callerList.length > callersN,
         changing: callersChanging,
+        trend_step_seconds: wantTrend ? trendStep / 1000 : null,
       },
       pools: poolInfos,
       collection: {

@@ -74,6 +74,10 @@ test("the routes of a release come from the real snapshot", async ({ request }) 
   expect(routes.filter((x) => x.path_match === "template").length).toBeGreaterThan(0);
   expect(routes.every((x) => ["exact", "template"].includes(x.path_match) && x.method && x.backend && x.timeout)).toBe(true);
   expect(routes.find((x) => x.path_match === "template").path).toContain("{*}");
+  // 接入客户页照这些写给客户看的话（ADR-0041）：每条路由属于一个应用，每个应用说得出受众和签发者；出站的发布没有
+  expect(ingress.body.apps.map((x: any) => x.app)).toEqual([...new Set(routes.map((x) => x.app))].sort());
+  expect(ingress.body.apps.every((x: any) => x.audiences.length > 0 && x.issuer.startsWith("https://"))).toBe(true);
+  expect(wanb.body).not.toHaveProperty("apps");
   expect((await apiGet(request, "/pools/release-routes?pool=wanbexpress&release=9")).status).toBe(404);
   expect((await apiGet(request, "/pools/release-routes?pool=wanbexpress")).status).toBe(400);
 });
@@ -175,12 +179,12 @@ test("the real answers have the stub's shapes", async ({ request }) => {
   };
   const stub = {
     releases: Object.values(fixtures.releases),
-    routes: [fixtures.routes.wanbexpress["12"], fixtures.routes.ingress["21"]].map((routes, i) => ({ pool: "p", release: 1, snapshot: "s", routes })),
+    routes: [fixtures.routes.wanbexpress["12"], fixtures.routes.ingress["21"]].map((routes, i) => ({ pool: "p", release: 1, snapshot: "s", routes, ...(i === 1 ? { apps: fixtures.apps.ingress } : {}) })),
     // 有改动、没有前一条、有增删的各一份
     diff: [
       { pool: "p", release: 3, against: 2, against_default: true, diff: diffOf(fixtures.routes.wanbexpress["10"], fixtures.routes.wanbexpress["12"]) },
       { pool: "p", release: 1, against: null, against_default: true, diff: null },
-      { pool: "p", release: 2, against: 1, against_default: true, diff: diffOf(fixtures.routes.ingress["19"], fixtures.routes.ingress["21"]) },
+      { pool: "p", release: 2, against: 1, against_default: true, diff: onlyRemovedHaveApp(diffOf(fixtures.routes.ingress["19"], fixtures.routes.ingress["21"])) },
     ],
     fabric: Object.values(fixtures.fabric),
   };
@@ -192,6 +196,12 @@ test("the real answers have the stub's shapes", async ({ request }) => {
   // 真的 Fabric 状态在「收到过」之后 last_intent 是对象；此时两边一样
   expect(lines).toEqual([]);
 });
+
+// 路由的 app 只有入口有（ADR-0041）。真的这几份差别里，增和改都来自出站池，入口的只有删除：app 只在删除里比得到
+function onlyRemovedHaveApp(d: ReturnType<typeof diffOf>) {
+  const bare = ({ app: _, ...r }: any) => r;
+  return { added: d.added.map(bare), removed: d.removed, changed: d.changed.map((c) => ({ ...c, before: bare(c.before), after: bare(c.after) })) };
+}
 
 function diffOf(from: any[], to: any[]) {
   const before = new Map(from.map((r) => [r.name, r]));

@@ -141,7 +141,7 @@ test("the keeper's port is not in the pool list: said plainly, not as an error",
   const s = await open(page, context, "ingress", "noHistoryPort");
   for (const block of ["routes", "history"]) {
     const b = page.locator(`[data-block=${block}]`);
-    await expect(b.locator("[data-state=not-configured]")).toContainText("这个池没有配发布历史的读口");
+    await expect(b.locator("[data-state=not-configured]")).toContainText("控制台没有接上这个池的守护程序");
     await expect(b.getByRole("alert")).toHaveCount(0);
     await expect(b.locator("table")).toHaveCount(0);
   }
@@ -151,7 +151,7 @@ test("the keeper's port is not in the pool list: said plainly, not as an error",
 test("the keeper cannot read its history: it says why, in words", async ({ page, context }) => {
   const s = await open(page, context, "wanbexpress", "historyDown");
   await expect(page.locator("[data-block=history] [role=alert]")).toContainText("读不到发布历史");
-  await expect(page.locator("[data-block=history]")).toContainText("看守说它读不到这个池的发布历史");
+  await expect(page.locator("[data-block=history]")).toContainText("守护程序说它读不到这个池的发布历史");
   await expect(page.locator("[data-block=routes] [role=alert]")).toContainText("读不到路由");
   const text = await visibleText(page);
   expect(text).not.toContain("history_unavailable");

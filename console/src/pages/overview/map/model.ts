@@ -1,9 +1,9 @@
 // 总览上那张分层图的模型（docs/adr/ADR-0036.md）。纯函数，不依赖 React：tests/mapmodel.spec.ts 直接测。
 //
-// 一张图两个方向：横着是一个请求依次经过的层（调用方、准入、路由、后端），竖着是池；每个池底下垫着支撑层（看守、证书、发布）。
+// 一张图两个方向：横着是一个请求依次经过的层（调用方、准入、路由、后端），竖着是池；每个池底下垫着支撑层（守护程序、证书、发布）。
 // 画线只画数据里真有的：日志计数里有「每个调用方多少」「每个后端多少」，没有「哪个调用方到哪个后端多少」，
 // 所以线都汇到准入和路由再分开，不画调用方直接到后端的线。
-import type { AttentionItem, Block, PoolOverview, SnapshotRoute, StatsReport } from "../../../api";
+import type { AttentionItem, Block, PoolOverview, SnapshotRoute, StatsOutcome, StatsReport } from "../../../api";
 import { erringBackends, errorLevel, poolState, type ErrorLevel } from "../../../wording";
 
 export type LayerId = "callers" | "gate" | "routes" | "backends";
@@ -40,7 +40,8 @@ export function parseSel(raw: string | null): Sel | null {
 
 // ---- 一个池的一行 ----
 export type LaneCaller = { id: string; subject?: string; requests: number; denied: number; e5xx: number };
-export type LaneBackend = { id: string; requests: number; forwarded: number; e5xx: number; e5xxRatio: number; p95: number | null; p95Capped: boolean; erring?: { level: Exclude<ErrorLevel, "">; ratio: number } };
+// passed 是放行、转给它的（页面上写的就是它）；forwarded 只用来判断样本够不够说它在出错
+export type LaneBackend = { id: string; requests: number; passed: number; denied: number; forwarded: number; e5xx: number; e5xxRatio: number; p95: number | null; p95Capped: boolean; erring?: { level: Exclude<ErrorLevel, "">; ratio: number } };
 export type Lane = {
   pool: PoolOverview;
   // 有没有流量数字：没有时各处写「没有数据」，不写 0
@@ -52,10 +53,8 @@ export type Lane = {
   // 令牌里没有调用方、判定行里没有账户的请求
   nameless: number;
   requests: number;
-  forwarded: number;
-  stopped: number;
-  // 没走到判定的（没匹配路由、没过令牌）
-  noDecision: number;
+  // 请求走到了哪一步，四份加起来就是 requests；词和上面的大数是同一份（traffic.ts 的 OUTCOME）
+  outcome: StatsOutcome;
   backends: LaneBackend[];
 };
 
@@ -70,13 +69,16 @@ export function buildLanes(pools: PoolOverview[], stats: StatsReport | null, usa
     const callers = s?.callers.items.filter((c) => c.pool === pool.name) ?? [];
     const named = callers.filter((c) => c.id !== null).map((c) => ({ id: c.id as string, subject: c.subject, requests: c.requests, denied: c.denied, e5xx: c.gateway_5xx }));
     const requests = mine.reduce((a, b) => a + b.requests, 0);
-    const forwarded = mine.reduce((a, b) => a + b.forwarded, 0);
+    const outcome = mine.reduce<StatsOutcome>(
+      (a, { outcome: o }) => ({ passed: a.passed + o.passed, denied: a.denied + o.denied, unrouted: a.unrouted + o.unrouted, unchecked: a.unchecked + o.unchecked }),
+      { passed: 0, denied: 0, unrouted: 0, unchecked: 0 },
+    );
     const info = s?.pools.find((p) => p.name === pool.name);
     const bad = new Map(attention.filter((i) => i.pool === pool.name).flatMap(erringBackends).map((b) => [b.backend, b]));
     const backends = mine.filter((b) => b.backend !== null).map((b): LaneBackend => {
       const e = bad.get(b.backend as string);
       const level = e ? errorLevel(e.forwarded, e.ratio) : "";
-      return { id: b.backend as string, requests: b.requests, forwarded: b.forwarded, e5xx: b.gateway_5xx, e5xxRatio: b.gateway_5xx_ratio, p95: b.p95_ms, p95Capped: b.p95_capped, ...(e && level ? { erring: { level, ratio: e.ratio } } : {}) };
+      return { id: b.backend as string, requests: b.requests, passed: b.outcome.passed, denied: b.outcome.denied, forwarded: b.forwarded, e5xx: b.gateway_5xx, e5xxRatio: b.gateway_5xx_ratio, p95: b.p95_ms, p95Capped: b.p95_capped, ...(e && level ? { erring: { level, ratio: e.ratio } } : {}) };
     });
     return {
       pool,
@@ -86,9 +88,7 @@ export function buildLanes(pools: PoolOverview[], stats: StatsReport | null, usa
       moreRequests: named.slice(CALLERS_SHOWN).reduce((a, c) => a + c.requests, 0),
       nameless: callers.find((c) => c.id === null)?.requests ?? 0,
       requests,
-      forwarded,
-      stopped: Math.max(0, requests - forwarded),
-      noDecision: mine.find((b) => b.backend === null)?.requests ?? 0,
+      outcome,
       // 出错的排在前面：图上只画前几个，不能让它藏在「另外几个」里
       backends: [...backends.filter((b) => b.erring), ...backends.filter((b) => !b.erring)],
     };
@@ -115,7 +115,11 @@ export function openAtFirst(pools: PoolOverview[], attention: AttentionItem[], n
 // 路由按「转到哪里」分组，多的在前
 export function routeGroups(routes: SnapshotRoute[]): { target: string; count: number }[] {
   const m = new Map<string, number>();
-  for (const r of routes) m.set(r.backend || "没有写后端", (m.get(r.backend || "没有写后端") ?? 0) + 1);
+  for (const r of routes) {
+    // 入口按应用数：经桥的几个应用，后端地址是同一个桥
+    const to = r.app || r.backend || "没有写后端";
+    m.set(to, (m.get(to) ?? 0) + 1);
+  }
   return [...m].map(([target, count]) => ({ target, count })).sort((a, b) => b.count - a.count || (a.target < b.target ? -1 : 1));
 }
 
@@ -128,8 +132,8 @@ export function laneFlows(lane: Lane): Flow[] {
   const all = lane.callers.reduce((a, c) => a + c.requests, 0) + lane.nameless + lane.moreRequests;
   const scale = all > lane.requests && all > 0 ? lane.requests / all : 1;
   for (const c of lane.callers) out.push({ from: `caller:${p}:${c.id}`, to: `gate:${p}`, value: c.requests * scale, owner: `caller:${p}:${c.id}` });
-  out.push({ from: `gate:${p}`, to: `routes:${p}`, value: lane.forwarded });
-  for (const b of lane.backends.slice(0, BACKENDS_SHOWN)) out.push({ from: `routes:${p}`, to: `backend:${p}:${b.id}`, value: b.forwarded, owner: `backend:${p}:${b.id}` });
+  out.push({ from: `gate:${p}`, to: `routes:${p}`, value: lane.outcome.passed });
+  for (const b of lane.backends.slice(0, BACKENDS_SHOWN)) out.push({ from: `routes:${p}`, to: `backend:${p}:${b.id}`, value: b.passed, owner: `backend:${p}:${b.id}` });
   return out;
 }
 // 线宽按开方：差两个数量级的池放在一张图上，小的也看得见；大小的次序不变。0 是一条细线。

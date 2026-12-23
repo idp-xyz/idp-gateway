@@ -49,8 +49,9 @@
       "pattern": "^[a-z][a-z0-9_.-]{2,127}$"
     },
     "logical_path": {
+      "description": "The path as the backend receives it, without the /<key> prefix the pool adds in front. Only the INGRESS branch takes {name} templates (a whole segment each, no name twice in one path); there a path with a trailing slash is a different path. EGRESS and AI take literal paths.",
       "type": "string",
-      "pattern": "^/(?:[A-Za-z0-9._~%-]+/?)*$"
+      "pattern": "^/"
     },
     "allowed_methods": {
       "type": "array",
@@ -115,6 +116,11 @@
       "type": "string",
       "pattern": "^service:[a-z0-9][a-z0-9._/-]{2,127}$"
     },
+    "backend_key": {
+      "description": "INGRESS only: which backend of the ingress pool serves the route. The backend itself (address, hostname, audiences, limits) is defined in the pool's ingress compile spec, not here; a key that is not there, or that is not opened to API Fabric there, is refused.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,31}$"
+    },
     "ai_protocol": {
       "type": "string",
       "enum": [
@@ -172,12 +178,16 @@
       "properties": {
         "traffic_class": {
           "const": "INGRESS"
+        },
+        "logical_path": {
+          "pattern": "^(?:/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*|\\{[a-z][a-z0-9_]{0,31}\\}))+/?$"
         }
       },
       "required": [
         "traffic_class",
         "public_hostname",
         "backend_service_ref",
+        "backend_key",
         "allowed_methods",
         "api_asset_ref"
       ],
@@ -220,6 +230,9 @@
         "traffic_class": {
           "const": "EGRESS"
         },
+        "logical_path": {
+          "pattern": "^/(?:[A-Za-z0-9._~%-]+/?)*$"
+        },
         "provider_account_strategy": {
           "const": "GATEKEEPER_DECISION_BINDING"
         },
@@ -251,6 +264,11 @@
           },
           {
             "required": [
+              "backend_key"
+            ]
+          },
+          {
+            "required": [
               "public_hostname"
             ]
           },
@@ -272,6 +290,9 @@
       "properties": {
         "traffic_class": {
           "const": "AI"
+        },
+        "logical_path": {
+          "pattern": "^/(?:[A-Za-z0-9._~%-]+/?)*$"
         }
       },
       "required": [
@@ -294,6 +315,11 @@
           {
             "required": [
               "backend_service_ref"
+            ]
+          },
+          {
+            "required": [
+              "backend_key"
             ]
           },
           {

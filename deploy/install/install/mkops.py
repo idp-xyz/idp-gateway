@@ -14,6 +14,8 @@
 gateway-authz 的是同一张。
 --callers-export-admin-url/-key-file/-tenants [--callers-export-oncalendar]：每天导出一次调用方名单的两个单元（idp-gateway-ops-callers-export.service 与 .timer）；
 三项一起给才生成（还要 --callers-file），不给就只有四个单元，输出与没有这个功能时一字不差。租户用分号隔开：`ID=名字:internal|external;ID=名字:external`（名字里不能有分号）。
+--alert-user/-group [--alert-daily-at 09:00] [--alert-repeat 4h]：告警发到企业微信（ADR-0037）：多一个单元 idp-gateway-ops-alert.service，
+控制台的单元多 --attention-file 和它能写的那个目录；不给就没有这个单元，别的单元与没有这个功能时一字不差。
 --callers-file：控制台的 --callers-file（onboard_client.py export-callers 写的名单，ADR-0032 决策 7）；不给就不加这一项，单元与没有它时一字不差。
 
 池清单按控制台 domain.ParsePools 的形状写；证书和 CA 指向池自己的 <ROOT>/pki（目录 0755、*.crt 0644，私钥 0600 属池的账号，控制台只读公开的那几个）。
@@ -211,6 +213,14 @@ WantedBy=multi-user.target
     if a.callers_file:
         assert os.path.isabs(a.callers_file), '--callers-file 要是绝对路径'
         callers = f' \\\n    --callers-file {a.callers_file}'
+    # 告警（ADR-0037）：控制台把「需要处理」写进 {root}/attention/，由另一个账号的 gateway-alert 读了去发。目录前的减号：目录没了控制台照样起得来。
+    attention = attention_rw = ''
+    if a.alert_user:
+        attention = f' \\\n    --attention-file {root}/attention/attention.json'
+        attention_rw = f' -{root}/attention'
+        files['idp-gateway-ops-alert.service'] = alert_unit(a, root)
+    else:
+        assert not (a.alert_group or a.alert_daily_at or a.alert_repeat), '--alert-group、--alert-daily-at、--alert-repeat 要和 --alert-user 一起给'
     client = f' \\\n    --client-cert {root}/console/client.crt --client-key {root}/console/client.key'
     files['idp-gateway-ops-console.service'] = f'''# 运维控制台的后端（gateway-console，ADR-0031）：只听回环 {a.console_listen}，登录代理（idp-gateway-ops-login）转给它。
 # 账号 {a.console_user} 不在 docker 组，不读任何池的私钥：它有的是自己目录里的操作员客户端证书（{root}/console，0700；运维控制台客户端 CA 签的，限流服务管理口与 gateway-authz 操作员口都认它）、
@@ -232,10 +242,10 @@ ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do [ -s {jwks_file} ] && exit 0; 
 ExecStart={root}/bin/gateway-console --listen {a.console_listen} --base-path /ops --ui {root}/ui \\
     --public-origin {a.public_origin} --issuer {a.issuer} --audience {a.audience} \\
     --jwks-file {jwks_file} --roles-file {root}/etc/roles.json --pools-file {root}/etc/pools.json \\
-    --console-audit {root}/console/console-audit.jsonl{callers}{client}
+    --console-audit {root}/console/console-audit.jsonl{callers}{attention}{client}
 Restart=on-failure
 RestartSec=2
-ReadWritePaths={root}/console
+ReadWritePaths={root}/console{attention_rw}
 RestrictAddressFamilies=AF_INET AF_INET6
 {HARDEN}
 [Install]
@@ -271,6 +281,59 @@ WantedBy=multi-user.target
         with open(path, 'w', encoding='utf-8', newline='') as f:
             f.write(text)
         print('written', path)
+
+
+# 告警程序（ADR-0037）。它是控制台这一套里唯一往公网发东西的进程，所以手里什么也没有：没有网关的任何证书和私钥，看不到各池的目录、日志和控制台的目录，
+# 不监听端口。它看得见的只有三样：自己的二进制、控制台写的那个状态目录（只读）、自己的目录（状态和收信地址）。
+ACCOUNT = re.compile(r'^[a-z_][a-z0-9_-]{0,31}$')
+
+
+def alert_unit(a, root):
+    assert ACCOUNT.match(a.alert_user) and ACCOUNT.match(a.alert_group), '--alert-user 与 --alert-group 要一起给，写账号名和组名'
+    assert a.alert_user not in (a.console_user, a.logd_user, a.jwks_user), '告警程序要用自己的账号'
+    more = ''
+    if a.alert_daily_at:
+        assert re.match(r'^([01][0-9]|2[0-3]):[0-5][0-9]$', a.alert_daily_at), f'ALERT_DAILY_AT 写成 09:00 这样，得到 {a.alert_daily_at!r}'
+        more += f' --daily-at {a.alert_daily_at}'
+    if a.alert_repeat:
+        m = re.match(r'^([1-9][0-9]{0,2})([mh])$', a.alert_repeat)
+        # 上下限与 gateway-alert 的 --repeat 相同：在这里拦下，不等单元起不来。
+        assert a.alert_repeat == '0' or (m and 10 <= int(m[1]) * {'m': 1, 'h': 60}[m[2]] <= 7 * 24 * 60), \
+            f'ALERT_REPEAT 写成 4h、30m 这样，10 分钟到 168 小时，0 是不再说，得到 {a.alert_repeat!r}'
+        more += f' --repeat {a.alert_repeat}'
+    parent = os.path.dirname(root)
+    hide = ''
+    if parent.count('/') >= 2:
+        # 各池的目录在 OPS_ROOT 的上一级（缺省 /opt/idp-gateway）里：整个换成空的，只把要用的三个子目录绑回来。
+        hide = f'TemporaryFileSystem={parent}:ro\nBindReadOnlyPaths={root}/bin {root}/attention\nBindPaths={root}/alert\n'
+    harden = HARDEN + ('RestrictSUIDSGID=yes\nProtectProc=invisible\nProcSubset=pid\nProtectHostname=yes\nProtectKernelLogs=yes\nSocketBindDeny=any\n'
+                       'SystemCallFilter=@system-service\nSystemCallFilter=~@privileged @resources\n')
+    return f'''# 告警发到企业微信的群（gateway-alert，ADR-0037）：读控制台写的 {root}/attention/attention.json，有事说一次，好了再说一次，每天一条小结。
+# 账号 {a.alert_user} 不在 docker 组，没有网关的任何凭证。收信地址在 {root}/alert/webhook（0400，属它），就是密钥，不写在这里。
+# 它停了网关照常服务、控制台照常能看，只是没有人被叫：每天的小结没来，就是它停了。
+
+[Unit]
+Description=IDP Gateway operations console: alerts to a WeCom group (gateway-alert)
+After=network-online.target idp-gateway-ops-console.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={a.alert_user}
+Group={a.alert_group}
+UMask=0077
+ExecStart={root}/bin/gateway-alert --attention-file {root}/attention/attention.json --state-file {root}/alert/state.json \\
+    --webhook-file {root}/alert/webhook --console-url {a.public_origin}/ops/{more}
+Restart=always
+RestartSec=10
+# 2 是参数写错：再起也一样，停在 failed 才看得见。
+RestartPreventExitStatus=2
+ReadWritePaths={root}/alert
+RestrictAddressFamilies=AF_INET AF_INET6
+{hide}{harden}
+[Install]
+WantedBy=multi-user.target
+'''
 
 
 # 每天导出一次调用方名单（ADR-0032 决策 7；所有者 2026-12-16 同意的常设安排：每天只读一次生产 Gatekeeper 的管理接口，不写那边）。
@@ -376,6 +439,8 @@ def main():
     u.add_argument('--callers-file', default='')
     for k in ('admin-url', 'key-file', 'tenants', 'oncalendar', 'key-owner'):
         u.add_argument('--callers-export-' + k, default='')
+    for k in ('user', 'group', 'daily-at', 'repeat'):
+        u.add_argument('--alert-' + k, default='')
     u.add_argument('--otlp-listen', default='')
     u.add_argument('--otlp-tokens-file', default='')
     u.add_argument('--jwks-user', default='idp-ops-jwks')

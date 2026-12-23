@@ -23,6 +23,9 @@ upstream_sni 是它的 server_name，ingresscheck.py 也是这样对的）里最
 封顶 60 秒（front 和网关停下时给的就是 60 秒），免得请求还在等应用就被杀掉。
 桥的 bridge.json 里没有这一项：同一个数字不写两处。front 那一跳的同一件事在 mkfront.py。
 
+报错（ADR-0038）：规格写了 pool.caller_errors: "JSON"，桥在自己答的 502、504（连不上应用、应用没有按时答）上写一个头
+X-Idp-Bridge-Error，网关据此知道这不是应用答的；应用送来的同名头去掉。没写这一项，或者没给规格，生成的配置与以前一字不差。
+
 为什么有 gateway_name：入口编译器只收带点的 upstream_host（schema 的 pattern 与 reHostname），
 服务名 backend-bridge 没有点，不能直接写进入口规格。叠加文件在项目网络上给桥加这个别名，规格写它。
 """
@@ -54,6 +57,16 @@ ROUTE_TIMEOUT = re.compile(r'^(?:[1-9][0-9]?|[12][0-9]{2}|300)s$')
 
 def bridge_wait(route_timeout: int) -> int:
     return max(BRIDGE_FLOOR, route_timeout + BRIDGE_MARGIN)
+
+
+def json_errors(path: str) -> bool:
+    """规格要不要统一的报错（pool.caller_errors，取值归 mkfront.py 与编译器检查）。"""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            pool = json.load(handle).get('pool')
+    except (OSError, ValueError, AttributeError) as exc:
+        raise Invalid(f'cannot read {path}: {exc}')
+    return isinstance(pool, dict) and pool.get('caller_errors') == 'JSON'
 
 
 def route_timeouts(path: str, gateway_name: str) -> dict:
@@ -157,7 +170,8 @@ def load(path: str, spec_path: str | None = None) -> dict:
     else:
         for item in clean:
             item['wait'] = BRIDGE_FLOOR
-    return {'listen_port': port, 'gateway_name': gateway_name, 'backends': clean}
+    return {'listen_port': port, 'gateway_name': gateway_name, 'backends': clean,
+            'json_errors': spec_path is not None and json_errors(spec_path)}
 
 
 def nginx_conf(doc: dict) -> str:
@@ -168,6 +182,15 @@ def nginx_conf(doc: dict) -> str:
     ssl_client_certificate /bridge-tls/ca.crt;
     ssl_verify_client on;
 '''
+    # 桥自己答的错打上记号（ADR-0038）；没有选统一报错时两段都是空的。proxy_intercept_errors 没有开，应用自己答的 502、504 原样过。
+    hide = '\n      proxy_hide_header X-Idp-Bridge-Error;' if doc['json_errors'] else ''
+    own = ''.join(f'''
+    error_page {code} @bridge_{code};
+    location @bridge_{code} {{
+      default_type text/plain;
+      add_header X-Idp-Bridge-Error {code} always;
+      return {code} "{text}\\n";
+    }}''' for code, text in ((502, 'the application cannot be reached'), (504, 'the application did not answer in time'))) if doc['json_errors'] else ''
     servers = []
     upstreams = []
     for item in doc['backends']:
@@ -196,8 +219,8 @@ def nginx_conf(doc: dict) -> str:
       proxy_next_upstream off;
       proxy_connect_timeout 2s;
       proxy_read_timeout {item['wait']}s;
-      proxy_send_timeout {item['wait']}s;
-    }}
+      proxy_send_timeout {item['wait']}s;{hide}
+    }}{own}
   }}
 ''')
     return f'''# 由 mkbridge.py 生成，不要手改。每个后端一个 server，按 server_name 选；没有对上的名字落到 default_server，答 404。

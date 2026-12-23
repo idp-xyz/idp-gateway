@@ -27,6 +27,19 @@ server {
     proxy_read_timeout 15s;
     proxy_send_timeout 15s;
 
+    # 站点自己答的错（正文超过上面的上限、连不上 front、front 没有按时答）也用池的那个形状（ADR-0038，规格的 pool.caller_errors）。
+    # 只管站点自己答的：没有写 proxy_intercept_errors，池和应用答的错原样过去。规格没开 caller_errors 时这一段删掉也行。
+    error_page 413 @too_large;
+    error_page 502 504 @unreachable;
+    location @too_large {
+        default_type application/json;
+        return 413 '{"error":{"code":"body_too_large","message":"The request body is larger than this API accepts."},"request_id":"$request_id"}\n';
+    }
+    location @unreachable {
+        default_type application/json;
+        return 502 '{"error":{"code":"gateway_error","message":"The gateway could not serve this request."},"request_id":"$request_id"}\n';
+    }
+
     # 入口池：CALLERS_LISTEN 是 127.0.0.1:28380。proxy_pass 不带路径，nginx 就把请求行里的路径原样交出去。
     location / {
         proxy_pass http://127.0.0.1:28380;

@@ -44,51 +44,51 @@ export function buildChecks(pool: PoolOverview, items: AttentionItem[], now = Da
   const keeperDown = item(items, pool.name, "keeper_down");
   const lastReachable = typeof keeperDown?.facts.last_reachable_at === "string" ? keeperDown.facts.last_reachable_at : undefined;
   if (down) {
-    checks.push({ id: "keeper", name: "看守", state: "bad", text: `读不到看守${lastReachable ? `，控制台最后一次读到它是 ${fmtTime(lastReachable)}（${ago(lastReachable, now)}）` : "，控制台这里没有它最后一次读到的时间"}。` });
+    checks.push({ id: "keeper", name: "守护程序", state: "bad", text: `读不到守护程序${lastReachable ? `，控制台最后一次读到它是 ${fmtTime(lastReachable)}（${ago(lastReachable, now)}）` : "，控制台这里没有它最后一次读到的时间"}。` });
   } else if (stalled) {
     const secs = typeof stalled.facts.seconds_since_last_look === "number" ? stalled.facts.seconds_since_last_look : 0;
-    checks.push({ id: "keeper", name: "看守", state: "bad", text: `已经 ${span(secs)}没有看完一眼${k.last_look_at ? `，最后一次是 ${fmtTime(k.last_look_at)}` : ""}。多半是 docker 没有回应。` });
+    checks.push({ id: "keeper", name: "守护程序", state: "bad", text: `已经 ${span(secs)}没有做完一次检查${k.last_look_at ? `，最后一次是 ${fmtTime(k.last_look_at)}` : ""}。多半是 docker 没有回应。` });
   } else if (k.health === "stale") {
     const iv = item(items, pool.name, "keeper_stale")?.facts.look_interval_seconds;
-    checks.push({ id: "keeper", name: "看守", state: "warn", text: `最后一次看是 ${fmtTime(k.last_look_at)}（${ago(k.last_look_at, now)}），比平时久${typeof iv === "number" ? `：它每隔 ${iv} 秒看一眼` : ""}。` });
+    checks.push({ id: "keeper", name: "守护程序", state: "warn", text: `最后一次检查是 ${fmtTime(k.last_look_at)}（${ago(k.last_look_at, now)}），比平时久${typeof iv === "number" ? `：它每隔 ${iv} 秒检查一次` : ""}。` });
   } else if (k.last_look_failed) {
-    checks.push({ id: "keeper", name: "看守", state: "warn", text: `在跑，但最近一次没看成（${ago(k.last_look_at, now) || "时间没有记录"}）：问不到 docker、占不了池，或者记录读不成样子。` });
+    checks.push({ id: "keeper", name: "守护程序", state: "warn", text: `在跑，但最近一次检查没成功（${ago(k.last_look_at, now) || "时间没有记录"}）：问不到 docker、池被别的操作占着，或者记录文件坏了。` });
   } else if (!k.last_look_at) {
-    checks.push({ id: "keeper", name: "看守", state: "unknown", text: "看守没有给出最近一次看的时间。" });
+    checks.push({ id: "keeper", name: "守护程序", state: "unknown", text: "守护程序没有给出最近一次检查的时间。" });
   } else {
-    checks.push({ id: "keeper", name: "看守", state: "good", text: `${ago(k.last_look_at, now)}看过一眼。` });
+    checks.push({ id: "keeper", name: "守护程序", state: "good", text: `${ago(k.last_look_at, now)}检查过。` });
   }
 
   // 靠看守才知道的几项：失联或过期时写「不知道」，并带着最后一次看到的东西。
   const lastSeen = (what: string | undefined, at: string | undefined): string => {
-    if (down) return `看守读不到${lastReachable ? `（最后一次读到它是 ${fmtTime(lastReachable)}）` : ""}，没有这一项最后一次看到的值。`;
-    return `最后一次看到${what ? `：${what}` : "的记录没有这一项"}${at ? `（${fmtTime(at)}）` : ""}。`;
+    if (down) return `守护程序读不到${lastReachable ? `（最后一次读到它是 ${fmtTime(lastReachable)}）` : ""}，没有这一项最后一次检查到的值。`;
+    return `最后一次检查时${what ? `：${what}` : "没有记下这一项"}${at ? `（${fmtTime(at)}）` : ""}。`;
   };
 
   // ---- 配置与发布是否一致 ----
   const outcome = k.reconcile_outcome;
   const rel = k.release;
   const outcomeText = outcome ? lookup("reconcile_outcome", outcome) : undefined;
-  const reconcileAgo = k.last_reconcile_at ? `${ago(k.last_reconcile_at, now)}对账` : "";
+  const reconcileAgo = k.last_reconcile_at ? `${ago(k.last_reconcile_at, now)}核对过` : "";
   if (untrusted) {
     checks.push({ id: "reconcile", name: "配置与发布", state: "unknown", text: `不知道。${lastSeen(outcomeText?.text, k.last_reconcile_at)}`, raw: outcome });
   } else if (!outcome) {
-    checks.push({ id: "reconcile", name: "配置与发布", state: "unknown", text: "看守没有给出对账结局。" });
+    checks.push({ id: "reconcile", name: "配置与发布", state: "unknown", text: "守护程序没有给出核对的结果。" });
   } else if (outcome === "IN_SYNC") {
     checks.push({ id: "reconcile", name: "配置与发布", state: "good", text: `网关在跑的就是确认过的${rel ? `发布 #${rel.id}` : "那一份"}${reconcileAgo ? `，${reconcileAgo}` : ""}。`, raw: outcome });
   } else if (outcome === "RESTART_PENDING" || outcome === "RESTORED") {
     checks.push({ id: "reconcile", name: "配置与发布", state: "warn", text: `${outcomeText?.text ?? outcome}${reconcileAgo ? `（${reconcileAgo}）` : ""}。`, raw: outcome });
   } else {
-    checks.push({ id: "reconcile", name: "配置与发布", state: "bad", text: `${outcomeText?.text ?? outcome}${outcomeText?.known === false ? "（对照表里没有这个结局）" : ""}。`, raw: outcome });
+    checks.push({ id: "reconcile", name: "配置与发布", state: "bad", text: `${outcomeText?.text ?? outcome}${outcomeText?.known === false ? "（控制台不认识这个结果）" : ""}。`, raw: outcome });
   }
 
   // ---- 有没有等着的重启 ----
   if (untrusted) {
     checks.push({ id: "restart", name: "重启", state: "unknown", text: `不知道。${lastSeen(outcome === "RESTART_PENDING" ? "有等着做的重启" : outcome ? "没有等着做的重启" : undefined, k.last_reconcile_at)}`, raw: outcome });
   } else if (!outcome) {
-    checks.push({ id: "restart", name: "重启", state: "unknown", text: "看守没有给出对账结局，不知道有没有等着的重启。" });
+    checks.push({ id: "restart", name: "重启", state: "unknown", text: "守护程序没有给出核对的结果，不知道有没有等着的重启。" });
   } else if (outcome === "RESTART_PENDING") {
-    checks.push({ id: "restart", name: "重启", state: "warn", text: "有等着做的重启：网关的启动设置不是确认那份配置时的那一套。看守不会自己重启，重启会中断这个池，由人定时间。", raw: outcome });
+    checks.push({ id: "restart", name: "重启", state: "warn", text: "有等着做的重启：网关的启动设置不是确认那份配置时的那一套。守护程序不会自己重启它，重启会中断这个池，由人定时间。", raw: outcome });
   } else {
     checks.push({ id: "restart", name: "重启", state: "good", text: "没有等着做的重启。", raw: outcome });
   }
@@ -103,26 +103,26 @@ export function buildChecks(pool: PoolOverview, items: AttentionItem[], now = Da
   } else if (cond === "down" || cond === "orphaned") {
     checks.push({ id: "containers", name: "容器", state: "bad", text: `${condText!.text}。前置代理没开时请求进不来，网关没在跑时请求得到 502。`, raw: cond });
   } else {
-    checks.push({ id: "containers", name: "容器", state: "unknown", text: `${condText?.text ?? "看守没有给出容器的状态"}。`, raw: cond });
+    checks.push({ id: "containers", name: "容器", state: "unknown", text: `${condText?.text ?? "守护程序没有给出容器的状态"}。`, raw: cond });
   }
 
   // ---- 上游地址、照看的服务（看守只在它照看别的服务时才有这两项） ----
   const unfollowed = item(items, pool.name, "upstream_unfollowed");
   const tended = item(items, pool.name, "tended_service_down");
   if (untrusted) {
-    checks.push({ id: "upstream", name: "上游地址", state: "unknown", text: `不知道。${lastSeen(undefined, k.last_look_at)}` });
-    checks.push({ id: "tended", name: "照看的服务", state: "unknown", text: `不知道。${lastSeen(undefined, k.last_look_at)}` });
+    checks.push({ id: "upstream", name: "后端地址", state: "unknown", text: `不知道。${lastSeen(undefined, k.last_look_at)}` });
+    checks.push({ id: "tended", name: "配套服务", state: "unknown", text: `不知道。${lastSeen(undefined, k.last_look_at)}` });
   } else {
     checks.push(
       unfollowed
-        ? { id: "upstream", name: "上游地址", state: "warn", text: `有 ${String(unfollowed.facts.count ?? "?")} 个上游地址网关没有跟上，到那个上游的请求可能失败。` }
-        : { id: "upstream", name: "上游地址", state: "good", text: "看守没有报告没跟上的上游地址。" },
+        ? { id: "upstream", name: "后端地址", state: "warn", text: `有 ${String(unfollowed.facts.count ?? "?")} 个后端换了地址，网关还没有跟上，到那个后端的请求可能失败。` }
+        : { id: "upstream", name: "后端地址", state: "good", text: "没有发现用着旧地址的后端。" },
     );
     const names = Array.isArray(tended?.facts.services) ? (tended!.facts.services as string[]).join("、") : "";
     checks.push(
       tended
-        ? { id: "tended", name: "照看的服务", state: "bad", text: `${names ? names + " " : "有服务"}没在跑（最近一次查看时）。` }
-        : { id: "tended", name: "照看的服务", state: "good", text: "看守没有报告没在跑的服务。" },
+        ? { id: "tended", name: "配套服务", state: "bad", text: `${names ? names + " " : "有服务"}没在跑（最近一次查看时）。` }
+        : { id: "tended", name: "配套服务", state: "good", text: "没有发现停掉的服务。" },
     );
   }
 
@@ -147,7 +147,7 @@ export function buildChecks(pool: PoolOverview, items: AttentionItem[], now = Da
   if (pool.kind === "ingress") {
     const l = pool.limiter;
     if (!l) checks.push({ id: "limiter", name: "限流服务", state: "unknown", text: "总览里没有这个池限流服务的信息。" });
-    else if (l.reachable === false) checks.push({ id: "limiter", name: "限流服务", state: "bad", text: "读不到限流服务的管理口：控制台看不到也改不了这个池的封禁和额度。" });
+    else if (l.reachable === false) checks.push({ id: "limiter", name: "限流服务", state: "bad", text: "读不到限流服务：控制台看不到也改不了这个池的封禁和额度。" });
     else if (l.last_load_error) checks.push({ id: "limiter", name: "限流服务", state: "warn", text: `读额度文件失败，现在用的是上一份表（版本 ${l.limits_version ?? "?"}）。` });
     else checks.push({ id: "limiter", name: "限流服务", state: "good", text: `在应答，额度文件读取正常，版本 ${l.limits_version ?? "?"}。` });
   }

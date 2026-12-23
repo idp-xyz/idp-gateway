@@ -308,6 +308,14 @@ func (h *handler) stats(w http.ResponseWriter, r *http.Request, _ application.Pr
 			return
 		}
 	}
+	switch q.Get("caller_trend") {
+	case "", "false":
+	case "true":
+		query.CallerTrend = true
+	default:
+		h.fail(w, badRequest("caller_trend must be true or false"))
+		return
+	}
 	query.Pool = q.Get("pool")
 	report, err := h.Service.Traffic(r.Context(), query)
 	if err != nil {

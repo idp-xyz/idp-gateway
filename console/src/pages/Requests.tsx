@@ -36,7 +36,7 @@ const CLASS_OPTIONS: { id: RequestClass | ""; label: string }[] = [
 const LEGACY_FILTERS = [
   ["subject", "调用方"],
   ["backend", "后端"],
-  ["decision_id", "判定编号"],
+  ["decision_id", "准入编号"],
   ["status", "状态码"],
 ] as const;
 
@@ -421,7 +421,7 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
             type="search"
             value={draftQ}
             maxLength={128}
-            placeholder="调用方、租户、路径、后端、判定编号、账户、操作、trace id"
+            placeholder="调用方、租户、路径、后端、准入编号、账户、操作、trace id"
             aria-describedby="req-q-hint"
             onChange={(e) => setDraftQ(e.target.value)}
           />
@@ -587,7 +587,7 @@ function requestColumns({ narrow, wide, huge, kind, nameOf, selected, onPick }: 
           <span className="req-cell">
             <button type="button" className="req-pick" aria-pressed={on} aria-controls={on ? "request-detail" : undefined} title={path || undefined} onClick={() => onPick(row)}>
               <span className="mono req-method">{method || "—"}</span>
-              {path ? <span className="mono req-path">{path}</span> : <span className="req-path muted">只有判定行{pick(row, "route") ? ` · ${pick(row, "route")}` : ""}</span>}
+              {path ? <span className="mono req-path">{path}</span> : <span className="req-path muted">只有准入检查的记录{pick(row, "route") ? ` · ${pick(row, "route")}` : ""}</span>}
             </button>
             {path && !narrow ? <CopyButton value={path} label="路径" /> : null}
           </span>
@@ -626,11 +626,11 @@ function requestColumns({ narrow, wide, huge, kind, nameOf, selected, onPick }: 
     ] : []),
     ...(huge ? [col.display({
       id: "decision",
-      header: "判定编号",
+      header: "准入编号",
       meta: { col: "c-decision" },
       cell: ({ row: { original: r } }) => {
         const id = pick(r, "decision_id");
-        return id ? <span className="req-cell"><span className="mono clip-fill" title={id}>{id}</span><CopyButton value={id} label="判定编号" /></span> : "—";
+        return id ? <span className="req-cell"><span className="mono clip-fill" title={id}>{id}</span><CopyButton value={id} label="准入编号" /></span> : "—";
       },
     })] : []),
     col.display({

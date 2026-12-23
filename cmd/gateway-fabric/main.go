@@ -1,13 +1,16 @@
-// Command gateway-fabric 是 API Fabric 的发布意图适配器（docs/adr/ADR-0020.md）。
+// Command gateway-fabric 是 API Fabric 的发布意图适配器（docs/adr/ADR-0020.md，入口池见 ADR-0039）。
 //
-// 它在 mTLS 上提供两个路径：POST /v1/route-intents 和 GET /v1/route-intents/{intent_id}/status。
-// 一条意图先并进 --pool-base 描述的那一家承运商的当前有效集，用锁定的 agentgateway --validate-only
+// 它在 mTLS 上提供三个路径：POST /v1/route-intents、GET /v1/route-intents/{intent_id}/status，
+// 和只给入口池的 POST /v1/route-intents/{intent_id}/withdrawal。
+// 出站池：一条意图先并进 --pool-base 描述的那一家承运商的当前有效集，用锁定的 agentgateway --validate-only
 // 校验，再先换 gateway-authz 的策略文件、确认 policy_version，然后经现有发布器把整份快照送到池上。
+// 入口池：--pool-base 是池的入口编译规格（traffic_class 是 INGRESS），意图并进规格里划给 Fabric 的后端；没有策略文件要换，
+// 所以 --bindings 和 --authz* 不给，给了就拒绝。
 //
 // 跨限界上下文的装配只发生在这个命令里。internal/fabricpub 不导入 routecompile、gatewayconfig 或 egressauthz。
 //
 // 离线加载二选一：--staging-image 用临时容器；--staging-binary 用锁定的本机二进制，经回读口取真实摘要。
-// 两组参数不能混用。--authz-policy-file、--authz 和 --authz-name 必填，策略文件和网关快照保持同一代。
+// 两组参数不能混用。出站池的 --authz-policy-file、--authz 和 --authz-name 必填，策略文件和网关快照保持同一代。
 package main
 
 import (
@@ -32,9 +35,7 @@ import (
 
 	"go.idp.xyz/idp-gateway/internal/fabricpub/adapters/filestate"
 	"go.idp.xyz/idp-gateway/internal/fabricpub/adapters/httpapi"
-	"go.idp.xyz/idp-gateway/internal/fabricpub/adapters/policyapplier"
 	fapplication "go.idp.xyz/idp-gateway/internal/fabricpub/application"
-	"go.idp.xyz/idp-gateway/internal/fabricpub/domain"
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/adapters/directory"
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/adapters/history"
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/adapters/readback"
@@ -70,6 +71,7 @@ type options struct {
 	poolBase string
 	bindings string
 	stateDir string
+	ingress  bool // 出站池才有的参数一项都没给：--pool-base 必须是入口规格
 
 	agentgateway  string
 	lockFile      string
@@ -122,8 +124,8 @@ func parse(args []string, output io.Writer) (options, error) {
 	add(&o.clientCA, "client-ca", "签发 Fabric 工作负载证书的 CA（PEM）", true)
 	add(&o.fabricIdentity, "fabric-identity", "唯一允许调用这两个路径的客户端 SPIFFE URI", true)
 	add(&o.targetID, "target-id", "本进程接受的 Fabric target_id", true)
-	add(&o.poolBase, "pool-base", "只读的出站 CompileSpec（一家承运商的目录）", true)
-	add(&o.bindings, "bindings", "只读的 CredentialBinding JSON，一个对象或一个数组", true)
+	add(&o.poolBase, "pool-base", "只读的编译规格：出站池是一家承运商的目录，入口池是它的入口编译规格", true)
+	add(&o.bindings, "bindings", "只读的 CredentialBinding JSON，一个对象或一个数组；只有出站池给", false)
 	add(&o.stateDir, "state-dir", "已经存在的状态目录，权限必须是 0700", true)
 	add(&o.agentgateway, "agentgateway", "锁定的 agentgateway 1.7.0 二进制，用于 --validate-only", true)
 	add(&o.lockFile, "lock-file", "agentgateway.lock.json，用来核对二进制的 SHA-256", true)
@@ -137,9 +139,9 @@ func parse(args []string, output io.Writer) (options, error) {
 	add(&o.publisherCert, "publisher-cert", "发布器工作负载证书（PEM），用来读回读口和策略版本", true)
 	add(&o.publisherKey, "publisher-key", "发布器证书的私钥（PEM）", true)
 	add(&o.publisherCA, "publisher-ca", "签发回读口证书的 CA（PEM）", true)
-	add(&o.authzPolicy, "authz-policy-file", "gateway-authz 正在读的策略文件，发布时原子换上", true)
-	add(&o.authz, "authz", "gateway-authz 的地址，host:port 或 https://host:port", true)
-	add(&o.authzName, "authz-name", "验证 gateway-authz 证书时要对上的名字", true)
+	add(&o.authzPolicy, "authz-policy-file", "gateway-authz 正在读的策略文件，发布时原子换上；只有出站池给", false)
+	add(&o.authz, "authz", "gateway-authz 的地址，host:port 或 https://host:port；只有出站池给", false)
+	add(&o.authzName, "authz-name", "验证 gateway-authz 证书时要对上的名字；只有出站池给", false)
 	add(&o.authzCA, "authz-ca", "签发 gateway-authz 证书的 CA（PEM）；不设则用 --publisher-ca", false)
 	add(&o.stagingImage, "staging-image", "离线加载用的镜像（仓库@sha256:…）。和 --staging-binary 二选一", false)
 	flags.StringVar(&o.stagingName, "staging-name", "gateway-fabric-stage", "临时容器的名字")
@@ -163,6 +165,18 @@ func parse(args []string, output io.Writer) (options, error) {
 			missing = append(missing, "--"+f.Name)
 		}
 	})
+	// 出站池才有的四项要么全给，要么全不给；不给的那个池必须是入口的，读了 --pool-base 才知道，run 里核。
+	egressOnly := map[string]string{"bindings": o.bindings, "authz-policy-file": o.authzPolicy, "authz": o.authz, "authz-name": o.authzName}
+	var absent []string
+	for _, name := range []string{"bindings", "authz-policy-file", "authz", "authz-name"} {
+		if egressOnly[name] == "" {
+			absent = append(absent, "--"+name)
+		}
+	}
+	o.ingress = len(absent) == len(egressOnly) && o.authzCA == ""
+	if !o.ingress {
+		missing = append(missing, absent...)
+	}
 	if len(missing) > 0 {
 		return o, errors.New("missing required flags: " + strings.Join(missing, ", "))
 	}
@@ -186,9 +200,11 @@ func parse(args []string, output io.Writer) (options, error) {
 	if o.configName == "" || o.configName != filepath.Base(o.configName) || o.configName == "." || o.configName == ".." {
 		return o, errors.New("--config-name must be a plain file name")
 	}
-	o.authz = normalizeHTTPS(o.authz)
-	if _, err := url.Parse(o.authz); err != nil || !strings.HasPrefix(o.authz, "https://") {
-		return o, errors.New("--authz must be host:port or https://host:port")
+	if !o.ingress {
+		o.authz = normalizeHTTPS(o.authz)
+		if _, err := url.Parse(o.authz); err != nil || !strings.HasPrefix(o.authz, "https://") {
+			return o, errors.New("--authz must be host:port or https://host:port")
+		}
 	}
 	if err := stagingMode(&o); err != nil {
 		return o, err
@@ -263,30 +279,15 @@ func run(ctx context.Context, args []string, stderr io.Writer, ready func(net.Ad
 	if err != nil {
 		return err
 	}
-	baseRaw, err := os.ReadFile(o.poolBase)
+	pool, err := loadPool(o)
 	if err != nil {
 		return err
-	}
-	base, err := domain.ParsePoolBase(baseRaw)
-	if err != nil {
-		return fmt.Errorf("--pool-base: %w", err)
-	}
-	if !strings.HasPrefix(base.Pool.Name, "egress-") {
-		return errors.New("--pool-base must be an egress pool; ingress and AI are not served by this process")
-	}
-	bindingRaw, err := os.ReadFile(o.bindings)
-	if err != nil {
-		return err
-	}
-	bindings, err := domain.ParseBindings(bindingRaw)
-	if err != nil {
-		return fmt.Errorf("--bindings: %w", err)
 	}
 	if o.stagingBinary != "" && o.stagingListen == "" {
-		if base.Pool.ReadbackPort < 1 || base.Pool.ReadbackPort > 65535 {
+		if pool.readbackPort < 1 || pool.readbackPort > 65535 {
 			return errors.New("--staging-listen is required when the pool base has no readback_port")
 		}
-		o.stagingListen = net.JoinHostPort("127.0.0.1", strconv.Itoa(base.Pool.ReadbackPort))
+		o.stagingListen = net.JoinHostPort("127.0.0.1", strconv.Itoa(pool.readbackPort))
 	}
 	store, err := filestate.Open(o.stateDir)
 	if err != nil {
@@ -297,17 +298,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, ready func(net.Ad
 	if err != nil {
 		return err
 	}
-	authzCA := o.authzCA
-	if authzCA == "" {
-		authzCA = o.publisherCA
-	}
-	authzTLS, err := workloadtls.ClientConfigWithLogger(o.publisherCert, o.publisherKey, authzCA, o.authzName, logger)
-	if err != nil {
-		return err
-	}
-	applier, err := policyapplier.New(policyapplier.Config{
-		Path: o.authzPolicy, AuthzURL: o.authz, ServerName: o.authzName, TLS: authzTLS,
-	})
+	policies, err := buildPolicies(o, logger)
 	if err != nil {
 		return err
 	}
@@ -332,7 +323,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, ready func(net.Ad
 		return err
 	}
 	if o.historyDir != "" {
-		record, err := history.New(o.historyDir, historyPoolName(o, base.Pool.Name))
+		record, err := history.New(o.historyDir, historyPoolName(o, pool.name))
 		if err != nil {
 			return err
 		}
@@ -350,9 +341,9 @@ func run(ctx context.Context, args []string, stderr io.Writer, ready func(net.Ad
 		reconciler.WithHistory(record)
 	}
 	svc, err := fapplication.New(fapplication.Config{
-		TargetID: o.targetID, Base: base, Bindings: bindings, Store: store,
-		Compiler: compileAdapter{validator: binaryvalidator.Validator{Binary: o.agentgateway, LockFile: o.lockFile}, tlsDir: o.compileTLSDir},
-		Policies: applier, Publisher: &poolPublisher{staging: staging, publisher: publisher, reconciler: reconciler},
+		TargetID: o.targetID, Base: pool.egress, Bindings: pool.bindings, Ingress: pool.ingress, Store: store,
+		Compiler: compileAdapter{validator: binaryvalidator.Validator{Binary: o.agentgateway, LockFile: o.lockFile}, tlsDir: o.compileTLSDir, ingress: pool.ingress != nil},
+		Policies: policies, Publisher: &poolPublisher{staging: staging, publisher: publisher, reconciler: reconciler},
 	})
 	if err != nil {
 		return err

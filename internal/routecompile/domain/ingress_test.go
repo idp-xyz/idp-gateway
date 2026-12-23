@@ -837,3 +837,100 @@ func (s IngressSpec) countBusinessRoutes() int {
 	}
 	return total
 }
+
+// ADR-0038：不写 caller_errors，编出来的与以前一字不差；写 JSON 只多两样：访问日志里的编号，和应用应答上的记号。
+// 划给 API Fabric 的范围（ADR-0039）：不进配置；这份规格里属于它的路由也要在范围里；还没有路由时允许为空。
+func TestIngressFabricScope(t *testing.T) {
+	plain, err := CompileIngress(loadIngressExample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(change func(*IngressSpec)) (string, error) {
+		spec := loadIngressExample(t)
+		spec.Backends[0].Fabric = &IngressFabric{PathPrefixes: []string{"/v1"}}
+		if change != nil {
+			change(&spec)
+		}
+		art, err := CompileIngress(spec)
+		return string(art.GatewayYAML), err
+	}
+	if text, err := open(nil); err != nil || text != string(plain.GatewayYAML) {
+		t.Fatalf("划了范围，编出来的配置变了：%v", err)
+	}
+	key := loadIngressExample(t).Backends[0].Key
+	dropRoutes := func(spec *IngressSpec, all bool) {
+		var kept []IngressRoute
+		for _, route := range spec.Routes {
+			if !all && route.Backend != key {
+				kept = append(kept, route)
+			}
+		}
+		spec.Routes = kept
+	}
+	if _, err := open(func(s *IngressSpec) { dropRoutes(s, false) }); err != nil {
+		t.Fatalf("划给 Fabric 的后端还没有路由应当可以：%v", err)
+	}
+	text, err := open(func(s *IngressSpec) { dropRoutes(s, true); s.Backends = s.Backends[:1] })
+	if err != nil || !strings.Contains(text, "read-back") || strings.Contains(text, "extAuthz") {
+		t.Fatalf("一条业务路由都没有时只剩回读口：%v", err)
+	}
+	for name, c := range map[string]struct {
+		code   string
+		change func(*IngressSpec)
+	}{
+		"范围外的路径":   {"OUTSIDE_FABRIC_SCOPE", func(s *IngressSpec) { s.Backends[0].Fabric.PathPrefixes = []string{"/v1/ship"} }},
+		"范围外的方法":   {"OUTSIDE_FABRIC_SCOPE", func(s *IngressSpec) { s.Backends[0].Fabric.Methods = []string{"DELETE"} }},
+		"一个前缀也没有":  {"FABRIC_SCOPE", func(s *IngressSpec) { s.Backends[0].Fabric.PathPrefixes = nil }},
+		"前缀带模板":    {"FABRIC_SCOPE", func(s *IngressSpec) { s.Backends[0].Fabric.PathPrefixes = []string{"/v1", "/v2/{x}"} }},
+		"前缀重复":     {"FABRIC_SCOPE", func(s *IngressSpec) { s.Backends[0].Fabric.PathPrefixes = []string{"/v1", "/v1"} }},
+		"不认得的方法":   {"FABRIC_SCOPE", func(s *IngressSpec) { s.Backends[0].Fabric.Methods = []string{"GET", "HEAD", "TRACE"} }},
+		"没划范围又没路由": {"UNUSED_BACKEND", func(s *IngressSpec) { dropRoutes(s, false); s.Backends[0].Fabric = nil }},
+	} {
+		_, err := open(c.change)
+		if err == nil || !strings.Contains(err.Error(), c.code) {
+			t.Errorf("%s：想要 %s，得到 %v", name, c.code, err)
+		}
+	}
+	// 模板段不能借前缀的壳：/{x} 匹配得到 /admin，所以不在 /v1 之内。
+	scope := &IngressFabric{PathPrefixes: []string{"/v1/orders"}}
+	for path, want := range map[string]bool{
+		"/v1/orders": true, "/v1/orders/": true, "/v1/orders/{id}": true, "/v1/orders2": false, "/v1/{x}": false, "/{x}/orders": false, "/v1": false,
+	} {
+		if got := scope.covers(IngressRoute{LogicalPath: path, AllowedMethods: []string{"GET"}}); got != want {
+			t.Errorf("%s 在 /v1/orders 之内：%v，想要 %v", path, got, want)
+		}
+	}
+}
+
+func TestIngressCallerErrors(t *testing.T) {
+	plain := compileIngressText(t, nil)
+	for _, needle := range []string{"x-idp-answered-by", "request_id", "x-request-id"} {
+		if strings.Contains(plain, needle) {
+			t.Fatalf("%s without caller_errors", needle)
+		}
+	}
+	jsonErrors := compileIngressText(t, func(s *IngressSpec) { s.Pool.CallerErrors = "JSON" })
+	logged := "      request_id: 'default(metadata.request_id, request.headers[\"x-request-id\"])'\n"
+	kept := "          metadata:\n            request_id: 'request.headers[\"x-request-id\"]'\n"
+	mark := "        response:\n          set:\n            x-idp-answered-by: '" + ingressAnsweredBy + "'\n"
+	if strings.Count(jsonErrors, logged) != 1 {
+		t.Fatalf("the access log must record the id once\n%s", jsonErrors)
+	}
+	if got, want := strings.Count(jsonErrors, mark), loadIngressExample(t).countBusinessRoutes(); got != want {
+		t.Fatalf("%d routes mark the application's answers, want all %d", got, want)
+	}
+	// a served request has lost the header by the time its line is written: without this its line has no id
+	if got, want := strings.Count(jsonErrors, kept), loadIngressExample(t).countBusinessRoutes(); got != want {
+		t.Fatalf("%d routes keep the id for the access log, want all %d\n%s", got, want, jsonErrors)
+	}
+	if rest := strings.NewReplacer(logged, "", mark, "", kept, "").Replace(jsonErrors); rest != plain {
+		t.Fatal("caller_errors changes something besides the log field, the id kept for it and the mark")
+	}
+	for _, bad := range []string{"json", "TEXT", "HTML"} {
+		spec := loadIngressExample(t)
+		spec.Pool.CallerErrors = bad
+		if _, err := CompileIngress(spec); !refusalHas(err, "CALLER_ERRORS") {
+			t.Errorf("%q was not refused with CALLER_ERRORS: %v", bad, err)
+		}
+	}
+}

@@ -280,7 +280,7 @@ gateway-control rollback --to 9 $POOL $STAGING $HISTORY --note "12 之后 x 路�
 
 看守在 `.env` 里 `KEEPER_METRICS_LISTEN` 的那个地址上给出指标（`http://地址/metrics`，Prometheus 的文本格式），每看完一眼更新一次。Prometheus 隔一阵来读，照 [`idp-gateway-pool.rules.yml`](idp-gateway-pool.rules.yml) 里的规则决定什么时候该叫人。
 
-> **做到哪一步。** 规则说的是什么时候该叫人。叫到谁、怎么叫（Alertmanager 的路由和接收人）不在这个仓库里，没有做。Prometheus 自己停了由谁发现，也不在这里。
+> **做到哪一步。** 规则说的是什么时候该叫人。叫到谁、怎么叫（Alertmanager 的路由和接收人）不在这个仓库里，没有做。不用 Prometheus 的另一条路是运维控制台的告警，发到企业微信的群（[ADR-0037](../../docs/adr/ADR-0037.md)，[安装说明](../install/README.md)的「告警发到企业微信」）：它看的是控制台的「需要处理」，不读这份规则。Prometheus 自己停了由谁发现，也不在这里。
 
 **接上 Prometheus。** 抓取任务要叫 `idp-gateway-keeper`：头一条规则靠这个名字知道该有一个看守、现在读不到它。
 

@@ -11,7 +11,8 @@
 |---|---|---|
 | `#/overview` | 总览：顶栏里一句结论（有没有事、在哪个池、这段时间有多少请求）；分层图（见下）或同样内容的表格；图的下面是流量，图上选中了东西就只算那个池；右边一列是「需要处理」（十八种情况，每项一行：级别、标题、后果、去处）或选中的东西的详情 | 时间范围、`view`（`table`；没写是图）、`sel`（选中的：`pool:池`、`gate:池`、`routes:池`、`caller:池:编号`、`backend:池:名字`、`layer:层`） |
 | `#/requests` | 请求：打开就查所选池最近的请求，能往前翻，按结果类别筛，一个框搜，点一行看它经过了什么；入口池与出站池同一页（见下） | `pool`、时间范围、`class`（`ok`、`blocked`、`upstream_error`、`unauthenticated`、`other`）、`q`（搜索词）、`row`（选中的那一条：判定编号，没有就用网关行的编号）、`page`（第几页；刷新回到第 1 页）、`page_size`（每页几条，没写是 50）；旧书签带来的 `subject`、`backend`、`decision_id`、`status`、`limit` |
-| `#/callers` | 调用方：谁在调、调了多少、被拦下多少、封着没有、离限额多远；点列头排序 | `pool`、时间范围（没写是 24 小时）、`q`、`caller`（选中的）、表格的那几个 |
+| `#/callers` | 调用方：谁在调、调了多少、走势、被拦下和出错各占它自己请求的多少、封着没有、额度用了多少；点列头排序；选中一个再看它按段的走势图 | `pool`、时间范围（没写是 24 小时）、`q`、`caller`（选中的）、表格的那几个 |
+| `#/callers/onboard` | 接入客户（[ADR-0041](../docs/adr/ADR-0041.md)）：填谁来接、能调哪些应用，得到在服务器上建客户端的命令和发给客户的说明，再看它接上没有。只读，不写 Gatekeeper | `pool` |
 | `#/limits` | 限流与封禁：入口池两个标签（封禁、额度规则），出站池一个（出站停用） | `pool`、`tab`（`blocks`、`rules`、`egress`）；`q`、`state`（封禁：`on`、`old`、`expired`；出站停用：`account`、`operation`）、时间范围（封禁和停用的时间）、表格的那几个；封禁表单的预填 `kind`、`value`、`backend`（请求页的「封禁此调用方」带来的） |
 | `#/limits/rule` | 添加（没有 `id`）与修改（有 `id`）额度规则，五步加「保存之后会怎样」 | `pool`、`id`；添加时的预填 `subject`、`tenant`、`backend`；`back`（取消和保存之后回到哪里，只认 `#/` 开头的） |
 | `#/pool` | 池：逐项检查、发布历史（能回滚的给按钮）、路由、出站池的 Fabric、证书、入口池的限流服务；有证书快到期时证书排到发布历史前面 | `pool`、`at`（`history`：打开就滚到发布历史）；发布历史的 `q`、`state`（`took`、`failed`、`open`）、时间范围和表格的那几个；路由、证书、Fabric 的表各带前缀 `routes_`、`cert_`、`fabric_` |
@@ -77,14 +78,30 @@
 
 话在 `src/requestwords.ts`（纯函数）和 `src/wording.json` 的 `request_mark`（行里的短话）、`verdict_limiter`、`verdict_authz`（详情的一句话）。不认得的原因码：行里写「被拦下」，原样的码加「未收录」标记，详情里也一样。
 
+## 接入客户页
+
+`src/pages/Onboard.tsx`；写出来的两段文字在 `src/pages/onboard/text.ts`（纯函数，`tests/onboardtext.spec.ts` 直接测）。
+
+- 应用、受众、签发者、接口读在用的发布（`/v1/pools/release-routes` 的 `apps` 与每条路由的 `app`）；限额读限流服务在用的规则，只写对这个租户、这几个应用起作用的。池的看守是旧版本时没有 `apps`，页面只说明这一点。
+- 没填全时命令和说明照样看得见（缺的写成〈…〉），但不给复制和下载。
+- 填的字进命令都经过 `shellQuote`。加参数时也要经过它，并在测试里补上：测试把整条命令交给 bash，核对每个参数原样到达。
+- 错误表的 `code` 与 `deploy/install/install/ingress-errors.js` 一一对应，测试核对；那边加一个，这里要加一句话。
+- 三个地址记在 `localStorage`（`idp-ops-onboard`），客户的名字和租户编号不记。存不了或读不出时只是要再填一次。
+
 ## 话从哪里来
 
 页面上的话是从码写出来的，后端只给码和事实：
 
 - `src/wording.json`：限流服务与 gateway-authz 的结果与原因码、控制台审计的操作与结果、看守的 condition 与对账结局、控制台自己的错误码，各一句话；请求页的短话与一句话结论（每个能拒绝的原因码一条，`test_console_wording.py` 核对）。
 - `src/wording.ts`：「需要处理」的十八种（标题加后果，后果只写核实过的：看守八条规则照 `deploy/compose/idp-gateway-pool.rules.yml` 的 description，证书只对 `gateway.crt`、`gateway-authz.crt`、`gateway-limiter.crt` 写后果）、额度的人话（`rateText`：窗口 1 秒写「每秒」、60 秒「每分钟」、3600 秒「每小时」，别的「每 W 秒」；突发没写就等于次数；`whoText` 由 `match` 与 `key_dimensions` 写成一句）、修改记录里的一句话（`describeEvent`）。
-- `src/writes.ts`：写操作失败时后端的状态码与正文各表示什么（`classifyWrite`），三种非常规的结局各有固定的话：别人刚改过或已经存在（409）、已生效但没有写进文件（重启就丢）、不知道有没有生效（先去列表里看一眼再决定要不要重做）。
+- `src/writes.ts`：写操作失败时后端的状态码与正文各表示什么（`classifyWrite`），三种非常规的结局各有固定的话：别人刚改过或已经存在（409）、已生效但没有写进文件（重启就丢）、不知道有没有生效（先去列表里确认，再决定要不要重做）。
 - 对照表里没有的码原样显示并带「未收录」标记（`CodeText`），不悄悄吞掉。`tests/contracts/test_console_wording.py` 从 Go 源码里找出这些码，缺一句话就失败并说出缺哪个。
+
+### 同一件事只有一个词、一个数
+
+- 请求走到了哪一步分四份：放行、被拦下（限流、封禁、停用、没有授权、令牌没过）、没匹配到路由、检查没做成；四份加起来就是请求数。后端算好放在 `/v1/stats` 的 `outcome` 里，图上的准入、流量的几个大数、详情都取这一份，词在 `src/pages/overview/traffic.ts` 的 `OUTCOME`。
+- 额度的条和字说的都是**已用**（`src/pages/callers/usage.ts`）：过了八成是「快到上限」，剩下的不够一个请求是「已到上限」，与条的颜色同一组界。限流服务给的是剩余。
+- 代码和运维文档里的叫法（看守、对账、桶、判定编号、各种「口」）不写到页面上；每个词在页面上怎么说，在 `tests/plainwords.spec.ts` 的 `INSTEAD`，源码里会显示的字和渲染出来的每一页都查。
 
 ## 构建
 

@@ -69,7 +69,7 @@ export function BlocksTab({ ctx, pool, params }: { ctx: Ctx; pool: string; param
           ) : (
             <BlockTable pool={pool} blocks={blocks} params={params} canWrite={ctx.canWrite} onRemove={setRemoving} />
           )}
-          {blocks?.some(isOld) ? <p className="muted">封了超过 7 天的会标出来，提醒回头看一眼还要不要封。</p> : null}
+          {blocks?.some(isOld) ? <p className="muted">封了超过 7 天的会标出来，提醒确认还要不要封。</p> : null}
         </section>
         {ctx.canWrite && settled.current ? (
           <AddForm

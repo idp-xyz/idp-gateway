@@ -1,6 +1,7 @@
 // 调用方页与名字（ADR-0032 工作包 4 的页面）：对着替身后端（固定数据 callers_names、limits_usage，stats.mjs 的调用方计数）。
 // 真的进程里的同一批在 tests/real/10-callers-page.real.ts。
 import { expect, test, type Page } from "@playwright/test";
+import { fillText, nearLimit, usedOf } from "../src/pages/callers/usage";
 import { expectClean, log, lowContrastText, noHorizontalOverflow, shot, shotViewport, smallTargets, start, visit, waitContent, type Scenario } from "./helpers";
 
 const ACME = "b41f0d2c-5e6a-4c11-8f93-0a7d6c2e9b15";
@@ -16,7 +17,7 @@ async function open(page: Page, context: Parameters<typeof start>[1], scenario: 
 const rowOf = (page: Page, re: RegExp) => page.locator("table.callers tbody tr").filter({ hasText: re });
 const nums = (t: string) => Number(t.replace(/[^\d]/g, ""));
 
-test("normal: names, tenants, kind; the ones the list lacks keep their id and say so; counts, block, and the nearest bucket", async ({ page, context }) => {
+test("normal: names, tenants, kind; the ones the list lacks keep their id and say so; counts, block, and how much of the quota is used", async ({ page, context }) => {
   const s = await open(page, context, "normal");
   await expect(page.locator("main h1")).toHaveText("调用方");
   await expect(page.locator("#names-line")).toContainText("名单正常");
@@ -36,14 +37,17 @@ test("normal: names, tenants, kind; the ones the list lacks keep their id and sa
   // 被封禁的：来自封禁表
   await expect(rowOf(page, /压测脚本/)).toContainText("封禁中");
   await expect(acme).not.toContainText("封禁中");
-  // 离限额最近：meter 与文字；限流服务没有列出的写「—」
-  await expect(acme.locator("meter")).toHaveAttribute("value", "3.2");
-  await expect(acme).toContainText("3.2 / 100");
-  await expect(rowOf(page, /压测脚本/)).toContainText("0 / 100");
+  // 额度用量：条和字说的都是已用（限流服务给的是剩余 3.2 与 0），快到和已到上限有字；没有列出的写「—」
+  await expect(acme.locator("meter")).toHaveAttribute("value", "96.8");
+  await expect(acme).toContainText("已用 96.8 / 100");
+  await expect(acme.locator(".near-near")).toHaveText("快到上限");
+  await expect(rowOf(page, /压测脚本/)).toContainText("已用 100 / 100");
+  await expect(rowOf(page, /压测脚本/).locator(".near-full")).toHaveText("已到上限");
+  await expect(rowOf(page, /Parcel 查询服务/).locator(".near")).toHaveCount(0);
   await expect(rowOf(page, /Beta 仓储/).locator("td").last()).toHaveText("—");
   // 页面注明按整小时、只列出最接近上限的
   await expect(page.locator("main")).toContainText("按整小时统计");
-  await expect(page.locator("main")).toContainText("只列出最接近上限的");
+  await expect(page.locator("main")).toContainText("只列得出最接近上限的");
   // 名单只读了一次，不是每个格子一次
   const reads = (await log(s)).filter((r) => r.path === "/v1/callers/names");
   expect(reads.length).toBeLessThanOrEqual(2);
@@ -110,6 +114,71 @@ test("a row opens the detail: the numbers, tenant, kind, the backends seen in th
   await expectClean(s);
 });
 
+test("each caller: a trend, and what share of its own requests was stopped or failed - with the counts; the detail draws the same numbers", async ({ page, context }) => {
+  const s = await open(page, context, "normal");
+  expect((await log(s)).filter((r) => r.path === "/v1/stats").at(-1)!.query.caller_trend).toBe("true");
+  const acme = rowOf(page, /Acme 物流对账/);
+  const total = nums(await acme.locator("td.num").nth(0).innerText());
+  // 比例是主要的，个数在下面一行；两个对得上
+  for (const i of [1, 2]) {
+    const [share, count] = (await acme.locator("td.num").nth(i).innerText()).split("\n").filter(Boolean);
+    expect(share).toMatch(/^(不到 )?\d+(\.\d)?%$/);
+    expect(Math.abs(parseFloat(share) - (nums(count) / total) * 100)).toBeLessThan(0.06);
+  }
+  // 走势是一张图，读屏念得出最多的是哪一段
+  await expect(acme.locator("svg.spark")).toHaveAttribute("aria-label", /^每小时的请求数，最多的一段是 .+ 起的 [\d,]+ 个$/);
+  await acme.locator("button.req-pick").click();
+  const d = page.getByRole("complementary", { name: "调用方详情" });
+  await expect(d.locator(".fields")).toContainText(/被拦下\s*[\d,]+\s*占 /);
+  await expect(d.locator(".fields")).toContainText(/出错\s*[\d,]+\s*占 .+，网关答 5xx 的/);
+  const trend = d.locator("section.trend");
+  await expect(trend.getByRole("heading", { name: "走势" })).toBeVisible();
+  await expect(trend.getByRole("list", { name: "走势的图例" }).getByRole("listitem")).toHaveText(["请求", "其中被拦下或出错"]);
+  // 表格里每一段加起来就是上面的请求数
+  await trend.getByText("用表格看").click();
+  const cells = await trend.locator("tbody tr td:nth-child(2)").allInnerTexts();
+  expect(cells.length).toBe(await trend.locator("svg.chart-svg g").count());
+  expect(cells.reduce((a, t) => a + (/^\d/.test(t) ? nums(t) : 0), 0)).toBe(total);
+  await expectClean(s);
+});
+
+test("a caller that was not counted in some hours: those are 'not known', not 0; a short range says why there is no trend", async ({ page, context }) => {
+  const s = await open(page, context, "normal");
+  await rowOf(page, /5d2a7f10/).locator("button.req-pick").click();
+  const d = page.getByRole("complementary", { name: "调用方详情" });
+  const trend = d.locator("section.trend");
+  expect(await trend.locator(".bar-unknown").count()).toBeGreaterThan(10);
+  await expect(trend).toContainText(/虚线的 \d+ 段不知道有多少/);
+  await trend.getByText("用表格看").click();
+  await expect(trend.locator("tbody tr", { hasText: "不知道" })).toHaveCount(await trend.locator(".bar-unknown").count());
+  await rowOf(page, /Acme 物流对账/).locator("button.req-pick").click();
+  await page.getByRole("radio", { name: "15 分钟" }).check();
+  await expect(trend).toContainText("看不出走势");
+  await expect(trend.locator("svg")).toHaveCount(0);
+  await expect(page.locator("table.callers svg.spark")).toHaveCount(0);
+  await expectClean(s);
+});
+
+test("a caller without a name: the id is the title and is not written a second time; with a name the id is under it", async ({ page, context }) => {
+  const s = await open(page, context, "normal", `/callers?pool=ingress&caller=${FIRST}`);
+  const d = page.getByRole("complementary", { name: "调用方详情" });
+  await expect(d.getByRole("heading", { level: 2 })).toHaveText(FIRST);
+  await expect(d.getByText(FIRST)).toHaveCount(1);
+  await expect(d.getByRole("button", { name: new RegExp(`^复制调用方编号：${FIRST}`) })).toHaveCount(1);
+  await rowOf(page, /Acme 物流对账/).locator("button.req-pick").click();
+  await expect(d.getByText(ACME)).toHaveCount(1);
+  await expectClean(s);
+});
+
+test("used, not left: near the limit is yellow and says so, at the limit is red and says so, and the two never disagree", () => {
+  const near = (capacity: number, remaining: number) => nearLimit({ capacity, remaining }).text;
+  expect(usedOf({ capacity: 100, remaining: 98.9 })).toBeCloseTo(1.1);
+  expect([near(100, 98.9), near(100, 20), near(100, 19), near(100, 1), near(100, 0.9), near(100, 0)]).toEqual(["", "", "快到上限", "快到上限", "已到上限", "已到上限"]);
+  // 小额度：一次只能连发一两个的，用掉一个还不算到
+  expect([near(1, 1), near(1, 0.5), near(2, 1.5), near(2, 1), near(2, 0.5)]).toEqual(["", "已到上限", "", "", "已到上限"]);
+  expect([fillText(0), fillText(0.2), fillText(90), fillText(5400)]).toEqual(["现在没有占用", "约 1 秒后恢复", "约 2 分钟后恢复", "约 1.5 小时后恢复"]);
+});
+
 test("the viewer sees the same page without any way to block", async ({ page, context }) => {
   const s = await open(page, context, "viewer");
   await expect(rowOf(page, /Acme 物流对账/)).toBeVisible();
@@ -171,7 +240,7 @@ test("only the usage read fails: the nearest-limit column says it cannot be read
   const s = await open(page, context, "usageDown");
   await expect(rowOf(page, /Acme 物流对账/).locator("td").last()).toContainText("读不到");
   await expect(rowOf(page, /压测脚本/)).toContainText("封禁中");
-  await expect(page.getByText("「离限额最近」这一列暂时没有")).toBeVisible();
+  await expect(page.getByText("「额度用量」这一列暂时没有")).toBeVisible();
   await expectClean(s, { networkNoise: true });
 });
 
@@ -190,7 +259,7 @@ test("an egress pool: accounts, no names and no limit column, and says why", asy
   const s = await open(page, context, "normal", "/callers?pool=wanbexpress");
   await expect(page.locator("main")).toContainText("出站池的调用方是账户");
   await expect(page.getByRole("columnheader", { name: "账户" })).toBeVisible();
-  await expect(page.getByRole("columnheader", { name: "离限额最近" })).toHaveCount(0);
+  await expect(page.getByRole("columnheader", { name: "额度用量" })).toHaveCount(0);
   await expect(page.getByRole("columnheader", { name: "封禁" })).toHaveCount(0);
   await expect(page.locator("table.callers tbody tr").first()).toContainText("acct-wanb-01");
   await expect(page.getByText("没有登记名字")).toHaveCount(0);
@@ -236,7 +305,7 @@ test("the names show where an id was shown before: the overview, the request lis
   await expect(page.locator("table tbody tr").filter({ hasText: "压测脚本" })).toHaveCount(0);
 });
 
-test("rules page: beside each rule the buckets nearest their limit, with names, remaining/capacity and how long to refill; a rule with no buckets says so", async ({ page, context }) => {
+test("rules page: beside each rule the buckets nearest their limit, with names, used/capacity and how long until it is free again; a rule with no buckets says so", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await page.setViewportSize({ width: 1440, height: 900 });
   await visit(s, "/limits?pool=ingress&tab=rules");
@@ -246,10 +315,10 @@ test("rules page: beside each rule the buckets nearest their limit, with names, 
   const first = usage.first();
   await expect(page.getByRole("columnheader", { name: "现在最接近上限的" })).toBeVisible();
   await expect(first).toContainText("压测脚本");
-  await expect(first).toContainText("0 / 100");
-  await expect(first).toContainText("约 10 秒补满");
+  await expect(first).toContainText("已用 100 / 100");
+  await expect(first).toContainText("约 10 秒后恢复");
   await expect(first).toContainText("Acme 物流对账");
-  await expect(first).toContainText("3.2 / 100");
+  await expect(first).toContainText("已用 96.8 / 100");
   await expect(first.getByText(FIRST)).toHaveCount(1); // 名单里没有的：编号
   // 按后端计数的规则：键是后端
   await expect(usage.nth(1)).toContainText("后端 orders-service-prod-eu-west-1");

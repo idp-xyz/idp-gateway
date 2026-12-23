@@ -64,7 +64,7 @@ test("the same report from a look made before the release finished is pending, n
   await hostValues(page, { reported: "6f5f337bb575", lastLook: "2026-12-16T08:30:00Z" });
   await visit(s, "/pool?pool=ingress");
   await waitContent(page, "pool");
-  await expect(page.locator("[data-snapshot=pending]")).toContainText("等看守再看");
+  await expect(page.locator("[data-snapshot=pending]")).toContainText("等下一次检查");
   await expect(page.locator("[data-snapshot=mismatch]")).toHaveCount(0);
   await expectClean(s);
 });

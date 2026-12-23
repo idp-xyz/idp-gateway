@@ -1,4 +1,4 @@
-// Package httpapi 实现 Fabric 发布意图的两个路径。
+// Package httpapi 实现 Fabric 发布意图的三个路径。
 // 契约是 contracts/fabric/route-publication-intent.openapi.yaml。
 package httpapi
 
@@ -20,6 +20,8 @@ const (
 	PathSubmit = "/v1/route-intents"
 	// PathStatus 是 GET 查询一条意图的路径，写在这里好跟契约对照。
 	PathStatus = "/v1/route-intents/{intent_id}/status"
+	// PathWithdraw 是 POST 撤下一条意图的路径（ADR-0039，只有入口池支持）。
+	PathWithdraw = "/v1/route-intents/{intent_id}/withdrawal"
 
 	maxBody = 1 << 20
 )
@@ -27,6 +29,7 @@ const (
 // API 是处理器要的应用服务。*application.Service 满足它。
 type API interface {
 	Submit(ctx context.Context, rawBody []byte) (application.SubmitResult, error)
+	Withdraw(ctx context.Context, intentID string, rawBody []byte) (application.SubmitResult, error)
 	Status(ctx context.Context, intentID string) (application.StatusView, bool, error)
 }
 
@@ -74,17 +77,24 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == PathSubmit {
-		h.submit(w, r)
+		h.accept(w, r, h.api.Submit)
 		return
 	}
-	if id, ok := intentID(r.URL.Path); ok {
+	if id, ok := intentID(r.URL.Path, "/status"); ok {
 		h.status(w, r, id)
+		return
+	}
+	if id, ok := intentID(r.URL.Path, "/withdrawal"); ok {
+		h.accept(w, r, func(ctx context.Context, body []byte) (application.SubmitResult, error) {
+			return h.api.Withdraw(ctx, id, body)
+		})
 		return
 	}
 	writeJSON(w, http.StatusNotFound, errorBody{Error: "not_found"})
 }
 
-func (h *handler) submit(w http.ResponseWriter, r *http.Request) {
+// accept 收下一次发布或撤下：两者的正文上限、应答和报错相同。
+func (h *handler) accept(w http.ResponseWriter, r *http.Request, call func(context.Context, []byte) (application.SubmitResult, error)) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeJSON(w, http.StatusMethodNotAllowed, errorBody{Error: "method_not_allowed"})
@@ -103,7 +113,7 @@ func (h *handler) submit(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: "invalid", Reason: "body_too_large"})
 		return
 	}
-	result, err := h.api.Submit(r.Context(), body)
+	result, err := call(r.Context(), body)
 	if err != nil {
 		writeCallError(w, err)
 		return
@@ -132,14 +142,13 @@ func (h *handler) status(w http.ResponseWriter, r *http.Request, intentID string
 	})
 }
 
-func intentID(path string) (string, bool) {
-	const prefix = "/v1/route-intents/"
-	const suffix = "/status"
-	if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
+func intentID(path, suffix string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "/v1/route-intents/")
+	if !ok {
 		return "", false
 	}
-	id := strings.TrimSuffix(strings.TrimPrefix(path, prefix), suffix)
-	if id == "" || strings.Contains(id, "/") {
+	id, ok := strings.CutSuffix(rest, suffix)
+	if !ok || id == "" || strings.Contains(id, "/") {
 		return "", false
 	}
 	return id, true

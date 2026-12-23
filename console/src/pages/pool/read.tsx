@@ -33,7 +33,7 @@ export function ReadFailed({ what, failure, onRetry }: { what: string; failure: 
   return (
     <div className="stack panel-note">
       <LoadError what={what} error={failure} onRetry={onRetry} />
-      {downstream?.error === "history_unavailable" ? <p className="muted">看守说它读不到这个池的发布历史（没有给历史目录，或者历史读不成样子）。</p> : null}
+      {downstream?.error === "history_unavailable" ? <p className="muted">守护程序说它读不到这个池的发布历史（没有给历史目录，或者历史文件坏了）。</p> : null}
     </div>
   );
 }

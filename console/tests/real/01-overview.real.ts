@@ -60,7 +60,7 @@ test("keeper unreachable: not reported while the 1 minute has not passed; after 
   await waitContent(page, "overview");
   const item = page.locator('li.attn[data-kind="keeper_down"]');
   await expect(item).toHaveCount(1);
-  await expect(item).toContainText("ingress 的看守读不到");
+  await expect(item).toContainText("ingress 的守护程序读不到");
   await expect(item).toContainText(/至少从 \d{4}-\d\d-\d\d \d\d:\d\d:\d\d 起/);
   await expect(item.locator(".badge")).toContainText("要处理");
   await expect(page.locator("main")).not.toContainText("keeper_down");
@@ -104,7 +104,7 @@ test("upstream address not followed, and a tended service not running: each its 
   await waitContent(page, "overview");
   const item = page.locator('li.attn[data-kind="upstream_unfollowed"]');
   await expect(item).toHaveCount(1);
-  await expect(item).toContainText("wanbexpress 有 1 个上游地址网关没有跟上");
+  await expect(item).toContainText("wanbexpress 有 1 个后端换了地址，网关还没有跟上");
   await expect(item).toContainText(/从 \d{4}-\d\d-\d\d \d\d:\d\d:\d\d 起/);
   await expect(item).not.toContainText("至少从");
   await expect(item.locator(".badge")).toContainText("要留意");
@@ -243,10 +243,10 @@ test("keeper unreachable, the overview read every 3 seconds: reported after abou
   await expectClean(s, { networkNoise: true });
 });
 
-// 三种带持续时间、上一轮没有逐个走过的看守状态：这一眼没看成（2 分钟）、对账没确认（5 分钟）、要重启（5 分钟）。
+// 三种带持续时间、上一轮没有逐个走过的看守状态：检查没成功（2 分钟）、核对没确认（5 分钟）、要重启（5 分钟）。
 // 不真等：刚出现不报；控制台重启之后样本只剩坏的，报成「至少从…起」。
 for (const c of [
-  { state: "look_failing", kind: "keeper_look_failing", severity: "watch", text: "没看成" },
+  { state: "look_failing", kind: "keeper_look_failing", severity: "watch", text: "检查都没成功" },
   { state: "not_confirmed", kind: "pool_not_confirmed", severity: "action", text: "确认" },
   { state: "restart_pending", kind: "pool_restart_pending", severity: "watch", text: "重启" },
 ] as const) {

@@ -21,7 +21,7 @@ func durationOf(r logs.Request) *int64     { return logs.DurationOf(r) }
 func allLines(r logs.Request) []logs.Entry { return r.AllLines() }
 
 // matchesQ：q 是不分大小写的子串（不是正则，不是整词、没有通配符）。同时看调用方（subject）、租户、路径、后端、
-// 判定编号、trace id（traceparent 里那一段，不是整个 traceparent）、账户、操作、
+// 判定编号、请求编号（调用方在应答里拿到的 X-Request-Id）、trace id（traceparent 里那一段，不是整个 traceparent）、账户、操作、
 // 拒绝它的额度规则（refused_by）。这一条请求的任何一行有一个字段包含它就算。
 func matchesQ(r logs.Request, q string) bool {
 	q = strings.ToLower(q)
@@ -30,7 +30,7 @@ func matchesQ(r logs.Request, q string) bool {
 		return true
 	}
 	for _, e := range allLines(r) {
-		if has(e.Subject) || has(e.Tenant) || has(e.Path) || has(e.Backend) || has(e.DecisionID) || has(e.Account) || has(e.OperationID) || has(e.RefusedBy) {
+		if has(e.Subject) || has(e.Tenant) || has(e.Path) || has(e.Backend) || has(e.DecisionID) || has(e.RequestID) || has(e.Account) || has(e.OperationID) || has(e.RefusedBy) {
 			return true
 		}
 	}

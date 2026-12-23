@@ -1,21 +1,22 @@
-// 调用方（ADR-0032 决策 7、工作包 4 的页面）：谁在调、调了多少、被拦下多少、正被封禁吗、离限额多远。
+// 调用方（ADR-0032 决策 7、工作包 4 的页面）：谁在调、调了多少、走势、被拦下和出错各占多少、正被封禁吗、额度用了多少。
 // 点列头排序：数量从大到小，再点一次反过来；排序、页码、时间范围、搜索词都写在地址里。
 // 数据：请求数、被拦下数、5xx 数来自 GET /v1/stats 的调用方计数（按整小时）；名字来自名单文件（names.ts，所有格子共用一次读）；
-// 封禁来自封禁表；离限额最近的桶来自限流服务的用量读口（只给每条规则最接近上限的若干个）。
+// 封禁来自封禁表；额度用量来自限流服务的用量读口（只给每条规则最接近上限的若干个）。
 // 出站池的调用方是账户：没有名字、没有限额这一列。读不到的那一块只在它的位置上说，其余照常。
 import { useEffect, useMemo, useState } from "react";
 import { getBlocks, getLimitUsage, getRevocations, getStats, type Block, type Failure, type LimitUsage, type StatsReport } from "../api";
-import { updateParams, useParam } from "../router";
+import { hrefOf, updateParams, useParam } from "../router";
 import { useCallerNames } from "../names";
 import { TRAFFIC_PRESETS, rangeParams, readRange, windowOf, type Range } from "../range";
 import { DataTable, columnsOf, type Column } from "../table/DataTable";
 import { useRange } from "../table/useRange";
 import { useTableState, type Sorts } from "../table/useTableState";
-import { lookup } from "../wording";
+import { errorLevel, lookup } from "../wording";
 import { Badge, Filters, LoadError, Loading, NoMatch, Notice, PoolScope, SearchBox, TechDetails, Time, usePoolChoice, type Ctx } from "../ui";
-import { availability, n0 } from "./overview/traffic";
+import { availability, n0, share } from "./overview/traffic";
 import { closestBuckets, namesLine, type Closest, type Row } from "./callers/words";
 import { Meter } from "./callers/Meter";
+import { Spark, stepsOf, type Step } from "./callers/Trend";
 import { CallerDetail } from "./callers/Detail";
 import { useActions } from "./limits/actions";
 import type { Row as Stopped } from "./limits/EgressTab";
@@ -66,7 +67,7 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
     const w = windowOf(range, TRAFFIC_PRESETS);
     void (async () => {
       const [s, u] = await Promise.all([
-        getStats({ pool, since: w.since?.toISOString(), until: w.until?.toISOString(), callers: 50 }),
+        getStats({ pool, since: w.since?.toISOString(), until: w.until?.toISOString(), callers: 50, caller_trend: "true" }),
         kind === "ingress" ? getLimitUsage(pool, 50) : null,
       ]);
       if (!alive) return;
@@ -129,16 +130,18 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
     setPicked(next);
     updateParams("callers", { caller: next || undefined });
   }
+  const span = stats?.callers;
+  const stepsFor = useMemo(() => (r: Pick<Row, "trend">): Step[] => (span ? stepsOf(r.trend, span.from, span.trend_step_seconds, span.changing) : []), [span]);
   const line = namesLine(names.state);
   const ingress = kind === "ingress";
   const state = useTableState({ page: "callers", params, sorts: SORTS, by: "requests", resetKey: JSON.stringify([pool, q, range]) });
   const listed = names.state.data?.status === "ok" || names.state.data?.status === "stale";
   const nameOf = names.find;
   const columns = useMemo(
-    () => callerColumns({ ingress, picked, listed, nameOf, blockOf, blocksKnown: blocks !== null, closest, usageKnown: usage !== null, onPick: pick }),
+    () => callerColumns({ ingress, picked, listed, nameOf, blockOf, blocksKnown: blocks !== null, closest, usageKnown: usage !== null, stepsFor, onPick: pick }),
     // pick 只用到 picked
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ingress, picked, listed, nameOf, blockOf, blocks !== null, closest, usage !== null],
+    [ingress, picked, listed, nameOf, blockOf, blocks !== null, closest, usage !== null, stepsFor],
   );
 
   const limiterDown = ingress && (blocksError || usageError);
@@ -163,6 +166,7 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
         <button type="button" className="btn" onClick={() => setNonce((n) => n + 1)}>
           重新读取
         </button>
+        {ingress ? <a className="btn" href={hrefOf("onboard", { pool })}>接入客户…</a> : null}
       </Filters>
 
       <LoadError what="调用方的请求数" error={statsError} onRetry={() => setNonce((n) => n + 1)} />
@@ -170,7 +174,7 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
         <Notice tone="warn">
           <strong>限流服务读不到：</strong> {blocksError ? "「封禁」" : ""}
           {blocksError && usageError ? "和" : ""}
-          {usageError ? "「离限额最近」" : ""}这{blocksError && usageError ? "两" : "一"}列暂时没有，其余照常。
+          {usageError ? "「额度用量」" : ""}这{blocksError && usageError ? "两" : "一"}列暂时没有，其余照常。
         </Notice>
       ) : null}
       {(blocksError || usageError) && (blocksError ?? usageError) ? <TechDetails>{(blocksError ?? usageError)!.message}</TechDetails> : null}
@@ -205,15 +209,16 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
                   foot={(cols) => nobody && !needle ? (
                     <tr className="foot-row">
                       <td>
-                        <span title="令牌里没有调用方，或判定行里没有账户">没有调用方</span>
-                        <span className="cell-sub">没有调用方的请求合在这一行{cols < 4 ? `：${n0(nobody.requests)} 个，被拦下 ${n0(nobody.denied)}` : ""}</span>
+                        <span title="令牌里没有调用方，或记录里没有账户">没有调用方</span>
+                        <span className="cell-sub">没有调用方的请求合在这一行{cols < 5 ? `：${n0(nobody.requests)} 个，被拦下 ${n0(nobody.denied)}，出错 ${n0(nobody.gateway_5xx)}` : ""}</span>
                       </td>
-                      {cols < 4 ? <td colSpan={cols - 1} /> : (
+                      {cols < 5 ? <td colSpan={cols - 1} /> : (
                         <>
                           <td className="num">{n0(nobody.requests)}</td>
-                          <td className="num">{n0(nobody.denied)}</td>
-                          <td className="num">{n0(nobody.gateway_5xx)}</td>
-                          {cols > 4 ? <td colSpan={cols - 4} /> : null}
+                          <td className="trend-cell"><Spark steps={stepsFor(nobody)} /></td>
+                          <td className="num"><Part n={nobody.denied} of={nobody.requests} /></td>
+                          <td className="num"><Part n={nobody.gateway_5xx} of={nobody.requests} errors /></td>
+                          {cols > 5 ? <td colSpan={cols - 5} /> : null}
                         </>
                       )}
                     </tr>
@@ -231,7 +236,7 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
               <p role="status" id="names-line">
                 <Badge tone={line.tone}>{line.badge}</Badge> {line.text}
               </p>
-              {ingress && usage ? <p>「离限额最近」只列出最接近上限的桶，没列出的调用方这一格写“—”。</p> : null}
+              {ingress && usage ? <p>「额度用量」是它用得最满的那一条规则，越满离上限越近。只列得出最接近上限的一批，没列出的写“—”。</p> : null}
               {kind === "egress" ? <p>出站池的调用方是账户，没有名字和额度这两项；停用账户在「限流与封禁」的出站停用标签里。</p> : null}
             </div>
             {names.state.data?.error ? <TechDetails>{names.state.data.error}</TechDetails> : null}
@@ -246,6 +251,7 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
               block={blockOf.get(sel.id)}
               closest={closest.get(sel.id)}
               stopped={stopped.find((x) => x.name === sel.id)}
+              steps={stepsFor(sel)}
               canWrite={ctx.canWrite}
               act={act}
               range={rangeParams(range, "1h")}
@@ -262,7 +268,13 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
 
 const col = columnsOf<Row>();
 
-function callerColumns({ ingress, picked, listed, nameOf, blockOf, blocksKnown, closest, usageKnown, onPick }: {
+// 几个，占它自己的请求多少。出错的比例过了「需要处理」的那两档（样本够时）就上色加粗
+function Part({ n, of, errors }: { n: number; of: number; errors?: boolean }) {
+  const level = errors ? errorLevel(of, n / Math.max(1, of)) : "";
+  return <><span className={level ? `n-err n-err-${level}` : undefined}>{share(n, of)}</span><span className="cell-sub">{n0(n)} 个</span></>;
+}
+
+function callerColumns({ ingress, picked, listed, nameOf, blockOf, blocksKnown, closest, usageKnown, stepsFor, onPick }: {
   ingress: boolean;
   picked: string;
   // 名单读到了：名单里没有的要标出来
@@ -272,6 +284,7 @@ function callerColumns({ ingress, picked, listed, nameOf, blockOf, blocksKnown, 
   blocksKnown: boolean;
   closest: Map<string, Closest>;
   usageKnown: boolean;
+  stepsFor: (r: Pick<Row, "trend">) => Step[];
   onPick: (id: string) => void;
 }): Column<Row>[] {
   return col.columns([
@@ -302,8 +315,10 @@ function callerColumns({ ingress, picked, listed, nameOf, blockOf, blocksKnown, 
       },
     }),
     col.accessor("requests", { id: "requests", header: "请求", meta: { num: true }, cell: ({ row }) => n0(row.original.requests) }),
-    col.accessor("denied", { id: "denied", header: "被拦下", meta: { num: true, fold: true }, cell: ({ row }) => n0(row.original.denied) }),
-    col.accessor("gateway_5xx", { id: "errors", header: "后端出错", meta: { num: true, fold: true }, cell: ({ row }) => n0(row.original.gateway_5xx) }),
+    col.display({ id: "trend", header: "走势", meta: { className: "trend-cell", fold: true }, cell: ({ row }) => <Spark steps={stepsFor(row.original)} /> }),
+    // 这两列比的是占它自己请求的比例：量大的调用方出错的个数总是多，比个数看不出谁不正常
+    col.accessor((r) => r.denied / Math.max(1, r.requests), { id: "denied", header: "被拦下", meta: { num: true, fold: true, order: ["比例低的在前", "比例高的在前"] }, cell: ({ row: { original: r } }) => <Part n={r.denied} of={r.requests} /> }),
+    col.accessor((r) => r.gateway_5xx / Math.max(1, r.requests), { id: "errors", header: "出错", meta: { num: true, fold: true, order: ["比例低的在前", "比例高的在前"] }, cell: ({ row: { original: r } }) => <Part n={r.gateway_5xx} of={r.requests} errors /> }),
     ...(ingress ? [
       col.display({
         id: "block",
@@ -319,12 +334,12 @@ function callerColumns({ ingress, picked, listed, nameOf, blockOf, blocksKnown, 
       // 用掉了几成：越大离限额越近；没有数的排在最后
       col.accessor((r) => { const c = closest.get(r.id); return c ? 1 - c.bucket.remaining / c.bucket.capacity : undefined; }, {
         id: "limit",
-        header: "离限额最近",
-        meta: { fold: true, order: ["离得远的在前", "离得近的在前"] },
+        header: "额度用量",
+        meta: { fold: true, order: ["用得少的在前", "用得多的在前"] },
         cell: ({ row: { original: r } }) => {
           const c = closest.get(r.id);
           if (!usageKnown) return <span className="muted" title="限流服务的用量读不到">读不到</span>;
-          return c ? <Meter c={c} /> : <span title="限流服务只列出最接近上限的桶，这个调用方不在里面">—</span>;
+          return c ? <Meter c={c} /> : <span title="限流服务只列出最接近上限的一批，这个调用方不在里面">—</span>;
         },
       }),
     ] : []),

@@ -104,7 +104,7 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     <div className="stack">
       <div className="toolbar overview-bar">
         {shown ? (
-          <Segmented legend="看成" name="overview-view" value={view} onChange={(v) => { setView(v); updateParams("overview", { view: v === "table" ? v : undefined }); }} options={[{ id: "map", label: "分层图" }, { id: "table", label: "表格" }]} />
+          <Segmented legend="显示成" name="overview-view" value={view} onChange={(v) => { setView(v); updateParams("overview", { view: v === "table" ? v : undefined }); }} options={[{ id: "map", label: "分层图" }, { id: "table", label: "表格" }]} />
         ) : null}
         {noTraffic ? null : time.picker}
         <span className="refresh">
@@ -129,7 +129,7 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
         <>
           {unreadable.length > 0 ? (
             <Notice tone="alarm">
-              <strong>读不到 {unreadable.map((p) => p.name).join("、")} 的状态。</strong> 控制台连不上{unreadable.length > 1 ? "这些池" : "这个池"}的看守，相应的地方写「读不到」，别的池照常显示。每 30 秒会再试一次。
+              <strong>读不到 {unreadable.map((p) => p.name).join("、")} 的状态。</strong> 控制台连不上{unreadable.length > 1 ? "这些池" : "这个池"}的守护程序，相应的地方写「读不到」，别的池照常显示。每 30 秒会再试一次。
             </Notice>
           ) : null}
           <Board
@@ -251,7 +251,7 @@ function PoolTable({ pools, attention, generatedAt, params }: { pools: PoolOverv
       cell: ({ row: { original: p } }) => {
         const rel = p.keeper.release;
         if (p.keeper.health === "unreachable") return <span className="muted">读不到</span>;
-        if (!rel) return <span className="muted" title="看守的指标里没有发布这一项">没有记录</span>;
+        if (!rel) return <span className="muted" title="守护程序没有给出在用的发布">没有记录</span>;
         return <><span title={`快照 ${rel.snapshot}`}>#{rel.id}</span><span className="cell-sub">{ago(rel.activated_at)}生效</span></>;
       },
     }),

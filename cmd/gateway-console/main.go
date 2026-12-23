@@ -10,6 +10,7 @@
 //	    [--authz <host:port> --authz-name <名字> --tls-ca <文件>]      池清单里出站池没写 authz 时的缺省
 //	    [--tls-cert <文件> --tls-key <文件>]                         旧参数：给出站池另用一张证书；不给就用 --client-cert
 //	    [--audit-log <文件>] [--ui <目录>] [--timeout 5s] [--log-stale-after 2m]
+//	    [--attention-file <文件>]                                    把「需要处理」写给告警程序（gateway-alert，ADR-0037）；不给就不写
 //
 // 登录：每个 /v1/ 请求要带访问令牌。oauth2-proxy 以 --pass-access-token 启动时放在发往上游的
 // X-Forwarded-Access-Token 里，控制台先认这个头，没有它再认 Authorization: Bearer。控制台自己验 RS256 签名
@@ -84,6 +85,8 @@ type options struct {
 	rolesFile, poolsFile       string
 	callersFile                string
 	consoleAudit               string
+	// attentionFile：把「需要处理」写到这个文件，给 gateway-alert 读；空是不写。
+	attentionFile string
 
 	clientCert, clientKey, clientCA string
 
@@ -133,7 +136,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	errc := make(chan error, 1)
 	go func() { errc <- server.Serve(listener) }()
-	go sampleKeepers(ctx, service)
+	go sampleKeepers(ctx, service, o.attentionFile, log)
 	select {
 	case err := <-errc:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -156,8 +159,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 // （internal/opsconsole/application/history.go）；没有人开着页面时也要有样本。只读回环上的指标，不碰别的。
 const sampleEvery = 15 * time.Second
 
-func sampleKeepers(ctx context.Context, service *application.Service) {
-	service.SampleKeepers(ctx)
+// attentionFile 不为空时，每次抓的是整个总览（它也把看守的样本记下），再把「需要处理」写进那个文件；为空时与以前一样只抓看守。
+func sampleKeepers(ctx context.Context, service *application.Service, attentionFile string, log *slog.Logger) {
+	look := service.SampleKeepers
+	if attentionFile != "" {
+		look = attentionWriter(service, attentionFile, log)
+	}
+	look(ctx)
 	ticker := time.NewTicker(sampleEvery)
 	defer ticker.Stop()
 	for {
@@ -165,8 +173,27 @@ func sampleKeepers(ctx context.Context, service *application.Service) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			service.SampleKeepers(ctx)
+			look(ctx)
 		}
+	}
+}
+
+// attentionWriter 看一遍总览，把「需要处理」写给告警程序。写不成不影响控制台：记一条日志（接连写不成只记第一次），
+// 告警程序那边会因为文件不再更新而出声。
+func attentionWriter(service *application.Service, path string, log *slog.Logger) func(context.Context) {
+	file, failing := files.NewAttentionFile(path), false
+	return func(ctx context.Context) {
+		report := service.Report(ctx)
+		if ctx.Err() != nil { // 正在停：读到一半的总览满是「读不到」，不能当真
+			return
+		}
+		err := file.Write(report, service.Clock.Now())
+		if err != nil && !failing {
+			log.Error("the attention file for gateway-alert was not written", "error", err.Error())
+		} else if err == nil && failing {
+			log.Info("the attention file for gateway-alert is written again")
+		}
+		failing = err != nil
 	}
 }
 
@@ -307,6 +334,7 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	flags.StringVar(&o.rolesFile, "roles-file", "", "角色名单（JSON，operators 与 viewers 按 sub），变了就重读；不许组或其他人可写")
 	flags.StringVar(&o.poolsFile, "pools-file", "", "池清单（JSON 数组）")
 	flags.StringVar(&o.callersFile, "callers-file", "", "调用方名单（JSON，onboard_client.py export-callers 导出），可选：不给就是没有名单；变了就重读，读不成沿用上一份；不许组或其他人可写")
+	flags.StringVar(&o.attentionFile, "attention-file", "", "把「需要处理」每 15 秒写到这个文件，给告警程序（gateway-alert，ADR-0037）读；可选，不给就不写。目录要能写")
 	flags.StringVar(&o.consoleAudit, "console-audit", "", "控制台自己的审计文件 console-audit.jsonl，追加，0600")
 	flags.StringVar(&o.clientCert, "client-cert", "", "操作员客户端证书（运维控制台客户端 CA 签的，身份 spiffe://idp.xyz/ops-console）：访问各池限流服务的管理口和 gateway-authz 的操作员口")
 	flags.StringVar(&o.clientKey, "client-key", "", "上面证书的私钥")
@@ -348,6 +376,9 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	}
 	if err := validateEnvironmentLabel(o.envLabel); err != nil {
 		return o, err
+	}
+	if strings.ContainsAny(o.attentionFile, "\r\n") {
+		return o, errors.New("--attention-file must be a single line")
 	}
 	if strings.ContainsAny(o.auditLog, "\r\n") {
 		return o, errors.New("--audit-log must be a single line")

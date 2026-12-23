@@ -274,6 +274,9 @@ def layer_of(ans: dict) -> str:
     body = ans['body'][:4000].decode('latin1', 'replace').lower()
     if '<center>nginx' in body or ('<html' in body and 'nginx' in body):
         return 'nginx (public or front)'
+    # 规格写了 pool.caller_errors: "JSON" 的池（ADR-0038）：front 自己答的错也是 JSON，只有这两个 code 是它自己的，其余是替后面几层改写的
+    if re.search(r'^\s*\{"error":\{"code":"(?:api_not_found|body_too_large)"', body):
+        return 'nginx (front, JSON errors)'
     if status < 300:
         return 'backend through the pool'
     if ans['headers'].get('x-idp-reason'):
@@ -291,7 +294,9 @@ def view(ans: dict, front: dict | None = None) -> dict:
     }
     if front is not None:
         out['front_status'] = front['status']
-        out['same_as_front'] = front['status'] == ans['status'] and front['body'][:300] == ans['body'][:300]
+        # 请求编号每次不同（ADR-0038），比的时候不算它
+        plain = [re.sub(rb'"request_id":"[0-9a-f]{32}"', b'', one['body'])[:300] for one in (front, ans)]
+        out['same_as_front'] = front['status'] == ans['status'] and plain[0] == plain[1]
     return {key: value for key, value in out.items() if value not in (None, '')}
 
 

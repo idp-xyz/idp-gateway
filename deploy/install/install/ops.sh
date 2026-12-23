@@ -2,7 +2,7 @@
 # 运维控制台（ADR-0031 工作包 7）在一台机器上的安装：整机一份，不属于任何池。由 install.sh 在第二个参数是 ops 或 ops-status 时转来：
 #
 #   install.sh <ops.env> ops          账号、目录、二进制和页面、运维控制台客户端 CA 与控制台的客户端证书、池清单、名单（没有才建）、登录代理的 compose 和密钥、
-#                                     四个 systemd 单元（只生成在 $OPS_ROOT/units/，不装进 /etc/systemd/system）。可重复跑
+#                                     四个 systemd 单元，开了可选的功能时更多（只生成在 $OPS_ROOT/units/，不装进 /etc/systemd/system）。可重复跑
 #   install.sh <ops.env> ops-status   各单元、两个监听口、登录代理容器的状态
 #
 # 输入是 ops.env（ops.env.example），其中 POOL_SITE_ENVS 列出本机各池的 site.env：池清单从它们生成（看守的指标地址、限流服务的管理口、
@@ -50,6 +50,25 @@ if [ -n "$CALLERS_EXPORT_ADMIN_URL$CALLERS_EXPORT_KEY_FILE$CALLERS_EXPORT_TENANT
     [ -n "${!v}" ] || { echo "ops.env：写了调用方名单的定时导出，$v 也要写（CALLERS_EXPORT_ADMIN_URL、CALLERS_EXPORT_KEY_FILE、CALLERS_EXPORT_TENANTS、CALLERS_FILE 一起写）" >&2; exit 2; }
   done
   CALLERS_EXPORT=1
+fi
+# 可空：告警发到企业微信的群（ADR-0037）。写了 ALERT_WEBHOOK_FILE 才有：多一个账号、两个目录、一个二进制和一个单元（idp-gateway-ops-alert.service），控制台的单元多一项
+# --attention-file；不写，输出与没有这个功能时一字不差。那个文件里只有一行，是群机器人的收信地址；它就是密钥：0600，放在仓库之外，不进命令行、不打印。
+ALERT_WEBHOOK_FILE="${ALERT_WEBHOOK_FILE:-}"; ALERT_USER="${ALERT_USER:-}"; ALERT_DAILY_AT="${ALERT_DAILY_AT:-}"; ALERT_REPEAT="${ALERT_REPEAT:-}"
+ALERT=
+if [ -n "$ALERT_WEBHOOK_FILE$ALERT_USER$ALERT_DAILY_AT$ALERT_REPEAT" ]; then
+  [[ "$ALERT_WEBHOOK_FILE" == /* ]] || { echo "ops.env：写了 ALERT_ 开头的项，ALERT_WEBHOOK_FILE 也要写，写绝对路径（一个 0600 的文件，里面一行是企业微信群机器人的收信地址；地址本身不要写在 ops.env 里）" >&2; exit 2; }
+  ALERT_USER="${ALERT_USER:-idp-ops-alert}"
+  [[ "$ALERT_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "ops.env：账号名 $ALERT_USER 不合格" >&2; exit 2; }
+  for u in "$CONSOLE_USER" "$LOGD_USER" "${JWKS_USER:-idp-ops-jwks}"; do
+    [ "$ALERT_USER" != "$u" ] || { echo "ops.env：ALERT_USER 要是单独的账号，不能是 $u：它是这一套里唯一往公网发东西的" >&2; exit 2; }
+  done
+  [ -z "$ALERT_DAILY_AT" ] || [[ "$ALERT_DAILY_AT" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { echo "ops.env：ALERT_DAILY_AT 写成 09:00 这样（本机时间）" >&2; exit 2; }
+  if [ -n "$ALERT_REPEAT" ] && [ "$ALERT_REPEAT" != 0 ]; then
+    m=0
+    [[ "$ALERT_REPEAT" =~ ^([1-9][0-9]{0,2})([mh])$ ]] && { m="${BASH_REMATCH[1]}"; [ "${BASH_REMATCH[2]}" = m ] || m=$((m * 60)); }
+    { [ "$m" -ge 10 ] && [ "$m" -le 10080 ]; } || { echo "ops.env：ALERT_REPEAT 写成 4h、30m 这样，10 分钟到 168 小时；0 是不再说" >&2; exit 2; }
+  fi
+  ALERT=1
 fi
 [[ "$LOG_RETENTION_DAYS" =~ ^[0-9]{1,3}$ ]] || { echo "ops.env：LOG_RETENTION_DAYS 写天数" >&2; exit 2; }
 # 可空：头与正文文件自己的保留天数（ADR-0033），不能比 LOG_RETENTION_DAYS 长；不写就与请求日志一样。
@@ -132,9 +151,18 @@ ops)
   [ -s "$OIDC_CLIENT_SECRET_FILE" ] || { echo "ops.env：OIDC_CLIENT_SECRET_FILE $OIDC_CLIENT_SECRET_FILE 不存在或是空的（Gatekeeper 登记这个客户端时给的密钥，0600，放在仓库之外）" >&2; exit 2; }
   [ -z "$IS_ROOT" ] || [ "$(stat -c %a "$OIDC_CLIENT_SECRET_FILE")" = 600 ] || { echo "ops.env：$OIDC_CLIENT_SECRET_FILE 要是 0600" >&2; exit 2; }
 
+  if [ -n "$ALERT" ]; then
+    [ -x "$HERE/ops/bin/gateway-alert" ] || { echo "装机包里没有 ops/bin/gateway-alert（包太旧？）" >&2; exit 2; }
+    [ -s "$ALERT_WEBHOOK_FILE" ] || { echo "ops.env：ALERT_WEBHOOK_FILE $ALERT_WEBHOOK_FILE 不存在或是空的（企业微信群里加一个机器人，把它的地址写进这个文件，0600；README「告警发到企业微信」）" >&2; exit 2; }
+    [ -z "$IS_ROOT" ] || [ "$(stat -c %a "$ALERT_WEBHOOK_FILE")" = 600 ] || { echo "ops.env：$ALERT_WEBHOOK_FILE 要是 0600：里面的地址就是密钥" >&2; exit 2; }
+    # 只核对写法，不打印内容。http://127.… 只给演练用的替身。
+    [[ "$(cat "$ALERT_WEBHOOK_FILE")" =~ ^(https://qyapi\.weixin\.qq\.com|http://127\.[0-9.]+:[0-9]+)/cgi-bin/webhook/send\?key=[A-Za-z0-9_-]+$ ]] \
+      || { echo "ops.env：$ALERT_WEBHOOK_FILE 里要恰好一行，写成 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…" >&2; exit 2; }
+  fi
+
   # 账号：系统账号，没有家目录、没有登录壳，不加进任何组。已有的不动。
   if [ -n "$IS_ROOT" ]; then
-    for u in "$CONSOLE_USER" "$LOGD_USER" "$JWKS_USER"; do
+    for u in "$CONSOLE_USER" "$LOGD_USER" "$JWKS_USER" ${ALERT:+"$ALERT_USER"}; do
       id "$u" >/dev/null 2>&1 || { useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$u"; echo "ops: 建了账号 $u"; }
       if id -nG "$u" | tr ' ' '\n' | grep -qx docker; then echo "ops: $u 在 docker 组里，拒绝：它等于 root" >&2; exit 2; fi
     done
@@ -148,6 +176,21 @@ ops)
   install -d -m 0700 "$R/login"
   install -d -m 2750 "$R/logs"; own "$LOGD_USER:$CONSOLE_GROUP" "$R/logs"; chmod 2750 "$R/logs"
   install -d -m 0755 "$(dirname "$JWKS_FILE")"; own "$JWKS_USER:$JWKS_USER" "$(dirname "$JWKS_FILE")"
+
+  # 告警：attention 由控制台写、告警的账号组读（setgid，新文件继承它的组）；alert 只有告警的账号进得去，收信地址在里面放一份，0400。
+  # 源文件（ALERT_WEBHOOK_FILE）只有 root 读；换了机器人，改源文件再跑一遍 ops，不用重启。
+  ALERT_ARGS=()
+  if [ -n "$ALERT" ]; then
+    ALERT_GROUP="$(id -gn "$ALERT_USER")"
+    install -d -m 2750 "$R/attention"; own "$CONSOLE_USER:$ALERT_GROUP" "$R/attention"; chmod 2750 "$R/attention"
+    install -d -m 0700 "$R/alert"; own "$ALERT_USER:$ALERT_GROUP" "$R/alert"
+    # 先在 root 的目录里做好再改名进去：alert/ 属那个对着公网的账号，root 直接往里写，会跟着它放的符号链接写到、改属主改到别处。
+    rm -f "$R/.alert-webhook.new"
+    ( umask 077; cat "$ALERT_WEBHOOK_FILE" > "$R/.alert-webhook.new" ); chmod 0400 "$R/.alert-webhook.new"; own "$ALERT_USER:$ALERT_GROUP" "$R/.alert-webhook.new"
+    mv -fT "$R/.alert-webhook.new" "$R/alert/webhook"
+    install -m 0755 "$HERE/ops/bin/gateway-alert" "$R/bin/"
+    ALERT_ARGS=(--alert-user "$ALERT_USER" --alert-group "$ALERT_GROUP" ${ALERT_DAILY_AT:+--alert-daily-at "$ALERT_DAILY_AT"} ${ALERT_REPEAT:+--alert-repeat "$ALERT_REPEAT"})
+  fi
 
   # 二进制和页面。页面整个换：旧的带哈希的资源文件不留。
   install -m 0755 "$HERE/ops/bin/gateway-console" "$HERE/ops/bin/gateway-logd" "$R/bin/"
@@ -269,11 +312,15 @@ ENV
     --console-user "$CONSOLE_USER" --console-group "$CONSOLE_GROUP" --logd-user "$LOGD_USER" --logd-group "$LOGD_GROUP" \
     --public-origin "$PUBLIC_ORIGIN" --issuer "$ISSUER" --audience "$AUDIENCE" --jwks-url "$JWKS_URL" --jwks-file "$JWKS_FILE" --jwks-user "$JWKS_USER" \
     --console-listen "$CONSOLE_LISTEN" --logd-listen "$LOGD_LISTEN" --pools "$(IFS=,; echo "${LOGPOOLS[*]}")" \
-    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${LOG_BODIES_RETENTION_DAYS:+--bodies-retention-days "$LOG_BODIES_RETENTION_DAYS"} ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"} ${CALLERS_EXPORT:+--callers-export-admin-url "$CALLERS_EXPORT_ADMIN_URL" --callers-export-key-file "$CALLERS_EXPORT_KEY_FILE" --callers-export-tenants "$CALLERS_EXPORT_TENANTS" ${CALLERS_EXPORT_KEY_OWNER:+--callers-export-key-owner "$CALLERS_EXPORT_KEY_OWNER"} ${CALLERS_EXPORT_ONCALENDAR:+--callers-export-oncalendar "$CALLERS_EXPORT_ONCALENDAR"}} ${OTLP_ARGS[@]+"${OTLP_ARGS[@]}"}
+    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${LOG_BODIES_RETENTION_DAYS:+--bodies-retention-days "$LOG_BODIES_RETENTION_DAYS"} ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"} ${CALLERS_EXPORT:+--callers-export-admin-url "$CALLERS_EXPORT_ADMIN_URL" --callers-export-key-file "$CALLERS_EXPORT_KEY_FILE" --callers-export-tenants "$CALLERS_EXPORT_TENANTS" ${CALLERS_EXPORT_KEY_OWNER:+--callers-export-key-owner "$CALLERS_EXPORT_KEY_OWNER"} ${CALLERS_EXPORT_ONCALENDAR:+--callers-export-oncalendar "$CALLERS_EXPORT_ONCALENDAR"}} ${OTLP_ARGS[@]+"${OTLP_ARGS[@]}"} ${ALERT_ARGS[@]+"${ALERT_ARGS[@]}"}
   chmod 0644 "$R"/units/*.service
   [ -z "$CALLERS_EXPORT" ] || chmod 0644 "$R"/units/idp-gateway-ops-callers-export.timer
   if [ -n "$CALLERS_EXPORT" ]; then
     echo "ops: 调用方名单的定时导出：$R/units/idp-gateway-ops-callers-export.{service,timer} 已生成（没有装、没有启用）；它每天读一次生产 Gatekeeper 的管理接口（README「调用方名单」的定时导出）" >&2
+  fi
+  if [ -n "$ALERT" ]; then
+    echo "ops: 告警：$R/units/idp-gateway-ops-alert.service 已生成（没有装、没有启用），控制台的单元也多了一项。先试一条（README「告警发到企业微信」）：" >&2
+    echo "ops:   runuser -u $ALERT_USER -- $R/bin/gateway-alert --webhook-file $R/alert/webhook --test" >&2
   fi
   [ "$NEGRESS_PLAIN" = 0 ] || echo "ops: $NEGRESS_PLAIN 个出站池的 site.env 没有 OPS_AUTHZ_PORT：它们在控制台里能看，出站页的撤销与封禁答 revoker_not_configured" >&2
   cat <<MSG
@@ -291,6 +338,7 @@ MSG
 ops-status)
   read_pools
   [ -z "$CALLERS_EXPORT" ] || { printf '%-28s %s\n' idp-gateway-ops-callers-export.timer "$(systemctl is-active idp-gateway-ops-callers-export.timer 2>&1 || true)"; systemctl list-timers idp-gateway-ops-callers-export.timer --no-pager 2>/dev/null | sed -n 1,2p || true; }
+  [ -z "$ALERT" ] || printf '%-28s %s\n' idp-gateway-ops-alert "$(systemctl is-active idp-gateway-ops-alert.service 2>&1 || true)"
   for u in logd jwks console login; do printf '%-28s %s\n' "idp-gateway-ops-$u" "$(systemctl is-active "idp-gateway-ops-$u.service" 2>&1 || true)"; done
   for spec in "console $CONSOLE_LISTEN" "login $LOGIN_LISTEN"; do
     n="${spec%% *}"; a="${spec#* }"; printf '%-28s %s\n' "$n 监听 $a" "$(curl -s --noproxy '*' -m 2 -o /dev/null -w '%{http_code}' "http://$a/ops/" || echo 无)"
