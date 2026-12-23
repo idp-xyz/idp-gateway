@@ -1059,6 +1059,8 @@ systemctl start <POOL_NAME>-keep.service
 
 **2026-12-23 换成 `2ec8d51`**（V1.2，所有者同意后做的），这一版只改了页面：出的包里 `gateway-console` 与在用的逐字节相同，所以只换了 `ops/ui`，没有重启。控制台每次访问现读页面文件，换完就生效。前后的服务、容器、单元、池清单、名单没有差别。
 
+**同一天中午换成 `95e7b85`**（V1.3，所有者同意后做的），程序和页面都变了，照第 1 至 4 步做，脚本里仍有验不过就自动换回，没有用到。从重启到新的应答约 1 秒。前后比过，变的只有控制台的程序、页面和它的启动时间；名单没有动，所以退回 `2ec8d51` 不用先改名单。登录后的页面由所有者看。
+
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 
 - 控制台自己验访问令牌：RS256、签发者、受众 `idp-ops-console`（`ops.env` 的 `AUDIENCE`）、`exp`；取 `sub`。令牌放在 oauth2-proxy 发给上游的 `X-Forwarded-Access-Token` 里（`oauth2-proxy.yaml` 的 `injectRequestHeaders`：用 alpha 配置时 `--pass-access-token` **不起作用**，上游收到的头是空的）。控制台不读任何身份头。
