@@ -10,6 +10,7 @@
 
 | 路径 | 是什么 |
 |---|---|
+| `swap-pool.sh` | 换掉宿主机上一个在跑的网关池的包（不进装机包，单独拷上去）：先查、查不过什么也不动，换一次，换不成自己退回。见下面「从 `ca06ce4` / `40b2e5f` 的包升级到 `82c239a`（三个池）」 |
 | `make-bundle.sh` | 从一个提交的干净导出里编出五个池用的二进制，另有运维控制台用的 `gateway-console`、`gateway-logd`、`gateway-alert`（放 `ops/bin/`）和页面（`ops/ui/`，在导出里 `npm ci` 加 `npm run build`，两遍构建逐字节相同）。五个池用的二进制是（`gateway-control`、`gateway-authz`、`provider-signer`、`gateway-limiter`、`gateway-fabric`），连同下面的文件和 `deploy/compose`、`deploy/providers` 里的文件装成一个目录（装机包） |
 | `mkunits.py` | 由 `deploy/compose` 的两个 systemd 单元，给一个命名的池（`--pool-name`）和它的根目录（`--root`）生成带项目名、叠加文件和 `--tend` 的版本，单元名取自池名；`site.env` 写了 `KEEPER_OPS_PORT` 时另给看守加操作员口的五项 `--ops-*`（`KEEPER_OPS_ROLLBACK=1` 再加回滚的开关和离线加载的七项），不写就一字不加 |
 | `install/ops.sh`、`install/mkops.py`、`ops.env.example` | 运维控制台（ADR-0031）的整机安装：`install.sh <ops.env> ops`（和 `ops-status`）。账号、目录、二进制与页面、池清单、客户端证书、名单、登录代理的 compose 与密钥、四个单元；`ops.env` 的每项一行说明。见下面「运维控制台」 |
@@ -1128,7 +1129,7 @@ systemctl start <POOL_NAME>-keep.service
 
 **两个包差在哪。** 新包是 `40b2e5f`；用更晚的提交出包，要重新比一遍。`gateway-limiter`、`gateway-authz`、`provider-signer` 逐字节相同，compose 文件也相同；池用到的只有 `gateway-control`、`gateway-fabric` 和安装脚本变了。看守的单元用两个包生成出来一字不差，不用换。
 
-**`40b2e5f` 之后的包多一处**：`compose.yml` 给网关容器写了 `ulimits.nofile` 65536（[ADR-0035](../../docs/adr/ADR-0035.md) 的补记）。compose 文件一变，下一次 `up -d`（看守、单元和 `start` 都会做）就要重建网关容器，所以用这样的包做 A 也不再是「一个容器也不动」：网关会重启一次。上面那张表和下面的数字说的是 `40b2e5f`。重启之后验：`grep 'Max open files' /proc/$(docker inspect -f '{{.State.Pid}}' <POOL_NAME>-agentgateway-1)/limits` 是 65536 65536。
+**`40b2e5f` 之后的包多一处**：`compose.yml` 给网关容器写了 `ulimits.nofile` 65536（[ADR-0035](../../docs/adr/ADR-0035.md) 的补记）。compose 文件一变，下一次 `up -d` 就要重建网关容器。做 `up -d` 的是 `start`、开机的单元和看守，看守只在有容器没在跑时才做：所以用这样的包做 A，`layout` 和重启看守本身仍不动容器，但网关会在下一次有人或看守跑 `up -d` 时被重建，时间不由人挑。要换这一处，照下面「三个池」一节挑时间换。上面那张表和下面的数字说的是 `40b2e5f`。重启之后验：`grep 'Max open files' /proc/$(docker inspect -f '{{.State.Pid}}' <POOL_NAME>-agentgateway-1)/limits` 是 65536 65536。
 
 **0. 预检。** 新包解开在旧包旁边（旧包留着，退回要用），`sha256sum -c SHA256SUMS`，`cat SOURCE` 要包含这一版的提交；备份 `$ROOT/bin/`、`$ROOT/deploy/compose/`、`$ROOT/control/` 和规格文件。看 `$ROOT/limiter/limits.json` 的 `version`：是 `console-<n>` 就先 `limits-export`，否则 `layout` 会拒绝（退出码 3，什么也不改）。
 
@@ -1178,6 +1179,38 @@ systemctl start <POOL_NAME>-keep.service
 之后要记得：别的池用的旧包还在原处，对入口池跑 `layout` 要用这个新包或更新的，用旧包会把看守换回去。新包放上去时拿掉了 `ops/`（出包时控制台页面是占位的），不能拿它跑 `ops`。
 
 **真机上，B（同一天 22:28，所有者同意后做的，完整的包 `40b2e5f`，compose 2.40.3）。** 先在副本上空跑 `layout`、`config`：编出的网关配置只增不减（多 811 行，原有的一行没动）；空跑的目录要放在池的账号进得去的地方，放在 `/root` 下 `config` 会编译失败。`gateway-logd` 当天装告警时已经换好。`start` 13.7 秒，发布第 17 号；重建的只有桥和 front，地址没有变。每 0.25 秒一个带有效令牌的探测（替身应用），159 个里一个 503、一个连接被重置，其余 200，与演练一致。经公网核对：没带令牌、令牌不对、受众不对、路径没登记、前缀没登记，都是 JSON、有 `code`、头与正文的编号相同；替身和 myshop 的读接口仍是 200；前三种和放行的编号在请求记录里查得到，前缀没登记的查不到（见上）。限流的 429、应用连不上的 502、504 没有在真机上试。宿主机 nginx 站点自己答的 413、502 没有改。
+
+### 从 `ca06ce4` / `40b2e5f` 的包升级到 `82c239a`（三个池）
+
+**变了什么。** `compose.yml` 给网关容器写了 `ulimits.nofile` 65536；`gateway-control`、`gateway-fabric`、`gateway-authz`（只多一个错误标签）和安装脚本。`gateway-limiter`、`provider-signer`、nginx 的文件、单元、网关配置都没有变。用更晚的提交出的包，只要池用到的文件相同，下面照样适用；`swap-pool.sh` 会在动手前核对要换哪些文件。
+
+**怎么换。** 不要用 `start`（接了 gateway-fabric 的池它拒绝），用 [`swap-pool.sh`](swap-pool.sh)，root 跑，一次一个池，旧包留在原处：
+
+```
+./swap-pool.sh <site.env> <新包> --check-only     # 只查，池里什么也不改；日志在 /var/tmp
+SWAP_CALLER_CHECK='<带令牌调一次、成功才退出 0 的命令>' ./swap-pool.sh <site.env> <新包>
+```
+
+脚本做的事：
+
+1. 查：看守是 `whole`、`IN_SYNC`；没有没走完的 Fabric 发布；容器都在；在池目录的副本上跑新包的 `layout`，除了上面那几个文件别的内容都不许变（只是属主换成池的账号的，提一句）；用新的 compose 文件空跑 `up -d`，除了网关不许重建别的；镜像在本机。哪一条不过，退出码 3，什么也没动。
+2. 把 `bin/`、`deploy/compose/` 复制一份到 `$ROOT/swap-backup-<时间>/`。
+3. 停看守和 `gateway-fabric`，跑新包的 `layout`。不跑 `config`：它只重写快照文件，新包编出来的逐字节相同。
+4. 出站池：停网关，重启 `gateway-authz`，再建新网关。**次序不能反**：网关问一个名字时那个名字不存在，它会把「没有」记到解析器给的时间为止（常见一小时），其间答 503，重启网关就好（[ADR-0010](../../docs/adr/ADR-0010.md)，`SH-15`）；脚本自己的几项核对看不出这种状态。入口池只重建网关。
+5. 设了 `SWAP_CALLER_CHECK` 就跑它；失败就重启一次网关再跑，还失败以退出码 6 结束。没设只提一句没有用带令牌的请求试过。
+6. 起 `gateway-fabric` 和看守，核对：网关的文件句柄上限、在跑的程序是新的、别的容器没动、地址、配置、发布历史、Fabric 的 generation 都没变。
+
+中途出错、网关 30 秒内没回来、或脚本被叫停，它自己把旧文件放回去（退出码 4）。退出码 5 是放回去也不行，要马上看。6 是已经换上、在服务，但有一项核对没过。
+
+**调用方看到什么。** 换网关时答 502。没有在途请求时：出站池 1.1 到 1.8 秒，入口池 0.2 到 0.3 秒。有在途请求时更长，量到最长 6.2 秒。
+
+**在途请求等不到 60 秒。** 这三个池的网关配置没有写 `connectionTerminationDeadline`，网关停止收新连接之后只再等 5 秒，还没做完的请求被切断，调用方得到 502（[ADR-0010](../../docs/adr/ADR-0010.md)，决定第 4 条里这两个时限）。网关收到停止信号后有时立刻不收新连接，有时还收约 5 秒（这时在途请求也跟着多出约 5 秒）。为什么两样：照锁定版本（agentgateway 1.7.0）的源码，它先关访问日志的 OTLP 导出、再停止收新连接，导出关得慢时就晚几秒。这是读源码得出的，没有另做实验证实。所以挑没有长请求的时候换。
+
+**退回。** 同一条命令，`<新包>` 换成旧包（`ca06ce4` 或 `40b2e5f`），调用方看到的一样。
+
+数字是开发机上三个池一起量的（`tests/integration/bodies/pool_package_swap_rehearsal.py`，2026-12-23 连跑三轮，脚本照宿主机改过之后又跑一轮，每 0.1 秒一个请求，compose 2.40.3），**不是验收**。
+
+**真机上（2026-12-24 03:03，所有者同意后做的，包 `487b1d8`，池用到的文件与 `82c239a` 逐字节相同）。** 先 `--check-only`，它在宿主机上查出三处演练碰不到的（演练用的是自己的账号）：池的账号没有可写的主目录，`up --dry-run` 要在那里建 `.docker`，失败；机器的语言设置让 `sort` 与 `comm` 的次序对不上；顺丰池的 `pki/gateway-fabric.*` 是 `fabric` 那一步以 root 签的，`layout` 会把它交给池的账号，内容不变。前两处改了脚本，第三处改成只提一句、不拒绝。然后一个池一个池换，每 0.2 秒一个探测：万邦最多断 1.8 秒，顺丰 1.6 秒，入口 1.0 秒，答的都是 502；换一个池时另外两个不受影响。换完带真令牌各调一次，都通。重建的只有三个 `agentgateway`，重启的只有两个 `gateway-authz`；地址、网关配置、发布历史、Fabric 的代次都没有变，文件数上限是 65536。用旧包 `--check-only` 也都过，退回本身没有在真机上做。
 
 ### 告警发到企业微信（ADR-0037）
 
