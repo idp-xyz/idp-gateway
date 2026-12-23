@@ -17,7 +17,8 @@ import (
 // 顺序，先对上的算：
 //  1. *net.DNSError：IsNotFound 是 dns_not_found，否则 IsTimeout 是 dns_timeout，其余是 dns_other。
 //     一次查找既是 DNS 错误又是超时（IsTimeout，或链上还有 context 的截止时间），仍算 DNS。
-//  2. ECONNREFUSED 是 refused，ECONNRESET 是 reset，ENETUNREACH 或 EHOSTUNREACH 是 no_route。
+//  2. ECONNREFUSED 是 refused，ECONNRESET 或 EPIPE 是 reset，ENETUNREACH 或 EHOSTUNREACH 是 no_route。
+//     对端的 RST 先到、请求后写时，内核给写的是 EPIPE：回环上对端一接就复位，约百分之一是这样。
 //  3. io.EOF 或 io.ErrUnexpectedEOF 是 closed：对端在应答之前或应答中途把连接关了。
 //  4. TLS 握手或证书校验失败是 tls，只认标准库导出的类型（见 tlsFailure）。
 //  5. 超时：*net.OpError 的 Op 是 dial 时是 dial_timeout，其余（包括 context 到了截止时间）是 response_timeout。
@@ -39,7 +40,7 @@ func exchangeCause(err error) string {
 	switch {
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "refused"
-	case errors.Is(err, syscall.ECONNRESET):
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
 		return "reset"
 	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
 		return "no_route"

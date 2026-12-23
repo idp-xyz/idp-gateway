@@ -48,6 +48,7 @@ func TestExchangeCause(t *testing.T) {
 
 		{"refused", op("dial", sys("connect", syscall.ECONNREFUSED)), "refused"},
 		{"reset", op("read", sys("read", syscall.ECONNRESET)), "reset"},
+		{"reset，RST 到了之后才写", op("write", sys("write", syscall.EPIPE)), "reset"},
 		{"no_route，ENETUNREACH", op("dial", sys("connect", syscall.ENETUNREACH)), "no_route"},
 		{"no_route，EHOSTUNREACH", op("dial", sys("connect", syscall.EHOSTUNREACH)), "no_route"},
 
@@ -113,7 +114,9 @@ func TestTransportFailuresLogACauseAndNothingElse(t *testing.T) {
 		assertTransport(t, f, "unreachable", "closed", endpoint, hostOf(endpoint), "EOF", "Get ")
 	})
 	t.Run("reset", func(t *testing.T) {
+		// 先把请求读完再复位，理由同上一例：不读就复位，客户端偶尔拿到的是 EPIPE 或 EOF。
 		endpoint := serveTCP(t, func(c net.Conn) {
+			readHeaders(c)
 			tcp, ok := c.(*net.TCPConn)
 			if !ok {
 				c.Close()
