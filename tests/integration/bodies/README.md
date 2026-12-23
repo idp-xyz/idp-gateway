@@ -12,6 +12,8 @@ ADR-0033（记头与正文）的套件（`run.py`、`proofs.py` 等），以及�
 | `standby_rehearsal.py` | 主备（ADR-0040）：两个入口池当两台机器，前面一个带健康检查的替身负载均衡；同步封禁与限额、杀掉主机、接管、换回来（`--bundle <包> --work <临时目录>`） |
 | `otlp_switch_rehearsal.py`、`record_bodies_rehearsal.py` | 顺丰池在 OTLP 第二阶段与 `RECORD_BODIES=0` 之间来回；`RECORD_BODIES` 的开关 |
 | `capacity_upgrade_rehearsal.py` | 从 `9086a58` 的包升级到 ADR-0035 这一版：包里变的是 front 与桥的 nginx 文件、`gateway-limiter`、`gateway-authz` 的二进制，而 `install.sh start` 不比较二进制。对三种池（`--kind ingress｜sfintl｜fabric`）各用几种办法（`--method`，说明在脚本开头）把在跑的容器换到新文件上，每 0.25 秒一个探测，量出：重建或重启了哪些容器、地址变没变、探测看到什么、发布历史、在跑的进程是不是新二进制（容器里 `/proc/1/exe` 的摘要）、nginx 的 `worker_connections`、封禁表和撤销表留没留下；`--back` 再退回旧包。步骤和量到的数字在 [deploy/install/README.md](../../../deploy/install/README.md)「从 `9086a58` 的包升级到这一版（ADR-0035）」 |
+| `caller_errors_upgrade_rehearsal.py` | 入口池从 `ca06ce4` 的包升级到 ADR-0038、ADR-0041 这一版：先只换看守，再打开 `caller_errors`，再退回旧包；`--rounds N` 再来回 N 次。每 0.25 秒一个探测，量出动了哪些容器、断了多久、错误的样子、编号查不查得到（`--old <旧包> --new <新包> --work <临时目录>`） |
+| `caller_errors_load.py` | 同一个入口池上开、关 `caller_errors` 交替着压，比延迟和 front 的 CPU（`--bundle <包> --work <临时目录>`；发生器和应用用 `tests/integration/ingress` 的 `loadgen`、`loadapp`，要有 `go`） |
 
 `capacity_upgrade_rehearsal.py` 用法：
 
@@ -22,4 +24,4 @@ flock <锁文件> python3 tests/integration/bodies/capacity_upgrade_rehearsal.py
     --old <旧包> --new <新包> --work <临时目录> --back
 ```
 
-docker 项目和网络都叫 `idp-gateway-up-*`，跑完自己清掉；`--keep` 留着。报告写在 `<临时目录>/report.json`。`--method patched-start` 用的是新包的一份拷贝，里面的 `install.sh` 的 `start` 多比较二进制（`install.sh.patch` 写在工作目录里）；仓库里的 `install.sh` 没有动。
+docker 项目和网络都叫 `idp-gateway-up-*`，跑完自己清掉；`--keep` 留着。两个会话同时各跑一个会互相删掉替身应用（`caller_errors_*` 因此另用 `idp-gateway-ce-*`）。报告写在 `<临时目录>/report.json`。`--method patched-start` 用的是新包的一份拷贝，里面的 `install.sh` 的 `start` 多比较二进制（`install.sh.patch` 写在工作目录里）；仓库里的 `install.sh` 没有动。
