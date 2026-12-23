@@ -12,8 +12,11 @@
 //                  所以一天里任何时候都是这个样子（tests/stubstats.spec.ts 逐小时核过）
 //   empty          听着，但一个请求也没有：全是 0，调用方空
 //   lull           三个池都正常，最近 3 小时一个请求也没有，再往前照 normal（用得不多的环境平常就是这样）
+//   many           照 normal，但入口池有 80 个调用方（只列出 50 个）
 //   backendErrors  最近 15 分钟 ingress 的 items 有四成出错，别的照常；总览里的那一项由 backendErrorItems 照后端的规则从同一批格子算出来
 // 数字是造的，不是任何环境的数。
+
+import { MANY_CALLERS } from "./many.mjs";
 
 export const EDGES = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
 export const CLASSES = ["ok", "blocked", "upstream_error", "unauthenticated", "other"];
@@ -120,8 +123,8 @@ function minuteCell(poolName, m, scale, failing) {
 }
 
 // 一个小时里各调用方的数：把这个小时有格子的分钟的总数按权重分给调用方（和恰好等于总数），超过 4 个的并进「其它」。
-function hourCallers(poolName, hour, minutes) {
-  const pool = POOLS[poolName];
+function hourCallers(poolName, hour, minutes, scenario) {
+  const pool = scenario === "many" && poolName === "ingress" ? { ...POOLS[poolName], callers: MANY_CALLERS } : POOLS[poolName];
   let total = 0, denied = 0, e5 = 0;
   for (const cells of minutes) for (const c of cells) {
     total += c.n;
@@ -136,7 +139,7 @@ function hourCallers(poolName, hour, minutes) {
   const rows0 = pool.callers.map((id, i) => ({ id, subject: id == null ? undefined : pool.kind === "egress" ? "svc-" + id.slice(-2) : id, n: n[i], denied: d[i], e5xx: e[i] }));
   const rows = rows0.filter((r) => r.n > 0); // 这个小时没有请求的调用方不在表里（也不算并进「其它」的个数）
   rows.sort((a, b) => b.n - a.n || (String(a.id) < String(b.id) ? -1 : 1));
-  const cap = poolName === "ingress" ? 6 : 99;
+  const cap = poolName === "ingress" && scenario !== "many" ? 6 : 99;
   const kept = rows.slice(0, cap);
   const rest = rows.slice(cap);
   const other = rest.length ? { requests: rest.reduce((a, r) => a + r.n, 0), denied: rest.reduce((a, r) => a + r.denied, 0), gateway_5xx: rest.reduce((a, r) => a + r.e5xx, 0), merged: rest.length } : null;
@@ -311,7 +314,7 @@ export function stats(params, scenario, pool, now = Date.now()) {
         const c = cellOf(name, m);
         if (c) cells.push(c.backends);
       }
-      const t = hourCallers(name, h, cells);
+      const t = hourCallers(name, h, cells, scenario);
       if (!t) continue;
       if (h + HOUR > settledUntil) callersChanging = true;
       for (const r of t.kept) {

@@ -55,7 +55,7 @@ test("the range is in the address: 24 hours by default, 1 hour on request; the s
   const first = (await log(s)).filter((r) => r.path === "/v1/stats").at(-1)!;
   const span = Date.now() - Date.parse(first.query.since);
   expect(Math.abs(span - 24 * 3600_000)).toBeLessThan(120_000);
-  await page.getByRole("radio", { name: "最近 1 小时" }).check();
+  await page.getByRole("radio", { name: "1 小时" }).check();
   await expect(page).toHaveURL(/range=1h/);
   // 等的是「最近一次读 stats 用的是 1 小时」这个状态，不是「读过不止一次」：第一次加载本来就可能读了不止一次，机器忙时会在换范围的那一次读之前就满足
   await expect
@@ -64,7 +64,7 @@ test("the range is in the address: 24 hours by default, 1 hour on request; the s
       return last ? Math.abs(Date.now() - Date.parse(last.query.since) - 3600_000) < 120_000 : false;
     })
     .toBe(true);
-  await expect(page.getByRole("radio", { name: "最近 1 小时" })).toBeChecked();
+  await expect(page.getByRole("radio", { name: "1 小时" })).toBeChecked();
 
   // 换了范围之后表是重读的：等表里又有行再数，不是数那一刻有几行
   await expect.poll(async () => page.locator("table.callers tbody tr").count()).toBeGreaterThan(1);
@@ -236,15 +236,15 @@ test("the names show where an id was shown before: the overview, the request lis
   await expect(page.locator("table tbody tr").filter({ hasText: "压测脚本" })).toHaveCount(0);
 });
 
-test("rules page: under each rule the buckets nearest their limit, with names, remaining/capacity and how long to refill; a rule with no buckets says so", async ({ page, context }) => {
+test("rules page: beside each rule the buckets nearest their limit, with names, remaining/capacity and how long to refill; a rule with no buckets says so", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await page.setViewportSize({ width: 1440, height: 900 });
   await visit(s, "/limits?pool=ingress&tab=rules");
   await waitContent(page, "limits-rules");
-  const usage = page.locator("tr.usage-row");
+  const usage = page.locator("td.usage-cell");
   await expect(usage).toHaveCount(3);
   const first = usage.first();
-  await expect(first).toContainText("现在最接近上限的");
+  await expect(page.getByRole("columnheader", { name: "现在最接近上限的" })).toBeVisible();
   await expect(first).toContainText("压测脚本");
   await expect(first).toContainText("0 / 100");
   await expect(first).toContainText("约 10 秒补满");
@@ -259,19 +259,20 @@ test("rules page: under each rule the buckets nearest their limit, with names, r
   await shot(page, "limits-usage", "light", 1440, "normal");
 });
 
-test("rules page: usage unreadable is one sentence per rule and the table stays; nothing counting says so", async ({ page, context }) => {
+test("rules page: usage unreadable is said once under the table and the table stays; nothing counting says so", async ({ page, context }) => {
   const s = await start(page, context, "usageDown");
   await page.setViewportSize({ width: 1440, height: 900 });
   await visit(s, "/limits?pool=ingress&tab=rules");
   await waitContent(page, "limits-rules");
   await expect(page.locator("table tbody tr").first()).toBeVisible();
-  await expect(page.getByText("读不到（限流服务没有答用量）。").first()).toBeVisible();
+  await expect(page.getByText("「现在最接近上限的」读不到：限流服务没有答用量")).toHaveCount(1);
   await shot(page, "limits-usage", "light", 1440, "usageDown");
   const e = await start(page, context, "usageIdle");
   await visit(e, "/limits?pool=ingress&tab=rules");
   await page.reload();
   await waitContent(page, "limits-rules");
-  await expect(page.getByText("现在没有在计数的调用方。")).toHaveCount(3);
+  await expect(page.getByText("写“—”的规则现在没有调用方在计数")).toHaveCount(1);
+  await expect(page.locator("td.usage-cell")).toHaveText(["—", "—", "—"]);
 });
 
 test("block form: presets (1 hour, 24 hours, 7 days, no automatic unblock - the default), and the confirmation says how many requests it made in the last hour", async ({ page, context }) => {

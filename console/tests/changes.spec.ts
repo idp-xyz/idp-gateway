@@ -8,18 +8,20 @@ test("one thing is one row, grouped by local date", async ({ page, context }) =>
   await visit(s, "/changes");
   await waitContent(page, "changes");
   // 同一次封禁（控制台一行加限流服务一行）只有一行
-  await expect(page.locator("li.event", { hasText: "压测结束后忘记停" })).toHaveCount(1);
-  await expect(page.locator("li.event", { hasText: "压测结束后忘记停" })).toContainText("封禁了调用方 压测脚本（所有后端，24 小时后自动解封）");
-  // 日期分组：小标题是今天、昨天或月日；每个分组里的行本地日期都相同，相邻分组不同
-  const groups = await page.locator("section[aria-label] ").evaluateAll((els) =>
-    els.map((el) => ({
-      label: el.getAttribute("aria-label") ?? "",
-      days: Array.from(el.querySelectorAll("time.event-time")).map((t) => {
-        const d = new Date(t.getAttribute("datetime") ?? "");
-        return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-      }),
-    })),
-  );
+  await expect(page.locator("tr.event", { hasText: "压测结束后忘记停" })).toHaveCount(1);
+  await expect(page.locator("tr.event", { hasText: "压测结束后忘记停" })).toContainText("封禁了调用方 压测脚本（所有后端，24 小时后自动解封）");
+  // 日期分组：小标题是今天、昨天或月日；每个小标题下面的行本地日期都相同，相邻分组不同
+  const groups = await page.locator("table.events tbody").evaluate((body) => {
+    const out: { label: string; days: string[] }[] = [];
+    for (const tr of Array.from(body.children)) {
+      if (tr.classList.contains("day-row")) out.push({ label: tr.textContent ?? "", days: [] });
+      const t = tr.querySelector(".event-time time");
+      if (!t) continue;
+      const d = new Date(t.getAttribute("datetime") ?? "");
+      out.at(-1)?.days.push(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
+    }
+    return out;
+  });
   expect(groups.length).toBeGreaterThanOrEqual(3);
   for (const g of groups) {
     expect(g.label).toMatch(/^(今天 · |昨天 · )?\d+ 月 \d+ 日$|^(今天|昨天) · /);
@@ -27,7 +29,7 @@ test("one thing is one row, grouped by local date", async ({ page, context }) =>
   }
   expect(new Set(groups.map((g) => g.days[0])).size).toBe(groups.length);
   // 页脚一句
-  await expect(page.getByText("记录不会自动删除。")).toBeVisible();
+  await expect(page.getByText(/^记录不会自动删除。/)).toBeVisible();
   await expect(page.getByText(/保留 \d+ 天/)).toHaveCount(0);
   await shot(page, "changes", "light", 1440, "normal-grouped");
   await expectClean(s);
@@ -37,7 +39,7 @@ test("the sentences: scope and expiry from what the limiter wrote, the rule chan
   const s = await start(page, context, "normal");
   await visit(s, "/changes");
   await waitContent(page, "changes");
-  const row = (text: string) => page.locator("li.event", { hasText: text });
+  const row = (text: string) => page.locator("tr.event", { hasText: text });
   await expect(row("账单争议")).toContainText("封禁了租户 acme（只封后端 inventory，7 天后自动解封）");
   await expect(row("确认已改好，解封")).toContainText("解封了调用方 check-revoke-tmp");
   await expect(row("承运商接口故障期间先停掉取消")).toContainText("停用了操作 cancelOrder");
@@ -54,25 +56,25 @@ test("not through the console is marked; what was not done says why", async ({ p
   const s = await start(page, context, "normal");
   await visit(s, "/changes");
   await waitContent(page, "changes");
-  const ext = page.locator("li.event", { hasText: "换了新的额度文件" });
+  const ext = page.locator("tr.event", { hasText: "换了新的额度文件" });
   await expect(ext.getByText("不是经控制台改的")).toBeVisible();
-  await expect(page.locator("li.event[data-result=ok]", { hasText: "压测结束后忘记停" }).getByText("不是经控制台改的")).toHaveCount(0);
+  await expect(page.locator("tr.event[data-result=ok]", { hasText: "压测结束后忘记停" }).getByText("不是经控制台改的")).toHaveCount(0);
   // 没执行：写原因
-  const refused = page.locator("li.event", { hasText: "再封一次" });
+  const refused = page.locator("tr.event", { hasText: "再封一次" });
   await expect(refused).toContainText("想封禁调用方 压测脚本");
   await expect(refused).toContainText("没有执行：这个对象已经被封了");
   await expect(refused.locator(".badge")).toContainText("没有执行");
-  await expect(page.locator("li.event", { hasText: "手滑" })).toContainText("没有执行：不认识这个账户，多半是名字写错了");
+  await expect(page.locator("tr.event", { hasText: "手滑" })).toContainText("没有执行：不认识这个账户，多半是名字写错了");
   // 没拿到确定的结果
-  const failed = page.locator("li.event", { hasText: "下游超时那次" });
+  const failed = page.locator("tr.event", { hasText: "下游超时那次" });
   await expect(failed).toContainText("没有拿到确定的结果：控制台没有从下游得到应答");
   await expect(failed.locator(".badge")).toContainText("没有确定结果");
   // 对照表里没有的码：原样显示并带标记
-  const strange = page.locator("li.event", { hasText: "新的错误码" });
+  const strange = page.locator("tr.event", { hasText: "新的错误码" });
   await expect(strange).toContainText("strange_new_code");
   await expect(strange.getByText("未收录")).toBeVisible();
   // 限流服务认得但这个版本不认得的操作
-  await expect(page.locator("li.event", { hasText: "装机脚本重读了额度文件" })).toContainText("改了一项设置（限流服务的操作 reload_limits）");
+  await expect(page.locator("tr.event", { hasText: "装机脚本重读了额度文件" })).toContainText("改了一项设置（限流服务的操作 reload_limits）");
   // 没有查看者的尝试（它被拒绝时不留审计行）
   await expect(page.getByText("没有权限")).toHaveCount(0);
 });
@@ -81,30 +83,35 @@ test("the raw record is folded away on every row", async ({ page, context }) => 
   const s = await start(page, context, "normal");
   await visit(s, "/changes");
   await waitContent(page, "changes");
-  const first = page.locator("li.event").first();
-  await expect(first.locator("pre")).toBeHidden();
-  await first.getByText("原始记录").click();
-  await expect(first.locator("pre")).toContainText("console_record");
-  const n = await page.locator("li.event").count();
-  expect(await page.locator("li.event details.raw").count()).toBe(n);
+  await expect(page.locator("table.events pre")).toHaveCount(0);
+  const n = await page.locator("tr.event").count();
+  const buttons = page.locator("tr.event").getByRole("button", { name: "原始记录" });
+  expect(await buttons.count()).toBe(n);
+  await buttons.first().click();
+  await expect(buttons.first()).toHaveAttribute("aria-expanded", "true");
+  // 展开的那一行紧跟在它的后面；焦点还在按钮上
+  await expect(page.locator("tr.event + tr.detail-row pre")).toContainText("console_record");
+  await expect(buttons.first()).toBeFocused();
+  await buttons.first().click();
+  await expect(page.locator("table.events pre")).toHaveCount(0);
 });
 
 test("filters: kind, who, pool and count", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await visit(s, "/changes");
   await waitContent(page, "changes");
-  const all = await page.locator("li.event").count();
-  await page.getByRole("radio", { name: "额度", exact: true }).check();
-  const limits = await page.locator("li.event").count();
+  const all = await page.locator("tr.event").count();
+  await page.getByRole("button", { name: "额度", exact: true }).click();
+  const limits = await page.locator("tr.event").count();
   expect(limits).toBeGreaterThan(0);
   expect(limits).toBeLessThan(all);
-  expect(await page.locator("li.event").evaluateAll((els) => els.map((e) => e.getAttribute("data-operation")))).toEqual(
+  expect(await page.locator("tr.event").evaluateAll((els) => els.map((e) => e.getAttribute("data-operation")))).toEqual(
     expect.arrayContaining(["limits.upsert_rule"]),
   );
-  for (const op of await page.locator("li.event").evaluateAll((els) => els.map((e) => e.getAttribute("data-operation") ?? ""))) expect(op).toMatch(/^limits\./);
-  await page.getByRole("radio", { name: "出站停用", exact: true }).check();
-  for (const op of await page.locator("li.event").evaluateAll((els) => els.map((e) => e.getAttribute("data-operation") ?? ""))) expect(op).toMatch(/^(account|operation)\./);
-  await page.getByRole("radio", { name: "所有改动", exact: true }).check();
+  for (const op of await page.locator("tr.event").evaluateAll((els) => els.map((e) => e.getAttribute("data-operation") ?? ""))) expect(op).toMatch(/^limits\./);
+  await page.getByRole("button", { name: "出站停用", exact: true }).click();
+  for (const op of await page.locator("tr.event").evaluateAll((els) => els.map((e) => e.getAttribute("data-operation") ?? ""))) expect(op).toMatch(/^(account|operation)\./);
+  await page.getByRole("button", { name: "所有改动", exact: true }).click();
   await page.getByLabel("谁", { exact: true }).selectOption("ops-check");
   for (const who of await page.locator(".event-who").allInnerTexts()) expect(who.trim()).toBe("ops-check");
   // 有名字的按名字选、按名字搜，编号在提示里
@@ -119,7 +126,7 @@ test("filters: kind, who, pool and count", async ({ page, context }) => {
   // 池是服务端的筛选（换了池要重读）：等页面里的行都是这个池的，不是读那一刻页面上有什么（那时还可能是换池之前的列表）
   await expect
     .poll(async () => {
-      const pools = await page.locator(".event-side .muted").allInnerTexts();
+      const pools = await page.locator("tr.event td:nth-child(5)").allInnerTexts();
       return pools.length > 0 && pools.every((pool) => pool === "wanbexpress");
     })
     .toBe(true);
@@ -137,11 +144,11 @@ test("the 池回滚 filter shows only pool rollbacks, and the row reads properly
   await page.setViewportSize({ width: 1440, height: 900 });
   await visit(s, "/changes");
   await waitContent(page, "changes");
-  await expect(page.locator("li.event").first()).toBeVisible();
-  const all = await page.locator("li.event").count();
-  await page.getByRole("radio", { name: "池回滚", exact: true }).check();
+  await expect(page.locator("tr.event").first()).toBeVisible();
+  const all = await page.locator("tr.event").count();
+  await page.getByRole("button", { name: "池回滚", exact: true }).click();
   await expect(page).toHaveURL(/kind=rollback/);
-  const rows = page.locator("li.event");
+  const rows = page.locator("tr.event");
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toHaveAttribute("data-operation", "pool.rollback");
   await expect(rows.first()).toHaveAttribute("data-result", "ok");
@@ -149,25 +156,27 @@ test("the 池回滚 filter shows only pool rollbacks, and the row reads properly
   await expect(rows.first()).toContainText("新路由上线后取消接口报错，先回到上一份");
   await expect(rows.first()).toContainText("wanbexpress");
   expect(all).toBeGreaterThan(1);
-  // 分段控件的颜色有 0.12 秒的过渡：截图不能落在过渡中间（两个都像半选）
+  // 按钮的颜色有 0.12 秒的过渡：截图不能落在过渡中间（两个都像半选）
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0);
   await shot(page, "changes", "light", 1440, "rollback-filter");
-  await page.getByRole("radio", { name: "所有改动", exact: true }).check();
+  await page.getByRole("button", { name: "所有改动", exact: true }).click();
   await expect(rows).toHaveCount(all);
   // 别的池的回滚筛不出来：池选了 ingress，没有回滚
-  await page.getByRole("radio", { name: "池回滚", exact: true }).check();
+  await page.getByRole("button", { name: "池回滚", exact: true }).click();
   await page.getByLabel("池", { exact: true }).selectOption("ingress");
-  await expect(page.getByText("没有记录。")).toBeVisible();
+  await expect(page.getByText("没有符合条件的记录。")).toBeVisible();
+  await page.getByRole("button", { name: "去掉筛选条件" }).click();
+  await expect(rows.first()).toBeVisible();
   await expectClean(s);
 });
 
-test("the segmented control with five options fits at 390 px", async ({ page, context }) => {
+test("the kinds and the range fit at 390 px", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await page.setViewportSize({ width: 390, height: 844 });
   await visit(s, "/changes?kind=rollback");
   await waitContent(page, "changes");
-  await expect(page.getByRole("radio", { name: "池回滚", exact: true })).toBeChecked();
+  await expect(page.getByRole("button", { name: "池回滚", exact: true })).toHaveAttribute("aria-pressed", "true");
   const noOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   expect(noOverflow).toBe(true);
   const seg = await page.locator(".segmented").boundingBox();

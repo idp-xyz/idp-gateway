@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
 export type Scenario =
-  | "normal" | "viewer" | "empty" | "quiet" | "lull" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "backendErrors" | "keeperStale" | "scanLimit" | "missingDay" | "noLogs" | "requestsDown" | "statsGap" | "statsDown" | "statsNone" | "historyDown" | "fabricIdle" | "fabricDown" | "historyMismatch" | "noHistoryPort" | "callersNone" | "callersStale" | "callersUnreadable" | "callersOld" | "usageDown" | "usageIdle" | "rollbackOff" | "losesRecords" | "revealAuditDown" | "poolBodiesOff";
+  | "normal" | "viewer" | "empty" | "quiet" | "lull" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "backendErrors" | "keeperStale" | "scanLimit" | "missingDay" | "noLogs" | "requestsDown" | "statsGap" | "statsDown" | "statsNone" | "historyDown" | "fabricIdle" | "fabricDown" | "historyMismatch" | "noHistoryPort" | "callersNone" | "callersStale" | "callersUnreadable" | "callersOld" | "usageDown" | "usageIdle" | "rollbackOff" | "losesRecords" | "revealAuditDown" | "poolBodiesOff" | "many";
 
 // 每一页、每个标签、规则表单页都是一个「视图」：通用的断言（pages.spec、tables.spec、viewer.spec）对每个视图跑一遍。
 // nav 是导航里应该是当前页的那一项；user 为真表示它在用户那一块里（谁能用控制台），不在 nav 里。
@@ -158,7 +158,7 @@ export async function prepare(page: Page, id: PageId) {
       await expect(page.getByRole("heading", { name: "逐项检查" })).toBeVisible();
       break;
     case "limits-blocks":
-      await expect(page.getByRole("heading", { name: "正在拦截的" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "封禁表" })).toBeVisible();
       await expect(page.locator("table, .empty, [role=alert]").first()).toBeVisible();
       break;
     case "limits-rules":
@@ -229,7 +229,9 @@ export async function smallTargets(page: Page): Promise<string[]> {
       const cs = getComputedStyle(el);
       if (cs.display === "none" || cs.visibility === "hidden") continue;
       if (el.tagName === "A" && cs.display === "inline") continue;
-      const r = el.getBoundingClientRect();
+      // 勾选框、单选钮连着自己的标签都能点：量的是标签
+      const box = el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio") ? el.closest("label") ?? el : el;
+      const r = box.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) continue;
       if (r.width < 24 - 0.01 || r.height < 24 - 0.01) out.push(`${el.tagName.toLowerCase()} ${Math.round(r.width * 10) / 10}x${Math.round(r.height * 10) / 10} ${el.outerHTML.slice(0, 90)}`);
     }
@@ -271,7 +273,7 @@ export async function lowContrastText(page: Page): Promise<string[]> {
       seen.add(el);
       const cs = getComputedStyle(el);
       if (cs.visibility === "hidden" || cs.display === "none") continue;
-      if (el.closest("option, [disabled], script, style, noscript")) continue;
+      if (el.closest("option, [disabled], [aria-disabled=true], script, style, noscript")) continue;
       const r = el.getBoundingClientRect();
       if (r.width <= 1 || r.height <= 1) continue; // sr-only
       let opacity = 1;

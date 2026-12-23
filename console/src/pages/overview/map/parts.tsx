@@ -23,7 +23,7 @@ export type BoardApi = {
   // 调用方的数覆盖哪几个整小时
   callerHours: string;
   // 去「调用方」页时带过去的时间范围
-  callersRange: string | undefined;
+  callersRange: Record<string, string | undefined>;
   sub: string;
   lanes: Lane[];
   detail: (pool: string) => PoolDetail;

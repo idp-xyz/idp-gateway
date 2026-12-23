@@ -50,6 +50,9 @@ test("normal: four numbers, a chart with its table, the backends and the busiest
   await expect(groups.first().locator("title")).toHaveCount(1);
   await page.locator("details.chart-table > summary").click();
   const rows = page.locator(".chart-table tbody tr");
+  await expect(rows).toHaveCount(25); // 一页 25 行，每页换成 100 就一次看完
+  await page.locator(".chart-table").getByLabel("每页", { exact: true }).selectOption("100");
+  await expect.poll(() => rows.count()).toBeGreaterThan(25);
   expect([60, 61]).toContain(await rows.count());
   let sum = 0;
   for (const t of await rows.locator("td:nth-child(2)").allInnerTexts()) if (/^\d/.test(t)) sum += nums(t);
@@ -64,7 +67,8 @@ test("normal: four numbers, a chart with its table, the backends and the busiest
   const backends = page.locator("section[aria-labelledby=backends-h] tbody tr");
   expect(await backends.count()).toBeGreaterThanOrEqual(5);
   await expect(page.locator('tr[data-backend=""]').first()).toContainText("没有判定");
-  await expect(page.locator('tr[data-backend=""]').first()).toContainText("没匹配路由的 404");
+  await expect(page.locator('tr[data-backend=""]').first()).toContainText("没有判定");
+  await expect(page.getByRole("region", { name: "后端" }).getByText("没匹配路由的 404")).toHaveCount(1); // 是什么只在表上面说一遍
   await expect(page.getByRole("link", { name: "orders", exact: true })).toHaveAttribute("href", "#/requests?pool=ingress&backend=orders");
   // 调用方：前五个，按整小时统计，其余并进「其它」写一行；点一个去请求页
   await expect(page.getByRole("heading", { name: "调用最多的调用方" })).toBeVisible();

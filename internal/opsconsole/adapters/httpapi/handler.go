@@ -350,14 +350,35 @@ func (h *handler) changes(w http.ResponseWriter, r *http.Request, _ application.
 		}
 		query.Limit = n
 	}
+	if raw := q.Get("offset"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			h.fail(w, badRequest("offset"))
+			return
+		}
+		query.Offset = n
+	}
+	var err error
+	if query.Since, err = timeParam(q.Get("since")); err != nil {
+		h.fail(w, badRequest("since"))
+		return
+	}
+	if query.Until, err = timeParam(q.Get("until")); err != nil {
+		h.fail(w, badRequest("until"))
+		return
+	}
 	result, err := h.Service.Changes(r.Context(), query)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	body := map[string]any{"records": result.Records, "events": result.Events}
+	body := map[string]any{"records": result.Records, "events": result.Events, "total": result.Total,
+		"until": result.Until.UTC().Format(time.RFC3339Nano)}
 	if len(result.Unavailable) > 0 {
 		body["unavailable"] = result.Unavailable
+	}
+	if len(result.CutShort) > 0 {
+		body["cut_short"] = result.CutShort
 	}
 	writeJSON(w, http.StatusOK, body)
 }

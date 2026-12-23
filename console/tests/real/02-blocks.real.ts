@@ -11,7 +11,7 @@ test("add a block with the 24 hour preset: it shows in the list, the real limite
   await waitContent(page, "limits-blocks");
   await expect(page.getByText("ingress 上没有封禁。")).toBeVisible();
   await page.getByLabel("调用方的 id").fill("real-blk-1");
-  await page.getByRole("radio", { name: "24 小时" }).check();
+  await page.getByRole("group", { name: "多久之后自动解封" }).getByRole("radio", { name: "24 小时" }).check();
   await page.getByLabel(REASON).fill("real: abuse in ticket 4411");
   const before = Date.now();
   await page.getByRole("button", { name: "封禁…" }).click();
@@ -55,7 +55,7 @@ test("add a block with the 24 hour preset: it shows in the list, the real limite
   // 页面上也只有一行
   await page.goto("/ops/#/changes");
   await waitContent(page, "changes");
-  const line = page.locator("li.event", { hasText: "real: abuse in ticket 4411" });
+  const line = page.locator("tr.event", { hasText: "real: abuse in ticket 4411" });
   await expect(line).toHaveCount(1);
   await expect(line).toContainText("封禁了调用方 real-blk-1（所有后端，");
   await expect(line).toContainText("后自动解封）");
@@ -82,7 +82,7 @@ test("a block that already exists: 'already there' in words, no second history e
   expect((await eventsWith(request, "real-blk-1")).length).toBe(before + 1);
   await page.goto("/ops/#/changes");
   await waitContent(page, "changes");
-  const line = page.locator("li.event", { hasText: "real: block again" });
+  const line = page.locator("tr.event", { hasText: "real: block again" });
   await expect(line).toContainText("没有执行：这个对象已经被封了");
   await expectClean(s, { networkNoise: true });
 });
@@ -127,7 +127,7 @@ test("a tenant block for one backend with no expiry, then lift both: the history
 
   await page.goto("/ops/#/changes");
   await waitContent(page, "changes");
-  await expect(page.locator("li.event", { hasText: "real: lift caller" })).toContainText("解封了调用方 real-blk-1");
-  await expect(page.locator("li.event[data-operation=\"block.add\"]", { hasText: "real: tenant block" })).toContainText("封禁了租户 real-tenant-9（只封后端 orders，不自动解封）");
+  await expect(page.locator("tr.event", { hasText: "real: lift caller" })).toContainText("解封了调用方 real-blk-1");
+  await expect(page.locator("tr.event[data-operation=\"block.add\"]", { hasText: "real: tenant block" })).toContainText("封禁了租户 real-tenant-9（只封后端 orders，不自动解封）");
   await expectClean(s);
 });

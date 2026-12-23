@@ -29,11 +29,11 @@ export function decisionSection(source: string | undefined, poolKind?: string): 
 // 速率 = max_requests / window_seconds，原样写，不凑近似：窗口 1 秒是「每秒」，60 是「每分钟」，3600 是「每小时」，别的是「每 W 秒」。
 export function rateText(maxRequests: number, windowSeconds: number): string {
   const unit = windowSeconds === 1 ? "每秒" : windowSeconds === 60 ? "每分钟" : windowSeconds === 3600 ? "每小时" : `每 ${windowSeconds} 秒`;
-  return `${unit} ${maxRequests} 次`;
+  return `${unit} ${maxRequests.toLocaleString("en-US")} 次`;
 }
 // 突发 = burst，没写就等于 max_requests（tokenbucket.Spec.Capacity）。
 export function burstText(rule: Pick<LimitRule, "max_requests" | "burst">): string {
-  return `最多连发 ${rule.burst ?? rule.max_requests} 次`;
+  return `最多连发 ${(rule.burst ?? rule.max_requests).toLocaleString("en-US")} 次`;
 }
 export function limitText(rule: Pick<LimitRule, "max_requests" | "window_seconds" | "burst">): { rate: string; burst: string } {
   return { rate: rateText(rule.max_requests, rule.window_seconds), burst: burstText(rule) };

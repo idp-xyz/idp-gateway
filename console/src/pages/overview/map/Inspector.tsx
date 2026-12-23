@@ -146,7 +146,7 @@ function CallerView({ lane, id, api }: { lane: Lane; id: string; api: BoardApi }
       </dl>
       <p className="muted">{c ? `请求数按整小时计（${api.callerHours}）。` : "它不在图上列出的几个里：这段时间没来过，或者排在后面。"}{inbound && !n ? "名单里没有这个编号。" : ""}</p>
       <Actions items={api.callerActions(lane, id)} />
-      <a className="link-inline" href={hrefOf("callers", { pool: p, caller: id, range: api.callersRange })}>在「调用方」页里看</a>
+      <a className="link-inline" href={hrefOf("callers", { pool: p, caller: id, ...api.callersRange })}>在「调用方」页里看</a>
     </>
   );
 }

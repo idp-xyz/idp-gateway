@@ -11,9 +11,10 @@ import { closestBuckets } from "../../callers/words";
 import { useActions } from "../../limits/actions";
 import { KIND_WORD } from "../../limits/BlocksTab";
 import { WORD, type Row } from "../../limits/EgressTab";
-import { fmtClock } from "../../../time";
+import { fmtClock, fmtShort } from "../../../time";
 import { publishedByFabric } from "../../pool/words";
-import { availability, n0, type RangeId } from "../traffic";
+import { rangeParams, type Range } from "../../../range";
+import { TRAFFIC_DEFAULT, availability, longSpan, n0 } from "../traffic";
 import { Verdict } from "../Verdict";
 import { EMPTY_DETAIL, useDetails, type PoolDetail } from "./details";
 import { Edges } from "./Edges";
@@ -26,7 +27,7 @@ const CHIPS = 2;
 // 人自己展开或收起过的池：离开这一页再回来还是那样；重新打开控制台就忘掉
 const folds = new Map<string, boolean>();
 
-export function Board({ ctx, data, stats, statsError, staleAt, statsMissing, view, tick, manual, sel: rawSel, range: rangeId, attentionPanel, table, traffic }: {
+export function Board({ ctx, data, stats, statsError, staleAt, statsMissing, view, tick, manual, sel: rawSel, range: chosen, attentionPanel, table, traffic }: {
   ctx: Ctx;
   data: Overview;
   stats: StatsReport | null;
@@ -38,7 +39,7 @@ export function Board({ ctx, data, stats, statsError, staleAt, statsMissing, vie
   tick: number;
   manual: number;
   sel: string | null;
-  range: RangeId;
+  range: Range;
   attentionPanel: ReactNode;
   table: ReactNode;
   // 图下面的流量：给它选中的那个池（没选是空）
@@ -46,7 +47,9 @@ export function Board({ ctx, data, stats, statsError, staleAt, statsMissing, vie
 }) {
   const names = useCallerNames();
   const waiting = !stats && !statsError; // 流量还没有读到
-  const range = rangeId === "1h" ? undefined : rangeId; // 链接里带的：缺省的不写
+  // 链接里带的时间范围：请求页的缺省也是 1 小时，所以缺省的不写
+  const span = rangeParams(chosen, TRAFFIC_DEFAULT);
+  const rangeId = JSON.stringify(chosen);
   const usable = !!stats && availability(stats).ok;
   const lanes = useMemo(() => buildLanes(data.pools, stats, usable, data.attention), [data.pools, stats, usable, data.attention]);
   const [sel, setSel] = useState<Sel | null>(parseSel(rawSel));
@@ -86,7 +89,8 @@ export function Board({ ctx, data, stats, statsError, staleAt, statsMissing, vie
   const rail = useRef<HTMLDivElement>(null);
 
   // 调用方只有整小时的数（后端按分钟），两头的钟点写出来，免得几项相加比池的总数大时以为算错了
-  const callerHours = stats ? `${fmtClock(stats.callers.from)} 到 ${fmtClock(stats.callers.to)}` : "";
+  const at = stats && longSpan(stats) ? fmtShort : fmtClock;
+  const callerHours = stats ? `${at(stats.callers.from)} 到 ${at(stats.callers.to)}` : "";
   const max = useMemo(() => Math.max(1, ...lanes.flatMap((l) => laneFlows(l).map((f) => f.value))), [lanes]);
   const closest = useMemo(() => new Map(Object.entries(details).map(([p, d]) => [p, closestBuckets(d.usage.kind === "ok" ? d.usage.data : null)])), [details]);
 
@@ -133,8 +137,8 @@ export function Board({ ctx, data, stats, statsError, staleAt, statsMissing, vie
     canWrite: ctx.canWrite,
     waiting,
     callerHours,
-    // 「调用方」页没有 15 分钟这一档：到最近的 1 小时；24 小时是它的默认
-    callersRange: range === "24h" ? undefined : "1h",
+    // 「调用方」页的缺省是 24 小时
+    callersRange: rangeParams(chosen, "24h"),
     sub: ctx.sub,
     lanes,
     detail,
@@ -159,36 +163,36 @@ export function Board({ ctx, data, stats, statsError, staleAt, statsMissing, vie
         const r = stopped(pool).find((x) => x.kind === "account" && x.name === id);
         out.push(r ? { id: "restore", label: "恢复这个账户…", key: "U", run: () => start({ type: "restore", pool, row: r }) } : { id: "stop", label: "停用这个账户…", key: "B", danger: true, run: () => start({ type: "stop", pool, kind: "account", name: id }) });
       }
-      out.push({ id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool, q: id, range }) }, copy(id));
+      out.push({ id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool, q: id, ...span }) }, copy(id));
       return out;
     },
     blockActions: (pool, b) => [
       ...(ctx.canWrite ? [{ id: "unblock", label: "解封…", key: "U", run: () => start({ type: "unblock", pool, block: b }) }] : []),
-      { id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool, q: b.value, range }) },
+      { id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool, q: b.value, ...span }) },
       copy(b.value),
     ],
     stoppedActions: (pool, r) => [
       ...(ctx.canWrite ? [{ id: "restore", label: "恢复…", key: "U", run: () => start({ type: "restore", pool, row: r }) }] : []),
-      { id: "requests", label: "看被拦下的请求", key: "R", href: hrefOf("requests", { pool, q: r.name, class: "blocked", range }) },
+      { id: "requests", label: "看被拦下的请求", key: "R", href: hrefOf("requests", { pool, q: r.name, class: "blocked", ...span }) },
       copy(r.name),
     ],
     operationActions: (pool, id) => {
       const r = stopped(pool).find((x) => x.kind === "operation" && x.name === id);
       return [
         ...(ctx.canWrite ? [r ? { id: "restore", label: "恢复这个操作…", key: "U", run: () => start({ type: "restore", pool, row: r }) } : { id: "stop", label: "停用这个操作…", key: "B", danger: true, run: () => start({ type: "stop", pool, kind: "operation", name: id }) }] : []),
-        { id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool, q: id, range }) },
+        { id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool, q: id, ...span }) },
       ];
     },
     backendActions: (lane, id) =>
       lane.pool.kind === "egress"
         ? [
-            { id: "requests", label: "看这个池的请求", key: "R", href: hrefOf("requests", { pool: lane.pool.name, range }) },
-            { id: "errors", label: "看出错的请求", key: "E", href: hrefOf("requests", { pool: lane.pool.name, class: "upstream_error", range }) },
+            { id: "requests", label: "看这个池的请求", key: "R", href: hrefOf("requests", { pool: lane.pool.name, ...span }) },
+            { id: "errors", label: "看出错的请求", key: "E", href: hrefOf("requests", { pool: lane.pool.name, class: "upstream_error", ...span }) },
           ]
         : [
-            ...(ctx.canWrite ? [{ id: "limit", label: "给它加额度规则…", key: "L", href: hrefOf("rule", { pool: lane.pool.name, backend: id, back: hrefOf("overview", { sel: `backend:${lane.pool.name}:${id}`, range }) }) }] : []),
-            { id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool: lane.pool.name, backend: id, range }) },
-            { id: "errors", label: "看出错的请求", key: "E", href: hrefOf("requests", { pool: lane.pool.name, backend: id, class: "upstream_error", range }) },
+            ...(ctx.canWrite ? [{ id: "limit", label: "给它加额度规则…", key: "L", href: hrefOf("rule", { pool: lane.pool.name, backend: id, back: hrefOf("overview", { sel: `backend:${lane.pool.name}:${id}`, ...span }) }) }] : []),
+            { id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool: lane.pool.name, backend: id, ...span }) },
+            { id: "errors", label: "看出错的请求", key: "E", href: hrefOf("requests", { pool: lane.pool.name, backend: id, class: "upstream_error", ...span }) },
           ],
   };
 
@@ -231,7 +235,7 @@ export function Board({ ctx, data, stats, statsError, staleAt, statsMissing, vie
   const picked = sel && "pool" in sel && data.pools.some((p) => p.name === sel.pool) ? sel.pool : "";
   return (
     <>
-      <Verdict pools={data.pools} attention={data.attention} stats={stats} statsError={statsError} range={rangeId} staleAt={staleAt} picked={sel?.type === "pool" ? sel.pool : ""} onPick={(pool) => select({ type: "pool", pool })} />
+      <Verdict pools={data.pools} attention={data.attention} stats={stats} statsError={statsError} range={chosen} staleAt={staleAt} picked={sel?.type === "pool" ? sel.pool : ""} onPick={(pool) => select({ type: "pool", pool })} />
       {act.result}
       <div className={`board-split${sel ? " has-sel" : ""}`}>
         {view === "table" ? <div className="stack">{table}</div> : data.pools.length === 0 ? <p className="empty">池清单是空的。</p> : (
@@ -376,7 +380,7 @@ function LaneRow(props: LaneProps) {
           {lane.callers.map(caller)}
           {lane.known && lane.callers.length === 0 ? <p className="col-none">这段时间没有调用方</p> : null}
           {!lane.known ? <p className="col-none">{api.waiting ? "正在读…" : "没有数据"}</p> : null}
-          {lane.moreCallers > 0 ? <a className="col-more" href={hrefOf("callers", { pool: p, range: api.callersRange })}>另外 {lane.moreCallers} 个</a> : null}
+          {lane.moreCallers > 0 ? <a className="col-more" href={hrefOf("callers", { pool: p, ...api.callersRange })}>另外 {lane.moreCallers} 个</a> : null}
           {zone("unblock", "放回来：解封", "重新让它通过")}
         </div>
 

@@ -1,14 +1,18 @@
-// 封禁标签：左边是正在拦截的，右边（窄屏时在下面）是新增封禁；解封是一个确认框。照 docs/design/console-v2-prototype/Limits.dc.html。
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+// 封禁标签：左边是封禁表（正在拦的和过了期的；能搜、按状态和封禁时间筛、排序、分页），右边（窄屏时在下面）是新增封禁；解封是一个确认框。照 docs/design/console-v2-prototype/Limits.dc.html。
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { addBlock, getBlocks, getStats, removeBlock, type Block, type Failure } from "../../api";
-import { useCallerNames } from "../../names";
-import { hrefOf } from "../../router";
+import { useCallerNames, usePeople } from "../../names";
+import { ANY, RECORD_PRESETS, inWindow, rangeParams, readRange, windowOf, type Range } from "../../range";
+import { hrefOf, updateParams, useParam } from "../../router";
+import { DataTable, TIME_ORDER, columnsOf } from "../../table/DataTable";
+import { useRange } from "../../table/useRange";
+import { useTableState, type Sorts } from "../../table/useTableState";
 import { availability, n0 } from "../overview/traffic";
 import { fmtClock } from "../../time";
 import { lookup } from "../../wording";
 import { classifyWrite, type WriteProblem } from "../../writes";
 import { ExpiredNotice, WriteResult } from "../../writeui";
-import { Badge, Field, LoadError, Loading, Modal, Notice, Person, Segmented, Time, Trunc, ago, fromLocalInput, toLocalInput, until, type Ctx } from "../../ui";
+import { Badge, Chips, Field, Filters, LoadError, Loading, Modal, NoMatch, Notice, Person, SearchBox, Segmented, Time, Trunc, ago, fromLocalInput, toLocalInput, until, type Ctx } from "../../ui";
 
 export const KIND_WORD = { subject: "调用方", tenant: "租户" } as const;
 const WEEK_MS = 7 * 24 * 3600 * 1000;
@@ -58,20 +62,18 @@ export function BlocksTab({ ctx, pool, params }: { ctx: Ctx; pool: string; param
       <LoadError what="封禁表" error={error} onRetry={() => void load()} />
       <div className="split">
         <section aria-labelledby="blocks-h" className="stack">
-          <h2 id="blocks-h">正在拦截的</h2>
+          <h2 id="blocks-h">封禁表</h2>
           {blocks === null && !error ? <Loading label="正在读取封禁表" lines={3} /> : null}
           {blocks === null ? null : blocks.length === 0 ? (
             <p className="empty">{pool} 上没有封禁。</p>
           ) : (
-            <BlockTable pool={pool} blocks={blocks} canWrite={ctx.canWrite} onRemove={setRemoving} />
+            <BlockTable pool={pool} blocks={blocks} params={params} canWrite={ctx.canWrite} onRemove={setRemoving} />
           )}
-          {blocks && blocks.some((b) => !b.expired && Date.now() - new Date(b.at).getTime() > WEEK_MS) ? (
-            <p className="muted">封了超过 7 天的会标出来，提醒回头看一眼还要不要封。</p>
-          ) : null}
+          {blocks?.some(isOld) ? <p className="muted">封了超过 7 天的会标出来，提醒回头看一眼还要不要封。</p> : null}
         </section>
         {ctx.canWrite && settled.current ? (
           <AddForm
-            key={params.toString() + pool}
+            key={["kind", "value", "backend"].map((k) => params.get(k)).join("|") + pool}
             pool={pool}
             blocks={blocks ?? []}
             initial={{ kind: params.get("kind") === "tenant" ? "tenant" : "subject", value: params.get("value") ?? "", backend: params.get("backend") ?? "" }}
@@ -96,81 +98,123 @@ export function BlocksTab({ ctx, pool, params }: { ctx: Ctx; pool: string; param
   );
 }
 
-function BlockTable({ pool, blocks, canWrite, onRemove }: { pool: string; blocks: Block[]; canWrite: boolean; onRemove: (b: Block) => void }) {
+const SORTS: Sorts = { who: "up", at: "down", expires: "up" };
+type StateId = "" | "on" | "old" | "expired";
+const isOld = (b: Block) => !b.expired && Date.now() - new Date(b.at).getTime() > WEEK_MS;
+const inState = (b: Block, s: StateId) => (s === "on" ? !b.expired : s === "old" ? isOld(b) : s === "expired" ? !!b.expired : true);
+const col = columnsOf<Block>();
+
+function BlockTable({ pool, blocks, params, canWrite, onRemove }: { pool: string; blocks: Block[]; params: URLSearchParams; canWrite: boolean; onRemove: (b: Block) => void }) {
   const names = useCallerNames();
+  const { whoIs } = usePeople();
+  const [q, setQ] = useParam("limits", params, "q");
+  const [rawState, setState] = useParam("limits", params, "state");
+  const state: StateId = rawState === "on" || rawState === "old" || rawState === "expired" ? rawState : "";
+  const [range, setRange] = useState(() => readRange(params, RECORD_PRESETS, ANY.id));
+  const pickRange = (r: Range) => {
+    setRange(r);
+    updateParams("limits", rangeParams(r, ANY.id));
+  };
+  const time = useRange({ legend: "封禁时间", name: "block-at", presets: RECORD_PRESETS, value: range, onChange: pickRange, limits: { bounded: false }, shift: false });
+  // 状态按钮上的条数，数的是其余条件都符合的
+  const found = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    const w = windowOf(range, RECORD_PRESETS);
+    return blocks.filter((b) => {
+      if (!inWindow(b.at, w)) return false;
+      const n = b.kind === "subject" ? names.find(b.value) : undefined;
+      return !needle || [b.value, n?.name, n?.tenant_name, b.backend, b.reason, b.by, whoIs(b.by), b.id].some((t) => t?.toLowerCase().includes(needle));
+    });
+  }, [blocks, q, range, names.find, whoIs]);
+  const shown = useMemo(() => found.filter((b) => inState(b, state)), [found, state]);
+  const tableState = useTableState({ page: "limits", params, sorts: SORTS, by: "at", size: 10, resetKey: JSON.stringify([q, state, range]) });
+  const nameOf = names.find;
+  const columns = useMemo(
+    () => col.columns([
+      col.accessor((b) => (b.kind === "subject" ? nameOf(b.value)?.name : undefined) ?? b.value, {
+        id: "who",
+        header: "对象",
+        cell: ({ row: { original: b } }) => {
+          const named = b.kind === "subject" ? nameOf(b.value) : undefined;
+          return (
+            <>
+              {named ? <span className="trunc trunc-lg" title={`${named.name}（编号 ${b.value}）`}>{named.name}</span> : <Trunc value={b.value} size="lg" copy label="对象" />}
+              <span className="cell-sub sub-line">
+                {named ? <Trunc value={b.value} size="sm" copy label="编号" /> : null}
+                <span>{KIND_WORD[b.kind] ?? b.kind}，{b.backend ? `只封后端 ${b.backend}` : "所有后端"}</span>
+              </span>
+            </>
+          );
+        },
+      }),
+      col.accessor("reason", { id: "reason", header: "理由", meta: { className: "wrap", fold: true }, cell: ({ row: { original: b } }) => <span className="lines-2" title={b.reason}>{b.reason || "（没有写）"}</span> }),
+      col.accessor((b) => Date.parse(b.at), {
+        id: "at",
+        header: "谁封的、什么时候",
+        meta: { fold: true, label: "封禁时间", foldLabel: "谁封的", order: TIME_ORDER },
+        cell: ({ row: { original: b } }) => (
+          <>
+            <Person id={b.by} size="md" />
+            <span className="cell-sub"><Time iso={b.at} short />，{ago(b.at)}</span>
+          </>
+        ),
+      }),
+      col.accessor((b) => (b.expires_at ? Date.parse(b.expires_at) : undefined), {
+        id: "expires",
+        header: "状态、到期",
+        meta: { label: "到期时间", order: ["快到期的在前", "晚到期的在前"] },
+        cell: ({ row: { original: b } }) => (
+          <>
+            <span className="badges">
+              {b.expired ? <Badge tone="unknown" icon="–">已过期</Badge> : <Badge tone="alarm">拦截中</Badge>}
+              {isOld(b) ? <Badge tone="warn">超过 7 天</Badge> : null}
+            </span>
+            <span className="cell-sub is-wrap">
+              {b.expired ? <><span className="nw">不再拦截</span>{b.expires_at ? <>，<span className="nw"><Time iso={b.expires_at} short /> 到期</span></> : null}</> : b.expires_at ? <><span className="nw"><Time iso={b.expires_at} short /> 解封</span><span className="nw">（{until(b.expires_at)}）</span></> : "不自动解封"}
+            </span>
+          </>
+        ),
+      }),
+      col.display({
+        id: "do",
+        header: () => <span className="sr-only">能做的</span>,
+        meta: { className: "actions-cell", fold: true },
+        cell: ({ row: { original: b } }) => {
+          const called = (b.kind === "subject" ? nameOf(b.value)?.name : undefined) ?? b.value;
+          return (
+            <span className="row-actions">
+              {b.kind === "subject" ? <a className="link-inline" href={hrefOf("overview", { sel: `caller:${pool}:${b.value}` })}>在图上看<span className="sr-only">：{called}</span></a> : null}
+              <a className="link-inline" href={hrefOf("requests", { pool, q: b.value, class: "blocked", range: "24h" })} title="在请求页看它最近 24 小时被拦下的">看请求<span className="sr-only">：{called} 被拦下的</span></a>
+              {canWrite ? <button type="button" className="btn btn-sm" onClick={() => onRemove(b)}>解封…</button> : null}
+            </span>
+          );
+        },
+      }),
+    ]),
+    [nameOf, pool, canWrite, onRemove],
+  );
+  const count = (s: StateId) => found.filter((b) => inState(b, s)).length;
   return (
-    <div className="panel panel-flush table-wrap">
-      <table>
-        <caption className="sr-only">封禁表</caption>
-        <thead>
-          <tr>
-            <th scope="col">对象</th>
-            <th scope="col">理由（谁 · 时间）</th>
-            <th scope="col">到期</th>
-            <th scope="col">状态</th>
-            {canWrite ? (
-              <th scope="col" className="actions-cell">
-                <span className="sr-only">解封</span>
-              </th>
-            ) : null}
-          </tr>
-        </thead>
-        <tbody>
-          {blocks.map((b) => {
-            const stale = !b.expired && Date.now() - new Date(b.at).getTime() > WEEK_MS;
-            const named = b.kind === "subject" ? names.find(b.value) : undefined;
-            return (
-              <tr key={b.id} className={b.expired ? "dim" : undefined}>
-                <td>
-                  {named ? (
-                    <>
-                      <span className="clip-fill" title={`${named.name}（编号 ${b.value}）`}>{named.name}</span>
-                      <span className="cell-sub"><Trunc value={b.value} size="md" copy label="编号" /></span>
-                    </>
-                  ) : (
-                    <Trunc value={b.value} size="md" copy label="对象" />
-                  )}
-                  <span className="cell-sub">{KIND_WORD[b.kind] ?? b.kind} · {b.backend ? `只封后端 ${b.backend}` : "所有后端"}</span>
-                  <span className="cell-sub cell-links">
-                    <a className="link-inline" href={hrefOf("requests", { pool, q: b.value, class: "blocked", range: "24h" })}>被拦下的请求<span className="sr-only">：{named?.name ?? b.value}</span></a>
-                    {b.kind === "subject" ? <a className="link-inline" href={hrefOf("overview", { sel: `caller:${pool}:${b.value}` })}>在图上看<span className="sr-only">：{named?.name ?? b.value}</span></a> : null}
-                  </span>
-                </td>
-                <td>
-                  <Trunc value={b.reason} size="md" />
-                  <span className="cell-sub">
-                    <span className="cell">
-                      <Person id={b.by} size="sm" /> · <Time iso={b.at} short />
-                    </span>
-                  </span>
-                </td>
-                <td>
-                  {b.expires_at ? (
-                    <>
-                      {until(b.expires_at)}
-                      <span className="cell-sub"><Time iso={b.expires_at} short /></span>
-                    </>
-                  ) : (
-                    "不自动解封"
-                  )}
-                </td>
-                <td>
-                  {b.expired ? <Badge tone="unknown">已过期</Badge> : <Badge tone="alarm">拦截中</Badge>}
-                  {b.expired ? <span className="cell-sub">不再拦截</span> : stale ? <span className="cell-sub"><Badge tone="warn">超过 7 天</Badge></span> : null}
-                </td>
-                {canWrite ? (
-                  <td className="actions-cell">
-                    <button type="button" className="btn btn-sm" onClick={() => onRemove(b)}>
-                      解封…
-                    </button>
-                  </td>
-                ) : null}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <Filters label="封禁筛选" below={time.row}>
+        <SearchBox value={q} onChange={setQ} placeholder="名字、编号、后端、理由、谁封的" />
+        {time.picker}
+      </Filters>
+      <Chips
+        label="状态"
+        id="block-state"
+        value={state}
+        onChange={setState}
+        options={[{ id: "", label: "全部", count: count("") }, { id: "on", label: "拦截中", count: count("on") }, { id: "old", label: "超过 7 天", count: count("old") }, { id: "expired", label: "已过期", count: count("expired") }]}
+      />
+      {shown.length === 0 ? (
+        <NoMatch onClear={() => { setQ(""); setState(""); pickRange({ id: ANY.id, from: "", to: "" }); }}>没有符合条件的封禁。</NoMatch>
+      ) : (
+        <div className="panel panel-flush">
+          <DataTable label="封禁" caption="封禁表" className="blocks" columns={columns} data={shown} rowId={(b) => b.id} state={tableState} rowProps={(b) => ({ className: b.expired ? "dim" : undefined, "data-block-id": b.id })} />
+        </div>
+      )}
+    </>
   );
 }
 

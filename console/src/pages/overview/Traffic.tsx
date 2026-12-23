@@ -1,26 +1,33 @@
 // 总览上的流量数字（ADR-0032 工作包 3 的页面）：时间范围、四个数、每分钟请求量的图、调用最多的调用方。
 // 数据来自 GET /v1/stats（gateway-logd 落盘的计数）：没有数据时写「没有数据」和原因，不写 0；真的 0 就是 0。
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import type { StatsReport } from "../../api";
 import { hrefOf } from "../../router";
 import { useCallerNames } from "../../names";
 import { Loading, LoadError, Notice, Time, fmtClock, fmtShort } from "../../ui";
-import { availability, barTitle, barsOf, blockedLine, dataUntil, gapRuns, granularityText, missingMinutes, n0, niceMax, nothingCame, pct, RANGE_TEXT, ticksOf, type Bar, type RangeId } from "./traffic";
+import { availability, barTitle, barsOf, blockedLine, dataUntil, gapRuns, granularityText, missingMinutes, n0, niceMax, nothingCame, pct, longSpan, spanText, ticksOf, type Bar } from "./traffic";
+import { H24, rangeParams, type Range } from "../../range";
+import { DataTable, TIME_ORDER, columnsOf } from "../../table/DataTable";
+import { PLAIN, useTableState, type Sorts } from "../../table/useTableState";
 import { useStats, type StatsState } from "./useStats";
+
+const DAY: Range = { id: H24.id, from: "", to: "" };
 
 // 图上选中了东西，这里就只算那个池（多于一个池时），也能改回所有池合计。
 // 一个请求也没有的时候不摆一排 0：说一句，再往前看 24 小时。
-export function Traffic({ all, pool, count, range, round }: { all: StatsState & { retry: () => void }; pool: string; count: number; range: RangeId; round: number }) {
+export function Traffic({ all, pool, count, params, range, round }: { all: StatsState & { retry: () => void }; pool: string; count: number; params: URLSearchParams; range: Range; round: number }) {
   const [together, setTogether] = useState(""); // 选着这个池、但要看合计
   const picked = count > 1 ? pool : "";
   const scope = picked && together !== picked ? picked : "";
   const own = useStats(scope ? { pool: scope, range } : null, round);
   const { stats, error, retry } = scope ? own : all;
   const quiet = !!stats && nothingCame(stats);
-  const day = useStats(quiet && range !== "24h" ? { pool: scope || undefined, range: "24h" } : null, round);
+  // 只有看最近一小会儿的时候才往前看：24 小时、7 天、自己选的那一段没有就是没有
+  const short = range.id === "15m" || range.id === "1h";
+  const day = useStats(quiet && short ? { pool: scope || undefined, range: DAY } : null, round);
   // 换池、换范围、往前看 24 小时的时候，读到之前留着上一份（变淡）：下面不会先塌下去再撑开
   const body = quiet ? (day.stats && !nothingCame(day.stats) ? day.stats : null) : stats;
-  const pending = (!stats && !error) || (quiet && range !== "24h" && !day.stats && !day.error);
+  const pending = (!stats && !error) || (quiet && short && !day.stats && !day.error);
   const last = useRef<{ s: StatsReport; pool: string } | null>(null);
   if (!pending) last.current = body && { s: body, pool: scope };
   const view = last.current;
@@ -47,17 +54,17 @@ export function Traffic({ all, pool, count, range, round }: { all: StatsState & 
       {error && stats ? <p className="muted" role="status">流量数字这一次没刷新成功，下面是上一次读到的。<button type="button" className="btn btn-link" onClick={retry}>重试</button></p> : null}
       {quiet ? (
         <p className="traffic-none">
-          <strong>{RANGE_TEXT[range]}没有请求</strong>
-          <span>日志收集一直在跑，不是漏记。{body ? "下面是过去 24 小时的。" : range === "24h" ? "" : day.stats ? "过去 24 小时也没有。" : day.error ? "过去 24 小时的没有读到。" : ""}</span>
+          <strong>{spanText(range)}没有请求</strong>
+          <span>日志收集一直在跑，不是漏记。{body ? "下面是过去 24 小时的。" : !short ? "" : day.stats ? "过去 24 小时也没有。" : day.error ? "过去 24 小时的没有读到。" : ""}</span>
         </p>
       ) : null}
       {pending && !view ? <Loading label="正在读取流量数字" lines={3} /> : null}
-      {view ? <div className={`stack${pending ? " is-old" : ""}`} aria-busy={pending || undefined}><Body s={view.s} pool={view.pool} /></div> : null}
+      {view ? <div className={`stack${pending ? " is-old" : ""}`} aria-busy={pending || undefined}><Body s={view.s} pool={view.pool} params={params} range={quiet ? DAY : range} /></div> : null}
     </section>
   );
 }
 
-function Body({ s, pool }: { s: StatsReport; pool: string }) {
+function Body({ s, pool, params, range }: { s: StatsReport; pool: string; params: URLSearchParams; range: Range }) {
   const avail = availability(s);
   const bars = barsOf(s);
   const missing = missingMinutes(bars);
@@ -76,8 +83,8 @@ function Body({ s, pool }: { s: StatsReport; pool: string }) {
         </p>
       ) : null}
       <div className="traffic-split">
-        <Chart s={s} bars={bars} />
-        <Callers s={s} pool={pool} />
+        <Chart s={s} bars={bars} params={params} />
+        <Callers s={s} pool={pool} range={range} />
       </div>
     </>
   );
@@ -119,15 +126,17 @@ function Kpis({ s, avail, reason }: { s: StatsReport; avail: boolean; reason: st
   );
 }
 
-function Chart({ s, bars }: { s: StatsReport; bars: Bar[] }) {
+function Chart({ s, bars, params }: { s: StatsReport; bars: Bar[]; params: URLSearchParams }) {
   const patternId = useId().replace(/:/g, "");
   const n = bars.length;
   const max = niceMax(Math.max(1, ...bars.map((b) => (b.requests ?? 0))));
   const H = 100;
+  const dated = longSpan(s);
   const gaps = gapRuns(bars);
   const anyData = bars.some((b) => b.requests !== null);
   const label = `${granularityText(s.granularity_seconds)}的请求量柱状图，共 ${n} 根柱${gaps.length ? `，其中有 ${gaps.length} 段没有数据` : ""}；数字在下面的表格里`;
   const ticks = ticksOf(max);
+  const table = useTableState({ page: "overview", params, sorts: BAR_SORTS, by: "at", prefix: "chart_", resetKey: s.granularity_seconds + (dated ? "d" : "") });
   const times = n > 0 ? [0, 1, 2, 3].map((k) => bars[Math.min(n - 1, Math.round(((n - 1) * k) / 3))]) : [];
   return (
     <section className="panel chart" aria-labelledby="chart-h">
@@ -158,18 +167,18 @@ function Chart({ s, bars }: { s: StatsReport; bars: Bar[] }) {
             if (b.gap) {
               return (
                 <g key={key}>
-                  <title>{barTitle(b)}</title>
+                  <title>{barTitle(b, dated)}</title>
                   <rect className="bar-gap" x={x - 1} y={0} width={10} height={H} fill={`url(#${patternId})`} />
                 </g>
               );
             }
-            if (b.requests === null) return <g key={key}><title>{barTitle(b)}</title></g>;
+            if (b.requests === null) return <g key={key}><title>{barTitle(b, dated)}</title></g>;
             const okH = (b.ok / max) * H;
             const otherH = (b.other / max) * H;
             const cls = b.settled ? "" : " bar-pending";
             return (
               <g key={key}>
-                <title>{barTitle(b)}</title>
+                <title>{barTitle(b, dated)}</title>
                 {b.requests === 0 ? <rect className="bar-zero" x={x} y={H - 0.8} width={8} height={0.8} /> : null}
                 {b.ok > 0 ? <rect className={`bar-ok${cls}`} x={x} y={H - okH} width={8} height={okH} /> : null}
                 {b.other > 0 ? <rect className={`bar-other${cls}`} x={x} y={H - okH - otherH} width={8} height={otherH} /> : null}
@@ -179,7 +188,7 @@ function Chart({ s, bars }: { s: StatsReport; bars: Bar[] }) {
         </svg>
       </div>
       <div className="chart-x" aria-hidden="true">
-        {times.map((b, i) => <span key={i}>{fmtClock(b.at)}</span>)}
+        {times.map((b, i) => <span key={i}>{dated ? fmtShort(b.at) : fmtClock(b.at)}</span>)}
       </div>
       {gaps.length > 0 ? (
         <ul className="chart-gaps" aria-label="没有数据的时间段">
@@ -191,45 +200,55 @@ function Chart({ s, bars }: { s: StatsReport; bars: Bar[] }) {
       {!anyData ? <p className="muted">这段时间一个点也没有数据。</p> : null}
       <details className="tech chart-table">
         <summary>看成表格</summary>
-        <div className="table-wrap chart-table-wrap">
-          <table>
-            <caption className="sr-only">{granularityText(s.granularity_seconds)}的请求量</caption>
-            <thead>
-              <tr>
-                <th scope="col">从</th>
-                <th scope="col" className="num">请求</th>
-                <th scope="col" className="num">成功</th>
-                <th scope="col" className="num">其余</th>
-                <th scope="col">说明</th>
-              </tr>
-            </thead>
-            <tbody>
-              {bars.map((b) => (
-                <tr key={b.at}>
-                  <td className="nw"><Time iso={b.at} short /></td>
-                  <td className="num">{b.requests === null ? "没有数据" : n0(b.requests)}</td>
-                  <td className="num">{b.requests === null ? "—" : n0(b.ok)}</td>
-                  <td className="num">{b.requests === null ? "—" : n0(b.other)}</td>
-                  <td>{b.gap ? "日志收集没在听" : b.justNow ? "刚过去，还没有算出来" : [b.settled ? "" : "还会变", b.partial ? "没有听满" : ""].filter(Boolean).join("，")}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable label="请求量" caption={`${granularityText(s.granularity_seconds)}的请求量`} columns={BAR_COLUMNS} data={bars} rowId={(b) => b.at} state={table} sticky={false} />
       </details>
     </section>
   );
 }
 
-function Callers({ s, pool }: { s: StatsReport; pool: string }) {
+type StatsCaller = StatsReport["callers"]["items"][number];
+const BAR_SORTS: Sorts = { at: "up", requests: "down", ok: "down", other: "down" };
+const barCol = columnsOf<Bar>();
+const BAR_COLUMNS = barCol.columns([
+  barCol.accessor((b) => Date.parse(b.at), { id: "at", header: "从", meta: { className: "nw", label: "时间", order: TIME_ORDER }, cell: ({ row }) => <Time iso={row.original.at} short /> }),
+  barCol.accessor((b) => b.requests ?? undefined, { id: "requests", header: "请求", meta: { num: true }, cell: ({ row: { original: b } }) => (b.requests === null ? "没有数据" : n0(b.requests)) }),
+  barCol.accessor((b) => (b.requests === null ? undefined : b.ok), { id: "ok", header: "成功", meta: { num: true }, cell: ({ row: { original: b } }) => (b.requests === null ? "—" : n0(b.ok)) }),
+  barCol.accessor((b) => (b.requests === null ? undefined : b.other), { id: "other", header: "其余", meta: { num: true }, cell: ({ row: { original: b } }) => (b.requests === null ? "—" : n0(b.other)) }),
+  barCol.display({ id: "note", header: "说明", meta: { fold: true }, cell: ({ row: { original: b } }) => (b.gap ? "日志收集没在听" : b.justNow ? "刚过去，还没有算出来" : [b.settled ? "" : "还会变", b.partial ? "没有听满" : ""].filter(Boolean).join("，")) }),
+]);
+
+function Callers({ s, pool, range }: { s: StatsReport; pool: string; range: Range }) {
   const c = s.callers;
   const down = !availability(s).ok;
-  const items = down ? [] : c.items.slice(0, 5);
-  const route = (pool: string, id: string) => hrefOf("requests", { pool, q: id });
+  const items = useMemo(() => (down ? [] : c.items.slice(0, 5)), [down, c.items]);
   // 名字只对入口池的调用方（subject）有：出站池的是账户，不在名单里
   const names = useCallerNames();
-  const kindOf = (pool: string) => s.pools.find((p) => p.name === pool)?.kind;
-  const nameOf = (i: { pool: string; id: string | null }) => (kindOf(i.pool) === "ingress" ? names.find(i.id) : undefined);
+  const find = names.find;
+  const columns = useMemo(() => {
+    const kindOf = (pool: string) => s.pools.find((p) => p.name === pool)?.kind;
+    const nameOf = (i: { pool: string; id: string | null }) => (kindOf(i.pool) === "ingress" ? find(i.id) : undefined);
+    const col = columnsOf<StatsCaller>();
+    return col.columns([
+      col.display({
+        id: "caller",
+        header: "调用方",
+        cell: ({ row: { original: i } }) => (
+          <>
+            {i.id === null ? (
+              <span title="令牌里没有调用方，或判定行里没有账户">没有调用方</span>
+            ) : (
+              <a href={hrefOf("requests", { pool: i.pool, q: i.id, ...rangeParams(range, "1h") })} className="clip-fill caller-link" title={nameOf(i) ? `在请求页查 ${nameOf(i)!.name}（编号 ${i.id}）` : `在请求页查 ${i.id}`}>{nameOf(i)?.name ?? i.id}</a>
+            )}
+            {pool ? null : <span className="cell-sub">{i.pool}</span>}
+            {nameOf(i) ? <span className="cell-sub">编号 <span className="trunc trunc-sm" title={i.id ?? undefined}>{i.id}</span></span> : null}
+            {i.subject && i.subject !== i.id ? <span className="cell-sub">发起：{i.subject}</span> : null}
+          </>
+        ),
+      }),
+      col.display({ id: "requests", header: "请求", meta: { num: true }, cell: ({ row }) => n0(row.original.requests) }),
+      col.display({ id: "denied", header: "被拦下", meta: { num: true }, cell: ({ row }) => n0(row.original.denied) }),
+    ]);
+  }, [s.pools, find, pool, range]);
   return (
     <section className="panel panel-flush" aria-labelledby="callers-h">
       <div className="panel-title">
@@ -239,40 +258,11 @@ function Callers({ s, pool }: { s: StatsReport; pool: string }) {
       {items.length === 0 ? (
         <p className="panel-note muted">{down || s.summary.requests === null ? "没有数据。" : "这段时间没有调用方。"}</p>
       ) : (
-        <div className="table-wrap">
-          <table>
-            <caption className="sr-only">调用最多的前五个调用方</caption>
-            <thead>
-              <tr>
-                <th scope="col">调用方</th>
-                <th scope="col" className="num">请求</th>
-                <th scope="col" className="num">被拦下</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((i) => (
-                <tr key={i.pool + (i.id ?? "")}>
-                  <td>
-                    {i.id === null ? (
-                      <span title="令牌里没有调用方，或判定行里没有账户">没有调用方</span>
-                    ) : (
-                      <a href={route(i.pool, i.id)} className="clip-fill caller-link" title={nameOf(i) ? `在请求页查 ${nameOf(i)!.name}（编号 ${i.id}）` : `在请求页查 ${i.id}`}>{nameOf(i)?.name ?? i.id}</a>
-                    )}
-                    {pool ? null : <span className="cell-sub">{i.pool}</span>}
-                    {nameOf(i) ? <span className="cell-sub">编号 <span className="trunc trunc-sm" title={i.id ?? undefined}>{i.id}</span></span> : null}
-                    {i.subject && i.subject !== i.id ? <span className="cell-sub">发起：{i.subject}</span> : null}
-                  </td>
-                  <td className="num">{n0(i.requests)}</td>
-                  <td className="num">{n0(i.denied)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable label="调用最多的调用方" caption="调用最多的前五个调用方" columns={columns} data={items} rowId={(i) => i.pool + (i.id ?? "")} state={PLAIN} sticky={false} />
       )}
       <div className="panel-note callers-foot muted">
         {!down && c.other && c.other.requests > 0 ? <p>其余调用方共 {n0(c.other.requests)} 个请求（被拦下 {n0(c.other.denied)}）：每小时超过上限的部分并在一起，累计 {n0(c.other.merged_callers)} 个。</p> : null}
-        {!down && (c.truncated || c.items.length > 5) ? <p>另有调用方没有列出。</p> : null}
+        {!down && (c.truncated || c.items.length > 5) ? <p>这里只列前五个，<a className="link-inline" href={hrefOf("callers", { pool: pool || undefined, ...rangeParams(range, "24h") })}>在「调用方」页看全部</a>。</p> : null}
         <p>名字来自调用方名单，名单里没有的显示编号（去「调用方」页看名单的状态）。{c.changing ? "最近一个小时还没过完，会变。" : ""}</p>
       </div>
     </section>

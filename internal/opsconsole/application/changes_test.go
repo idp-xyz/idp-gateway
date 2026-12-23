@@ -3,6 +3,7 @@ package application_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -336,7 +337,7 @@ func TestEventsAreNewestFirstAndBounded(t *testing.T) {
 			t.Fatalf("records over the limit: %d", len(got.Records))
 		}
 	}
-	for _, bad := range []int{-1, 201} {
+	for _, bad := range []int{-1, 501} {
 		if _, err := e.svc.Changes(context.Background(), application.ChangesQuery{Limit: bad}); err == nil {
 			t.Errorf("limit %d accepted", bad)
 		}
@@ -348,31 +349,122 @@ func TestEventsAreNewestFirstAndBounded(t *testing.T) {
 	}
 }
 
-// 两边各只读了末尾一段：落在读到范围边上、说不准另一行在不在的事件不给，也不把它们标成「不是经控制台改的」。
-func TestEventsAtTheEdgeOfWhatWasReadAreNotMisreported(t *testing.T) {
+// 限流服务一次最多给 200 行：更早的改动只剩控制台那一行。它照样给（它确实是经控制台改的），应答里写明限流服务只读到哪里。
+func TestAChangeOlderThanWhatTheLimiterGivesIsStillListed(t *testing.T) {
 	e := newEnv(t, ingressPools("ingress")...)
-	// Limit=2：控制台读到 blk-3 与 blk-2 两行；限流服务读到 blk-3 与一行在 902 秒的 blk-X，它的控制台那一行（895 秒）在读到的范围之外；
-	// blk-2 的限流服务那一行（900 秒）被限流服务的 Limit 挡在外面。
-	e.setup(
-		[]map[string]any{blockAddConsole(1000.2, "blk-3"), blockAddConsole(900.2, "blk-2")},
-		map[string][]map[string]any{"ingress": {blockAddLimiter(1000, "blk-3"), blockAddLimiter(902, "blk-X"), blockAddLimiter(900, "blk-2")}},
-	)
-	got := e.changes(t, application.ChangesQuery{Limit: 2})
-	if len(got.Events) != 1 || got.Events[0].ConsoleRecord["ref"] != "blk-3" || got.Events[0].LimiterRecord == nil {
-		t.Fatalf("only the paired event is certain: %+v", got.Events)
+	var consoleRows, limiterRows []map[string]any
+	for i := 230; i >= 1; i-- {
+		id := fmt.Sprintf("blk-%d", i)
+		consoleRows = append(consoleRows, blockAddConsole(float64(i*100)+0.2, id))
+		limiterRows = append(limiterRows, blockAddLimiter(float64(i*100), id))
 	}
-	// 读得全的时候（Limit 够大）：blk-X 是不是经控制台改的也是没有控制台那一行，照实标；blk-2 对上了。
-	got = e.changes(t, application.ChangesQuery{Limit: 10})
-	var viaConsole, notVia int
-	for _, ev := range got.Events {
-		if ev.ViaConsole {
-			viaConsole++
-		} else {
-			notVia++
+	e.setup(consoleRows, map[string][]map[string]any{"ingress": limiterRows})
+	got := e.changes(t, application.ChangesQuery{Limit: 200, Offset: 199})
+	if got.Total != 230 || len(got.Events) != 31 {
+		t.Fatalf("total %d, %d events", got.Total, len(got.Events))
+	}
+	if first, second := got.Events[0], got.Events[1]; first.LimiterRecord == nil || second.LimiterRecord != nil || !second.ViaConsole || second.Before != nil || second.After != nil {
+		t.Fatalf("the 200th has both rows, the 201st only the console's: %+v / %+v", first, second)
+	}
+	want := []application.CutShort{{Source: "limiter", Pool: "ingress", Before: t0.Add(31 * 100 * time.Second).UTC()}}
+	if !reflect.DeepEqual(got.CutShort, want) {
+		t.Fatalf("cut short %+v, want %+v", got.CutShort, want)
+	}
+	// 查的时间段够不到没读的那一段：不提。
+	if got := e.changes(t, application.ChangesQuery{Since: t0.Add(31 * 100 * time.Second)}); len(got.CutShort) != 0 || got.Total != 200 {
+		t.Fatalf("total %d, cut short %+v", got.Total, got.CutShort)
+	}
+}
+
+// 控制台的审计也只读末尾一段。限流服务的一行早于它的，说不准是不是经控制台改的：不给，也不标成「不是经控制台改的」。
+func TestALimiterRowOlderThanTheAuditReadIsNotMisreported(t *testing.T) {
+	e := newEnv(t, ingressPools("ingress")...)
+	const depth = 4000
+	var consoleRows []map[string]any
+	for i := depth + 5; i >= 1; i-- {
+		consoleRows = append(consoleRows, blockAddConsole(float64(i*100)+0.2, fmt.Sprintf("blk-%d", i)))
+	}
+	// 读到的最旧一行是 i=6（600.2 秒）；300 秒的那一行控制台其实有，在读到的范围之外；605 秒的离边上不到 10 秒，也说不准
+	e.setup(consoleRows, map[string][]map[string]any{"ingress": {blockAddLimiter(100_000.5, "elsewhere"), blockAddLimiter(605, "near"), blockAddLimiter(300, "blk-3")}})
+	got := e.changes(t, application.ChangesQuery{Source: "limiter"})
+	if got.Total != 1 || got.Events[0].ViaConsole || got.Events[0].Target != "subject:x" || got.Events[0].Time != at(100_000.5) {
+		t.Fatalf("only the certain one: %+v", got.Events)
+	}
+	if len(got.CutShort) != 1 || got.CutShort[0].Source != "console" || !got.CutShort[0].Before.Equal(t0.Add(600*time.Second+200*time.Millisecond)) {
+		t.Fatalf("%+v", got.CutShort)
+	}
+	if all := e.changes(t, application.ChangesQuery{}); all.Total != depth+1 {
+		t.Fatalf("total %d", all.Total)
+	}
+}
+
+// 时间段：起点算在里面，终点不算；按事件的时间挑，边上的一件事不会被切成半件。
+func TestARangePicksEventsByTheirTime(t *testing.T) {
+	e := newEnv(t, ingressPools("ingress")...)
+	e.setup(
+		[]map[string]any{blockAddConsole(300.4, "blk-3"), blockAddConsole(200.4, "blk-2"), blockAddConsole(100.4, "blk-1")},
+		map[string][]map[string]any{"ingress": {blockAddLimiter(300, "blk-3"), blockAddLimiter(200, "blk-2"), blockAddLimiter(100, "blk-1")}},
+	)
+	sec := func(s float64) time.Time { return t0.Add(time.Duration(s * float64(time.Second))) }
+	refs := func(q application.ChangesQuery) (out []string) {
+		for _, ev := range e.changes(t, q).Events {
+			if ev.LimiterRecord == nil {
+				t.Errorf("%+v: %v lost its other half", q, ev.ConsoleRecord["ref"])
+			}
+			out = append(out, ev.ConsoleRecord["ref"].(string))
+		}
+		return out
+	}
+	for _, c := range []struct {
+		q    application.ChangesQuery
+		want []string
+	}{
+		{application.ChangesQuery{Since: sec(200.4)}, []string{"blk-3", "blk-2"}},
+		{application.ChangesQuery{Until: sec(200.4)}, []string{"blk-1"}},
+		{application.ChangesQuery{Since: sec(200.4), Until: sec(300.4)}, []string{"blk-2"}},
+		// 起点落在限流服务那行与控制台那行之间：这件事的时间是控制台那行的，两行都在
+		{application.ChangesQuery{Since: sec(200.2), Until: sec(200.5)}, []string{"blk-2"}},
+		{application.ChangesQuery{Since: sec(400)}, nil},
+	} {
+		if got := refs(c.q); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%v to %v: %v, want %v", c.q.Since, c.q.Until, got, c.want)
 		}
 	}
-	if len(got.Events) != 3 || viaConsole != 2 || notVia != 1 {
-		t.Fatalf("%d events, %d via the console", len(got.Events), viaConsole)
+	for _, bad := range []application.ChangesQuery{{Since: sec(2), Until: sec(1)}, {Since: sec(1), Until: sec(1)}, {Offset: -1}} {
+		if _, err := e.svc.Changes(context.Background(), bad); !errors.Is(err, application.ErrBadRequest) {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+}
+
+// 接着往更早处读：拿应答里的 until 和已经读到的条数，新来的改动不会把后面的挤动，拼起来与一次读完的一样。
+func TestPagesAddUpEvenWhenANewChangeArrivesBetweenThem(t *testing.T) {
+	e := newEnv(t, ingressPools("ingress")...)
+	var consoleRows []map[string]any
+	for i := 7; i >= 1; i-- {
+		consoleRows = append(consoleRows, blockAddConsole(float64(i), fmt.Sprintf("blk-%d", i)))
+	}
+	e.setup(consoleRows, map[string][]map[string]any{"ingress": {}})
+	first := e.changes(t, application.ChangesQuery{Limit: 3})
+	if first.Total != 7 || len(first.Events) != 3 || !first.Until.After(t0.Add(7*time.Second)) {
+		t.Fatalf("total %d, %d events, until %v", first.Total, len(first.Events), first.Until)
+	}
+	e.journal.rows = append([]map[string]any{blockAddConsole(3600, "newer")}, consoleRows...)
+	seen := first.Events
+	for len(seen) < first.Total {
+		next := e.changes(t, application.ChangesQuery{Limit: 3, Until: first.Until, Offset: len(seen)})
+		if next.Total != 7 || len(next.Events) == 0 {
+			t.Fatalf("total %d, %d events at offset %d", next.Total, len(next.Events), len(seen))
+		}
+		seen = append(seen, next.Events...)
+	}
+	for i, ev := range seen {
+		if want := fmt.Sprintf("blk-%d", 7-i); ev.ConsoleRecord["ref"] != want {
+			t.Errorf("row %d is %v, want %s", i, ev.ConsoleRecord["ref"], want)
+		}
+	}
+	if past := e.changes(t, application.ChangesQuery{Offset: 99}); past.Events == nil || len(past.Events) != 0 || past.Total != 8 {
+		t.Fatalf("past the end: %#v, total %d", past.Events, past.Total)
 	}
 }
 

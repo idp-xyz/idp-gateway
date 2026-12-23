@@ -245,6 +245,7 @@ class ConsoleStubFixtures(unittest.TestCase):
         for rows, field in ((raw_console, "console_record"), (raw_limiter, "limiter_record")):
             for row in rows:
                 self.assertEqual(sum(1 for e in events if e[field] == row), 1, row)
+        self.assertEqual(FIXTURES["get"]["/v1/changes"]["total"], len(events))
         # newest first
         times = [e["time"] for e in events]
         self.assertEqual(times, sorted(times, reverse=True))

@@ -19,7 +19,7 @@ test("ingress (published by hand): the routes in use, with the variable noted; t
   const routes = page.locator("[data-block=routes]");
   await expect(routes.getByRole("heading", { name: "路由" })).toBeVisible();
   await expect(routes.locator("tbody tr")).toHaveCount(12);
-  await expect(routes.getByRole("columnheader")).toHaveText(["名字", "方法", "路径", "后端", "超时"]);
+  await expect(routes.getByRole("columnheader")).toHaveText([/^名字/, /^方法/, /^路径/, /^后端/, /^超时/]);
   await expect(routes).toContainText("变量名没有记在快照里");
   const detail = routes.locator("[data-route=public-shipment-item-get]");
   await expect(detail).toContainText("GET");

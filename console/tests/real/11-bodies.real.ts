@@ -103,7 +103,7 @@ test("reveal: an operator sees the whole body and the real journal gets one line
   // 修改记录页里看得到，是自己的一种
   await visit(s, "/changes?kind=reveal");
   await waitContent(page, "changes");
-  await expect(page.locator("li.event").first()).toContainText("的请求正文（显示完整）");
+  await expect(page.locator("tr.event").first()).toContainText("的请求正文（显示完整）");
   // 查看者：403，没有审计行，没有正文
   const v = await begin(page, context, "viewer");
   const r = await page.request.post(`/ops/v1/requests/body/reveal`, { data: { pool: "ingress", ts, req_id: ID_OK, side: "req" }, headers: { Origin: new URL(page.url()).origin } });

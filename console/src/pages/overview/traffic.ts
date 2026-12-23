@@ -2,16 +2,13 @@
 // 规矩（ADR-0032 决策 16 与工作包 3 的后端）：「没有数据」与 0 是两样东西；没有格子的点是 null；日志收集没在跑时，数字写「没有数据」和原因。
 import type { StatsReport } from "../../api";
 import { lookup } from "../../wording";
-import { ago, fmtClock } from "../../time";
+import { TRAFFIC_PRESETS, rangeText, type Range } from "../../range";
+import { ago, fmtClock, fmtShort } from "../../time";
 
-export type RangeId = "15m" | "1h" | "24h";
-export const RANGES: { id: RangeId; label: string; ms: number }[] = [
-  { id: "15m", label: "15 分钟", ms: 15 * 60_000 },
-  { id: "1h", label: "1 小时", ms: 3600_000 },
-  { id: "24h", label: "24 小时", ms: 24 * 3600_000 },
-];
-export const RANGE_TEXT: Record<RangeId, string> = { "15m": "过去 15 分钟", "1h": "过去 1 小时", "24h": "过去 24 小时" };
-export const rangeOf = (raw: string | null): RangeId => (RANGES.some((r) => r.id === raw) ? (raw as RangeId) : "1h");
+// 总览上缺省看多久；写在地址里时不写它
+export const TRAFFIC_DEFAULT = "1h";
+// 写成话：过去 1 小时、12-21 09:00 到 12-22 18:00。这里说「过去」，因为后面跟的是已经发生的数
+export const spanText = (r: Range): string => rangeText(r, TRAFFIC_PRESETS).replace(/^最近/, "过去");
 
 // 这些数能不能当数用。alive 为假（日志收集没在跑）或者范围里一个格子也没有，都是「没有数据」，并说为什么。
 export type Availability = { ok: true } | { ok: false; reason: string };
@@ -52,12 +49,12 @@ export function blockedLine(s: StatsReport): string {
   return shown.join(" · ");
 }
 
-// 图：柱子的高度取整的上限。只取 1、2、4、10、20、40、100……：一半也是整数，刻度（0、一半、上限）不会重复也不会是小数；
+// 图：柱子的高度取整的上限。只取 1、2、4、6、8、10、20、30、40、60……：一半也是整数，刻度（0、一半、上限）不会重复也不会是小数；
 // 上限是 1 时只有 0 和 1 两个刻度。
 export function niceMax(v: number): number {
   if (v <= 1) return 1;
   const pow = 10 ** Math.floor(Math.log10(v));
-  for (const m of [1, 2, 4, 10]) if (m * pow >= v && m * pow >= 2) return m * pow;
+  for (const m of [1, 2, 3, 4, 6, 8, 10]) if (m * pow >= v && (m * pow) % 2 === 0) return m * pow;
   return 10 * pow;
 }
 export const ticksOf = (max: number): number[] => (max <= 1 ? [1, 0] : [max, max / 2, 0]);
@@ -89,8 +86,11 @@ export function gapRuns(bars: Bar[]): { from: string; to: string }[] {
   return runs;
 }
 
-export const barTitle = (b: Bar): string => {
-  const start = fmtClock(b.at);
+// 范围长过一天，钟点前面要带日期，不然分不出是哪一天的
+export const longSpan = (s: StatsReport): boolean => Date.parse(s.to) - Date.parse(s.from) > 24 * 3600_000 + 120_000;
+
+export const barTitle = (b: Bar, dated = false): string => {
+  const start = dated ? fmtShort(b.at) : fmtClock(b.at);
   const len = b.seconds >= 3600 ? `${b.seconds / 3600} 小时` : b.seconds === 60 ? "1 分钟" : `${b.seconds / 60} 分钟`;
   if (b.gap) return `${start} 起 ${len}：没有数据（日志收集没在听）`;
   if (b.requests === null) return `${start} 起 ${len}：还没有算出来`;
@@ -104,12 +104,12 @@ export const missingMinutes = (bars: Bar[]): number => Math.round(bars.filter((b
 export const nothingCame = (s: StatsReport): boolean => availability(s).ok && s.summary.requests === 0 && missingMinutes(barsOf(s)) === 0;
 
 // 顶栏结论里的那半句
-export function trafficLine(s: StatsReport, range: RangeId): string {
+export function trafficLine(s: StatsReport, range: Range): string {
   if (!availability(s).ok) return "没有流量数据";
   const n = s.summary.requests as number;
   const gap = missingMinutes(barsOf(s));
   const tail = gap > 0 ? `（其中 ${n0(gap)} 分钟没有数据）` : "";
-  return n === 0 ? `${RANGE_TEXT[range]}没有请求${tail}` : `${RANGE_TEXT[range]} ${n0(n)} 个请求，${pct(s.summary.classes?.ok ?? 0, n)} 成功${tail}`;
+  return n === 0 ? `${spanText(range)}没有请求${tail}` : `${spanText(range)} ${n0(n)} 个请求，${pct(s.summary.classes?.ok ?? 0, n)} 成功${tail}`;
 }
 
 // 范围里每个池：一个池的数据到哪里、有没有数据。给「没有数据」的原因用。
