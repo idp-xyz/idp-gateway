@@ -112,6 +112,11 @@ services:
       # 一直是旧的那一个（tests/integration/compose 的 SH-05）。
       - "${POOL_DIR:?see .env.example}/config:/work/config:ro"
       - "${POOL_DIR:?see .env.example}/tls:/work/tls:ro"
+    # 网关的连接不在路由之间共用：每条被调用过的路由各开到限流服务（或 gateway-authz）和到后端（入口池是桥）的 TLS 连接，
+    # 闲置一分钟左右才关；换一次配置，每条路由又各开新的。docker 给容器的软限制多半是 1024：路由上百条、连着换几次
+    # 配置就用完，网关既不接新的连接，也连不上后端，调用方得到 503（ADR-0035 的补记）。
+    ulimits:
+      nofile: {soft: 65536, hard: 65536}
     # 收到终止信号之后，网关等在途的请求做完才退出，最多等到配置里的 connectionTerminationDeadline。
     # 这里要比它长，不然到时 docker 直接杀掉网关。
     stop_grace_period: 60s

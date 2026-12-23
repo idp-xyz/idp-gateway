@@ -1118,6 +1118,8 @@ systemctl start <POOL_NAME>-keep.service
 
 **两个包差在哪。** 新包是 `40b2e5f`；用更晚的提交出包，要重新比一遍。`gateway-limiter`、`gateway-authz`、`provider-signer` 逐字节相同，compose 文件也相同；池用到的只有 `gateway-control`、`gateway-fabric` 和安装脚本变了。看守的单元用两个包生成出来一字不差，不用换。
 
+**`40b2e5f` 之后的包多一处**：`compose.yml` 给网关容器写了 `ulimits.nofile` 65536（[ADR-0035](../../docs/adr/ADR-0035.md) 的补记）。compose 文件一变，下一次 `up -d`（看守、单元和 `start` 都会做）就要重建网关容器，所以用这样的包做 A 也不再是「一个容器也不动」：网关会重启一次。上面那张表和下面的数字说的是 `40b2e5f`。重启之后验：`grep 'Max open files' /proc/$(docker inspect -f '{{.State.Pid}}' <POOL_NAME>-agentgateway-1)/limits` 是 65536 65536。
+
 **0. 预检。** 新包解开在旧包旁边（旧包留着，退回要用），`sha256sum -c SHA256SUMS`，`cat SOURCE` 要包含这一版的提交；备份 `$ROOT/bin/`、`$ROOT/deploy/compose/`、`$ROOT/control/` 和规格文件。看 `$ROOT/limiter/limits.json` 的 `version`：是 `console-<n>` 就先 `limits-export`，否则 `layout` 会拒绝（退出码 3，什么也不改）。
 
 **A. 只换看守。**

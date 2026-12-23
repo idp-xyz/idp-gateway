@@ -1601,6 +1601,9 @@ def cases(r: Results):
             and set(steps['confirm'].get('mounts') or {}) == {'/pool/config', '/usr/local/bin/gateway-control',
                                                              '/publisher/tls.crt', '/publisher/tls.key', '/publisher/ca.crt'}
             and not any(destination.startswith('/publisher') for destination in mounts))
+    limits = Path(f"/proc/{container('agentgateway')['pid']}/limits").read_text()
+    r.check('网关进程能打开的文件数是部署文件写的 65536（软、硬），不是 docker 的缺省值',
+            next(line for line in limits.splitlines() if line.startswith('Max open files')).split()[3:5] == ['65536', '65536'])
     twice = probe.two_hosts('127.0.0.1', 'a')
     r.check('带两个 Host 头的请求在 front 就被拒绝：400，应答的是 nginx', twice.get('status') == 400 and twice.get('server') == 'nginx')
     others = {who: read_back(HOST['readback'], '/config_dump', cert=cert)['status']
