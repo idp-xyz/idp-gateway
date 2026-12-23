@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"go.idp.xyz/idp-gateway/internal/gatewayconfig/adapters/directory"
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/domain"
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/ports"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls/tlstest"
@@ -621,14 +620,7 @@ func TestRollbackPortIsRefusedWhileAnotherPublicationHoldsThePool(t *testing.T) 
 	short(t)
 	r := startRollbackKeeper(t, true, nil)
 	// 另一次发布（或看守自己的对账）占着池：用的就是它们用的那把锁。
-	delivery, err := directory.New(r.poolDir, configFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	release, err := delivery.Hold(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	release := r.hold()
 	before := r.state()
 	a := r.post(rollbackBody(1, 2, "pool is busy"))
 	if a.status != http.StatusConflict || a.body["result"] != "rejected" || a.body["error"] != "busy" || a.body["pool_touched"] != false {
