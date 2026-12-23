@@ -42,7 +42,7 @@ export function FabricPanel({ pool, params, rev }: { pool: PoolOverview; params:
     case "none":
       body = (
         <p className="panel-note" data-fabric="none">
-          <Badge tone="unknown">没有配</Badge> 这个池由人用命令发布，池清单里没有写 Fabric 的状态口。
+          <Badge tone="unknown">没有配</Badge> 这个池由人用命令发布，没有接上 Fabric。
         </p>
       );
       break;
@@ -91,7 +91,7 @@ function FabricBody({ status, params }: { status: FabricStatus; params: URLSearc
             <Badge tone={fabricTone(last)}>{fabricStateText(last.state)}</Badge>
             {last.terminal ? "" : "（还没有结束）"}。
             <span className="cell-sub">
-              意图 <span className="mono">{last.intent_id}</span>，发布单 <span className="mono">{last.release_ref}</span>
+              发布请求 <span className="mono">{last.intent_id}</span>，发布单 <span className="mono">{last.release_ref}</span>
             </span>
           </p>
         ) : (

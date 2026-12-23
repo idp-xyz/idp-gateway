@@ -19,6 +19,11 @@ CANONICAL_PATH=re.compile(r'(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+')
 
 def is_canonical_path(path:Any)->bool:
     return isinstance(path,str) and CANONICAL_PATH.fullmatch(path) is not None
+# INGRESS only: a segment may be a whole {name}, no name twice, and one trailing slash is part of the path.
+INGRESS_PATH=re.compile(r'(?:/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*|\{[a-z][a-z0-9_]{0,31}\}))+/?')
+def is_ingress_path(path:Any)->bool:
+    names=re.findall(r'\{([^}]*)\}',path) if isinstance(path,str) else []
+    return isinstance(path,str) and INGRESS_PATH.fullmatch(path) is not None and len(names)==len(set(names))
 # The upstream rule is an allowlist: an EGRESS intent passes only if it matches a row of the
 # provider registry. In a deployment that registry is API Fabric's approved provider catalogue;
 # offline it defaults to the example below. The reserved-name lists that follow are kept as a
@@ -67,7 +72,7 @@ def registry_errors(intent:dict, registry:dict)->list[str]:
 def safety_errors(intent:dict, registry:dict|None=None)->list[str]:
     issues=[]
     path=intent.get('logical_path')
-    if path!='/' and not is_canonical_path(path):
+    if not is_ingress_path(path) if intent.get('traffic_class')=='INGRESS' else path!='/' and not is_canonical_path(path):
         issues.append('NON_CANONICAL_LOGICAL_PATH')
     pool=POOL_NAME.fullmatch(str(intent.get('gateway_pool','')))
     if not pool or (pool[1].upper(),pool[2].upper())!=(intent.get('traffic_class'),intent.get('environment')):

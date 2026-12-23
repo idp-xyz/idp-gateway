@@ -1,5 +1,5 @@
-// 总览的后端表：每个池每个后端一行，请求数、5xx 比例、P95。「没有判定」那一项是没有判定行（没匹配路由的 404、没过令牌的 401）
-// 或判定行里没有写后端的请求，不是一个叫这个名字的后端。
+// 总览的后端表：每个池每个后端一行，请求数、5xx 比例、P95。「没走到后端」那一项是没匹配到路由的 404、没过令牌的 401，
+// 或记录里没有写后端的请求，不是一个叫这个名字的后端。
 import { useMemo } from "react";
 import type { StatsReport } from "../../api";
 import { rangeParams, type Range } from "../../range";
@@ -14,7 +14,7 @@ type BackendRow = StatsReport["backends"][number];
 const SORTS: Sorts = { backend: "up", pool: "up", requests: "down", errors: "down", p95: "down" };
 const col = columnsOf<BackendRow>();
 
-const NO_DECISION = "「没有判定」是没走到判定的请求：没匹配路由的 404、没过令牌的 401，或者判定行里没写后端。";
+const NOWHERE = "「没走到后端」是还没分到哪个后端就结束了的请求：没匹配到路由的（多半是 404）、令牌没过的（401）。";
 
 export function Backends({ s, range, params }: { s: StatsReport; range: Range; params: URLSearchParams }) {
   const state = useTableState({ page: "overview", params, sorts: SORTS, by: "requests", prefix: "backends_" });
@@ -26,7 +26,7 @@ export function Backends({ s, range, params }: { s: StatsReport; range: Range; p
         header: "后端",
         cell: ({ row: { original: b } }) =>
           b.backend === null ? (
-            <span className="muted" title={NO_DECISION}>没有判定</span>
+            <span className="muted" title={NOWHERE}>没走到后端</span>
           ) : poolKind(b.pool) === "ingress" ? (
             <a href={hrefOf("requests", { pool: b.pool, backend: b.backend, ...rangeParams(range, TRAFFIC_DEFAULT) })}>{b.backend}</a>
           ) : (
@@ -50,13 +50,13 @@ export function Backends({ s, range, params }: { s: StatsReport; range: Range; p
     <section aria-labelledby="backends-h" className="stack">
       <div className="panel-title">
         <h2 id="backends-h">后端</h2>
-        <small>入口池是限流判定里的后端，出站池是承运商；5xx 比例是网关答 5xx 的请求占这个后端全部请求的比例</small>
+        <small>入口池的后端是应用，出站池的是承运商；5xx 比例是网关答 5xx 的请求占这个后端全部请求的比例</small>
       </div>
       {s.backends.length === 0 ? (
         <p className="empty">这段时间没有请求。</p>
       ) : (
         <div className="panel panel-flush">
-          {s.backends.some((b) => b.backend === null) ? <p className="panel-note muted">{NO_DECISION}</p> : null}
+          {s.backends.some((b) => b.backend === null) ? <p className="panel-note muted">{NOWHERE}</p> : null}
           <DataTable label="后端" caption="每个池每个后端一行" columns={columns} data={s.backends} rowId={(b) => b.pool + (b.backend ?? "\0")} state={state} unit="个" rowProps={(b) => ({ "data-backend": b.backend ?? "" })} />
         </div>
       )}

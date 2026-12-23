@@ -77,7 +77,7 @@ export function many(fixtures) {
       initiator_account: i % 2 ? "tops (uid 1000)" : "release-bot", has_note: true, note: `release note ${number}`, snapshot: hex(number, 12), snapshot_id: hex(number, 64),
     };
   });
-  const routes = seq(80, (i) => ({ name: `route-${pad(i)}`, method: ["GET", "POST", "PUT", "DELETE"][i % 4], path_match: i % 2 ? "prefix" : "exact", path: `/v1/${BACKENDS[i % 4]}/${pad(i)}`, backend: `${BACKENDS[i % 4]}-api.example:443`, timeout: `${(i % 9) + 1}s` }));
+  const routes = seq(80, (i) => ({ name: `route-${pad(i)}`, method: ["GET", "POST", "PUT", "DELETE"][i % 4], path_match: i % 2 ? "prefix" : "exact", path: `/v1/${BACKENDS[i % 4]}/${pad(i)}`, backend: `${BACKENDS[i % 4]}-api.example:443`, timeout: `${(i % 9) + 1}s`, app: BACKENDS[i % 4] }));
   out.pool_detail.releases.ingress = { ...list, current: first, total: releases.length, releases };
   out.pool_detail.routes.ingress = Object.fromEntries(releases.map((r) => [String(r.number), r.number === first ? routes : routes.slice(1)]));
   // 看守报告在跑的就是最新这一版

@@ -85,7 +85,7 @@ test("the nearest bucket on the page is the limiter's bucket; the rules page lis
     expect(bucket.remaining).toBeGreaterThan(0.99);
     expect(bucket.remaining).toBeLessThan(1.05);
 
-    // 调用方页：等到它的请求数里有这一批，再看「离限额最近」
+    // 调用方页：等到它的请求数里有这一批，再看「额度用量」
     await expect.poll(async () => (await statsItem(request, HEAVY))?.requests, { timeout: 90_000, intervals: [3000] }).toBeGreaterThanOrEqual(32);
     const s = await begin(page, context);
     await visit(s, "/callers?pool=ingress");
@@ -95,17 +95,18 @@ test("the nearest bucket on the page is the limiter's bucket; the rules page lis
     const meter = row.locator("meter");
     await expect(meter).toHaveAttribute("max", "3");
     const value = Number(await meter.getAttribute("value"));
-    expect(Math.abs(value - bucket.remaining)).toBeLessThan(0.05);
-    await expect(row).toContainText(`${Number(value.toFixed(1))} / 3`);
+    // 限流服务给的是剩余，页面写的是已用
+    expect(Math.abs(3 - value - bucket.remaining)).toBeLessThan(0.05);
+    await expect(row).toContainText(`已用 ${Number(value.toFixed(1))} / 3`);
     await expectClean(s);
 
-    // 规则页：这条规则那一行里有它，用的是名字，剩余与读口一致
+    // 规则页：这条规则那一行里有它，用的是名字，已用与读到的剩余对得上
     await visit(s, "/limits?pool=ingress&tab=rules");
     await waitContent(page, "limits-rules");
     const mine = page.locator("table.rules tbody tr").filter({ hasText: "cp-slow" }).locator("td.usage-cell");
     await expect(mine).toContainText("重度客户");
-    await expect(mine).toContainText(`${Number(value.toFixed(1))} / 3`);
-    await expect(mine).toContainText("补满");
+    await expect(mine).toContainText(`已用 ${Number(value.toFixed(1))} / 3`);
+    await expect(mine).toContainText("后恢复");
     await expectClean(s);
 
     // 封禁表单的确认处：最近一小时的请求数就是 /v1/stats 的数

@@ -40,10 +40,58 @@ type SnapshotRoute struct {
 	Backend string `json:"backend"`
 	// Timeout 是 policies.timeout.requestTimeout 的原文，例如 9s。
 	Timeout string `json:"timeout"`
+	// App 是入口路由属于哪个应用：规格里后端的 key，也是对外地址的第一段。取自网关告诉限流服务的那个头，
+	// 出站和没有限流服务的入口配置读不出，留空。Backend 不能代替它：经桥的应用，Backend 都是桥的地址。
+	App string `json:"app,omitempty"`
+}
+
+// SnapshotApp 是一个入口应用对调用方的要求：接入一个客户时要告诉对方的几样（docs/adr/ADR-0041.md）。
+type SnapshotApp struct {
+	App string `json:"app"`
+	// Hostname 是网关按它选路由的主机名；front 从地址的第一段换成它，客户用不到。
+	Hostname string `json:"hostname"`
+	// Issuer、Audiences 是令牌要对上的签发者和受众。
+	Issuer    string   `json:"issuer"`
+	Audiences []string `json:"audiences"`
+	// JSONErrors 为真：池自己答的错是 JSON，带原因和请求编号（ADR-0038）。
+	JSONErrors bool `json:"json_errors"`
 }
 
 // ReadRoutes 从快照的内容里读出业务路由，按名字排序。读不懂时返回错误。
 func ReadRoutes(content []byte) ([]SnapshotRoute, error) {
+	routes, _, err := ReadRoutesAndApps(content)
+	return routes, err
+}
+
+// ReadRoutesAndApps 另外读出入口的各个应用，按 key 排序；不是入口时是空的。一个应用取它的第一条路由写的：编译器给同一个后端的每条写的都一样。
+func ReadRoutesAndApps(content []byte) ([]SnapshotRoute, []SnapshotApp, error) {
+	entries, err := routeEntries(content)
+	if err != nil {
+		return nil, nil, err
+	}
+	routes, apps, seen := []SnapshotRoute{}, []SnapshotApp{}, map[string]bool{}
+	for i, entry := range entries {
+		route := readRoute(entry)
+		if route.Name == "" {
+			return nil, nil, fmt.Errorf("route %d of the snapshot has no name", i+1)
+		}
+		if seen["route "+route.Name] {
+			return nil, nil, fmt.Errorf("the snapshot has two routes named %q", route.Name)
+		}
+		seen["route "+route.Name] = true
+		routes = append(routes, route)
+		if route.App != "" && !seen["app "+route.App] {
+			seen["app "+route.App] = true
+			apps = append(apps, readApp(route.App, entry))
+		}
+	}
+	sort.Slice(routes, func(a, b int) bool { return routes[a].Name < routes[b].Name })
+	sort.Slice(apps, func(a, b int) bool { return apps[a].App < apps[b].App })
+	return routes, apps, nil
+}
+
+// routeEntries 是快照里的业务路由，还没有读成 SnapshotRoute。
+func routeEntries(content []byte) ([]map[string]any, error) {
 	root, err := readYAML(content)
 	if err != nil {
 		return nil, fmt.Errorf("the snapshot is not readable as a gateway configuration: %w", err)
@@ -54,34 +102,53 @@ func ReadRoutes(content []byte) ([]SnapshotRoute, error) {
 	}
 	raw, present := top["routes"]
 	if !present || raw == nil {
-		return []SnapshotRoute{}, nil
+		return nil, nil
 	}
 	list, ok := raw.([]any)
 	if !ok {
 		return nil, fmt.Errorf("the snapshot's routes are not a list")
 	}
-	routes := []SnapshotRoute{}
-	seen := map[string]bool{}
+	entries := make([]map[string]any, 0, len(list))
 	for i, item := range list {
 		entry, ok := item.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("route %d of the snapshot is not a mapping", i+1)
 		}
-		if onlyReadBack(entry) {
-			continue
+		if !onlyReadBack(entry) {
+			entries = append(entries, entry)
 		}
-		route := readRoute(entry)
-		if route.Name == "" {
-			return nil, fmt.Errorf("route %d of the snapshot has no name", i+1)
-		}
-		if seen[route.Name] {
-			return nil, fmt.Errorf("the snapshot has two routes named %q", route.Name)
-		}
-		seen[route.Name] = true
-		routes = append(routes, route)
 	}
-	sort.Slice(routes, func(a, b int) bool { return routes[a].Name < routes[b].Name })
-	return routes, nil
+	return entries, nil
+}
+
+// at 顺着键往下找；哪一层不是映射就是 nil。
+func at(value any, keys ...string) any {
+	for _, key := range keys {
+		inner, ok := value.(map[string]any)
+		if !ok {
+			return nil
+		}
+		value = inner[key]
+	}
+	return value
+}
+
+func readApp(key string, entry map[string]any) SnapshotApp {
+	app := SnapshotApp{App: key, Issuer: text(at(entry, "policies", "jwtAuth", "issuer")), Audiences: []string{}}
+	if names, ok := entry["hostnames"].([]any); ok && len(names) > 0 {
+		app.Hostname = text(names[0])
+	}
+	if list, ok := at(entry, "policies", "jwtAuth", "audiences").([]any); ok {
+		for _, item := range list {
+			if name := text(item); name != "" {
+				app.Audiences = append(app.Audiences, name)
+			}
+		}
+	}
+	if backends, ok := entry["backends"].([]any); ok && len(backends) > 0 {
+		app.JSONErrors = at(backends[0], "policies", "transformations", "response", "set", "x-idp-answered-by") != nil
+	}
+	return app
 }
 
 func onlyReadBack(route map[string]any) bool {
@@ -120,11 +187,9 @@ func readRoute(entry map[string]any) SnapshotRoute {
 	}
 	sort.Strings(names)
 	route.Method = strings.Join(names, ", ")
-	if policies, ok := entry["policies"].(map[string]any); ok {
-		if timeout, ok := policies["timeout"].(map[string]any); ok {
-			route.Timeout = text(timeout["requestTimeout"])
-		}
-	}
+	route.Timeout = text(at(entry, "policies", "timeout", "requestTimeout"))
+	// 编译器把 key 写成 CEL 的字符串字面量：'"shipment"'。
+	route.App = strings.Trim(text(at(entry, "policies", "extAuthz", "protocol", "http", "addRequestHeaders", "x-idp-backend")), `"`)
 	if backends, ok := entry["backends"].([]any); ok && len(backends) > 0 {
 		if backend, ok := backends[0].(map[string]any); ok {
 			route.Backend = readBackend(backend)

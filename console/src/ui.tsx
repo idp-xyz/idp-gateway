@@ -1,4 +1,4 @@
-import { cloneElement, createContext, ReactElement, ReactNode, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { cloneElement, createContext, ReactElement, ReactNode, RefObject, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { lookup, shortId, type Section } from "./wording";
 import { usePeople } from "./names";
@@ -102,7 +102,7 @@ function explain(status: number): string {
     case 403:
       return "这个账号没有读它的权限。";
     case 404:
-      return "找不到：池不存在，或这个池没有配置对应的口。";
+      return "找不到：池不存在，或控制台没有接上它对应的服务。";
     case 502:
       return "控制台连不上它背后的服务，或那个服务答得不对。";
     default:
@@ -311,7 +311,8 @@ export function Person({ id, size }: { id?: string; size?: Size }) {
 
 // 复制按钮：能用键盘（是个 button），结果用 aria-live 念出来。剪贴板接口只在安全上下文里有；没有时（或被拒）
 // 退到选中前面那段文字，让人自己按 Ctrl+C，并说明。
-export function CopyButton({ value, label = "值" }: { value: string; label?: string }) {
+// words：复制的是一整段时，按钮写成看得见的字，名字里不念内容；from 是不能自动复制时要选中的那一块。
+export function CopyButton({ value, label = "值", words, from }: { value: string; label?: string; words?: string; from?: RefObject<HTMLElement> }) {
   const [state, setState] = useState<"idle" | "done" | "failed">("idle");
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -325,7 +326,7 @@ export function CopyButton({ value, label = "值" }: { value: string; label?: st
       await navigator.clipboard.writeText(value);
       setState("done");
     } catch {
-      const text = ref.current?.previousElementSibling;
+      const text = from?.current ?? ref.current?.previousElementSibling;
       if (text) {
         const range = document.createRange();
         range.selectNodeContents(text);
@@ -339,8 +340,9 @@ export function CopyButton({ value, label = "值" }: { value: string; label?: st
 
   return (
     <>
-      <button ref={ref} type="button" className="copy" data-state={state} aria-label={`复制${label}：${value}`} title={`复制${label}`} onClick={() => void copy()}>
-        {state === "done" ? (
+      <button ref={ref} type="button" className={words ? "btn btn-sm" : "copy"} data-state={state} {...(words ? {} : { "aria-label": `复制${label}：${value}`, title: `复制${label}` })} onClick={() => void copy()}>
+        {words ? (state === "done" ? "已复制" : words) : null}
+        {words ? null : state === "done" ? (
           <span aria-hidden="true">✓</span>
         ) : state === "failed" ? (
           <span aria-hidden="true">!</span>

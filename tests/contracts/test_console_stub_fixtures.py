@@ -164,6 +164,10 @@ class ConsoleStubFixtures(unittest.TestCase):
         self.assertEqual(sum(body["summary"]["classes"].values()), total)
         self.assertEqual(sum(p["requests"] for p in body["series"] if p["requests"] is not None), total)
         self.assertEqual(sum(b["requests"] for b in body["backends"]), total)
+        for part in ("passed", "denied", "unrouted", "unchecked"):
+            self.assertEqual(sum(b["outcome"][part] for b in body["backends"]), body["summary"]["outcome"][part])
+        self.assertEqual(sum(body["summary"]["outcome"].values()), total)
+        self.assertEqual(body["summary"]["outcome"]["denied"], body["summary"]["classes"]["blocked"] + body["summary"]["classes"]["unauthenticated"])
         for p in body["series"]:
             if p["requests"] is not None:
                 self.assertEqual(p["ok"] + p["other"], p["requests"])
@@ -422,10 +426,20 @@ class PoolDetailFixtures(unittest.TestCase):
                 self.assertEqual([r["name"] for r in routes], sorted(r["name"] for r in routes), "sorted by name, as the reader gives them")
                 self.assertEqual(len({r["name"] for r in routes}), len(routes))
                 for route in routes:
-                    self.assertEqual(set(route), set(schema["properties"]))
+                    # app 只有入口的路由有（ADR-0041），其余的字段每条都有
+                    self.assertEqual(set(route), set(schema["properties"]) - (set() if pool in self.DETAIL["apps"] else {"app"}))
                     self.assertIn(route["path_match"], schema["properties"]["path_match"]["enum"])
                     if route["path_match"] == "template":
                         self.assertIn("{*}", route["path"])
+
+    def test_the_applications_use_the_contracts_fields_and_cover_the_routes(self):
+        fields = set(self.SCHEMAS["SnapshotApp"]["properties"])
+        self.assertEqual(set(self.DETAIL["apps"]), {"ingress"})
+        apps = self.DETAIL["apps"]["ingress"]
+        for app in apps:
+            self.assertEqual(set(app), fields)
+        used = {r["app"] for routes in self.DETAIL["routes"]["ingress"].values() for r in routes}
+        self.assertEqual({a["app"] for a in apps}, used)
 
     def test_the_fixed_routes_have_adds_removals_and_changes(self):
         def diff(a, b):

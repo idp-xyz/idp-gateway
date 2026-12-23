@@ -2,10 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.idp.internal/gateway/ingress-compile-spec-1.0.json",
   "title": "Ingress compile spec",
-  "description": "Input to ingress compile. Every hostname, issuer, audience, and backend address is supplied by this document. The compiler does not embed a product hostname, a JWT issuer, or a backend. Rules a JSON Schema cannot state are enforced by the compiler: unique backend keys and hostnames, a backend named by at least one route, every route naming a backend, no two templates with one name in a path, and no two routes of one backend with the same method and path shape.",
+  "description": "Input to ingress compile. Every hostname, issuer, audience, and backend address is supplied by this document. The compiler does not embed a product hostname, a JWT issuer, or a backend. Rules a JSON Schema cannot state are enforced by the compiler: unique backend keys and hostnames, a backend named by at least one route unless it is opened to API Fabric (fabric), every route naming a backend, every route of a backend opened to API Fabric inside its path_prefixes and methods, no two templates with one name in a path, and no two routes of one backend with the same method and path shape.",
   "type": "object",
   "additionalProperties": false,
   "required": ["traffic_class", "pool", "backends", "routes"],
+  "anyOf": [
+    { "properties": { "routes": { "minItems": 1 } } },
+    { "properties": { "backends": { "contains": { "required": ["fabric"] } } } }
+  ],
   "properties": {
     "traffic_class": { "const": "INGRESS" },
     "pool": { "$ref": "#/$defs/pool" },
@@ -15,8 +19,8 @@
       "items": { "$ref": "#/$defs/backend" }
     },
     "routes": {
+      "description": "May be empty only when a backend is opened to API Fabric: its routes arrive later, through gateway-fabric.",
       "type": "array",
-      "minItems": 1,
       "items": { "$ref": "#/$defs/route" }
     }
   },
@@ -40,7 +44,7 @@
       ],
       "properties": {
         "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$" },
-        "environment": { "type": "string", "enum": ["TEST", "STAGE", "PROD"] },
+        "environment": { "type": "string", "enum": ["DEV", "TEST", "PROD"] },
         "listen_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "bind_address": { "type": "string", "minLength": 1 },
         "admin_addr": { "type": "string", "minLength": 1 },
@@ -58,6 +62,11 @@
         "record_bodies": {
           "description": "Record the request and response headers and bodies in the access log (ADR-0033 decision 9). Default true; false leaves every one of those fields out of the pool's configuration.",
           "type": "boolean"
+        },
+        "caller_errors": {
+          "description": "JSON: errors answered by the pool itself (the gateway, the limiter, front) reach the caller as {\"error\":{\"code\",\"message\"},\"request_id\"}, every response carries X-Request-Id, and the access log records it (ADR-0038). Responses of the application are passed through unchanged. Left out: each part answers in its own format and the generated files are the same as before.",
+          "type": "string",
+          "enum": ["JSON"]
         }
       }
     },
@@ -154,6 +163,29 @@
           "type": "string",
           "enum": ["STRIP", "PREFIX_PATH"],
           "default": "STRIP"
+        },
+        "fabric": {
+          "description": "Opens this backend to API Fabric (ADR-0039): its routes are published as RouteIntents through gateway-fabric, and only inside what is written here. Routes of this backend in this document are the ones to start from: gateway-fabric takes them over the first time it publishes, afterwards it is the only writer. Left out: the backend's routes are the ones in this document and an intent naming it is refused. API Fabric cannot change this object.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path_prefixes"],
+          "properties": {
+            "path_prefixes": {
+              "description": "Paths, as the backend receives them, that may be opened. Compared segment by segment: /v1/orders covers /v1/orders and /v1/orders/{id}, not /v1/orders2. / covers everything. No templates.",
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^(?:/|(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+)$" }
+            },
+            "methods": {
+              "description": "Methods that may be opened. Left out: all of them.",
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] }
+            }
+          }
         },
         "max_request_body": {
           "description": "Largest request body this backend accepts, in nginx size notation: 1k to 999k or 1m to 64m. Required, no default. The pool's front sets client_max_body_size from it for this backend's prefix; the gateway has no request body limit of its own, so the compiler writes nothing for it. The host nginx site in front of the pool must allow at least the largest value of all backends (ingresscheck.py prints it). 0 and g are refused on purpose.",

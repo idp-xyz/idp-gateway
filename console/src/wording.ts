@@ -86,7 +86,7 @@ export type ErrorLevel = "" | "watch" | "action";
 export const errorLevel = (forwarded: number, ratio: number): ErrorLevel => (forwarded < ERROR_MIN ? "" : ratio >= 0.2 ? "action" : ratio >= 0.05 ? "watch" : "");
 const percent = (v: number) => `${(v * 100).toFixed(v < 0.1 ? 1 : 0)}%`;
 
-const KEEPER_STOPS = "这期间池里的容器死了没有谁起回来，也没有谁对账。";
+const KEEPER_STOPS = "这期间池里的容器停了没有谁拉起来，配置被改了也没有谁发现。";
 
 // 证书到期的后果按证书各不相同。只写代码里核实过的几张；别的只写「N 天后到期」，不编后果。
 //   gateway.crt        网关的身份证书（URI …/agentgateway）：网关去问 gateway-authz（出站）或限流服务（入口）时出示，两处都是
@@ -96,7 +96,7 @@ const KEEPER_STOPS = "这期间池里的容器死了没有谁起回来，也没�
 //   gateway-limiter.crt 限流服务的服务端证书（deploy/install/install/mkpki.sh）：网关连不上它，请求被拒绝（503，ADR-0028）。
 export const CERT_CONSEQUENCE: Record<string, string> = {
   "gateway.crt": "网关向 gateway-authz（出站池）或限流服务（入口池）出示的身份证书：到期后网关的这些询问会失败，请求按失败即拒绝处理（503）",
-  "gateway-authz.crt": "gateway-authz 向 Gatekeeper 授权服务出示的证书：到期后它问不到账户的使用授权，出站请求拿不到判定，按拒绝处理（503）",
+  "gateway-authz.crt": "gateway-authz 向 Gatekeeper 授权服务出示的证书：到期后它问不到账户的使用授权，出站请求做不成准入检查，按拒绝处理（503）",
   "gateway-limiter.crt": "限流服务的服务端证书：到期后网关连不上限流服务，请求被拒绝（503）",
 };
 
@@ -105,41 +105,41 @@ export const CERT_CONSEQUENCE: Record<string, string> = {
 export const CERT_USE: Record<string, string> = {
   "ca.crt": "池的根证书（签发池里各张证书）",
   "gateway.crt": "网关的身份证书",
-  "gateway-readback.crt": "网关回读口的证书（发布时读网关实际在跑的配置）",
+  "gateway-readback.crt": "发布时用来读网关实际在跑的配置的证书",
   "publisher.crt": "发布器的身份证书",
   "gatekeeper.crt": "gateway-authz 对网关出示的服务端证书",
   "gateway-authz.crt": "gateway-authz 对 Gatekeeper 授权服务出示的证书",
   "gateway-limiter.crt": "限流服务的服务端证书",
-  "pdp.crt": "Gatekeeper 授权口前的 mTLS 代理（pdp-mtls）的服务端证书",
+  "pdp.crt": "Gatekeeper 授权服务前的 mTLS 代理（pdp-mtls）的服务端证书",
   "provider-signer.crt": "承运商请求签名器（provider-signer）的服务端证书",
   "backend-bridge.crt": "同机后端的桥（backend-bridge）的服务端证书，每个后端一个名字",
-  "keeper-ops.crt": "看守的操作员口的服务端证书（运维控制台经它读发布历史、做回滚）",
+  "keeper-ops.crt": "守护程序的服务端证书（控制台经它读发布历史、做回滚）",
   "gateway-fabric.crt": "gateway-fabric（接收 Fabric 发布）的服务端证书",
-  "ops-ca.crt": "运维控制台客户端 CA 的公开证书：限流服务和 gateway-authz 的操作员口靠它认出控制台",
+  "ops-ca.crt": "控制台客户端证书的签发者：限流服务和 gateway-authz 靠它认出控制台",
 };
 
 // BEGIN ATTENTION（契约测试按这两行之间每个两格缩进的键核对种类）
 export const ATTENTION: Record<AttentionKind, (i: AttentionItem) => AttentionText> = {
   keeper_down: (i) => ({
-    title: `${i.pool} 的看守读不到`,
+    title: `${i.pool} 的守护程序读不到`,
     consequence: KEEPER_STOPS,
     detail: str(i.facts.last_reachable_at) ? `控制台最后一次读到它是 ${fmtTime(str(i.facts.last_reachable_at))}。` : undefined,
   }),
   keeper_stalled: (i) => ({
-    title: `${i.pool} 的看守已经 ${span(num(i.facts.seconds_since_last_look) ?? 0)}没有看完一眼`,
+    title: `${i.pool} 的守护程序已经 ${span(num(i.facts.seconds_since_last_look) ?? 0)}没有做完一次检查`,
     consequence: KEEPER_STOPS,
-    detail: "超过 10 分钟没有看完一眼就算停滞，多半是 docker 没有回应。",
+    detail: "超过 10 分钟没有做完一次检查就算停滞，多半是 docker 没有回应。",
   }),
   keeper_look_failing: (i) => ({
-    title: `${i.pool} 的看守连着 2 分钟没看成`,
+    title: `${i.pool} 的守护程序连着 2 分钟检查都没成功`,
     consequence: KEEPER_STOPS,
-    detail: "问不到 docker、占不了池，或者记录读不成样子；原因在看守日志的 error 里。",
+    detail: "问不到 docker、池被别的操作占着，或者记录文件坏了；原因在守护程序日志的 error 里。",
   }),
   pool_not_whole: (i) => {
     const bits: string[] = [];
     if (i.facts.busy === true) bits.push("一次发布正占着这个池。");
     const tried = num(i.facts.unrepaired_attempts);
-    if (tried) bits.push(`看守已经试过 ${tried} 次修，没修好；卡在哪一步写在看守日志的 start_error 里。`);
+    if (tried) bits.push(`守护程序已经试过 ${tried} 次修复，没修好；卡在哪一步写在它日志的 start_error 里。`);
     const cond = str(i.facts.condition);
     return {
       title: `${i.pool} 不完整：${cond ? lookup("keeper_condition", cond).text : "常驻的容器没有都在跑"}`,
@@ -160,27 +160,27 @@ export const ATTENTION: Record<AttentionKind, (i: AttentionItem) => AttentionTex
   },
   pool_restart_pending: (i) => ({
     title: `${i.pool} 的网关要重启才能和确认过的配置对上`,
-    consequence: "看守不会自己重启网关：重启会中断这个池，什么时候做由人定。",
+    consequence: "守护程序不会自己重启网关：重启会中断这个池，什么时候做由人定。",
     detail: "做法是不给快照的 gateway-control restart。",
   }),
   pool_brought_back: (i) => ({
-    title: `看守拉起过 ${i.pool} 里的容器`,
-    consequence: "池里有容器死过，或者开机时池没有起来。池现在好没好，看这个池有没有「不完整」。",
-    detail: i.facts.basis === "keeper_started_recently" ? "看守启动不到 15 分钟，计数不是 0。" : `最近 15 分钟里增加了 ${num(i.facts.increase_in_window) ?? "?"} 次。`,
+    title: `守护程序拉起过 ${i.pool} 里的容器`,
+    consequence: "池里有容器停过，或者开机时池没有起来。池现在好没好，看这个池有没有「不完整」。",
+    detail: i.facts.basis === "keeper_started_recently" ? "守护程序启动不到 15 分钟，这期间已经拉起过。" : `最近 15 分钟里增加了 ${num(i.facts.increase_in_window) ?? "?"} 次。`,
   }),
   pool_snapshot_put_back: (i) => ({
-    title: `看守把 ${i.pool} 记录的那一份配置放回去过`,
-    consequence: "池的目录里放过一份没人确认过的配置：发布器死在半路留下的，或者有人绕过发布器写的。放回的是谁改的要查。",
+    title: `守护程序把 ${i.pool} 的配置换回过记录的那一份`,
+    consequence: "池的目录里出现过一份没有确认过的配置：发布中途断了留下的，或者有人绕过发布写进去的。是谁改的要查。",
     detail: "要那一份生效，就再发布一次。",
   }),
   keeper_stale: (i) => ({
-    title: `${i.pool} 的看守已经 ${span(num(i.facts.seconds_since_last_look) ?? 0)}没有看过这个池`,
-    consequence: "页面上这个池的状态是看守最后一次看到的，现在是什么样不知道。",
-    detail: `它平时每隔 ${num(i.facts.look_interval_seconds) ?? "?"} 秒看一眼，超过 ${num(i.facts.threshold_looks) ?? 5} 个间隔没看就算数据太旧。`,
+    title: `${i.pool} 的守护程序已经 ${span(num(i.facts.seconds_since_last_look) ?? 0)}没有检查过这个池`,
+    consequence: "页面上这个池的状态是守护程序最后一次检查时的，现在是什么样不知道。",
+    detail: `它平时每隔 ${num(i.facts.look_interval_seconds) ?? "?"} 秒检查一次，超过 ${num(i.facts.threshold_looks) ?? 5} 个间隔没检查就算数据太旧。`,
   }),
   upstream_unfollowed: (i) => ({
-    title: `${i.pool} 有 ${num(i.facts.count) ?? "?"} 个上游地址网关没有跟上`,
-    consequence: "到那个上游的请求可能失败。",
+    title: `${i.pool} 有 ${num(i.facts.count) ?? "?"} 个后端换了地址，网关还没有跟上`,
+    consequence: "到那个后端的请求可能失败。",
   }),
   tended_service_down: (i) => {
     const names = strs(i.facts.services);
@@ -189,7 +189,7 @@ export const ATTENTION: Record<AttentionKind, (i: AttentionItem) => AttentionTex
     if (names.includes("gateway-limiter")) known.push("限流服务没在跑，经这个池的请求会被拒绝（503）");
     if (names.includes("gateway-authz")) known.push("gateway-authz 没在跑，出站请求会被拒绝（503）");
     return {
-      title: `${i.pool} 里看守照看的服务没在跑：${names.join("、") || "（名字没有给出）"}`,
+      title: `${i.pool} 里的配套服务没在跑：${names.join("、") || "（名字没有给出）"}`,
       consequence: known.length ? known.join("；") + "。" : undefined,
       detail: "最近一次查看时，这些服务的容器没有都在跑。",
     };
@@ -224,7 +224,7 @@ export const ATTENTION: Record<AttentionKind, (i: AttentionItem) => AttentionTex
   }),
   blocks_stale: (i) => ({
     title: `${i.pool} 有 ${num(i.facts.count) ?? "?"} 条封禁已经超过 ${num(i.facts.older_than_days) ?? 7} 天`,
-    consequence: "这些封禁一直在拦截，回头看一眼还要不要封。",
+    consequence: "这些封禁一直在拦截，确认一下还要不要封。",
     detail: `生效中的封禁一共 ${num(i.facts.active_blocks) ?? "?"} 条。`,
   }),
   log_collection_down: (i) => {
@@ -237,8 +237,8 @@ export const ATTENTION: Record<AttentionKind, (i: AttentionItem) => AttentionTex
         marker === "stale"
           ? `控制台最后一次见到它活着是 ${fmtTime(str(i.facts.last_alive_at))}，已经 ${span(num(i.facts.seconds_since_alive) ?? 0)}没有动静。`
           : marker === "missing"
-            ? "没有找到它的存活标记：这台机器上的 gateway-logd 还是不写标记的旧版本，或者从来没有起过。"
-            : "它的存活标记读不了，权限不对或者文件坏了。",
+            ? "没有找到它的运行记录：这台机器上的 gateway-logd 是不写运行记录的旧版本，或者从来没有启动过。"
+            : "它的运行记录读不了，权限不对或者文件坏了。",
     };
   },
   backend_errors: (i) => {
@@ -463,7 +463,7 @@ function resultNote(ev: ChangeEvent): EventText["note"] {
   };
   switch (ev.result) {
     case "refused":
-      return why("没有执行：", "下游拒绝了这次改动，什么也没有改");
+      return why("没有执行：", "对方的服务拒绝了这次改动，什么也没有改");
     case "failed":
       return why("没有拿到确定的结果：", "生效没生效不知道，请去列表里核对");
     case "forbidden":

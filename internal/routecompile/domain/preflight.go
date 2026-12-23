@@ -120,11 +120,16 @@ func intentID(obj map[string]any) string {
 func safetyErrors(obj map[string]any, registry *Registry, opts PreflightOptions) []string {
 	var issues []string
 	path, _ := obj["logical_path"].(string)
-	if _, isStr := obj["logical_path"].(string); !isStr || (path != "/" && !IsCanonicalPath(path)) {
+	class, _ := obj["traffic_class"].(string)
+	canonical := path == "/" || IsCanonicalPath(path)
+	if class == ClassIngress {
+		_, _, bad := parseIngressPath(path)
+		canonical = len(bad) == 0
+	}
+	if _, isStr := obj["logical_path"].(string); !isStr || !canonical {
 		issues = append(issues, "NON_CANONICAL_LOGICAL_PATH")
 	}
 	poolText, _ := obj["gateway_pool"].(string)
-	class, _ := obj["traffic_class"].(string)
 	env, _ := obj["environment"].(string)
 	if pool := rePoolName.FindStringSubmatch(poolText); pool == nil || strings.ToUpper(pool[1]) != class || strings.ToUpper(pool[2]) != env {
 		issues = append(issues, "POOL_CLASS_ENVIRONMENT_MISMATCH")
@@ -452,6 +457,7 @@ func (in Intent) asMap() map[string]any {
 	putString(obj, "redirect_policy", in.RedirectPolicy)
 	putString(obj, "public_hostname", in.PublicHostname)
 	putString(obj, "backend_service_ref", in.BackendServiceRef)
+	putString(obj, "backend_key", in.BackendKey)
 	putString(obj, "ai_protocol", in.AIProtocol)
 	putString(obj, "ai_target_ref", in.AITargetRef)
 	putString(obj, "transport", in.Transport)

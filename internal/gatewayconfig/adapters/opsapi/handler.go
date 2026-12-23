@@ -215,6 +215,8 @@ type routesBody struct {
 	Release  uint64                 `json:"release"`
 	Snapshot string                 `json:"snapshot"`
 	Routes   []domain.SnapshotRoute `json:"routes"`
+	// Apps 只有入口池有：各个应用对调用方的要求（ADR-0041）。
+	Apps []domain.SnapshotApp `json:"apps,omitempty"`
 }
 
 func find(releases []domain.Release, number uint64) (domain.Release, bool) {
@@ -226,16 +228,16 @@ func find(releases []domain.Release, number uint64) (domain.Release, bool) {
 	return domain.Release{}, false
 }
 
-func routesOf(ctx context.Context, history ports.History, release domain.Release) ([]domain.SnapshotRoute, *errorBody) {
+func routesOf(ctx context.Context, history ports.History, release domain.Release) ([]domain.SnapshotRoute, []domain.SnapshotApp, *errorBody) {
 	snapshot, err := history.Snapshot(ctx, release.Snapshot)
 	if err != nil {
-		return nil, &errorBody{Error: "snapshot_unreadable", Detail: unavailable(err)}
+		return nil, nil, &errorBody{Error: "snapshot_unreadable", Detail: unavailable(err)}
 	}
-	routes, err := domain.ReadRoutes(snapshot.Content())
+	routes, apps, err := domain.ReadRoutesAndApps(snapshot.Content())
 	if err != nil {
-		return nil, &errorBody{Error: "snapshot_unreadable", Detail: oneLine(err)}
+		return nil, nil, &errorBody{Error: "snapshot_unreadable", Detail: oneLine(err)}
 	}
-	return routes, nil
+	return routes, apps, nil
 }
 
 func (h *Handler) routes(w http.ResponseWriter, r *http.Request, history ports.History, releases []domain.Release, number uint64) {
@@ -244,12 +246,12 @@ func (h *Handler) routes(w http.ResponseWriter, r *http.Request, history ports.H
 		write(w, http.StatusNotFound, errorBody{Error: "release_not_found"})
 		return
 	}
-	routes, bad := routesOf(r.Context(), history, release)
+	routes, apps, bad := routesOf(r.Context(), history, release)
 	if bad != nil {
 		write(w, http.StatusInternalServerError, *bad)
 		return
 	}
-	write(w, http.StatusOK, routesBody{Pool: h.pool, Release: number, Snapshot: release.Snapshot, Routes: routes})
+	write(w, http.StatusOK, routesBody{Pool: h.pool, Release: number, Snapshot: release.Snapshot, Routes: routes, Apps: apps})
 }
 
 type diffBody struct {
@@ -290,12 +292,12 @@ func (h *Handler) diff(w http.ResponseWriter, r *http.Request, history ports.His
 	}
 	against := base.Number
 	body.Against = &against
-	after, bad := routesOf(r.Context(), history, release)
+	after, _, bad := routesOf(r.Context(), history, release)
 	if bad != nil {
 		write(w, http.StatusInternalServerError, *bad)
 		return
 	}
-	before, bad := routesOf(r.Context(), history, base)
+	before, _, bad := routesOf(r.Context(), history, base)
 	if bad != nil {
 		write(w, http.StatusInternalServerError, *bad)
 		return

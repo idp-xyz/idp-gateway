@@ -102,6 +102,7 @@ func entryFromFields(at time.Time, level string, raws map[string]rawField, g *Gu
 	e.AuthzDecisionID = g.Text(fields["authz_decision_id"])
 	e.ProviderReferenceID = g.Text(fields["provider_reference_id"])
 	e.ProviderRequestID = g.Text(fields["provider_request_id"])
+	e.RequestID = g.Text(fields["request_id"])
 	e.DecisionID = first(e.LimitDecisionID, e.AuthzDecisionID)
 	reqID, bodies := bodiesFrom(raws, e.Ts, g, opts)
 	e.ReqID = reqID

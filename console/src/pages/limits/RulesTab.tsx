@@ -3,7 +3,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { getLimitUsage, getLimits, removeRule, type BucketUsage, type Failure, type LimitRule, type LimitTable, type LimitUsage } from "../../api";
 import { useCallerNames } from "../../names";
 import { Meter } from "../callers/Meter";
-import { fillText } from "../callers/words";
+import { fillText } from "../callers/usage";
 import { hrefOf, useParam } from "../../router";
 import { DataTable, columnsOf } from "../../table/DataTable";
 import { useTableState, type Sorts } from "../../table/useTableState";
@@ -127,7 +127,7 @@ export function RulesTab({ ctx, pool, params }: { ctx: Ctx; pool: string; params
         <>
           <p className="table-lead">
             <span>
-              现在生效的是版本 <code>{table.version}</code>，读于 <Time iso={table.read_at} />：{table.rules.length} 条规则，{table.buckets.toLocaleString("en-US")} 个桶。
+              现在生效的是版本 <code>{table.version}</code>，读于 <Time iso={table.read_at} />：{table.rules.length} 条规则，正在分别计数的有 {table.buckets.toLocaleString("en-US")} 个。
             </span>
             {table.last_load_error ? <Badge tone="alarm">上次读取失败，沿用旧表</Badge> : <Badge tone="ok">读取正常</Badge>}
           </p>
@@ -148,7 +148,7 @@ export function RulesTab({ ctx, pool, params }: { ctx: Ctx; pool: string; params
             </div>
           )}
           <div className="muted notes">
-            {usageFailed ? <p>「现在最接近上限的」读不到：限流服务没有答用量，稍后再打开这一页。</p> : usage && table.rules.length > 0 ? <p>「现在最接近上限的」每条规则最多列 5 个，剩得最少的在前；写“—”的规则现在没有调用方在计数。</p> : null}
+            {usageFailed ? <p>「现在最接近上限的」读不到：限流服务没有答用量，稍后再打开这一页。</p> : usage && table.rules.length > 0 ? <p>「现在最接近上限的」每条规则最多列 5 个，用得最多的在前；写“—”的规则现在没有调用方在计数。</p> : null}
             <p>{RESET_NOTE}</p>
           </div>
         </>
@@ -188,7 +188,7 @@ function Nearest({ rule, usage, failed, nameOf }: { rule: LimitRule; usage: Limi
         <li key={i}>
           <span className="who" title={keyText(b.key, nameOf)}>{keyText(b.key, nameOf)}</span>
           <Meter c={{ rule: rule.id, bucket: b }} />
-          <span className="muted">{fillText(b.seconds_to_full)}</span>
+          <span className="muted" title="从现在起不再有请求的话，用掉的多久全部恢复">{fillText(b.seconds_to_full)}</span>
         </li>
       ))}
     </ul>

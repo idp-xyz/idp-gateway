@@ -140,7 +140,7 @@ class ConsoleOpenAPI(unittest.TestCase):
     def test_stats_is_read_only_bounded_and_closed(self):
         self.assertEqual(set(DOC["paths"]["/v1/stats"]), {"get"})
         params = {p["name"]: p for p in DOC["paths"]["/v1/stats"]["get"]["parameters"]}
-        self.assertEqual(set(params), {"pool", "since", "until", "callers"})
+        self.assertEqual(set(params), {"pool", "since", "until", "callers", "caller_trend"})
         self.assertFalse(params["pool"].get("required"))
         self.assertEqual(params["callers"]["schema"]["maximum"], 50)
         report = DOC["components"]["schemas"]["StatsReport"]
@@ -170,6 +170,8 @@ class ConsoleOpenAPI(unittest.TestCase):
         self.assertEqual(fields("CallersBlock"), set(report["properties"]["callers"]["properties"]))
         self.assertEqual(fields("CallerRow"), set(report["properties"]["callers"]["properties"]["items"]["items"]["properties"]))
         self.assertEqual(fields("CallersOther"), set(report["properties"]["callers"]["properties"]["other"]["properties"]))
+        self.assertEqual(fields("CallerTrend"), set(report["properties"]["callers"]["properties"]["items"]["items"]["properties"]["trend"]["properties"]))
+        self.assertEqual(fields("Outcome"), set(DOC["components"]["schemas"]["StatsOutcome"]["properties"]))
         self.assertEqual(fields("Collection"), set(report["properties"]["collection"]["properties"]))
 
     def test_attention_kinds_are_the_ones_the_back_end_has(self):

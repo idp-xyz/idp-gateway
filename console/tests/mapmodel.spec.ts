@@ -4,7 +4,7 @@ import type { AttentionItem, PoolOverview, StatsReport } from "../src/api";
 import { accepts, buildLanes, flowWidth, laneFlows, MAX_WIDTH, openAtFirst, parseSel, quietPools, routeGroups, selKey, stack, type Drag, type Sel } from "../src/pages/overview/map/model";
 
 const pool = (name: string, kind: "ingress" | "egress") => ({ name, kind, keeper: {} }) as unknown as PoolOverview;
-const back = (p: string, backend: string | null, requests: number, forwarded: number) => ({ pool: p, backend, requests, forwarded, gateway_5xx: 0, gateway_5xx_ratio: 0, p95_ms: 10, p95_capped: false });
+const back = (p: string, backend: string | null, requests: number, forwarded: number) => ({ pool: p, backend, requests, forwarded, outcome: backend === null ? { passed: 0, denied: 4, unrouted: 5, unchecked: 1 } : { passed: forwarded, denied: requests - forwarded, unrouted: 0, unchecked: 0 }, gateway_5xx: 0, gateway_5xx_ratio: 0, p95_ms: 10, p95_capped: false });
 const call = (p: string, id: string | null, requests: number) => ({ pool: p, id, requests, denied: 0, gateway_5xx: 0 });
 const stats = {
   backends: [back("in", "orders", 60, 50), back("in", "items", 30, 30), back("in", null, 10, 0), back("out", "carrier", 5, 5)],
@@ -12,12 +12,13 @@ const stats = {
   pools: [{ name: "in", log_configured: true, no_data: false }, { name: "out", log_configured: true, no_data: false }],
 } as unknown as StatsReport;
 
-test("lanes: ingress first, callers capped with the rest counted, the undecided requests are stopped ones, not a backend", () => {
+test("lanes: ingress first, callers capped with the rest counted, the requests that reached no backend are parts of the gate, not a backend - and the parts add up", () => {
   const [a, b] = buildLanes([pool("out", "egress"), pool("in", "ingress")], stats, true);
   expect(a.pool.name).toBe("in");
   expect(b.pool.name).toBe("out");
   expect(a.callers.map((c) => c.id)).toEqual(["a", "b", "c", "d"]);
-  expect(a).toMatchObject({ known: true, moreCallers: 1, moreRequests: 4, nameless: 20, requests: 100, forwarded: 80, stopped: 20, noDecision: 10 });
+  expect(a).toMatchObject({ known: true, moreCallers: 1, moreRequests: 4, nameless: 20, requests: 100, outcome: { passed: 80, denied: 14, unrouted: 5, unchecked: 1 } });
+  expect(Object.values(a.outcome).reduce((x, y) => x + y, 0)).toBe(a.requests);
   expect(a.backends.map((x) => x.id)).toEqual(["orders", "items"]);
 });
 

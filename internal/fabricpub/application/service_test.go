@@ -353,6 +353,7 @@ func (m *memStore) Save(_ context.Context, state ports.State) error {
 	if err != nil {
 		return err
 	}
+	m.state = ports.State{} // 整份换掉，与写文件一样：清空了的字段不留旧值
 	return json.Unmarshal(raw, &m.state)
 }
 

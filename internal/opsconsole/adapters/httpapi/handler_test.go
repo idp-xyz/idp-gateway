@@ -1044,6 +1044,8 @@ func TestStatsIsReadableByViewersAndBounded(t *testing.T) {
 		"/v1/stats?pool=ingress&callers=51":                                                 400,
 		"/v1/stats?pool=ingress&callers=abc":                                                400,
 		"/v1/stats?pool=ingress&callers=50":                                                 200,
+		"/v1/stats?pool=ingress&caller_trend=true":                                          200,
+		"/v1/stats?pool=ingress&caller_trend=yes":                                           400,
 		"/v1/stats?pool=nope":                                                               404,
 		"/v1/stats?pool=ingress&since=" + since(time.Hour) + "&until=" + since(2*time.Hour): 400,
 	}

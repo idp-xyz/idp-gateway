@@ -2,6 +2,7 @@ package domain
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 )
@@ -205,5 +206,129 @@ func TestCollectionAliveTurnsOnTheMarkerAge(t *testing.T) {
 	}
 	if c := collectionOf(now, AliveStaleAfter, pools(time.Time{}, false)); c.Alive || c.AliveAt != nil {
 		t.Errorf("%+v", c)
+	}
+}
+
+// 四份（放行、被拦下、没匹配到路由、网关没答上来）加起来恰好是请求数；合计是各行之和。
+func TestOutcomePartsAddUpOnEveryRowAndInTheSummary(t *testing.T) {
+	ps := PoolStats{Pool: Pool{Name: "p", LogRoot: "/l"}, Minutes: []MinuteCell{cell(s0, true, 60000,
+		// 有后端的：100 个里 5 个被限流、2 个令牌里没有调用方，其余都过了检查（后端自己答的 4xx、5xx 也是过了的）
+		BackendCell{Backend: "a", N: 100, Classes: [5]int64{80, 5, 6, 2, 7}, E5xx: 6, Hist: []int64{0, 0, 93}},
+		// 没有后端的：4 个令牌没过、4 个 404、2 个网关自己答的 503
+		BackendCell{NoBackend: true, N: 10, Classes: [5]int64{0, 0, 0, 4, 6}, E5xx: 2},
+	)}}
+	r := BuildStats(StatsQuery{Since: s0, Until: s0.Add(time.Minute), Callers: 10}, s0.Add(time.Hour), statsEdges, AliveStaleAfter, []PoolStats{ps})
+	if got, want := r.Backends[0].Outcome, (Outcome{Passed: 93, Denied: 7}); got != want {
+		t.Errorf("a: %+v, want %+v", got, want)
+	}
+	if got, want := r.Backends[1].Outcome, (Outcome{Denied: 4, Unrouted: 4, Unchecked: 2}); got != want {
+		t.Errorf("no backend: %+v, want %+v", got, want)
+	}
+	if got, want := *r.Summary.Outcome, (Outcome{Passed: 93, Denied: 11, Unrouted: 4, Unchecked: 2}); got != want {
+		t.Errorf("summary: %+v, want %+v", got, want)
+	}
+	if c := r.Summary.Classes; r.Summary.Outcome.Denied != c.Blocked+c.Unauthenticated {
+		t.Errorf("denied %d is not blocked %d + unauthenticated %d", r.Summary.Outcome.Denied, c.Blocked, c.Unauthenticated)
+	}
+}
+
+func TestOutcomeNeverGoesNegativeAndAlwaysAddsUp(t *testing.T) {
+	for _, noBackend := range []bool{false, true} {
+		for i := int64(0); i < 4*4*4*4*4; i++ {
+			c := [5]int64{i % 4, i / 4 % 4, i / 16 % 4, i / 64 % 4, i / 256 % 4}
+			n := c[0] + c[1] + c[2] + c[3] + c[4]
+			for e5 := c[2]; e5 <= c[1]+c[2]+c[4]; e5++ {
+				for _, forwarded := range []int64{0, c[2], c[2] + c[4]} {
+					o := outcomeOf(&acc{n: n, classes: c, e5xx: e5, hist: []int64{forwarded}}, noBackend)
+					if o.Passed+o.Denied+o.Unrouted+o.Unchecked != n || min(o.Passed, o.Denied, o.Unrouted, o.Unchecked) < 0 {
+						t.Fatalf("no backend %v, classes %v, 5xx %d, forwarded %d: %+v", noBackend, c, e5, forwarded, o)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestSeriesPointsCarryTheLatencyOfTheirOwnMinutes(t *testing.T) {
+	ps := PoolStats{Pool: Pool{Name: "p", LogRoot: "/l"}, Minutes: []MinuteCell{
+		cell(s0, true, 60000, back("a", 4, 4, 0, 0, map[int]int64{3: 4})),
+		cell(s0.Add(time.Minute), true, 60000, back("a", 2, 2, 0, 0, map[int]int64{13: 2})), // 超过最后一档
+		cell(s0.Add(2*time.Minute), true, 60000, back("a", 2, 0, 2, 0, nil)),                // 全被拦下：没有转过去的，没有延迟
+	}}
+	r := BuildStats(StatsQuery{Since: s0, Until: s0.Add(4 * time.Minute), Callers: 10}, s0.Add(time.Hour), statsEdges, AliveStaleAfter, []PoolStats{ps})
+	p := r.Series
+	if *p[0].Forwarded != 4 || *p[0].P50 != 7.5 || *p[0].P95 != 9.8 || p[0].P95Capped {
+		t.Errorf("first point: %+v", p[0])
+	}
+	if *p[1].P95 != 10000 || !p[1].P95Capped {
+		t.Errorf("above the last edge: %+v", p[1])
+	}
+	if *p[2].Forwarded != 0 || p[2].P50 != nil || p[2].P95 != nil {
+		t.Errorf("nothing forwarded has no latency: %+v", p[2])
+	}
+	if p[3].Forwarded != nil || p[3].P95 != nil {
+		t.Errorf("no data is null: %+v", p[3])
+	}
+}
+
+func TestCallerTrendTellsNoRequestsFromNoData(t *testing.T) {
+	now := s0.Add(5 * time.Hour)
+	ps := PoolStats{Pool: Pool{Name: "p", LogRoot: "/l"},
+		Minutes: []MinuteCell{cell(s0, true, 60000), cell(s0.Add(time.Hour), true, 60000)}, // 第二个小时听着，没有请求
+		Hours: []HourCell{
+			{Hour: s0, Settled: true, Callers: []CallerCell{{ID: "x", N: 10, Denied: 2, E5xx: 1}, {ID: "y", N: 4}}},
+			// 第三个小时没有格子；第四个小时 y 不在表里，而有并进「其它」的：它可能在里面
+			{Hour: s0.Add(3 * time.Hour), Settled: true, Callers: []CallerCell{{ID: "x", N: 5}}, Other: &CallerCell{N: 3}, Merged: 2},
+		}}
+	q := StatsQuery{Since: s0, Until: s0.Add(4 * time.Hour), Callers: 10}
+	if r := BuildStats(q, now, statsEdges, AliveStaleAfter, []PoolStats{ps}); r.Callers.TrendStepSeconds != nil || r.Callers.Items[0].Trend != nil {
+		t.Fatalf("not asked for, yet given: %+v", r.Callers)
+	}
+	q.CallerTrend = true
+	c := BuildStats(q, now, statsEdges, AliveStaleAfter, []PoolStats{ps}).Callers
+	show := func(v []*int64) (out []int64) {
+		for _, p := range v {
+			if p == nil {
+				out = append(out, -1)
+			} else {
+				out = append(out, *p)
+			}
+		}
+		return out
+	}
+	same := func(got []*int64, want ...int64) {
+		t.Helper()
+		if g := show(got); !slices.Equal(g, want) {
+			t.Errorf("got %v, want %v (-1 is null)", g, want)
+		}
+	}
+	if *c.TrendStepSeconds != 3600 || *c.Items[0].ID != "x" || *c.Items[1].ID != "y" {
+		t.Fatalf("%+v", c)
+	}
+	same(c.Items[0].Trend.Requests, 10, 0, -1, 5)
+	same(c.Items[0].Trend.Denied, 2, 0, -1, 0)
+	same(c.Items[0].Trend.Gateway5xx, 1, 0, -1, 0)
+	same(c.Items[1].Trend.Requests, 4, 0, -1, -1)
+}
+
+func TestCallerTrendAddsUpAndStaysShortOverSevenDays(t *testing.T) {
+	ps := PoolStats{Pool: Pool{Name: "p", LogRoot: "/l"}}
+	from := s0.Add(-7 * 24 * time.Hour).Add(20 * time.Minute)
+	for h := from.Truncate(time.Hour); h.Before(s0.Add(20 * time.Minute)); h = h.Add(time.Hour) {
+		ps.Hours = append(ps.Hours, HourCell{Hour: h, Settled: true, Callers: []CallerCell{{ID: "x", N: 3, Denied: 1}, {N: 2}}})
+	}
+	c := BuildStats(StatsQuery{Since: from, Until: s0.Add(20 * time.Minute), Callers: 10, CallerTrend: true}, s0.Add(time.Hour), statsEdges, AliveStaleAfter, []PoolStats{ps}).Callers
+	if *c.TrendStepSeconds != 3*3600 || len(c.Items) != 2 {
+		t.Fatalf("%+v", c)
+	}
+	for _, row := range c.Items {
+		var n, denied int64
+		for i, v := range row.Trend.Requests {
+			n += *v
+			denied += *row.Trend.Denied[i]
+		}
+		if len(row.Trend.Requests) > MaxTrendPoints || n != row.Requests || denied != row.Denied {
+			t.Errorf("%d points, %d of %d requests, %d of %d denied", len(row.Trend.Requests), n, row.Requests, denied, row.Denied)
+		}
 	}
 }

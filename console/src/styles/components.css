@@ -268,6 +268,8 @@ tr.missing-row td, tr.missing-row:hover td { background: var(--c-warn-bg); color
 .req-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); color: var(--c-text-2); }
 .req-title { overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); }
 .req-full { font-weight: 500; }
+/* 没有名字的调用方：标题就是编号，字小一点，复制按钮才跟得住 */
+.id-title { font-size: var(--fs-sm); flex-wrap: nowrap; }
 .verdict { font-weight: 500; overflow-wrap: anywhere; }
 .steps { list-style: none; margin: var(--s-2) 0 0; padding: 0; display: flex; flex-direction: column; }
 .step { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); gap: var(--s-2); padding: var(--s-2) 0; border-top: 1px solid var(--c-line-soft); }
@@ -322,7 +324,7 @@ table.releases td { vertical-align: middle; }
 .kpi-nodata { color: var(--c-text-2); font-weight: 500; }
 .kpi-sub { font-size: var(--fs-sm); color: var(--c-text-3); overflow-wrap: anywhere; }
 .traffic-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); align-items: start; }
-/* 「被拦下的」要写原因，给它两份宽：不把另外三格撑高 */
+/* 「被拦下」要写原因，给它两份宽：不把另外三格撑高 */
 @container traffic (min-width: 48rem) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 2.2fr); } }
 @container traffic (min-width: 48rem) { .traffic-split { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); } }
 .callers-foot { padding-top: var(--s-2); font-size: var(--fs-sm); }
@@ -331,9 +333,13 @@ table.releases td { vertical-align: middle; }
 /* 右对齐的数字后面紧跟左对齐的一列时，隔开一点，不然两列的字挨在一起 */
 @media (min-width: 90rem) { .data-table .num + :not(.num) { padding-inline-start: var(--s-5); } }
 
-.chart-body { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s-2); }
+/* 刻度那一栏定宽：上下两张图和底下的时间轴才对得齐 */
+.chart-body { display: grid; grid-template-columns: 3.25rem minmax(0, 1fr); gap: var(--s-2); }
 .chart-y { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; font-size: var(--fs-xs); color: var(--c-text-2); font-variant-numeric: tabular-nums; height: 10rem; }
 .chart-svg { display: block; width: 100%; height: 10rem; border-bottom: 1px solid var(--c-line-strong); }
+.chart-low { height: 6rem; }
+.chart-second { margin-top: var(--s-4); }
+.chart-second .legend { margin: 0; }
 .chart-grid { stroke: var(--c-line); stroke-width: 1; }
 .bar-ok { fill: var(--c-accent); }
 .bar-other { fill: var(--c-blocked); }
@@ -342,18 +348,29 @@ table.releases td { vertical-align: middle; }
 .bar-pending.bar-ok { stroke: var(--c-accent); }
 .bar-pending.bar-other { stroke: var(--c-blocked); }
 .bar-gap { fill-opacity: 1; }
+.bar-hit { fill: transparent; }
+.bar-hit:hover { fill: var(--c-text-2); fill-opacity: 0.12; }
+.bar-unknown { stroke: var(--c-text-2); stroke-width: 1; stroke-dasharray: 2 2; }
+.line-p95, .line-p50 { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.line-p95 { stroke: var(--c-accent); }
+/* 两条线除了颜色还差在虚实上 */
+.line-p50 { stroke: var(--c-text-2); stroke-width: 1.5; stroke-dasharray: 4 3; }
 .gap-hatch { stroke: var(--c-text-2); stroke-width: 1.2; stroke-opacity: 0.55; }
-.chart-x { display: flex; justify-content: space-between; margin-left: 3rem; font-size: var(--fs-xs); color: var(--c-text-2); font-variant-numeric: tabular-nums; padding-top: var(--s-1); }
+.chart-x { display: flex; justify-content: space-between; margin-left: calc(3.25rem + var(--s-2)); font-size: var(--fs-xs); color: var(--c-text-2); font-variant-numeric: tabular-nums; padding-top: var(--s-1); }
 .legend { list-style: none; margin: 0 0 var(--s-2); padding: 0; display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); font-size: var(--fs-sm); color: var(--c-text-3); }
 .legend li { display: inline-flex; align-items: center; gap: var(--s-2); }
 .swatch { display: inline-block; width: 0.875rem; height: 0.875rem; border-radius: 2px; flex: none; }
 .swatch-ok { background: var(--c-accent); }
 .swatch-other { background: var(--c-blocked); }
 .swatch-pending { background: color-mix(in srgb, var(--c-accent) 45%, var(--c-panel)); border: 1px dashed var(--c-accent); }
+.swatch-line { display: inline-block; width: 1.25rem; height: 0; border-top: 2px solid var(--c-accent); flex: none; }
+.swatch-p50 { border-top: 2px dashed var(--c-text-2); }
 .swatch-gap { background: repeating-linear-gradient(135deg, var(--c-text-2) 0 1px, transparent 1px 4px); border: 1px solid var(--c-line-strong); }
 .chart-gaps { margin: var(--s-2) 0 0; padding-left: 1.25rem; font-size: var(--fs-sm); color: var(--c-text-3); }
 .chart-table { margin-top: var(--s-2); }
 .chart-table > summary { color: var(--c-accent); }
+/* 图旁边的表有六列，左右留窄一点，半页宽时不用横着滚 */
+.chart-table th, .chart-table td { padding-inline: var(--s-1); }
 .chip-count { margin-left: var(--s-2); font-variant-numeric: tabular-nums; opacity: 0.85; font-size: var(--fs-sm); }
 .chips-note { margin: calc(-1 * var(--s-2)) 0 0; font-size: var(--fs-sm); }
 .caller-link { display: inline-flex; align-items: center; min-height: var(--target-min); max-width: 100%; }
@@ -362,20 +379,36 @@ table.releases td { vertical-align: middle; }
 /* 调用方页（ADR-0032 工作包 4）与规则页的用量 */
 .meter-cell { display: inline-flex; align-items: center; gap: var(--s-2); white-space: nowrap; }
 .meter-cell meter { width: 5rem; height: 0.75rem; }
+.near { font-size: var(--fs-sm); font-weight: 600; }
+.near-near { color: var(--c-warn); }
+.near-full { color: var(--c-bad); }
+/* 调用方表里条和字各占一行，详情栏里放不下时折行 */
+table.callers:not(.is-narrow) .meter-cell { display: inline-grid; grid-template-columns: auto auto; justify-content: start; gap: 0 var(--s-2); }
+table.callers:not(.is-narrow) .meter-cell meter { grid-column: 1 / -1; width: 6rem; }
+.fields .meter-cell { flex-wrap: wrap; gap: 0 var(--s-2); }
+.spark { display: block; width: 7rem; height: 1.5rem; }
+/* 宽屏上走势占满它那一列，不留一大块空白 */
+@media (min-width: 110rem) { .req-split:not(.has-detail) .trend-cell { width: 34%; } .req-split:not(.has-detail) .spark { width: 100%; } }
+/* 开着详情的时候表只剩一半宽：名字和走势收窄，后面的几列才不用横着滚 */
+@media (max-width: 110rem) { .has-detail table.callers td:first-child { max-width: 13rem; } .has-detail .spark { width: 5rem; } }
+.trend .chart-svg, .trend .chart-y { height: 6rem; }
+.trend > p { margin: var(--s-1) 0 0; }
 .num-inline { font-variant-numeric: tabular-nums; font-size: var(--fs-sm); }
 .id-line { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--c-text-2); }
 table.callers td, table.callers th { vertical-align: middle; }
 table.callers td:first-child { max-width: clamp(18rem, 24vw, 34rem); }
 table.callers td.num, table.callers th.num { text-align: right; font-variant-numeric: tabular-nums; }
-table.rules:not(.is-narrow) .usage-cell { width: 38%; }
+table.rules:not(.is-narrow) .usage-cell { width: 40%; }
 @media (min-width: 90rem) { table.rules .row-actions { flex-wrap: nowrap; } }
 .usage-list { font-size: var(--fs-sm); }
 .folded .usage-list li { flex-wrap: wrap; gap: 0 var(--s-2); }
 .folded .usage-list .who { flex: 1 1 100%; max-width: none; white-space: normal; overflow-wrap: anywhere; }
 /* 一行放得下几个就放几个：屏幕宽就不往下堆 */
-.usage-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); gap: var(--s-1) var(--s-4); }
+.usage-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 29rem), 1fr)); gap: var(--s-1) var(--s-4); }
 .usage-list li { display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
-.usage-list .who { flex: 1 1 6rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 12rem; }
+.usage-list .who { flex: 0 0 7.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-list .meter-cell meter { width: 4rem; }
+@media (max-width: 90rem) { .usage-list .who { flex-basis: 6.25rem; } .usage-list .meter-cell meter { width: 3.5rem; } }
 .usage-list .muted { white-space: nowrap; }
 
 /* ---- 请求详情里的请求头与正文（ADR-0033） ---- */
@@ -551,3 +584,25 @@ table.roles.is-narrow th { width: auto; }
   .pager-nav { margin-left: auto; }
   .pager-size { margin-left: 0; }
 }
+
+/* ---- 接入客户：左边 1、2、4，右边是给客户的说明，与左边等高；窄屏时按 1 到 4 叠起来 ---- */
+.onboard { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); align-items: start; }
+.out-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-4); }
+.out-text { max-height: none; color: var(--c-text); font-size: var(--fs-sm); line-height: 1.6; }
+/* 说明是一段段的话，折行 */
+.out-long { max-height: 34rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.onboard .form-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+.onboard .check-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); }
+@media (min-width: 75rem) {
+  .onboard { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto auto 1fr; }
+  .onboard > * { grid-column: 1; }
+  .onboard > .out-note { grid-area: 1 / 2 / span 3; align-self: stretch; display: flex; flex-direction: column; }
+  /* contain: size 让说明有多长都不撑高这一行，只占左边留出来的高度，自己滚 */
+  .out-long { flex: 1 1 auto; min-height: 34rem; max-height: none; contain: size; }
+}
+.notes-list { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: var(--s-1); color: var(--c-text-2); overflow-wrap: anywhere; }
+.row-field { align-items: flex-end; }
+.row-field > .field { flex: 1 1 18rem; min-width: 0; }
+.seen { list-style: none; margin: 0; padding: 0; }
+.seen > li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); padding: var(--s-2) 0; border-top: 1px solid var(--c-line); overflow-wrap: anywhere; }
+.seen > li > time { margin-left: auto; color: var(--c-text-2); }

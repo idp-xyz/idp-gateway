@@ -3,13 +3,14 @@
   "gateway_pool": "ingress-test",
   "traffic_class": "INGRESS",
   "environment": "TEST",
-  "logical_path": "/v1/shipments",
+  "logical_path": "/v1/shipments/{shipment_id}",
   "allowed_methods": [
     "GET",
     "HEAD"
   ],
   "public_hostname": "api.cargopai.example",
   "backend_service_ref": "service:cargopai/shipment-api",
+  "backend_key": "shipment",
   "api_asset_ref": "apiasset:cargopai/shipment/v1",
   "authz_profile": "public-oidc-jwt-v1",
   "approval_ref": "APPROVAL-PENDING-002",

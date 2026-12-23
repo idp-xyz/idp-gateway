@@ -1,11 +1,11 @@
-// 总览上的流量数字（ADR-0032 工作包 3 的页面）：时间范围、四个数、每分钟请求量的图、调用最多的调用方。
+// 总览上的流量数字（ADR-0032 工作包 3 的页面）：时间范围、四个数、每分钟的请求量和延迟（共用一条时间轴）、调用最多的调用方。
 // 数据来自 GET /v1/stats（gateway-logd 落盘的计数）：没有数据时写「没有数据」和原因，不写 0；真的 0 就是 0。
-import { useId, useMemo, useRef, useState } from "react";
-import type { StatsReport } from "../../api";
+import { Fragment, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import type { StatsOutcome, StatsReport } from "../../api";
 import { hrefOf } from "../../router";
 import { useCallerNames } from "../../names";
 import { Loading, LoadError, Notice, Time, fmtClock, fmtShort } from "../../ui";
-import { availability, barTitle, barsOf, blockedLine, dataUntil, gapRuns, granularityText, missingMinutes, n0, niceMax, nothingCame, pct, longSpan, spanText, ticksOf, type Bar } from "./traffic";
+import { availability, barTitle, barsOf, blockedLine, dataUntil, gapRuns, granularityText, latencyTitle, linePath, missingMinutes, msText, n0, niceMax, nothingCame, outcomeParts, pct, longSpan, spanText, ticksOf, type Bar } from "./traffic";
 import { H24, rangeParams, type Range } from "../../range";
 import { DataTable, TIME_ORDER, columnsOf } from "../../table/DataTable";
 import { PLAIN, useTableState, type Sorts } from "../../table/useTableState";
@@ -90,14 +90,27 @@ function Body({ s, pool, params, range }: { s: StatsReport; pool: string; params
   );
 }
 
+// 请求数是由哪几份加起来的；折行时词和它的数不分开
+function Outcome({ o }: { o: StatsOutcome }) {
+  return (
+    <>
+      {outcomeParts(o).map((p, i, all) => (
+        <Fragment key={p.key}>
+          {i > 0 ? <wbr /> : null}
+          <span className="nw">{p.word} {n0(p.count)}{i < all.length - 1 ? "，" : ""}</span>
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
 function Kpis({ s, avail, reason }: { s: StatsReport; avail: boolean; reason: string }) {
   const sum = s.summary;
-  const blocked = sum.classes ? sum.classes.blocked + sum.classes.unauthenticated : 0;
+  // 与分层图的准入一层是同一份数（summary.outcome 是各后端那几行之和）
+  const blocked = sum.outcome?.denied ?? 0;
   const forwardedNone = sum.forwarded === 0;
-  // 图上的「停下」是所有没转给后端的；这里只数判定拒绝和令牌没过的。差的那些写出来，两个数才对得上
-  const unrouted = Math.max(0, (sum.requests ?? 0) - (sum.forwarded ?? 0) - blocked);
   const p95 = sum.latency.p95_ms;
-  const tile = (id: string, label: string, value: string | null, sub: string, hint?: string) => (
+  const tile = (id: string, label: string, value: string | null, sub: ReactNode) => (
     <div className="kpi" data-kpi={id}>
       <div className="kpi-label">{label}</div>
       {value === null ? (
@@ -106,22 +119,21 @@ function Kpis({ s, avail, reason }: { s: StatsReport; avail: boolean; reason: st
         <div className="kpi-value">{value}</div>
       )}
       <div className="kpi-sub">{value === null ? "原因见上面的说明" : sub}</div>
-      {hint && value !== null ? <div className="kpi-sub">{hint}</div> : null}
     </div>
   );
   const reqs = avail ? (sum.requests as number) : null;
   const ok = sum.classes?.ok ?? 0;
   return (
     <div className="kpis" role="group" aria-label="流量的四个数">
-      {tile("requests", "请求数", reqs === null ? null : n0(reqs), reqs === 0 ? "这段时间确实没有请求" : "包括被拦下的")}
-      {tile("success", "成功的比例", reqs === null ? null : pct(ok, reqs), "按 HTTP 状态算：200 到 399 且没被拦下")}
+      {tile("requests", "请求数", reqs === null ? null : n0(reqs), reqs === 0 || !sum.outcome ? "这段时间确实没有请求" : <Outcome o={sum.outcome} />)}
+      {tile("success", "成功的比例", reqs === null ? null : pct(ok, reqs), "按 HTTP 状态算：200 到 399")}
       {tile(
         "p95",
         "P95 延迟",
-        reqs === null ? null : forwardedNone || p95 === null ? "—" : sum.latency.p95_capped ? "超过 10 秒" : `${n0(Math.round(p95))} ms`,
+        reqs === null ? null : forwardedNone ? "—" : msText(p95, sum.latency.p95_capped),
         forwardedNone || p95 === null ? "没有转给后端的请求" : `只算转给后端的请求${sum.latency.p50_ms !== null ? `；P50 ${n0(Math.round(sum.latency.p50_ms))} ms` : ""}`,
       )}
-      {tile("blocked", "被拦下的", reqs === null ? null : n0(blocked), blocked === 0 ? "没有被拦下的请求" : blockedLine(s) || "限流、封禁、授权拒绝、令牌没过", unrouted > 0 ? `另有 ${n0(unrouted)} 个没匹配到路由之类，也没转给后端；图上的「停下」把它们也算在内` : undefined)}
+      {tile("blocked", "被拦下", reqs === null ? null : n0(blocked), blocked === 0 ? "没有被拦下的请求" : blockedLine(s) || "限流、封禁、没有授权、令牌没过")}
     </div>
   );
 }
@@ -136,6 +148,11 @@ function Chart({ s, bars, params }: { s: StatsReport; bars: Bar[]; params: URLSe
   const anyData = bars.some((b) => b.requests !== null);
   const label = `${granularityText(s.granularity_seconds)}的请求量柱状图，共 ${n} 根柱${gaps.length ? `，其中有 ${gaps.length} 段没有数据` : ""}；数字在下面的表格里`;
   const ticks = ticksOf(max);
+  // 延迟：P95 与 P50 两条线。没有转给后端的那几段没有延迟，线断开
+  const worst = bars.reduce<Bar | null>((a, b) => ((b.p95 ?? -1) > (a?.p95 ?? -1) ? b : a), null);
+  const slowest = worst && worst.p95 !== null ? worst : null;
+  const msMax = niceMax(Math.max(1, slowest?.p95 ?? 1));
+  const latencyLabel = slowest ? `${granularityText(s.granularity_seconds)}的延迟折线图：P95 最高是 ${dated ? fmtShort(slowest.at) : fmtClock(slowest.at)} 的 ${msText(slowest.p95, slowest.p95Capped)}；数字在下面的表格里` : "";
   const table = useTableState({ page: "overview", params, sorts: BAR_SORTS, by: "at", prefix: "chart_", resetKey: s.granularity_seconds + (dated ? "d" : "") });
   const times = n > 0 ? [0, 1, 2, 3].map((k) => bars[Math.min(n - 1, Math.round(((n - 1) * k) / 3))]) : [];
   return (
@@ -146,7 +163,7 @@ function Chart({ s, bars, params }: { s: StatsReport; bars: Bar[]; params: URLSe
       </div>
       <ul className="legend" aria-label="图例">
         <li><span className="swatch swatch-ok" aria-hidden="true" />成功</li>
-        <li><span className="swatch swatch-other" aria-hidden="true" />其余（被拦下或出错）</li>
+        <li><span className="swatch swatch-other" aria-hidden="true" />其余（被拦下、没匹配到路由或出错）</li>
         <li><span className="swatch swatch-pending" aria-hidden="true" />浅色带虚线：还没定下来，会变</li>
         <li><span className="swatch swatch-gap" aria-hidden="true" />斜线：没有数据（日志收集没在听）</li>
       </ul>
@@ -154,7 +171,7 @@ function Chart({ s, bars, params }: { s: StatsReport; bars: Bar[]; params: URLSe
         <div className="chart-y" aria-hidden="true">
           {ticks.map((t) => <span key={t}>{n0(Math.round(t))}</span>)}
         </div>
-        <svg className="chart-svg" viewBox={`0 0 ${Math.max(1, n) * 10} ${H}`} preserveAspectRatio="none" role="img" aria-label={label}>
+        <svg className="chart-svg" data-chart="requests" viewBox={`0 0 ${Math.max(1, n) * 10} ${H}`} preserveAspectRatio="none" role="img" aria-label={label}>
           <defs>
             <pattern id={patternId} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
               <line className="gap-hatch" x1="0" y1="0" x2="0" y2="6" />
@@ -187,6 +204,34 @@ function Chart({ s, bars, params }: { s: StatsReport; bars: Bar[]; params: URLSe
           })}
         </svg>
       </div>
+      {slowest ? (
+        <>
+          <div className="panel-title chart-second">
+            <h3 id="latency-h">延迟</h3>
+            <small>毫秒，只算转给后端的请求</small>
+            <ul className="legend" aria-label="延迟的图例">
+              <li><span className="swatch-line swatch-p95" aria-hidden="true" />P95：95% 的请求比它快</li>
+              <li><span className="swatch-line swatch-p50" aria-hidden="true" />P50：一半的请求比它快</li>
+            </ul>
+          </div>
+          <div className="chart-body">
+            <div className="chart-y chart-low" aria-hidden="true">
+              {ticksOf(msMax).map((t) => <span key={t}>{n0(t)}</span>)}
+            </div>
+            <svg className="chart-svg chart-low" data-chart="latency" viewBox={`0 0 ${Math.max(1, n) * 10} ${H}`} preserveAspectRatio="none" role="img" aria-label={latencyLabel}>
+              <line className="chart-grid" x1="0" x2={n * 10} y1={H / 2} y2={H / 2} vectorEffect="non-scaling-stroke" />
+              <path className="line-p50" d={linePath(bars.map((b) => b.p50), msMax, H)} vectorEffect="non-scaling-stroke" />
+              <path className="line-p95" d={linePath(bars.map((b) => b.p95), msMax, H)} vectorEffect="non-scaling-stroke" />
+              {bars.map((b, i) => (
+                <g key={b.at}>
+                  <title>{latencyTitle(b, dated)}</title>
+                  <rect className={b.gap ? "bar-gap" : "bar-hit"} x={i * 10} y={0} width={10} height={H} fill={b.gap ? `url(#${patternId})` : undefined} />
+                </g>
+              ))}
+            </svg>
+          </div>
+        </>
+      ) : null}
       <div className="chart-x" aria-hidden="true">
         {times.map((b, i) => <span key={i}>{dated ? fmtShort(b.at) : fmtClock(b.at)}</span>)}
       </div>
@@ -199,21 +244,23 @@ function Chart({ s, bars, params }: { s: StatsReport; bars: Bar[]; params: URLSe
       ) : null}
       {!anyData ? <p className="muted">这段时间一个点也没有数据。</p> : null}
       <details className="tech chart-table">
-        <summary>看成表格</summary>
-        <DataTable label="请求量" caption={`${granularityText(s.granularity_seconds)}的请求量`} columns={BAR_COLUMNS} data={bars} rowId={(b) => b.at} state={table} sticky={false} />
+        <summary>用表格看</summary>
+        <DataTable label="请求量" caption={`${granularityText(s.granularity_seconds)}的请求量和延迟`} columns={BAR_COLUMNS} data={bars} rowId={(b) => b.at} state={table} sticky={false} />
       </details>
     </section>
   );
 }
 
 type StatsCaller = StatsReport["callers"]["items"][number];
-const BAR_SORTS: Sorts = { at: "up", requests: "down", ok: "down", other: "down" };
+const BAR_SORTS: Sorts = { at: "up", requests: "down", ok: "down", other: "down", p50: "down", p95: "down" };
 const barCol = columnsOf<Bar>();
 const BAR_COLUMNS = barCol.columns([
   barCol.accessor((b) => Date.parse(b.at), { id: "at", header: "从", meta: { className: "nw", label: "时间", order: TIME_ORDER }, cell: ({ row }) => <Time iso={row.original.at} short /> }),
   barCol.accessor((b) => b.requests ?? undefined, { id: "requests", header: "请求", meta: { num: true }, cell: ({ row: { original: b } }) => (b.requests === null ? "没有数据" : n0(b.requests)) }),
   barCol.accessor((b) => (b.requests === null ? undefined : b.ok), { id: "ok", header: "成功", meta: { num: true }, cell: ({ row: { original: b } }) => (b.requests === null ? "—" : n0(b.ok)) }),
   barCol.accessor((b) => (b.requests === null ? undefined : b.other), { id: "other", header: "其余", meta: { num: true }, cell: ({ row: { original: b } }) => (b.requests === null ? "—" : n0(b.other)) }),
+  barCol.accessor((b) => b.p50 ?? undefined, { id: "p50", header: "P50", meta: { num: true, fold: true }, cell: ({ row: { original: b } }) => msText(b.p50) }),
+  barCol.accessor((b) => b.p95 ?? undefined, { id: "p95", header: "P95", meta: { num: true, fold: true }, cell: ({ row: { original: b } }) => msText(b.p95, b.p95Capped) }),
   barCol.display({ id: "note", header: "说明", meta: { fold: true }, cell: ({ row: { original: b } }) => (b.gap ? "日志收集没在听" : b.justNow ? "刚过去，还没有算出来" : [b.settled ? "" : "还会变", b.partial ? "没有听满" : ""].filter(Boolean).join("，")) }),
 ]);
 
@@ -235,7 +282,7 @@ function Callers({ s, pool, range }: { s: StatsReport; pool: string; range: Rang
         cell: ({ row: { original: i } }) => (
           <>
             {i.id === null ? (
-              <span title="令牌里没有调用方，或判定行里没有账户">没有调用方</span>
+              <span title="令牌里没有调用方，或记录里没有账户">没有调用方</span>
             ) : (
               <a href={hrefOf("requests", { pool: i.pool, q: i.id, ...rangeParams(range, "1h") })} className="clip-fill caller-link" title={nameOf(i) ? `在请求页查 ${nameOf(i)!.name}（编号 ${i.id}）` : `在请求页查 ${i.id}`}>{nameOf(i)?.name ?? i.id}</a>
             )}

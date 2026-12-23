@@ -10,6 +10,7 @@
 //   rollbackOff   看守没有打开回滚的开关：发布列表的 rollback_enabled 为假，POST 回滚答 404 rollback_disabled（其余情形下为真）
 //   losesRecords  网关容器的日志驱动是 local：发布列表的 log_driver 是 local，没有生效过的发布之外、不在用的发布里编号小于 20 的（入口池的 18、19）标 would_lose_records，POST 回滚到它们答 422 would_lose_records
 //   noHistoryPort 池清单里没有写看守的操作员口：三个读口都答 configured:false
+//   keeperOld     看守是旧版本：某一条发布的路由里没有 apps（ADR-0041 之前）
 // 没有情形的话：入口池和万邦池读得到；万邦池由 Fabric 发布（有 Fabric 状态），入口池和顺丰池由人发布（Fabric 状态是「没有配」）；
 // 顺丰池的看守读不到（502 downstream_unreachable）。
 
@@ -47,6 +48,10 @@ function differences(from, to) {
 }
 
 const downstreamError = (status, downstream) => ({ status: 502, body: { error: "downstream_error", downstream_status: status, downstream } });
+
+// 这一条发布里有路由的应用（真的看守从快照里读）；many 情形的应用是现编的，照样子补上
+const appsIn = (routes, known) =>
+  [...new Set(routes.map((r) => r.app))].sort().map((app) => known.find((a) => a.app === app) ?? { app, hostname: `${app}.example`, issuer: "https://gk.idp.test", audiences: [`${app}-api`], json_errors: true });
 
 // poolDetail 答 /v1/pools/…。返回 { status, body }。
 export function poolDetail(fixtures, scenario, route, params, shifted) {
@@ -90,7 +95,7 @@ export function poolDetail(fixtures, scenario, route, params, shifted) {
   if (!found) return { status: 404, body: { error: "release_not_found" } };
 
   if (route === "/v1/pools/release-routes") {
-    return { status: 200, body: { pool, release, snapshot: found.snapshot_id, routes: detail.routes[pool][String(release)] } };
+    return { status: 200, body: { pool, release, snapshot: found.snapshot_id, routes: detail.routes[pool][String(release)], ...(detail.apps[pool] && scenario !== "keeperOld" ? { apps: appsIn(detail.routes[pool][String(release)], detail.apps[pool]) } : {}) } };
   }
 
   // release-diff

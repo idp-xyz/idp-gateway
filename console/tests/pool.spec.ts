@@ -13,7 +13,7 @@ test("ingress: the checks, each one of good / careful / bad / don't-know with a 
   expect(states).toEqual([
     ["keeper", "good"], ["reconcile", "good"], ["restart", "good"], ["containers", "good"], ["upstream", "good"], ["tended", "good"], ["certs", "bad"], ["limiter", "good"],
   ]);
-  await expect(page.locator("[data-check=keeper]")).toContainText(/秒前看过一眼/);
+  await expect(page.locator("[data-check=keeper]")).toContainText(/秒前检查过/);
   await expect(page.locator("[data-check=reconcile]")).toContainText("网关在跑的就是确认过的发布 #21");
   await expect(page.locator("[data-check=containers]")).toContainText("三个常驻容器都在跑");
   await expect(page.locator("[data-check=certs]")).toContainText("最近到期的是 gateway-limiter.crt，5 天后");
@@ -51,7 +51,7 @@ test("ingress: the limiter's version, rules, buckets and blocks moved here from 
   await waitContent(page, "pool");
   const panel = page.locator("section", { has: page.getByRole("heading", { name: "限流服务" }) });
   await expect(panel).toContainText("9f2c4e7a1b63");
-  await expect(panel).toContainText("3 条规则，42 个桶");
+  await expect(panel).toContainText("3 条，正在分别计数的有 42 个");
   await expect(panel.getByRole("link", { name: "3 条生效中" })).toHaveAttribute("href", "#/limits?pool=ingress&tab=blocks");
   await expect(panel).toContainText("1 条超过 7 天");
   await expect(panel).toContainText("正常");
@@ -72,7 +72,7 @@ test("stale keeper data: what only the keeper knows is 'don't know', with the la
     const row = page.locator(`[data-check=${id}]`);
     await expect(row, id).toHaveAttribute("data-state", "unknown");
     await expect(row, id).toContainText("不知道");
-    await expect(row, id).toContainText(/最后一次看到/);
+    await expect(row, id).toContainText(/最后一次检查时/);
     await expect(row, id).toContainText(/\d{4}-\d\d-\d\d \d\d:\d\d:\d\d/);
   }
   await expect(page.locator("[data-check=containers]")).toContainText("三个常驻容器都在跑"); // 最后一次看到的

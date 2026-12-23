@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 装机包：从一个提交的干净导出里编出五个池用的二进制（gateway-fabric 是接 API Fabric 的出站池要的，不接的池不用它）和运维控制台用的两个
-# （gateway-console、gateway-logd，放在 ops/bin/，不进池的 bin/），再加控制台页面（console/ 里 npm ci 加 npm run build，放在 ops/ui/），
+# 装机包：从一个提交的干净导出里编出五个池用的二进制（gateway-fabric 是接 API Fabric 的出站池要的，不接的池不用它）和运维控制台用的三个
+# （gateway-console、gateway-logd、gateway-alert，放在 ops/bin/，不进池的 bin/），再加控制台页面（console/ 里 npm ci 加 npm run build，放在 ops/ui/），
 # 连同安装脚本、compose 文件和承运商配置放进一个目录，拷到机器上用。
 #   make-bundle.sh <目标目录> [<提交，默认 HEAD>] [--with-local-overlay]
 # 整包只来自这一个提交（含 deploy/install 自己），不取工作区：包里的二进制和文件对得上 SOURCE 写的那个提交。
@@ -40,8 +40,8 @@ for c in gateway-control gateway-authz provider-signer gateway-limiter gateway-f
   ( cd "$SRC" && CGO_ENABLED=0 "$GO" build -trimpath -o "$B/bin/$c" "./cmd/$c" )
 done
 
-# 运维控制台的两个二进制：同样静态链接、去掉构建路径。不放进 bin/：install.sh layout 把 bin/ 整个拷进每个池的根。
-for c in gateway-console gateway-logd; do
+# 运维控制台的三个二进制：同样静态链接、去掉构建路径。不放进 bin/：install.sh layout 把 bin/ 整个拷进每个池的根。
+for c in gateway-console gateway-logd gateway-alert; do
   ( cd "$SRC" && CGO_ENABLED=0 "$GO" build -trimpath -o "$B/ops/bin/$c" "./cmd/$c" )
 done
 # 控制台页面。npm ci 只认锁文件、不跑安装脚本；--prefer-offline 让有缓存时不联网。

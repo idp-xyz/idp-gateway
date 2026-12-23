@@ -10,7 +10,7 @@
 
 | 路径 | 是什么 |
 |---|---|
-| `make-bundle.sh` | 从一个提交的干净导出里编出五个池用的二进制，另有运维控制台用的 `gateway-console`、`gateway-logd`（放 `ops/bin/`）和页面（`ops/ui/`，在导出里 `npm ci` 加 `npm run build`，两遍构建逐字节相同）。五个池用的二进制是（`gateway-control`、`gateway-authz`、`provider-signer`、`gateway-limiter`、`gateway-fabric`），连同下面的文件和 `deploy/compose`、`deploy/providers` 里的文件装成一个目录（装机包） |
+| `make-bundle.sh` | 从一个提交的干净导出里编出五个池用的二进制，另有运维控制台用的 `gateway-console`、`gateway-logd`、`gateway-alert`（放 `ops/bin/`）和页面（`ops/ui/`，在导出里 `npm ci` 加 `npm run build`，两遍构建逐字节相同）。五个池用的二进制是（`gateway-control`、`gateway-authz`、`provider-signer`、`gateway-limiter`、`gateway-fabric`），连同下面的文件和 `deploy/compose`、`deploy/providers` 里的文件装成一个目录（装机包） |
 | `mkunits.py` | 由 `deploy/compose` 的两个 systemd 单元，给一个命名的池（`--pool-name`）和它的根目录（`--root`）生成带项目名、叠加文件和 `--tend` 的版本，单元名取自池名；`site.env` 写了 `KEEPER_OPS_PORT` 时另给看守加操作员口的五项 `--ops-*`（`KEEPER_OPS_ROLLBACK=1` 再加回滚的开关和离线加载的七项），不写就一字不加 |
 | `install/ops.sh`、`install/mkops.py`、`ops.env.example` | 运维控制台（ADR-0031）的整机安装：`install.sh <ops.env> ops`（和 `ops-status`）。账号、目录、二进制与页面、池清单、客户端证书、名单、登录代理的 compose 与密钥、四个单元；`ops.env` 的每项一行说明。见下面「运维控制台」 |
 | `compose/oauth2-proxy.yml`、`oauth2-proxy.yaml`、`nginx-ops-location.example.conf`、`nginx-ops-zone.example.conf` | 控制台前面的登录代理（oauth2-proxy 容器，按摘要锁定）和宿主机 nginx 在 gw 站点上的 `/ops/` 入口。不进池的 `compose/`：在包里放 `ops/` 下 |
@@ -19,7 +19,7 @@
 | `install/udpcheck.py` | 升级到 ADR-0033 的版本之前在宿主机上跑的预检：回环能不能带 16 KB 的 UDP 数据报（一行带头和正文的日志就有这么大）。只在一个空闲端口上自发自收，什么也不改。见下面「从 `8d9bd01` 的包升级到这一版」 |
 | `site.env.example` | `install.sh` 的输入，每项一行说明；例子是万邦速达的池，顺丰国际的池要改哪几项、入口池要加哪几项写在它的注释里 |
 | `nginx-site.example.http`、`nginx-site.example.https` | 宿主机 nginx 的站点：先只有 80 口（certbot 的 webroot 验证和跳转），证书有了之后再接上 443 的那一段；443 这一段一个公网名字，按路径前缀 `/providers/wanbexpress/`、`/providers/sfintl/` 分给两个池的 front |
-| `install/install.sh` | `layout`、`config`、`start`、`status` 四步，另有 `units <输出目录>`（由 `site.env` 生成这个池的两个 systemd 单元，叠加文件与 `--tend` 都对得上 `FILES`），接 gateway-fabric 的出站池另有 `fabric`、`fabric-rollback`（见「接上 gateway-fabric 的池」）；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME`、`KIND` 和（出站池的）`CARRIER` 定是哪一个 |
+| `install/install.sh` | `layout`、`config`、`start`、`status` 四步，另有 `units <输出目录>`（由 `site.env` 生成这个池的两个 systemd 单元，叠加文件与 `--tend` 都对得上 `FILES`），接 gateway-fabric 的池另有 `fabric`、`fabric-rollback`（见「接上 gateway-fabric 的池」，入口池见「入口池接上 gateway-fabric」）；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME`、`KIND` 和（出站池的）`CARRIER` 定是哪一个 |
 | `install/ingresscheck.py` | 入口池装之前核对入口编译规格和桥的 `bridge.json`：端口、目录、发布器身份、桥的名字、SNI 和端口都对得上才往下走；入口池必须带限流服务（ADR-0031 决策 5），规格必须有 `pool.limiter` 且三项对得上；每个后端要有 `max_request_body`，核对通过时打印其中最大的；另给桥的证书取 `server_name` 的列表 |
 | `install/mkroutes.py` | 从应用的 OpenAPI 3.x 文档生成入口规格里**一个后端**的 `routes`（只写这一项，别的后端和规格的其余字节不动）：按前缀、段名、正则选路径，编译器表达不了的点名拒绝或逐条列出；说明在它自己的开头，用法和量过的东西见下面「接上第一个真的应用」 |
 | `install/mkfront.py`、`mkbridge.py` | 入口池的 front 和同机明文后端前面的桥：从规格和 `bridge.json` 生成 nginx 配置和 compose 叠加文件（两个脚本的说明在各自开头）；front 的请求体上限按后端取自规格的 `max_request_body`；等待时间取自规格的 `route_timeout`（桥也从规格取，`install.sh` 把规格给它）；`response_location: PREFIX_PATH` 的后端由 front 校验并加前缀后才把 `Location` 交给调用方（ADR-0034） |
@@ -104,6 +104,8 @@
 - `route_timeout` 超过 300 秒、不写、写成别的单位，`ingresscheck.py`、`mkfront.py`、`mkbridge.py` 和编译器都拒绝。
 
 **应答里的 `Location` 和 `Set-Cookie`（ADR-0034 决定 2、3）。** `Set-Cookie` 永远去掉，不能配置：公网只有一个域名，各应用都在 `/<key>/…` 下，一个应用设的 cookie 会被送给别的应用。`Location` 按后端选，规格里 `response_location`：不写或 `STRIP`（默认）是网关去掉它，编译结果与以前一个字节不差；`PREFIX_PATH` 是网关放行、front 校验：只收以单个 `/` 开头、其后全是可打印 ASCII（没有空格和反斜杠）、不超过 4096 字节的值，加上 `/<key>` 交给调用方（应用答 `/orders/7`，调用方得到 `/<key>/orders/7`）；绝对地址（含应用自己的名字）、`//主机`、`/\主机`、相对写法、非 ASCII、控制字符、空值和过长的值都丢掉，调用方得到没有 `Location` 的同一个应答。应用送几个 `Location` 头，只看第一个，别的到不了调用方。选了 `PREFIX_PATH` 的后端，front 的那个 `location` 里多出 `proxy_hide_header Location`、`add_header Location $ig_location always` 和更大的应答头缓冲（16k）；没选的后端，front 的文件一行都不多。应用的应答头总共超过 16k 时 front 答 502（nginx 的限制，量到的）。
+
+**调用方看到的报错（`pool.caller_errors`，ADR-0038）。** 规格的 `pool` 里写 `"caller_errors": "JSON"`，池自己答的错（网关、限流服务、front）就是同一个形状 `{"error":{"code","message"},"request_id"}`，`code` 说得出是没带令牌、令牌过期、没有这个接口还是超过限额；每个应答都带 `X-Request-Id`，网关的访问日志记同一个编号，在控制台「请求」页的搜索框粘贴它就找到那一次请求。应用自己答的错一个字节不动。不写这一项，生成的文件与以前一字不差。写了以后 `mkfront.py` 多生成一个 `ingress-errors.js`，front 用镜像自带的 njs 模块装它；`layout`、`config`、`start` 的步骤不变，`start` 会重建 front（停一下，约一秒）。宿主机站点自己答的 413、502 不经过 front，同一形状的写法在 `nginx-site.ingress.example.https`。
 
 访问日志（`http.path`）里入口只记路径，不记查询串：调用方把令牌、签名、手机号放在查询串里。这只管网关的日志；宿主机 nginx 的 `access.log` 仍记完整的请求行（含查询串），front 在答 413 时 nginx 的错误日志也写请求行；网关若被调到 debug 或 trace 级别，它自己会把完整的 URI 写进日志，别调。
 
@@ -428,9 +430,64 @@ install.sh <site.env> certs                     # 再看一眼
 
 **交给 Fabric 团队。** 每个池：地址（`FABRIC_LISTEN`，在 Fabric 的 compose 网络的网关地址上，那个网络的子网要钉死，宿主机防火墙要放行这个口，不对外）、`server_name`（`FABRIC_SERVER_NAME`）、端点 CA（`$ROOT/fabric/tls/endpoint-ca.crt`，本池 CA 的证书，Fabric 的 worker 只按它验服务端；存为 `secrets/gateway/<gateway_key>-ca.pem`）、客户端证书（`$FABRIC_CLIENT_DIR/fabric-client.crt`，两个池同一张；Fabric 存为 `secrets/gateway/client.pem`）、`target_id`（它们给我们的）、`environment` 是 `sandbox`、目录（`$ROOT/fabric/pool-base.json` 里的路由行，由 Fabric 一侧的人贴进门户）、`gateway_generation` 的初值（`$ROOT/fabric/state/state.json` 的 `generation`，新装是 0）、绑定引用（`gatekeeper:wanbexpress-test`；顺丰是 `gatekeeper:sfintl-test` 加 `FABRIC_SIGNER_REF`）。信封里 `upstream_hostname`：万邦是 `api-sbx.wanbexpress.com`，顺丰要写签名器带点的名字 `provider-signer.idp.test`（目录接受 `rewrite_authority`），`upstream_sni` 与它相同。客户端证书一年，到期前重签（把 `fabric-client.crt` 挪开再跑 `fabric`）；没有吊销表，要切断一个身份就改 `--fabric-identity` 重启。
 
+## 备机
+
+[ADR-0040](../../docs/adr/ADR-0040.md)。第二台机器照主机装一遍，平时不收流量，每分钟把主机上封禁和限额的改动拉过来。**先看那篇的「要所有者定的」**：应用和 Gatekeeper 只有一份的时候，有没有备机对客户没有区别。
+
+**装备机。**
+
+1. 用主机在用的那个装机包，照「安装」一节装好同样的池。规格、桥的文件、限额文件从主机拷；证书、CA、OTLP 令牌由 `layout` 在这台上自己做，不拷。
+2. 备机的 `site.env` 写 `STANDBY=1` 和 `STANDBY_PULL`。
+3. 在备机上做一把专用的钥匙（`ssh-keygen -t ed25519 -f /root/.ssh/idp-gateway-standby`），公钥放进主机的 `authorized_keys`，前面限死：
+
+   ```
+   command="/bin/bash <包>/install/install.sh <主机的 site.env> standby-export",restrict ssh-ed25519 AAAA… idp-gateway-standby
+   ```
+
+   这把钥匙只能拿到封禁和限额，跑不了别的。一个池一把。
+4. 备机上 `install.sh <site.env> standby-pull` 先跑一次，看它说收了什么；再 `standby-units <目录>`，把两个单元装进 `/etc/systemd/system/`，`enable --now <POOL_NAME>-standby.timer`。
+5. 负载均衡的健康检查：`GET /<后端>/<登记过的路径>`，不带令牌，4xx 算好，5xx 和连不上算不好。用登记过的路径：没登记的前缀由 front 答 404，网关停了也一样。
+
+**顺丰的池在备机上只 `layout`、`config`，不 `start`**（会被拒绝）：它一起来就取新的访问令牌，主机手里的那一枚当场作废。
+
+**主机停了，备机接管。** 负载均衡会自己换过去。人要做的：
+
+1. 备机上 `systemctl disable --now <POOL_NAME>-standby.timer`，去掉 `site.env` 里 `STANDBY` 开头的两行。
+2. 主机停之前最后一分钟里加的封禁没有过来，问一下当时在操作的人，补上。
+3. 顺丰的池：确认主机上的 `gateway-authz` 确实停了，再在备机上 `start`。
+4. 原来那台修好之后，让它当备机：它的 `site.env` 写 `STANDBY=1`，拉一次；被换下的在 `$ROOT/standby/*.before`，看里面有没有没带过去的封禁。
+
+**拉取失败怎么看。** `install.sh <site.env> status` 说上一次收到是多久以前；`systemctl status <POOL_NAME>-standby.service` 是失败的原因。规格不同时会一直失败，直到备机跟着改：每次在主机上改规格、换包，备机照做一遍。
+
+**演练过的**（开发机，2026-12-23，`tests/integration/bodies/standby_rehearsal.py`）：数字在 ADR-0040。没有做：两台真的机器，真的 ssh，真的负载均衡，systemd 的定时器。
+
+## 入口池接上 gateway-fabric
+
+[ADR-0039](../../docs/adr/ADR-0039.md)。入口池里指定的后端，路由改由 API Fabric 发布和撤下；没指定的照旧手写。**Fabric 一侧现在还不会发入口的意图**（要做的四件事列在那篇里），它做好之前这一节用不上。
+
+与出站池不同的地方：没有 `gateway-authz`，所以没有登记表、叠加文件和 `FABRIC_AUTHZ_PORT`；接手时手写的路由一条不少，没有空窗；接上之后 `start` 不拒绝，只是不发布。
+
+**步骤**（动手之前不用停看守）：
+
+1. 在 `INGRESS_SPEC` 里给要交出去的后端写上开放的范围，写多宽外面最多就能开多宽：
+
+   ```json
+   "fabric": {"path_prefixes": ["/v1"], "methods": ["GET", "POST"]}
+   ```
+
+2. `site.env` 加 `FABRIC_LISTEN`、`FABRIC_TARGET_ID`、`FABRIC_SERVER_NAME`、`FABRIC_IDENTITY`、`FABRIC_CLIENT_DIR`、`FABRIC_CLIENT_CSR`（意思与出站池相同）；要控制台看得到，再加 `FABRIC_OPS_PORT`，然后重跑 `ops`。写了 `KEEPER_OPS_ROLLBACK` 的先去掉：接 Fabric 的池不能从控制台回滚。
+3. `install.sh <site.env> layout`、`config`、`fabric`。三步都不动在跑的池。`fabric` 会列出交出去的每个后端；规格里一个都没写、或者规格改了还没跑 `config`，它就停。
+4. 照它最后说的装单元、起 `<POOL_NAME>-fabric.service`，把地址、证书和后端的几项交给 Fabric 团队。
+
+**以后改后端**（加一个、改超时、改开放范围）：改 `INGRESS_SPEC`，`layout`、`config`、`fabric`、`start`，再 `systemctl restart <POOL_NAME>-fabric.service`；网关里的部分随 Fabric 的下一次发布生效。交出去的后端，再往规格里手写路由不生效。
+
+**退回。** 先在 Fabric 一侧停用目标，`systemctl stop <POOL_NAME>-fabric.service`，再 `install.sh <site.env> fabric-rollback`：池回到手写快照，Fabric 新发的路由随之没有，状态文件挪开不删。
+
+**演练过的**（开发机，2026-12-23，`tests/integration/bodies/fabric_ingress_rehearsal.py`；真的 `install.sh`、docker、看守，Fabric 用替身）：一个在跑的、两个后端的池，交出一个，发布、撤下、再发布、`start`、退回；每 0.25 秒各打一次两个后端手写的路由，从头到尾全是 200。没有做：真机，systemd 与 root 下的单元，真的 Fabric。
+
 ## 外部客户的接入
 
-[ADR-0028](../../docs/adr/ADR-0028.md) 决定 8。一个外部客户的系统在 Gatekeeper 里有自己的一个 M2M 客户端，客户端只登记它可以调的那些应用的受众；入口池于是只在这些应用的路由上收它的令牌，别的应用的路由上令牌的受众不对，一律 401。接入靠 `gk/onboard_client.py` 加下面这套流程，由人来跑。
+[ADR-0028](../../docs/adr/ADR-0028.md) 决定 8。一个外部客户的系统在 Gatekeeper 里有自己的一个 M2M 客户端，客户端只登记它可以调的那些应用的受众；入口池于是只在这些应用的路由上收它的令牌，别的应用的路由上令牌的受众不对，一律 401。接入靠 `gk/onboard_client.py` 加下面这套流程，由人来跑。控制台「调用方」页的「接入客户…」（[ADR-0041](../../docs/adr/ADR-0041.md)）照在用的配置写好下面第 1 步的命令和「对客户说什么」那一段，并能看客户接上没有；它自己不碰 Gatekeeper。
 
 **谁来跑。** 仓库所有者，或他指名的人。每一次运行（`create`、`rotate`、`revoke`）都是对生产 Gatekeeper 的写，每一次都要仓库所有者对这一次运行点头；上一次的同意不算这一次的。Agent 不自己对生产跑它。`list` 和 `show` 只读，但同样用管理密钥。
 
@@ -499,6 +556,7 @@ install.sh <site.env> certs                     # 再看一眼
 | `idp-gateway-ops-logd.service` | `gateway-logd`，UDP `127.0.0.1:5140`，按池按天写 JSONL，留 14 天、目录上限 `LOG_MAX_SIZE` | 账号 `idp-ops-logd`；只有 `logs/` 可写 |
 | `idp-gateway-ops-jwks.service` | `gateway-control sync-jwks`（ADR-0015），每 15 秒同步 Gatekeeper 的 JWKS 到 `$OPS_ROOT/jwks/jwks.json`（0644） | 专用账号 `idp-ops-jwks`（不是控制台的账号）：控制台只读它，被攻破也改不了验签的密钥。不用 `DynamicUser`：它的状态目录在 0700 的 `/var/lib/private` 下，控制台读不到（2026-12-03 宿主机上撞到） |
 | `idp-gateway-ops-login.service` | oauth2-proxy 容器（compose 项目 `idp-gateway-ops-login`），`network_mode: host`，只听 `127.0.0.1:4180` | root 起 compose；容器不是 root、没有 capability、根文件系统只读 |
+| `idp-gateway-ops-alert.service`（可选，ADR-0037） | `gateway-alert`：读控制台写的 `attention/attention.json`，有事发到企业微信的群。不监听端口。`ops.env` 写了 `ALERT_WEBHOOK_FILE` 才有，见下面「告警发到企业微信」 | 专用账号 `idp-ops-alert`，没有网关的任何凭证，看不到各池的目录、日志和 `console/`；只有 `alert/` 可写 |
 | nginx 的 `location ^~ /ops/` | gw.idp.xyz 站点里加一段（`ops/nginx/`），`/ops/oauth2/` 上 `limit_req`；里面嵌套精确匹配 `/ops/v1/pools/rollback` 的一段，读超时 130 秒（别的接口 15 秒） | 宿主机 nginx |
 | 看守的操作员口（ADR-0032 决策 9、11） | `site.env` 写 `KEEPER_OPS_PORT` 的池：看守（`<池名>-keep.service`）多听 `127.0.0.1:<端口>`，双向 TLS，只认运维控制台客户端 CA 签的、身份 `spiffe://idp.xyz/ops-console` 的证书，服务 `GET /v1/ops/releases`、`/releases/{n}/routes`、`/releases/{n}/diff`；`KEEPER_OPS_ROLLBACK=1` 再服务 `POST /v1/ops/rollback`。服务端证书 `$ROOT/pki/keeper-ops.{crt,key}`（池自己的 CA 签，名字 `keeper-ops.idp.test`，一年，私钥 0600 属池的账号）。池清单里的 `keeper_ops` | 池的账号（看守本来就是它）；控制台只读 `keeper-ops.crt` 和 `ca.crt` |
 | Fabric 的状态口（ADR-0032 决策 10） | `site.env` 写 `FABRIC_OPS_PORT` 的 Fabric 池：`<池名>-fabric.service`（gateway-fabric）多听 `127.0.0.1:<端口>`，`GET /v1/ops/fabric-status`；用的服务端证书就是 gateway-fabric 的那一张（名字 `FABRIC_SERVER_NAME`）。池清单里的 `fabric_status`；有它的池控制台认作「Fabric 发布的」，不给回滚 | 池的账号 |
@@ -1040,6 +1098,62 @@ systemctl start <POOL_NAME>-keep.service
 另外看到：`gateway-authz` 停下时收到的是 SIGQUIT（nginx 镜像里设的停止信号），程序只处理 SIGTERM/SIGINT，于是打印堆栈直接退出，不等在途的请求；限流服务用同一个镜像，应当也一样。当时没有改。**之后改了**（`internal/platform/stopsignal`）：这个镜像里跑的 Go 程序都接 SIGQUIT，收到后停止接受新连接，等在途的请求做完再以 0 退出；`provider-signer` 的停止时限改成 12 秒。装上带这个改动的包之后才生效；停止时限写在容器上，`restart` 不换它，`signer` 要重建过才是 12 秒。
 
 **同一天下午换成了 `28a4054`（上面这处停止的改动，加上桥的停止时限），用的是一个一个来的次序，真机上跑通了。** 每个池停看守、`layout`、`config`，然后逐个：`DC restart jwks`，`DC restart gateway-authz`（入口池 `gateway-limiter`），`DC up -d --no-deps --force-recreate signer`（只有 `sfintl`）或 `backend-bridge`（入口池）；每个之后比一次地址、`egress forget`，最后起看守。重建只用于这两个，因为停止时限写在容器上。地址都没变，没有新的发布；入口池每 0.2 秒一个的探测里 2 个 503，出站池的无令牌探测没有异常；顺丰的第一个查询又因现领令牌得 503 一次（之后改了，也装了，见上面 `sfintl` 一条）。在途请求做完再退这一点，真机上只用不在请求路径上的 `jwks` 重启过一次来看（没有堆栈），带着在途请求的情形是在开发机上量的（IN-66、IN-67、SF-16、`cmd/gateway-limiter/stop_test.go`）。
+
+### 告警发到企业微信（ADR-0037）
+
+总览里的「需要处理」有事时发到企业微信的一个群，好了再说一次，每天一条小结。**可选：`ops.env` 不写 `ALERT_WEBHOOK_FILE`，什么都不多，单元与没有这个功能时一字不差。** 开发机上对着假的机器人走通过；**没有往真的企业微信发过，也没有在宿主机上装过。**
+
+**群里会收到什么。**
+
+| 消息 | 什么时候 |
+|---|---|
+| 要处理、要留意 | 一件事持续 1 分钟；变重了，或者又多了一个后端、证书、服务时再说一次 |
+| 仍要处理 | 「要处理」的一直没解决，每 4 小时一次（`ALERT_REPEAT`） |
+| 已恢复 | 连着 5 分钟没再出现 |
+| 运维控制台没有在更新网关的状态 | 控制台停了，或者写不出状态文件，超过 2 分钟。其间网关出了别的事这里不知道 |
+| 网关告警已接上 | 第一次启动后 2 分钟左右，只有一次 |
+| 网关每日小结 | 每天 09:00（`ALERT_DAILY_AT`，本机时间），没有事也发 |
+
+**每天的小结是用来看它自己还活着的：哪天没收到，就是告警程序停了、机器停了，或者出不了网**，上机器看 `systemctl status idp-gateway-ops-alert`。
+
+**离开这台机器的只有**池名、后端名、服务名、证书的文件名、次数、比例、时刻和控制台的网址。没有调用方是谁，没有令牌、IP、请求与应答的头和正文。
+
+**装（每一步都由所有者自己做，或者当次同意）。**
+
+1. 企业微信里选一个群，在群设置里添加「消息推送」（以前叫群机器人），复制它的 Webhook 地址。**这个地址就是密钥，拿到的人都能往群里发东西**：不要贴进聊天、工单、仓库，也不要写进 `ops.env`。
+2. 在机器上把它放进一个只有 root 读得到的文件。用下面的写法，地址不进命令历史：敲回车之后粘贴地址，再回车，再按 `Ctrl-D`。
+
+   ```
+   ( umask 077; cat > /root/idp-gateway-wecom.webhook )
+   ```
+
+3. `ops.env` 加一行 `ALERT_WEBHOOK_FILE=/root/idp-gateway-wecom.webhook`。要改账号、小结的时刻、多久催一次，看 `ops.env.example`。
+4. 备份 `$OPS_ROOT/{bin,ui,units,etc,console}` 和 `/etc/systemd/system/idp-gateway-ops-*`。用**带 `gateway-alert` 的新包**跑 `install.sh <ops.env> ops`。它建账号 `idp-ops-alert`，做 `attention/`（控制台写、告警的组读）和 `alert/`（`0700`，里面有地址的一份，`0400`）。`ops` 同时会换掉 `bin/` 里别的程序和页面，它们要重启才用上新的。
+5. 比单元：`diff -r $OPS_ROOT/units /etc/systemd/system | grep -v '^Only in /etc'`。应当只多一个 `idp-gateway-ops-alert.service`，控制台那个多 `--attention-file` 一行，`ReadWritePaths` 多一个目录。还有别的不同，先弄清楚再往下。
+6. 先手动试一条，群里要看到「网关告警：测试」。不成时它以非 0 退出并说原因（`errcode` 的数字，或者连不上），不会打印地址。
+
+   ```
+   runuser -u idp-ops-alert -- /opt/idp-gateway/ops/bin/gateway-alert --webhook-file /opt/idp-gateway/ops/alert/webhook --test
+   ```
+
+7. 换单元，重启控制台（约 1 秒，经过网关的请求不受影响），启用告警：
+
+   ```
+   install -m 0644 /opt/idp-gateway/ops/units/idp-gateway-ops-{console,alert}.service /etc/systemd/system/
+   systemctl daemon-reload
+   systemctl restart idp-gateway-ops-console
+   systemctl enable --now idp-gateway-ops-alert
+   ```
+
+8. 验：`ls -l /opt/idp-gateway/ops/attention/attention.json` 是 `-rw-r----- idp-ops-console idp-ops-alert`，时刻在 15 秒以内；2 分钟左右群里来一条「网关告警已接上」（这一条是单元自己在沙箱里发的，第 6 步证明不了这一点）；`journalctl -u idp-gateway-ops-alert -n 20` 没有错误。
+
+**换机器人**：改 `/root/idp-gateway-wecom.webhook`，再跑一遍 `ops`。不用重启，下一条就用新的地址。地址漏出去了，先在企业微信里删掉那个机器人。
+
+**关掉一阵**：`systemctl disable --now idp-gateway-ops-alert`。控制台照样写那个文件，没有人读，不碍事。
+
+**拆掉**：先关掉；`ops.env` 去掉 `ALERT_` 开头的行，再跑一遍 `ops`；把控制台的单元装回去，`daemon-reload`，重启控制台；删掉 `/etc/systemd/system/` 与 `$OPS_ROOT/units/` 里的 `idp-gateway-ops-alert.service`、`$OPS_ROOT/{alert,attention}`、`$OPS_ROOT/bin/gateway-alert` 和 `/root/idp-gateway-wecom.webhook`（`ops` 不替你删）；在企业微信里删掉机器人。
+
+**参数写错**时单元停在 `failed`（退出码 2），不会一直重起；别的原因停了，10 秒后自己再起。
 
 ### 只换控制台
 

@@ -8,16 +8,18 @@ export const TITLES: Record<Page, string> = {
   overview: "总览",
   requests: "请求",
   callers: "调用方",
+  onboard: "接入客户",
   limits: "限流与封禁",
   rule: "限流与封禁",
   pool: "池",
   changes: "修改记录",
   roles: "谁能用控制台",
 };
-// 页面的标题（h1 与浏览器标签）：添加与修改规则是同一个页面，按地址里有没有 id 区分。
-export const titleOf = (page: Page, params: URLSearchParams) => (page === "rule" ? (params.get("id") ? "修改额度规则" : "添加额度规则") : TITLES[page]);
+// 页面的标题（h1 与浏览器标签）：添加与修改规则是同一个页面，按地址里有没有 id 区分。池页旁边就是选哪个池的「池」，标题不能也只写一个「池」。
+export const titleOf = (page: Page, params: URLSearchParams) => (page === "rule" ? (params.get("id") ? "修改额度规则" : "添加额度规则") : page === "pool" ? "池的状态" : TITLES[page]);
 
-// 左侧导航：次序固定。「谁能用控制台」在用户那一块里，添加与修改规则算在限流与封禁下面。
+// 左侧导航：次序固定。「谁能用控制台」在用户那一块里，添加与修改规则算在限流与封禁下面，接入客户算在调用方下面。
+const UNDER: Partial<Record<Page, Page>> = { rule: "limits", onboard: "callers" };
 const NAV: Page[] = ["overview", "requests", "callers", "limits", "pool", "changes"];
 // 修改记录也不带：带着就悄悄只剩一个池的，人会以为别的池没有人动过。
 const NO_POOL: Page[] = ["overview", "changes", "roles"];
@@ -70,7 +72,7 @@ export function Shell({ me, page, pool, children }: { me: Me; page: Page; pool: 
                 {/* 池的选择跟着走：换页时地址里带着最近选的池；限流与封禁默认打开封禁标签 */}
                 <a
                   href={hrefOf(p, NO_POOL.includes(p) ? {} : { pool, tab: p === "limits" ? "blocks" : undefined })}
-                  aria-current={page === p || (page === "rule" && p === "limits") ? "page" : undefined}
+                  aria-current={(UNDER[page] ?? page) === p ? "page" : undefined}
                 >
                   <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={ICON[p]} /></svg>
                   {TITLES[p]}

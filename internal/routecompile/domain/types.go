@@ -96,6 +96,7 @@ type Intent struct {
 	RedirectPolicy          string   `json:"redirect_policy,omitempty"`
 	PublicHostname          string   `json:"public_hostname,omitempty"`
 	BackendServiceRef       string   `json:"backend_service_ref,omitempty"`
+	BackendKey              string   `json:"backend_key,omitempty"`
 	AIProtocol              string   `json:"ai_protocol,omitempty"`
 	AITargetRef             string   `json:"ai_target_ref,omitempty"`
 	Transport               string   `json:"transport,omitempty"`

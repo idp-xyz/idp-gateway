@@ -46,14 +46,14 @@ test("a page with no pool in the address opens on the pool the page chooses and 
 test("the filter bar: the search box, the range and the five classes (the counts are in requestcounts.spec.ts)", async ({ page, context }) => {
   await open(page, context, INGRESS);
   const search = page.getByLabel("搜索", { exact: true });
-  await expect(search).toHaveAttribute("placeholder", /调用方、租户、路径、后端、判定编号、账户、操作、trace id/);
+  await expect(search).toHaveAttribute("placeholder", /调用方、租户、路径、后端、准入编号、账户、操作、trace id/);
   await expect(page.getByRole("radio")).toHaveCount(5);
   await expect(page.locator('label.seg')).toHaveText(["15 分钟", "1 小时", "24 小时", "7 天", "自定义"]);
   await expect(page.getByRole("group", { name: "结果类别" }).getByRole("button")).toHaveText([/^全部/, /^成功/, /^被拦下/, /^后端出错/, /^令牌没过/, /^其它/]);
   // 每一类的条数来自 /v1/stats（tests/requestcounts.spec.ts 测它）；按钮的名字仍是类别本身
   for (const name of ["全部", "成功", "被拦下", "后端出错", "令牌没过", "其它"]) await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
   // 原来分开的几个输入框没有了
-  for (const label of ["调用方（subject）", "后端（backend）", "状态码", "判定编号（decision id）", "最多几条"]) await expect(page.getByLabel(label)).toHaveCount(0);
+  for (const label of ["调用方（subject）", "后端（backend）", "状态码", "准入编号（decision id）", "最多几条"]) await expect(page.getByLabel(label)).toHaveCount(0);
 });
 
 test("custom range: the two times are in the address and the query uses them; more than 7 days is refused", async ({ page, context }) => {
@@ -269,7 +269,7 @@ test("each of the five classes, one click each: every row's mark agrees with the
       ok: /^\d{3}$/,
       upstream_error: /^5\d\d 后端出错$/,
       unauthenticated: /^40[13] 令牌没过$/,
-      other: /^\d{3} (其它|无网关行)$/,
+      other: /^\d{3} (其它|没有网关的记录)$/,
       blocked: /^\d{3} (被限流|已封禁|被拦下)$/,
     };
     const readMarks = () => rows(page).evaluateAll((els) => els.map((e) => (e.querySelector(".badge") as HTMLElement).innerText.replace(/^\S\s*/, "").trim()));
@@ -334,11 +334,11 @@ test("detail: a rate-limited request", async ({ page, context }) => {
   const d = detail(page);
   await expect(d.locator(".verdict")).toHaveText("被限流：超过了额度规则「tenant-myshop-0193-per-backend」的上限，限流服务拒绝了请求（429）。请求没有转给后端。");
   await expect(d.locator(".req-detail-head .badge")).toContainText("429 被限流");
-  expect(await stepTitles(page)).toEqual(["网关收到请求", "限流判定：拒绝", "没有转给后端", "总共 3 毫秒"]);
+  expect(await stepTitles(page)).toEqual(["网关收到请求", "限流检查：拒绝", "没有转给后端", "总共 3 毫秒"]);
   await expect(d.locator('[data-step="decision-0"]')).toContainText("超过额度，被限流（429）");
   await expect(d.locator('[data-step="decision-0"]')).toContainText("拒绝的规则：tenant-myshop-0193-per-backend");
-  await expect(d.locator('[data-step="forward"]')).toContainText("判定拒绝，网关没有转发。");
-  await expect(d.getByText("能走到判定，说明令牌验过了")).toBeVisible();
+  await expect(d.locator('[data-step="forward"]')).toContainText("检查拒绝，网关没有转发。");
+  await expect(d.getByText("能走到准入检查，说明令牌验过了")).toBeVisible();
   await expect(d.locator(".fields")).toContainText("orders-service-prod-eu-west-1");
   await expect(d.locator(".fields")).toContainText("dec-5a17c880-0002");
   expect(await d.locator(".fields dt").allInnerTexts()).not.toContain("trace id");
@@ -351,7 +351,7 @@ test("detail: a blocked caller", async ({ page, context }) => {
   await pick(page, /403 已封禁/);
   const d = detail(page);
   await expect(d.locator(".verdict")).toContainText("被封禁：这个调用方（或它的租户）在封禁名单上");
-  expect(await stepTitles(page)).toEqual(["网关收到请求", "限流判定：拒绝", "没有转给后端", "总共 2 毫秒"]);
+  expect(await stepTitles(page)).toEqual(["网关收到请求", "限流检查：拒绝", "没有转给后端", "总共 2 毫秒"]);
 });
 
 test("detail: an upstream error on a write says the result is unknown", async ({ page, context }) => {
@@ -360,7 +360,7 @@ test("detail: an upstream error on a write says the result is unknown", async ({
   const d = detail(page);
   await expect(d.locator(".verdict")).toContainText("后端出错：请求放行并转给了后端，后端出错或超时，网关应答 502。");
   await expect(d.locator(".verdict")).toContainText("这是写操作（PUT），结果未知");
-  expect(await stepTitles(page)).toEqual(["网关收到请求", "限流判定：放行", "已转给后端", "总共 5001 毫秒"]);
+  expect(await stepTitles(page)).toEqual(["网关收到请求", "限流检查：放行", "已转给后端", "总共 5001 毫秒"]);
 });
 
 test("detail: a token that did not pass, with and without a decision line", async ({ page, context }) => {
@@ -368,26 +368,26 @@ test("detail: a token that did not pass, with and without a decision line", asyn
   // 没有判定行：在判定之前就被拒绝，转没转不知道，不写判定
   await pick(page, /401 令牌没过/);
   const d = detail(page);
-  await expect(d.locator(".verdict")).toHaveText("令牌没过：网关在判定之前就拒绝了请求（401），没有走到判定。");
+  await expect(d.locator(".verdict")).toHaveText("令牌没过：网关验令牌时就拒绝了请求（401），没有走到准入检查。");
   expect(await stepTitles(page)).toEqual(["网关收到请求", "有没有转给后端：不知道", "总共 1 毫秒"]);
-  await expect(d.getByText("能走到判定，说明令牌验过了")).toHaveCount(0);
+  await expect(d.getByText("能走到准入检查，说明令牌验过了")).toHaveCount(0);
   // 有判定行（令牌里没有调用方）
   await pick(page, /403 令牌没过/);
   await expect(d.locator(".verdict")).toContainText("令牌没过：令牌里没有调用方（sub）");
-  expect(await stepTitles(page)).toEqual(["网关收到请求", "限流判定：拒绝", "没有转给后端", "总共 1 毫秒"]);
-  await expect(d.getByText("能走到判定，说明令牌验过了")).toHaveCount(0);
+  expect(await stepTitles(page)).toEqual(["网关收到请求", "限流检查：拒绝", "没有转给后端", "总共 1 毫秒"]);
+  await expect(d.getByText("能走到准入检查，说明令牌验过了")).toHaveCount(0);
   // 选另一行，选中的跟着换，只有一行是选中的
   await expect(page.locator('.req-pick[aria-pressed="true"]')).toHaveCount(1);
 });
 
 test("detail: a request with only a decision line says there is no gateway line, and has no total", async ({ page, context }) => {
   await open(page, context, INGRESS);
-  await pick(page, /只有判定行/);
+  await pick(page, /只有准入检查的记录/);
   const d = detail(page);
-  expect(await stepTitles(page)).toEqual(["没有对应的网关行", "限流判定：放行", "有没有转给后端：不知道"]);
-  await expect(d.locator('[data-step="gateway"]')).toContainText("只有判定行");
-  await expect(d.locator(".verdict")).toContainText("其它：只有判定行");
-  await expect(d.locator(".badge")).toContainText("200 无网关行");
+  expect(await stepTitles(page)).toEqual(["没有网关的记录", "限流检查：放行", "有没有转给后端：不知道"]);
+  await expect(d.locator('[data-step="gateway"]')).toContainText("准入检查确实做过");
+  await expect(d.locator(".verdict")).toContainText("其它：只有准入检查的记录");
+  await expect(d.locator(".badge")).toContainText("200 没有网关的记录");
 });
 
 test("detail: an egress request refused by gateway-authz, with account, operation and policy version, and no trace id when there is none", async ({ page, context }) => {
@@ -395,7 +395,7 @@ test("detail: an egress request refused by gateway-authz, with account, operatio
   await pick(page, /403 账户已停用/);
   const d = detail(page);
   await expect(d.locator(".verdict")).toHaveText("出站被拒绝：账户已被停用。请求没有转给承运商。");
-  expect(await stepTitles(page)).toEqual(["网关收到请求", "授权判定：拒绝", "没有转给承运商", "总共 3 毫秒"]);
+  expect(await stepTitles(page)).toEqual(["网关收到请求", "授权检查：拒绝", "没有转给承运商", "总共 3 毫秒"]);
   await expect(d.locator('[data-step="decision-0"]')).toContainText("账户已被停用");
   await expect(d.locator(".fields")).toContainText("acct-wanb-0042");
   await expect(d.locator(".fields")).toContainText("queryTracking");
@@ -411,7 +411,7 @@ test("detail: egress, allowed with a trace id; 'find by trace id' searches for i
   await pick(page, /212 ms/);
   const d = detail(page);
   await expect(d.locator(".verdict")).toContainText("正常：请求放行并转给了承运商");
-  expect(await stepTitles(page)).toEqual(["网关收到请求", "授权判定：放行", "已转给承运商", "总共 212 毫秒"]);
+  expect(await stepTitles(page)).toEqual(["网关收到请求", "授权检查：放行", "已转给承运商", "总共 212 毫秒"]);
   await expect(d.locator(".fields")).toContainText("4bf92f3577b34da6a3ce929d0e0e4736");
   await d.getByRole("button", { name: "按 trace id 找" }).click();
   await expect(page).toHaveURL(/q=4bf92f3577b34da6a3ce929d0e0e4736/);
@@ -428,9 +428,9 @@ test("detail: egress, allowed with a trace id; 'find by trace id' searches for i
 
 test("detail: an egress request with only the authorisation line", async ({ page, context }) => {
   await open(page, context, EGRESS);
-  await pick(page, /只有判定行/);
+  await pick(page, /只有准入检查的记录/);
   const d = detail(page);
-  expect(await stepTitles(page)).toEqual(["没有对应的网关行", "授权判定：拒绝", "没有转给承运商"]);
+  expect(await stepTitles(page)).toEqual(["没有网关的记录", "授权检查：拒绝", "没有转给承运商"]);
   await expect(d.locator(".verdict")).toHaveText("出站被拒绝：这个操作已被停用。请求没有转给承运商。");
   await expect(d.locator(".fields")).toContainText("9a0364b9e99bb480dd25e1f0284c8555");
   await expect(d.locator(".fields")).toContainText("order.cancel");
@@ -488,7 +488,7 @@ test("the ids in the detail and the path in the list can be copied; the buttons 
   await open(page, context, EGRESS);
   await pick(page, /212 ms/);
   const d = detail(page);
-  for (const name of ["复制调用方", "复制租户", "复制判定编号", "复制trace id", "复制账户", "复制操作", "复制路径"]) {
+  for (const name of ["复制调用方", "复制租户", "复制准入编号", "复制trace id", "复制账户", "复制操作", "复制路径"]) {
     await expect(d.getByRole("button", { name: new RegExp(`^${name}：`) }), name).toHaveCount(1);
   }
   await expect(page.locator("table.requests").getByRole("button", { name: /^复制路径：\/v1\/orders/ }).first()).toBeAttached();

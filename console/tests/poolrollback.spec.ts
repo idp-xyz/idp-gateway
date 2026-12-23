@@ -281,7 +281,7 @@ test("done: says which release it went back to and the number of the new history
   await expect(row.locator("[data-person]")).toHaveAttribute("title", new RegExp(await sub(page)));
   await expect(row).not.toContainText("ops-console");
   await expect(page.locator("[data-snapshot=mismatch]")).toHaveCount(0);
-  await expect(page.locator("[data-snapshot=pending]")).toContainText("等看守再看");
+  await expect(page.locator("[data-snapshot=pending]")).toContainText("等下一次检查");
   // 路由那一块跟着变：在用的是 22
   await expect(page.locator("[data-block=routes]")).toContainText("#22");
   const body = (await sent(s))[0].body;
@@ -297,7 +297,7 @@ test("done, but the last history line was not written: the pool runs the target 
   await confirm(page, "history write fails");
   await expect(outcome(page)).toContainText("已经回滚到 #19，但发布历史的最后一行没有写进去");
   await expect(outcome(page)).toContainText("池现在跑的是 #19 的快照");
-  await expect(outcome(page)).toContainText("对账会补上");
+  await expect(outcome(page)).toContainText("守护程序下一次核对会补上");
   await expectClean(s);
 });
 
@@ -307,13 +307,13 @@ const REFUSED: [string, number, Record<string, unknown>, RegExp][] = [
   ["already_current", 422, { result: "rejected", error: "already_current", pool_touched: false }, /没有什么可回的/],
   ["release_not_found", 404, { result: "rejected", error: "release_not_found", pool_touched: false }, /没有这个编号/],
   ["busy", 409, { result: "rejected", error: "busy", pool_touched: false }, /占着[\s\S]*过一会儿再点一次/],
-  ["pool_not_ready", 422, { result: "rejected", error: "pool_not_ready", pool_touched: false }, /要先对账/],
+  ["pool_not_ready", 422, { result: "rejected", error: "pool_not_ready", pool_touched: false }, /要先核对一次/],
   ["not_done", 422, { result: "rejected", error: "not_done", pool_touched: false }, /回滚没有开始/],
   ["refused", 422, { result: "rejected", error: "refused", pool_touched: false }, /离线加载没有通过/],
   ["history_unavailable", 422, { result: "rejected", error: "history_unavailable", pool_touched: false }, /读不了发布历史/],
   ["rollback_disabled", 404, { result: "rejected", error: "rollback_disabled", pool_touched: false }, /没有打开回滚[\s\S]*gateway-control rollback/],
   ["fabric_published", 422, { error: "fabric_published", detail: "this pool is published by Fabric: roll back in Fabric" }, /由 Fabric 发布，回滚在 Fabric 里做/],
-  ["not_configured", 422, { error: "not_configured", detail: "x" }, /没有给这个池配看守的操作员口/],
+  ["not_configured", 422, { error: "not_configured", detail: "x" }, /没有接上这个池的守护程序/],
   ["restart_required", 422, { result: "rejected", error: "restart_required", pool_touched: false, restart: ["listen_address", "tls.min_version"] }, /要重启网关[\s\S]*gateway-control rollback/],
 ];
 for (const [code, status, body, words] of REFUSED) {
@@ -395,8 +395,8 @@ test("put in place, did not take effect, the previous one put back: not the same
 });
 
 for (const [reason, why] of [
-  ["unknown-result", "没有从看守得到应答"],
-  ["unknown-outcome", "看守自己也说不清"],
+  ["unknown-result", "控制台没有得到守护程序的应答"],
+  ["unknown-outcome", "守护程序自己也说不清"],
 ] as const) {
   test(`not known whether it was done (${reason}): says so, does not say it failed, points at the history, has a reload control`, async ({ page, context }) => {
     const s = await open(page, context);
@@ -412,7 +412,7 @@ for (const [reason, why] of [
     const before = (await (await page.request.get(`/__stub/log?id=${s.id}`)).json()).filter((r: { path: string }) => r.path === "/v1/pools/releases").length;
     await o.getByRole("button", { name: "重新读取发布历史" }).click();
     await expect.poll(async () => (await (await page.request.get(`/__stub/log?id=${s.id}`)).json()).filter((r: { path: string }) => r.path === "/v1/pools/releases").length).toBeGreaterThan(before);
-    if (reason === "unknown-outcome") await expect(o).toContainText("看守记着这一次是发布 #22，历史里记到「结果不明，等对账」");
+    if (reason === "unknown-outcome") await expect(o).toContainText("守护程序记着这一次是发布 #22，历史里记到「结果不明，等守护程序核对」");
     for (const c of INTERNAL) expect(await o.innerText(), c).not.toContain(c);
     if (reason === "unknown-result") await shot(page, "pool-rollback-unknown", "light", 1440, "normal");
     await expectClean(s, { networkNoise: true });

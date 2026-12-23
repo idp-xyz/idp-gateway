@@ -60,7 +60,7 @@ export const RequestDetail = forwardRef<HTMLElement, {
             <CopyButton value={path} label="路径" />
           </>
         ) : (
-          "只有判定行，没有网关行"
+          "只有准入检查的记录，没有网关的记录"
         )}
       </h2>
       <p className="verdict">

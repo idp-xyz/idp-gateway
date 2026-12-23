@@ -67,7 +67,7 @@ test("not through the console is marked; what was not done says why", async ({ p
   await expect(page.locator("tr.event", { hasText: "手滑" })).toContainText("没有执行：不认识这个账户，多半是名字写错了");
   // 没拿到确定的结果
   const failed = page.locator("tr.event", { hasText: "下游超时那次" });
-  await expect(failed).toContainText("没有拿到确定的结果：控制台没有从下游得到应答");
+  await expect(failed).toContainText("没有拿到确定的结果：控制台没有得到对方服务的应答");
   await expect(failed.locator(".badge")).toContainText("没有确定结果");
   // 对照表里没有的码：原样显示并带标记
   const strange = page.locator("tr.event", { hasText: "新的错误码" });

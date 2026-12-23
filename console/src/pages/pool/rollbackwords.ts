@@ -58,14 +58,14 @@ const COMMAND = "gateway-control rollback";
 const AFTER: Record<string, { todo?: string; reload?: boolean }> = {
   busy: { todo: "过一会儿再点一次。" },
   restart_required: { todo: `这一类回滚要重启网关，控制台不做；到服务器上用 ${COMMAND} 命令做。` },
-  rollback_disabled: { todo: `回滚要到服务器上用 ${COMMAND} 命令做，或者让管理员打开这个池看守的回滚开关。` },
-  pool_not_ready: { todo: "等看守对账一次再试。" },
-  not_done: { todo: "原因在看守的日志里；修好之后再试一次。" },
+  rollback_disabled: { todo: `回滚要到服务器上用 ${COMMAND} 命令做，或者让管理员打开这个池守护程序的回滚开关。` },
+  pool_not_ready: { todo: "等守护程序核对一次再试。" },
+  not_done: { todo: "原因在守护程序的日志里；修好之后再试一次。" },
   would_lose_records: { todo: "先在服务器上把这个池的网关容器换回 syslog 驱动（site.env 里 OTLP_STDOUT=syslog，install.sh start），再回滚；或者回到一条有 otlp 通道的发布。", reload: true },
   never_active: { todo: "发布历史已经重新读取。", reload: true },
   already_current: { todo: "发布历史已经重新读取。", reload: true },
   release_not_found: { todo: "发布历史已经重新读取。", reload: true },
-  history_unavailable: { todo: "原因在看守的日志里。" },
+  history_unavailable: { todo: "原因在守护程序的日志里。" },
 };
 
 const done = (r: PoolRollbackDone, target: number): RollbackOutcome =>
@@ -73,7 +73,7 @@ const done = (r: PoolRollbackDone, target: number): RollbackOutcome =>
     ? {
         kind: "done_unrecorded", tone: "warn", reload: true, moveFocus: true,
         title: `已经回滚到 #${r.rolled_back_to ?? target}，但发布历史的最后一行没有写进去`,
-        text: `池现在跑的是 #${r.rolled_back_to ?? target} 的快照，网关没有重启。只是这一次的结局没有记进发布历史，看守的下一次对账会补上。`,
+        text: `池现在跑的是 #${r.rolled_back_to ?? target} 的快照，网关没有重启。只是这一次的结局没有记进发布历史，守护程序下一次核对会补上。`,
         todo: "发布历史里暂时看不到这一次的「回滚」那一行；稍后重新读取就有了。",
       }
     : {
@@ -85,16 +85,16 @@ const done = (r: PoolRollbackDone, target: number): RollbackOutcome =>
 function unknownWhy(f: Failure): string {
   const down = asBody(f.body.downstream);
   if (f.status === 0) return "页面没有连上控制台";
-  if (str(f.body.error) === "downstream_unreachable") return "控制台没有从看守得到应答";
-  if (str(down.result) === "unknown") return "看守自己也说不清";
-  return "看守答了一个控制台不认识的结果";
+  if (str(f.body.error) === "downstream_unreachable") return "控制台没有得到守护程序的应答";
+  if (str(down.result) === "unknown") return "守护程序自己也说不清";
+  return "守护程序答了一个控制台不认识的结果";
 }
 
 function unknown(f: Failure, target: number): RollbackOutcome {
   const down = asBody(f.body.downstream);
   const history = asBody(down.history);
   const state = lookup("release_state", str(history.state));
-  const where = num(history.release) !== undefined && state.known ? `看守记着这一次是发布 #${num(history.release)}，历史里记到「${state.text}」。` : "";
+  const where = num(history.release) !== undefined && state.known ? `守护程序记着这一次是发布 #${num(history.release)}，历史里记到「${state.text}」。` : "";
   return {
     kind: "unknown", tone: "warn", reload: true, moveFocus: false,
     title: "不知道回滚做成没有",
@@ -138,8 +138,8 @@ function failure(f: Failure, target: number): RollbackOutcome {
     return {
       kind: "not_effective", tone: "alarm", reload: true, moveFocus: false,
       title: `回滚到 #${target} 没有生效，已经放回原来的`,
-      text: `池里换上了 #${target} 的快照，但网关没有按它生效；看守已经把上一份放了回去，并确认过。池现在和点之前一样。${release !== undefined ? `发布历史里多了一条没有生效的记录 #${release}。` : ""}`,
-      todo: "这一版现在回不去；原因在发布历史那一条的「没有生效的原因」里，或看守的日志里。",
+      text: `池里换上了 #${target} 的快照，但网关没有按它生效；守护程序已经把上一份放了回去，并确认过。池现在和点之前一样。${release !== undefined ? `发布历史里多了一条没有生效的记录 #${release}。` : ""}`,
+      todo: "这一版现在回不去；原因在发布历史那一条的「没有生效的原因」里，或守护程序的日志里。",
     };
   }
   const tooLong = error === "reason_too_long" || (error === "bad_request" && /too long/.test(str(body.detail)));

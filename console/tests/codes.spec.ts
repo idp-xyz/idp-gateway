@@ -27,9 +27,9 @@ test("requests: marks and sentences are words; a code the table does not know is
   // 详情里：每一步的结果与原因是话，不认得的原因码带标记
   const detail = page.getByRole("complementary", { name: "请求详情" });
   await unknown.locator(".req-pick").click();
-  await expect(detail.locator('[data-step="decision-0"]')).toContainText("限流判定：拒绝");
+  await expect(detail.locator('[data-step="decision-0"]')).toContainText("限流检查：拒绝");
   await expect(detail.locator('[data-step="decision-0"]').getByText("未收录")).toBeVisible();
-  await expect(detail.locator(".verdict")).toContainText("被拦下：判定拒绝了请求");
+  await expect(detail.locator(".verdict")).toContainText("被拦下：准入检查拒绝了请求");
   await expect(detail.locator(".verdict").getByText("未收录")).toBeVisible();
   await page.getByRole("row", { name: /myshop-0193/ }).first().locator(".req-pick").click();
   const ok = await detail.innerText();

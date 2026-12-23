@@ -324,26 +324,27 @@ test("callers: the column heads sort, the address keeps it, and the ones without
   const col = async (i: number) => (await page.locator("table.callers tbody tr:has(.req-pick)").locator(`td:nth-child(${i})`).allInnerTexts()).map((t) => t.trim());
   const head = (name: string) => page.getByRole("columnheader", { name });
   await expect(head("请求")).toHaveAttribute("aria-sort", "descending");
-  const nums = (t: string[]) => t.map((x) => Number(x.replace(/,/g, "")));
-  await head("后端出错").getByRole("button").focus();
+  // 排的是比例（格子里的第一行），不是个数
+  const nums = (t: string[]) => t.map((x) => parseFloat(x));
+  await head("出错").getByRole("button").focus();
   await page.keyboard.press("Enter");
-  await expect(head("后端出错")).toHaveAttribute("aria-sort", "descending");
+  await expect(head("出错")).toHaveAttribute("aria-sort", "descending");
   await expect(head("请求")).not.toHaveAttribute("aria-sort");
-  await expect(head("后端出错").getByRole("button")).toBeFocused();
-  const down = nums(await col(4));
+  await expect(head("出错").getByRole("button")).toBeFocused();
+  const down = nums(await col(5));
   expect(down).toEqual([...down].sort((a, b) => b - a));
   await page.keyboard.press("Enter");
-  await expect(head("后端出错")).toHaveAttribute("aria-sort", "ascending");
-  const up = nums(await col(4));
+  await expect(head("出错")).toHaveAttribute("aria-sort", "ascending");
+  const up = nums(await col(5));
   expect(up).toEqual([...up].sort((a, b) => a - b));
   await expect(page).toHaveURL(/sort=errors&dir=up/);
-  await expect(page.getByRole("status").filter({ hasText: "按后端出错排，从少到多" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "按出错排，比例低的在前" })).toBeVisible();
   await page.reload();
-  await expect(head("后端出错")).toHaveAttribute("aria-sort", "ascending");
-  // 离限额最近：没有数的在最后，两个方向都是
+  await expect(head("出错")).toHaveAttribute("aria-sort", "ascending");
+  // 额度用量：没有数的在最后，两个方向都是
   for (let i = 0; i < 2; i++) {
-    await head("离限额最近").getByRole("button").click();
-    const cells = await col(6);
+    await head("额度用量").getByRole("button").click();
+    const cells = await col(7);
     const first = cells.indexOf("—");
     expect(first).toBeGreaterThan(0);
     expect(cells.slice(first).every((c) => c === "—")).toBe(true);

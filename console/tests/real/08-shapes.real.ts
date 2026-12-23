@@ -137,7 +137,7 @@ async function exercise(request: APIRequestContext, seen: Record<string, unknown
   await get("requests", "/requests?pool=ingress&decision_id=dec-shape-refused");
   await get("requests", "/requests?pool=wanbexpress&limit=200");
   // 流量数字：所有池、一个池、一个自定义的范围（早已有请求的那几组测试之后）
-  await get("stats", "/stats?callers=50");
+  await get("stats", "/stats?callers=50&caller_trend=true");
   await get("stats", `/stats?pool=ingress&since=${encodeURIComponent(new Date(Date.now() - 6 * 3600_000).toISOString())}`);
   await get("stats", "/stats?pool=wanbexpress&callers=50");
   await get("audit", "/audit?limit=200");

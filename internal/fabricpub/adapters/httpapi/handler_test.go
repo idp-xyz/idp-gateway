@@ -54,6 +54,34 @@ func TestDuplicateHostAndOversize(t *testing.T) {
 	}
 }
 
+func TestWithdrawal(t *testing.T) {
+	api := &fakeAPI{}
+	h := mustHandler(t, api)
+	leaf := tlstest.NewCA(t, "ca").Issue("fabric", []string{fabricID})
+	const path = "/v1/route-intents/gwi-example-001/withdrawal"
+	rr := call(t, h, leaf, http.MethodPost, path, `{"a":1}`)
+	if rr.Code != http.StatusAccepted || decode(t, rr.Body.Bytes())["state"] != "WITHDRAW_REQUESTED" || len(api.withdrawn) != 1 || api.withdrawn[0] != `gwi-example-001 {"a":1}` {
+		t.Fatal(rr.Code, rr.Body.String(), api.withdrawn)
+	}
+	assertKeys(t, rr.Body.Bytes(), "intent_id", "release_ref", "state")
+	rr = call(t, h, leaf, http.MethodGet, path, "")
+	if rr.Code != http.StatusMethodNotAllowed || rr.Header().Get("Allow") != http.MethodPost {
+		t.Fatal(rr.Code, rr.Header())
+	}
+	api.statusErr = &application.CallError{Status: 422, Reason: "withdrawal_not_supported"}
+	if rr = call(t, h, leaf, http.MethodPost, path, `{}`); rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "withdrawal_not_supported") {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	for _, wrong := range []string{"/v1/route-intents/withdrawal", "/v1/route-intents//withdrawal", "/v1/route-intents/a/b/withdrawal", path + "/"} {
+		if rr = call(t, h, leaf, http.MethodPost, wrong, `{}`); rr.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", wrong, rr.Code)
+		}
+	}
+	if len(api.withdrawn) != 2 || api.submits != 0 {
+		t.Fatal(api.withdrawn, api.submits)
+	}
+}
+
 func TestStatusCodes(t *testing.T) {
 	api := &fakeAPI{}
 	h := mustHandler(t, api)
@@ -180,6 +208,7 @@ type fakeAPI struct {
 	view      application.StatusView
 	found     bool
 	submits   int
+	withdrawn []string
 }
 
 func (f *fakeAPI) Submit(context.Context, []byte) (application.SubmitResult, error) {
@@ -188,6 +217,14 @@ func (f *fakeAPI) Submit(context.Context, []byte) (application.SubmitResult, err
 		return application.SubmitResult{}, f.statusErr
 	}
 	return f.submit, nil
+}
+
+func (f *fakeAPI) Withdraw(_ context.Context, intentID string, body []byte) (application.SubmitResult, error) {
+	f.withdrawn = append(f.withdrawn, intentID+" "+string(body))
+	if f.statusErr != nil {
+		return application.SubmitResult{}, f.statusErr
+	}
+	return application.SubmitResult{IntentID: intentID, ReleaseRef: "rel-2", State: domain.StateWithdrawRequested}, nil
 }
 
 func (f *fakeAPI) Status(context.Context, string) (application.StatusView, bool, error) {

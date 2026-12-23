@@ -28,7 +28,7 @@ test("every example of the rules file gets a mark, a verdict and a journey; the 
     if (c.class === "ok") expect(m.label, c.name).toBe("");
     if (c.class === "upstream_error") expect(m.label, c.name).toBe("后端出错");
     if (c.class === "unauthenticated") expect(m.label, c.name).toBe("令牌没过");
-    if (c.class === "other") expect(m.label, c.name).toMatch(/^(其它|无网关行)$/);
+    if (c.class === "other") expect(m.label, c.name).toMatch(/^(其它|没有网关的记录)$/);
     expect(m.tone, c.name).toBe({ ok: "ok", blocked: "warn", unauthenticated: "warn", upstream_error: "alarm", other: "unknown" }[c.class]);
   }
 });
@@ -44,7 +44,7 @@ test("marks: status plus a short sentence from the reason code", () => {
   expect(markOf(row({ gateway: gw(404), decisions: [] }), "ingress").text).toBe("404 其它");
   // 只有判定行：状态码是判定行的
   expect(markOf(row({ gateway: null, decisions: [authz("DENY", "OPERATION_BANNED", { status: 403 })] }), "egress").text).toBe("403 操作已停用");
-  expect(markOf(row({ gateway: null, decisions: [lim("ALLOW", "WITHIN_LIMITS", { status: 200 })] }), "ingress").text).toBe("200 无网关行");
+  expect(markOf(row({ gateway: null, decisions: [lim("ALLOW", "WITHIN_LIMITS", { status: 200 })] }), "ingress").text).toBe("200 没有网关的记录");
   // 不认得的原因码：一句通用的话，原样的码交给页面带「未收录」
   const unknown = markOf(row({ gateway: gw(403), decisions: [lim("DENY", "BRAND_NEW_REASON")] }), "ingress");
   expect(unknown).toMatchObject({ label: "被拦下", unlisted: "BRAND_NEW_REASON", tone: "warn" });
@@ -53,17 +53,17 @@ test("marks: status plus a short sentence from the reason code", () => {
 test("verdicts: the sentence says what happened, in the words of the table", () => {
   const v = (r: Parameters<typeof row>[0], kind: "ingress" | "egress" = "ingress") => verdictOf(row(r), kind).text;
   expect(v({ gateway: gw(200), decisions: [lim("ALLOW", "WITHIN_LIMITS")] })).toBe("正常：请求放行并转给了后端，网关应答 200。");
-  expect(v({ gateway: gw(200), decisions: [] })).toContain("没有判定行，日志里看不出有没有转给后端");
+  expect(v({ gateway: gw(200), decisions: [] })).toContain("没有准入检查的记录，日志里看不出有没有转给后端");
   expect(v({ gateway: gw(429), decisions: [lim("DENY", "RATE_LIMITED", { refused_by: "per-subject" })] })).toBe("被限流：超过了额度规则「per-subject」的上限，限流服务拒绝了请求（429）。请求没有转给后端。");
   expect(v({ gateway: gw(429), decisions: [lim("DENY", "RATE_LIMITED")] })).toBe("被限流：超过了额度规则的上限，限流服务拒绝了请求（429）。请求没有转给后端。");
   expect(v({ gateway: gw(403), decisions: [lim("DENY", "CALLER_BLOCKED")] })).toContain("被封禁：");
   expect(v({ gateway: gw(403), decisions: [authz("DENY", "ACCOUNT_REVOKED")] }, "egress")).toBe("出站被拒绝：账户已被停用。请求没有转给承运商。");
   expect(v({ gateway: gw(429), decisions: [authz("DENY", "RATE_LIMITED")] }, "egress")).toContain("被限流：超过了账户的出站配额");
-  expect(v({ gateway: gw(401), decisions: [] })).toBe("令牌没过：网关在判定之前就拒绝了请求（401），没有走到判定。");
+  expect(v({ gateway: gw(401), decisions: [] })).toBe("令牌没过：网关验令牌时就拒绝了请求（401），没有走到准入检查。");
   expect(v({ gateway: gw(403), decisions: [lim("DENY", "UNAUTHENTICATED")] })).toContain("令牌没过：令牌里没有调用方");
   expect(v({ gateway: gw(404), decisions: [] })).toContain("其它：网关应答 404");
-  expect(v({ gateway: null, decisions: [lim("ALLOW", "WITHIN_LIMITS", { status: 200 })] })).toBe("其它：只有判定行（判定放行），没有网关行，不知道请求后来怎样了。");
-  expect(verdictOf(row({ gateway: gw(403), decisions: [lim("DENY", "BRAND_NEW_REASON")] }), "ingress")).toEqual({ text: "被拦下：判定拒绝了请求。请求没有转给后端。", unlisted: "BRAND_NEW_REASON" });
+  expect(v({ gateway: null, decisions: [lim("ALLOW", "WITHIN_LIMITS", { status: 200 })] })).toBe("其它：只有准入检查的记录（准入检查放行），没有网关的记录，不知道请求后来怎样了。");
+  expect(verdictOf(row({ gateway: gw(403), decisions: [lim("DENY", "BRAND_NEW_REASON")] }), "ingress")).toEqual({ text: "被拦下：准入检查拒绝了请求。请求没有转给后端。", unlisted: "BRAND_NEW_REASON" });
 });
 
 test("an upstream error on a write says the result is unknown; on a read it does not", () => {
@@ -79,21 +79,21 @@ test("an upstream error on a write says the result is unknown; on a read it does
 test("the journey has only the steps that have a line, and only the gateway line's total carries milliseconds", () => {
   const ms = /\d[\d,]*\s*(毫秒|ms)/;
   const j = journeyOf(row({ gateway: gw(429), decisions: [lim("DENY", "RATE_LIMITED", { refused_by: "r1" })] }, { duration_ms: 3 }), "ingress");
-  expect(j.steps.map((s) => s.title)).toEqual(["网关收到请求", "限流判定：拒绝", "没有转给后端", "总共 3 毫秒"]);
+  expect(j.steps.map((s) => s.title)).toEqual(["网关收到请求", "限流检查：拒绝", "没有转给后端", "总共 3 毫秒"]);
   expect(j.steps[1].text).toBe("拒绝的规则：r1");
-  expect(j.steps[2].text).toBe("判定拒绝，网关没有转发。");
+  expect(j.steps[2].text).toBe("检查拒绝，网关没有转发。");
   expect(j.steps.filter((s) => ms.test(`${s.title} ${s.text ?? ""}`)).map((s) => s.key)).toEqual(["total"]);
-  expect(j.note).toContain("能走到判定，说明令牌验过了");
+  expect(j.note).toContain("能走到准入检查，说明令牌验过了");
   // 没有「令牌有效」这一步
   expect(JSON.stringify(j.steps)).not.toContain("令牌有效");
 
   // 放行并转给了后端
   const ok = journeyOf(row({ gateway: gw(200), decisions: [lim("ALLOW", "WITHIN_LIMITS")] }, { duration_ms: 42 }), "ingress");
-  expect(ok.steps.map((s) => s.title)).toEqual(["网关收到请求", "限流判定：放行", "已转给后端", "总共 42 毫秒"]);
+  expect(ok.steps.map((s) => s.title)).toEqual(["网关收到请求", "限流检查：放行", "已转给后端", "总共 42 毫秒"]);
 
   // 出站：授权判定
   const eg = journeyOf(row({ gateway: gw(200, { method: "POST" }), decisions: [authz("ALLOW", "ACTIVE_ACCOUNT_GRANT")] }, { duration_ms: 212 }), "egress");
-  expect(eg.steps.map((s) => s.title)).toEqual(["网关收到请求", "授权判定：放行", "已转给承运商", "总共 212 毫秒"]);
+  expect(eg.steps.map((s) => s.title)).toEqual(["网关收到请求", "授权检查：放行", "已转给承运商", "总共 212 毫秒"]);
 
   // 只有网关行（没有判定行）：转没转不知道，不写判定，不写「能走到判定」
   const bare = journeyOf(row({ gateway: gw(401), decisions: [] }, { duration_ms: 1 }), "ingress");
@@ -102,7 +102,7 @@ test("the journey has only the steps that have a line, and only the gateway line
 
   // 只有判定行：写明没有网关行，没有总耗时
   const only = journeyOf(row({ gateway: null, decisions: [authz("DENY", "OPERATION_BANNED", { status: 403 })] }), "egress");
-  expect(only.steps.map((s) => s.title)).toEqual(["没有对应的网关行", "授权判定：拒绝", "没有转给承运商"]);
+  expect(only.steps.map((s) => s.title)).toEqual(["没有网关的记录", "授权检查：拒绝", "没有转给承运商"]);
   expect(only.steps.some((s) => ms.test(`${s.title} ${s.text ?? ""}`))).toBe(false);
 
   // 网关行没有耗时（不到 1 毫秒，logd 不写）：不写数，也不写 0
@@ -117,7 +117,7 @@ test("the journey has only the steps that have a line, and only the gateway line
 
 test("fields: the caller and the ids, and trace id only when there is one", () => {
   const r = row({ gateway: gw(200, { tenant: "acme", route: "wanb-create" }), decisions: [authz("ALLOW", "ACTIVE_ACCOUNT_GRANT", { subject: "svc", account: "acct-1", operation_id: "createOrder", policy_version: "p-17", provider_id: "wanbexpress", route: "wanb-create" })] }, { trace_id: "a".repeat(32) });
-  expect(fieldsOf(r, "egress").map((f) => f.label)).toEqual(["调用方", "租户", "后端与路由", "判定编号", "trace id", "账户", "操作", "策略版本"]);
+  expect(fieldsOf(r, "egress").map((f) => f.label)).toEqual(["调用方", "租户", "后端与路由", "准入编号", "trace id", "账户", "操作", "策略版本"]);
   const no = row({ gateway: gw(401), decisions: [] });
   expect(fieldsOf(no, "ingress")).toEqual([{ label: "调用方", value: "—", copy: undefined, mono: true }]);
   expect(callerCell(r, "egress")).toEqual({ main: "acct-1", sub: "createOrder" });

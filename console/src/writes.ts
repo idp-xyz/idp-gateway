@@ -61,8 +61,8 @@ export function classifyWrite(f: Failure, what: string): WriteProblem {
     return {
       kind: "unknown", tone: "warn", reread: true,
       title: "不知道有没有生效",
-      text: `页面没有连上控制台，这次${what}可能已经到了下游，也可能没有。`,
-      todo: "去列表里看一眼再决定要不要重做。",
+      text: `页面没有连上控制台，这次${what}可能已经送到，也可能没有。`,
+      todo: "先去列表里确认，再决定要不要重做。",
     };
   }
   if (f.status === 401) return { kind: "expired", tone: "alarm", reread: false, title: "登录已过期", text: "这次没有改，填的内容还在。重新登录之后回到这里再点一次。" };
@@ -86,7 +86,7 @@ export function classifyWrite(f: Failure, what: string): WriteProblem {
     return {
       kind: "record_missing", tone: "warn", reread: true,
       title: `${what}已经生效，但控制台的记录没有写成`,
-      text: "下游已经按这次改动在执行了，只是控制台自己的修改记录里没有这一行。",
+      text: "这次改动已经在执行了，只是控制台自己的修改记录里没有这一行。",
       todo: "修改记录里会少这一条；限流服务一侧的记录如果写成了还在，去那里核对。",
     };
   }
@@ -95,8 +95,8 @@ export function classifyWrite(f: Failure, what: string): WriteProblem {
       return {
         kind: "unknown", tone: "warn", reread: true,
         title: "不知道有没有生效",
-        text: `控制台没有从${service.trim() === "gateway-authz" ? "gateway-authz " : "下游"}得到应答（超时，或连不上），这次${what}可能已经生效，也可能没有。`,
-        todo: "去列表里看一眼再决定要不要重做。",
+        text: `控制台没有从${service.trim() === "gateway-authz" ? "gateway-authz " : "限流服务"}得到应答（超时，或连不上），这次${what}可能已经生效，也可能没有。`,
+        todo: "先去列表里确认，再决定要不要重做。",
       };
     }
     if (dError === "block_in_effect_not_persisted" || dOutcome === "REVOKED_NOT_WRITTEN" || dOutcome === "BANNED_NOT_WRITTEN") {
@@ -128,8 +128,8 @@ export function classifyWrite(f: Failure, what: string): WriteProblem {
     return {
       kind: "unknown", tone: "warn", reread: true,
       title: "不知道有没有生效",
-      text: `下游答了一个没有确定结果的错误（${l.known ? l.text : code || "没有正文"}），这次${what}可能已经生效，也可能没有。`,
-      todo: "去列表里看一眼再决定要不要重做。",
+      text: `对方的服务答了一个没有确定结果的错误（${l.known ? l.text : code || "没有正文"}），这次${what}可能已经生效，也可能没有。`,
+      todo: "先去列表里确认，再决定要不要重做。",
       unknownCode: l.known || !code ? undefined : code,
     };
   }

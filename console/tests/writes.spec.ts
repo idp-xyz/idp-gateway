@@ -313,7 +313,7 @@ test("unusual outcome, not known whether it took effect: says so, reads the list
   await page.getByRole("dialog").getByRole("button", { name: "确认封禁" }).click();
   const alert = page.getByRole("alert").filter({ hasText: "不知道有没有生效" });
   await expect(alert).toContainText("可能已经生效，也可能没有");
-  await expect(alert).toContainText("去列表里看一眼再决定要不要重做");
+  await expect(alert).toContainText("先去列表里确认，再决定要不要重做");
   await shotViewport(page, "limits-unusual-unknown", "light", 1440, "normal");
   await expect.poll(() => gets(s, "/v1/blocks")).toBeGreaterThan(before);
   expect(await posts(s)).toHaveLength(1);
@@ -327,7 +327,7 @@ test("unusual outcome, not known, on the egress side and on the rules", async ({
   await dialog.getByLabel("账户 id").fill("acct-x");
   await dialog.getByLabel(REASON).fill("unknown-result");
   await dialog.getByRole("button", { name: "确认停用" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "不知道有没有生效" })).toContainText("去列表里看一眼再决定要不要重做");
+  await expect(page.getByRole("alert").filter({ hasText: "不知道有没有生效" })).toContainText("先去列表里确认，再决定要不要重做");
   await expect.poll(() => gets(s, "/v1/revocations")).toBeGreaterThan(before);
 
   await visit(s, RULES);

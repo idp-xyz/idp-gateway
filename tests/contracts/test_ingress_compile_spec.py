@@ -56,11 +56,11 @@ class IngressCompileSpec(unittest.TestCase):
                 "gateway_pool": pool["name"],
                 "traffic_class": "INGRESS",
                 "environment": pool["environment"],
-                # RouteIntent 的路径 pattern 不许花括号（这一期不改它），模板段换成字面段再核。
-                "logical_path": TEMPLATE.sub("x", route["logical_path"]),
+                "logical_path": route["logical_path"],
                 "allowed_methods": route["allowed_methods"],
                 "public_hostname": backend["hostname"],
                 "backend_service_ref": backend["backend_service_ref"],
+                "backend_key": backend["key"],
                 "api_asset_ref": route["api_asset_ref"],
                 "authz_profile": route["authz_profile"],
                 "approval_ref": route["approval_ref"],
@@ -69,6 +69,38 @@ class IngressCompileSpec(unittest.TestCase):
                 "policy_bundle_ref": route["policy_bundle_ref"],
             }
             self.assertEqual(list(validator.iter_errors(intent)), [])
+
+    def test_only_the_ingress_branch_takes_templates_and_a_backend_key(self):
+        validator = Draft202012Validator(INTENT, format_checker=FormatChecker())
+        load = lambda name: json.loads((R / "contracts/gateway" / name).read_text(encoding="utf-8"))
+        ingress, egress, ai = load("route-intent.ingress.example.json"), load("route-intent.example.json"), load("route-intent.ai.example.json")
+        good = lambda doc, **change: not list(validator.iter_errors({**doc, **change}))
+        self.assertIn("{", ingress["logical_path"])
+        for path in ("/v1/orders", "/v1/orders/", "/v1/{a}/x/{b}"):
+            self.assertTrue(good(ingress, logical_path=path), path)
+        for path in ("/", "v1", "/v1//x", "/v1/{A}", "/v1/x{a}", "/v1/{a}.json", "/v1/../x", "/v1/%2e"):
+            self.assertFalse(good(ingress, logical_path=path), path)
+        self.assertFalse(good({k: v for k, v in ingress.items() if k != "backend_key"}))
+        for doc in (egress, ai):
+            self.assertTrue(good(doc))
+            self.assertFalse(good(doc, logical_path="/v1/{a}"))
+            self.assertFalse(good(doc, backend_key="shipment"))
+
+    def test_a_backend_opened_to_fabric(self):
+        """fabric is the gateway's own bound on what API Fabric may open (ADR-0039)."""
+        scope = {"path_prefixes": ["/v1/shipments"], "methods": ["GET", "HEAD"]}
+        self.assertEqual(self.mutated(lambda d: d["backends"][0].update(fabric=scope)), [])
+        self.assertEqual(self.mutated(lambda d: d["backends"][0].update(fabric={"path_prefixes": ["/"]})), [])
+        # routes may be empty only when a backend is opened to Fabric
+        self.assertTrue(self.mutated(lambda d: d.update(routes=[])))
+        self.assertEqual(self.mutated(lambda d: (d["backends"][0].update(fabric=scope), d.update(routes=[]))), [])
+        for wrong in ({}, {"path_prefixes": []}, {"path_prefixes": ["v1"]}, {"path_prefixes": ["/v1/"]}, {"path_prefixes": ["/v1/{id}"]},
+                      {"path_prefixes": ["/"], "methods": []}, {"path_prefixes": ["/"], "methods": ["TRACE"]}, {"path_prefixes": ["/"], "note": "x"}):
+            self.assertTrue(self.mutated(lambda d: d["backends"][0].update(fabric=wrong)), wrong)
+
+    def test_the_environment_words_are_those_of_the_route_intent(self):
+        words = SCHEMA["$defs"]["pool"]["properties"]["environment"]["enum"]
+        self.assertEqual(words, INTENT["properties"]["environment"]["enum"])
 
     def test_example_backends_and_routes_are_consistent(self):
         keys = [b["key"] for b in EXAMPLE["backends"]]

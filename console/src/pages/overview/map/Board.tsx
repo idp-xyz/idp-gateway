@@ -14,7 +14,7 @@ import { WORD, type Row } from "../../limits/EgressTab";
 import { fmtClock, fmtShort } from "../../../time";
 import { publishedByFabric } from "../../pool/words";
 import { rangeParams, type Range } from "../../../range";
-import { TRAFFIC_DEFAULT, availability, longSpan, n0 } from "../traffic";
+import { TRAFFIC_DEFAULT, availability, longSpan, n0, outcomeLine, outcomeParts } from "../traffic";
 import { Verdict } from "../Verdict";
 import { EMPTY_DETAIL, useDetails, type PoolDetail } from "./details";
 import { Edges } from "./Edges";
@@ -349,10 +349,10 @@ function LaneRow(props: LaneProps) {
 
   // 收起来的一行：最要紧的一件事写出来，不用展开就知道要不要管
   const worst = open ? undefined : heaviest(p, api.attention);
-  const routeCount = d.routes.kind === "ok" ? `${d.routes.data.length} 条` : d.routes.kind === "loading" ? "…" : d.routes.kind === "none" ? "没配读口" : "读不到";
-  const gateLabel = `${p} 的准入，${lane.known ? `放行 ${n0(lane.forwarded)}，停下 ${n0(lane.stopped)}` : noData}`;
+  const routeCount = d.routes.kind === "ok" ? `${d.routes.data.length} 条` : d.routes.kind === "loading" ? "…" : d.routes.kind === "none" ? "没有接上" : "读不到";
+  const gateLabel = `${p} 的准入，${lane.known ? outcomeLine(lane.outcome) : noData}`;
   const routesLabel = `${p} 的路由，${releaseText}${d.routes.kind === "ok" ? `，${d.routes.data.length} 条` : ""}`;
-  const rate = <span className="lane-rate">{!lane.known ? noData : !open && lane.requests === 0 ? "没有请求" : <><strong>{n0(lane.requests)}</strong> 个请求{open ? null : <>，停下 <strong>{n0(lane.stopped)}</strong></>}</>}</span>;
+  const rate = <span className="lane-rate">{!lane.known ? noData : !open && lane.requests === 0 ? "没有请求" : <><strong>{n0(lane.requests)}</strong> 个请求{open ? null : <>，被拦下 <strong>{n0(lane.outcome.denied)}</strong></>}</>}</span>;
   const badge = <Badge tone={STATE_TONE[state]}>{POOL_STATE_TEXT[state]}</Badge>;
   return (
     <section className={`lane lane-${pool.kind}${loading ? " is-loading" : ""}${open ? "" : " is-folded"}${brief ? " is-brief" : ""}`} aria-busy={loading || undefined} aria-label={`${inbound ? "入口池" : "出站池"} ${p}`} data-pool={p}>
@@ -454,7 +454,7 @@ function LaneRow(props: LaneProps) {
       </div>
       <button type="button" className="lane-base" aria-pressed={selected === `pool:${p}`} onClick={() => api.select({ type: "pool", pool: p })}>
         <span className="base-name">支撑</span>
-        {off.length === 0 ? <span>看守、证书、发布等 {checks.length} 项都好</span> : (
+        {off.length === 0 ? <span>守护程序、证书、发布等 {checks.length} 项都好</span> : (
           <>
             {off.slice(0, 2).map((c) => <span key={c.id} className={`base-off base-${c.state}`}><strong>{c.name}</strong> {c.text}</span>)}
             <span className="base-rest">{[off.length > 2 ? `另有 ${off.length - 2} 项要看` : "", off.length < checks.length ? `其余 ${checks.length - off.length} 项都好` : ""].filter(Boolean).join("，")}</span>
@@ -474,14 +474,16 @@ function gateCounts(lane: Lane, detail: PoolDetail): string {
 }
 
 function GateSummary({ lane, detail }: { lane: Lane; detail: PoolDetail }) {
-  const total = Math.max(1, lane.requests);
   return (
     <>
       {lane.known ? (
         <>
-          <span className="n-line"><span>放行</span><strong className="n-num">{n0(lane.forwarded)}</strong></span>
-          <span className="n-line n-stop" title="没有转给后端的：限流、封禁、授权拒绝、令牌没过、没匹配路由"><span>停下</span><strong className="n-num">{n0(lane.stopped)}</strong></span>
-          {lane.requests > 0 ? <svg className="gate-bar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect className="gate-pass" width="100" height="4" /><rect className="gate-stop" x={100 - (lane.stopped / total) * 100} width={(lane.stopped / total) * 100} height="4" /></svg> : null}
+          {outcomeParts(lane.outcome).map((o) => <span key={o.key} className={`n-line n-${o.key}`} title={o.about}><span>{o.word}</span><strong className="n-num">{n0(o.count)}</strong></span>)}
+          {lane.requests > 0 ? (
+            <svg className="gate-bar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
+              {outcomeParts(lane.outcome).map((o, i, all) => <rect key={o.key} className={`gate-${o.key}`} x={(all.slice(0, i).reduce((a, x) => a + x.count, 0) / lane.requests) * 100} width={(o.count / lane.requests) * 100} height="4" />)}
+            </svg>
+          ) : null}
         </>
       ) : null}
       <span className="n-sub">{gateCounts(lane, detail)}</span>
@@ -496,9 +498,9 @@ function BackendNode({ b, lane, api, drag, onDrop, common }: LaneProps & { b: La
   const level = errorLevel(b.forwarded, b.e5xxRatio);
   return (
     <div className="backend-slot">
-      <Node {...common} className={`n-backend${b.erring ? ` is-erring-${b.erring.level}` : ""}`} label={`后端 ${b.id}，${b.erring ? `最近 15 分钟 ${ratioText(b.erring.ratio)} 出错，` : ""}${n0(b.requests)} 个请求，P95 ${p95Text(b)}，5xx ${ratioText(b.e5xxRatio)}`} onSelect={() => api.select({ type: "backend", pool: p, id: b.id })} actions={api.backendActions(lane, b.id)}>
+      <Node {...common} className={`n-backend${b.erring ? ` is-erring-${b.erring.level}` : ""}`} label={`后端 ${b.id}，${b.erring ? `最近 15 分钟 ${ratioText(b.erring.ratio)} 出错，` : ""}放行 ${n0(b.passed)} 个请求，P95 ${p95Text(b)}，5xx ${ratioText(b.e5xxRatio)}`} onSelect={() => api.select({ type: "backend", pool: p, id: b.id })} actions={api.backendActions(lane, b.id)}>
         <span className="n-name" title={b.id}>{b.id}</span>
-        <span className="n-sub n-stats"><span>{n0(b.forwarded)}</span><span>{p95Text(b)}</span><span className={level ? `n-err n-err-${level}` : undefined}>5xx {ratioText(b.e5xxRatio)}</span></span>
+        <span className="n-sub n-stats"><span title="放行、转给它的请求">{n0(b.passed)}</span><span>{p95Text(b)}</span><span className={level ? `n-err n-err-${level}` : undefined}>5xx {ratioText(b.e5xxRatio)}</span></span>
         {b.erring ? <span className={`n-sub n-err n-err-${b.erring.level}`}>{b.erring.level === "action" ? "✕" : "!"} 最近 15 分钟 {ratioText(b.erring.ratio)} 出错</span> : null}
       </Node>
       {can ? <Drop title={`只封到 ${b.id}`} note="别的后端照常" danger onDrop={() => onDrop("backend", lane, b.id)} /> : null}

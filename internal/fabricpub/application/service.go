@@ -47,9 +47,11 @@ type StatusView struct {
 
 // Config 是一个池的发布服务。绑定和目录在进程启动时读入，运行中不改。
 type Config struct {
-	TargetID  string
-	Base      domain.PoolBase
-	Bindings  []domain.Binding
+	TargetID string
+	Base     domain.PoolBase
+	Bindings []domain.Binding
+	// Ingress 给了，这个进程发布的是一个入口池（ADR-0039）：Base 与 Bindings 不用，意图只收 INGRESS，多一个撤下。
+	Ingress   *domain.IngressBase
 	Store     ports.StateStore
 	Compiler  ports.Compiler
 	Policies  ports.PolicyApplier
@@ -65,6 +67,7 @@ type Service struct {
 	targetID string
 	base     domain.PoolBase
 	bindings []domain.Binding
+	ingress  *domain.IngressBase
 	store    ports.StateStore
 	compiler ports.Compiler
 	policies ports.PolicyApplier
@@ -100,6 +103,7 @@ func New(cfg Config) (*Service, error) {
 		targetID: cfg.TargetID,
 		base:     cfg.Base,
 		bindings: append([]domain.Binding(nil), cfg.Bindings...),
+		ingress:  cfg.Ingress,
 		store:    cfg.Store,
 		compiler: cfg.Compiler,
 		policies: cfg.Policies,
@@ -136,17 +140,81 @@ func (s *Service) Submit(ctx context.Context, rawBody []byte) (SubmitResult, err
 	if err != nil {
 		return SubmitResult{}, invalidCall(err)
 	}
-	if err := domain.CheckPublication(env, s.base, s.bindings); err != nil {
+	if err := s.check(env); err != nil {
 		return SubmitResult{}, invalidCall(err)
 	}
+	return s.accept(ctx, request{
+		intentID: env.Intent.IntentID, key: env.IdempotencyKey, releaseRef: env.ReleaseRef, hash: env.Hash,
+		generation: env.Intent.ExpectedGeneration, state: domain.StateDraft,
+		merge: func(st *ports.State, version string, rec *ports.Record) ([]byte, error) {
+			if s.ingress != nil {
+				merged, next, err := domain.MergeIngress(*s.ingress, s.ingress.Effective(st.IngressActive, st.IngressTaken), env, s.targetID)
+				rec.NewIngress = next
+				return merged, err
+			}
+			merged, active, err := domain.Merge(s.base, st.Active, env, s.targetID, version)
+			rec.NewActive = active
+			return merged, err
+		},
+	})
+}
+
+// check 在落幂等键之前核对意图：流量类要与这个池的相同，然后各按各的规则。
+func (s *Service) check(env domain.Envelope) error {
+	if s.ingress != nil {
+		if env.Intent.TrafficClass != "INGRESS" {
+			return &domain.Invalid{Code: "traffic_class"}
+		}
+		return s.ingress.Check(env.Intent)
+	}
+	if env.Intent.TrafficClass != "EGRESS" {
+		return &domain.Invalid{Code: "traffic_class"}
+	}
+	return domain.CheckPublication(env, s.base, s.bindings)
+}
+
+// Withdraw 收下一次撤下：把一条生效的意图从入口池去掉（ADR-0039）。校验、幂等、代次和编译与发布相同，同样单条串行。
+// 出站池没有撤下。
+func (s *Service) Withdraw(ctx context.Context, intentID string, rawBody []byte) (SubmitResult, error) {
+	if s.ingress == nil {
+		return SubmitResult{}, &CallError{Status: 422, Reason: "withdrawal_not_supported"}
+	}
+	w, err := domain.ParseWithdrawal(intentID, rawBody)
+	if err != nil {
+		return SubmitResult{}, invalidCall(err)
+	}
+	if w.TargetID != s.targetID {
+		return SubmitResult{}, &CallError{Status: 422, Reason: "catalog"}
+	}
+	return s.accept(ctx, request{
+		intentID: w.IntentID, key: w.IdempotencyKey, releaseRef: w.ReleaseRef, hash: w.Hash,
+		generation: w.ExpectedGeneration, state: domain.StateWithdrawRequested, withdraw: true,
+		merge: func(st *ports.State, _ string, rec *ports.Record) ([]byte, error) {
+			merged, next, err := domain.WithdrawIngress(*s.ingress, s.ingress.Effective(st.IngressActive, st.IngressTaken), w.IntentID)
+			rec.NewIngress = next
+			return merged, err
+		},
+	})
+}
+
+// request 是收下一次发布或撤下要的东西。merge 给出并好的整份规格，并把生效之后的有效集记进 rec。
+type request struct {
+	intentID, key, releaseRef, hash string
+	generation                      int
+	state                           domain.ReleaseState
+	withdraw                        bool
+	merge                           func(st *ports.State, version string, rec *ports.Record) ([]byte, error)
+}
+
+func (s *Service) accept(ctx context.Context, req request) (SubmitResult, error) {
 	var (
 		replay   *SubmitResult
 		recordID string
 	)
-	err = s.withState(ctx, func(st *ports.State) error {
-		if prev, ok := st.Idempotency[env.IdempotencyKey]; ok {
-			if prev.Hash == env.Hash {
-				replay = &SubmitResult{IntentID: prev.IntentID, ReleaseRef: prev.ReleaseRef, State: domain.StateDraft}
+	err := s.withState(ctx, func(st *ports.State) error {
+		if prev, ok := st.Idempotency[req.key]; ok {
+			if prev.Hash == req.hash {
+				replay = &SubmitResult{IntentID: prev.IntentID, ReleaseRef: prev.ReleaseRef, State: req.state}
 				return errReadOnly
 			}
 			return conflict("idempotency_key_reused")
@@ -154,11 +222,22 @@ func (s *Service) Submit(ctx context.Context, rawBody []byte) (SubmitResult, err
 		if blocked(st) {
 			return conflict("publish_in_progress")
 		}
-		if env.Intent.ExpectedGeneration != st.Generation {
+		if req.generation != st.Generation {
 			return conflict("generation_conflict")
 		}
-		version := policyVersion(s.base.Provider.PolicyVersion, st.Generation, env.Hash)
-		merged, active, err := domain.Merge(s.base, st.Active, env, s.targetID, version)
+		version := policyVersion(s.versionBase(), st.Generation, req.hash)
+		rec := ports.Record{
+			ID: req.intentID + "-" + req.hash[:12], IntentID: req.intentID, ReleaseRef: req.releaseRef,
+			IdempotencyKey: req.key, CanonicalHash: req.hash, State: req.state, Withdraw: req.withdraw,
+		}
+		if s.ingress != nil {
+			// 记的是并进去的这一刻划给 Fabric 的后端：生效之前进程换了规格重启，新划出来的后端不能算接手过。
+			rec.NewTaken = s.ingress.Opened()
+		}
+		merged, err := req.merge(st, version, &rec)
+		if errors.Is(err, domain.ErrNotActive) {
+			return conflict(err.Error())
+		}
 		if err != nil {
 			return invalidCall(err)
 		}
@@ -172,16 +251,13 @@ func (s *Service) Submit(ctx context.Context, rawBody []byte) (SubmitResult, err
 		if bundle.PolicyVersion == "" {
 			bundle.PolicyVersion = version
 		}
-		rec := ports.Record{
-			ID: env.Intent.IntentID + "-" + env.Hash[:12], IntentID: env.Intent.IntentID,
-			ReleaseRef: env.ReleaseRef, IdempotencyKey: env.IdempotencyKey, CanonicalHash: env.Hash,
-			State: domain.StateDraft, GatewayYAML: append([]byte(nil), bundle.GatewayYAML...),
-			PolicyJSON: append([]byte(nil), bundle.PolicyJSON...), PolicyVersion: bundle.PolicyVersion,
-			GatewaySHA256: bundle.GatewaySHA256, NewActive: active, CreatedUnixNano: time.Now().UnixNano(),
-		}
+		rec.GatewayYAML = append([]byte(nil), bundle.GatewayYAML...)
+		rec.PolicyJSON = append([]byte(nil), bundle.PolicyJSON...)
+		rec.PolicyVersion, rec.GatewaySHA256 = bundle.PolicyVersion, bundle.GatewaySHA256
+		rec.CreatedUnixNano = time.Now().UnixNano()
 		st.Records = append(st.Records, rec)
-		st.Idempotency[env.IdempotencyKey] = ports.Idempotency{
-			Hash: env.Hash, IntentID: env.Intent.IntentID, ReleaseRef: env.ReleaseRef, RecordID: rec.ID,
+		st.Idempotency[req.key] = ports.Idempotency{
+			Hash: req.hash, IntentID: req.intentID, ReleaseRef: req.releaseRef, RecordID: rec.ID,
 		}
 		recordID = rec.ID
 		return nil
@@ -193,7 +269,32 @@ func (s *Service) Submit(ctx context.Context, rawBody []byte) (SubmitResult, err
 		return *replay, nil
 	}
 	s.start(recordID)
-	return SubmitResult{IntentID: env.Intent.IntentID, ReleaseRef: env.ReleaseRef, State: domain.StateDraft}, nil
+	return SubmitResult{IntentID: req.intentID, ReleaseRef: req.releaseRef, State: req.state}, nil
+}
+
+// versionBase 是策略版本的前半截。入口池没有登记表，也就没有自己的版本；这个串只留在记录里。
+func (s *Service) versionBase() string {
+	if s.ingress != nil {
+		return s.ingress.Name
+	}
+	return s.base.Provider.PolicyVersion
+}
+
+// named 把发布的那套进度词换成撤下的：等着做是 WITHDRAW_REQUESTED，正在做是 REVOKING，做成是 REVOKED。
+// 没做成的词（REJECTED、FAILED、PARTIAL、UNKNOWN）两边一样。
+func named(rec ports.Record, state domain.ReleaseState) domain.ReleaseState {
+	if !rec.Withdraw {
+		return state
+	}
+	switch state {
+	case domain.StateDraft, domain.StateValidated, domain.StateApproved, domain.StateStaged:
+		return domain.StateWithdrawRequested
+	case domain.StateApplying, domain.StateObserving:
+		return domain.StateRevoking
+	case domain.StateActive:
+		return domain.StateRevoked
+	}
+	return state
 }
 
 // Status 返回这个 intent_id 当前对外的那一条。没有时 found 为 false。
@@ -294,7 +395,7 @@ func (s *Service) process(ctx context.Context, id string) {
 			if err := s.mark(ctx, id, domain.StateApproved); err != nil {
 				return
 			}
-		case domain.StateApproved, domain.StateStaged:
+		case domain.StateApproved, domain.StateStaged, domain.StateWithdrawRequested:
 			if rec.DesiredDigest == "" {
 				digest, err := s.stage(ctx, rec.GatewayYAML)
 				if err != nil {
@@ -308,7 +409,7 @@ func (s *Service) process(ctx context.Context, id string) {
 			}
 			s.publishLoop(ctx, id)
 			return
-		case domain.StateApplying, domain.StateObserving:
+		case domain.StateApplying, domain.StateObserving, domain.StateRevoking:
 			s.publishLoop(ctx, id)
 			return
 		case domain.StateUnknown, domain.StatePartial:
@@ -463,10 +564,10 @@ func (s *Service) activate(ctx context.Context, id, observed string) error {
 			return errStop
 		}
 		rec := st.Records[i]
-		if rec.State == domain.StateActive {
+		if rec.State == named(rec, domain.StateActive) {
 			return errReadOnly
 		}
-		rec.State = domain.StateActive
+		rec.State = named(rec, domain.StateActive)
 		rec.ObservedDigest = observed
 		st.Records[i] = rec
 		st.Generation++
@@ -478,9 +579,25 @@ func (s *Service) activate(ctx context.Context, id, observed string) error {
 				st.Records[j].State = domain.StateSuperseded
 			}
 		}
+		if s.ingress != nil {
+			st.IngressActive = append([]domain.ActiveRoute(nil), rec.NewIngress...)
+			st.IngressTaken = append([]string(nil), rec.NewTaken...)
+			s.slim(st, i)
+			return nil
+		}
 		st.Active = append([]domain.AcceptedIntent(nil), rec.NewActive...)
 		return nil
 	})
+}
+
+// slim 去掉一条有了结局的入口记录里的编译产物。入口池一份配置有几百 KB、一条路由发布一次，都留着的话，
+// 状态文件（每走一步整份重写）会到几十 MB；结局之后没有谁再读它们，池自己的发布历史里另有一份。
+func (s *Service) slim(st *ports.State, i int) {
+	if s.ingress == nil || !st.Records[i].State.Terminal() {
+		return
+	}
+	rec := &st.Records[i]
+	rec.GatewayYAML, rec.PolicyJSON, rec.PreviousPolicy, rec.NewIngress, rec.NewTaken = nil, nil, nil, nil, nil
 }
 
 func (s *Service) mark(ctx context.Context, id string, next domain.ReleaseState) error {
@@ -489,6 +606,7 @@ func (s *Service) mark(ctx context.Context, id string, next domain.ReleaseState)
 		if i < 0 {
 			return errStop
 		}
+		next := named(st.Records[i], next)
 		if st.Records[i].State == next || st.Records[i].State.Terminal() {
 			return errReadOnly
 		}
@@ -506,7 +624,7 @@ func (s *Service) markStaged(ctx context.Context, id, digest string) error {
 		if st.Records[i].State.Terminal() {
 			return errReadOnly
 		}
-		st.Records[i].State = domain.StateStaged
+		st.Records[i].State = named(st.Records[i], domain.StateStaged)
 		st.Records[i].DesiredDigest = digest
 		return nil
 	})
@@ -530,13 +648,14 @@ func (s *Service) finish(ctx context.Context, id string, next domain.ReleaseStat
 		if i < 0 {
 			return errStop
 		}
-		if st.Records[i].State == domain.StateActive || st.Records[i].State == domain.StateSuperseded {
+		if st.Records[i].State == domain.StateActive || st.Records[i].State == domain.StateSuperseded || st.Records[i].State == domain.StateRevoked {
 			return errReadOnly
 		}
 		st.Records[i].State = next
 		if observed != "" {
 			st.Records[i].ObservedDigest = observed
 		}
+		s.slim(st, i)
 		return nil
 	})
 }

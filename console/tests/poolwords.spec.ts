@@ -101,7 +101,7 @@ test.describe("rollback outcomes in words", () => {
     expect(ok.text).toContain("#7");
     const partial = classifyRollback({ ok: true, status: 200, data: doneBody({ outcome: "ACTIVE_NOT_RECORDED", history_complete: false }) }, 3);
     expect(partial).toMatchObject({ kind: "done_unrecorded", tone: "warn" });
-    expect(partial.text + partial.todo).toContain("对账会补上");
+    expect(partial.text + partial.todo).toContain("核对会补上");
   });
   test("untouched, put back, current changed, unknown and audit missing are five different things", () => {
     const untouched = classifyRollback(failure(422, { result: "rejected", error: "never_active", pool_touched: false }), 3);

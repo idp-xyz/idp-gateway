@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -106,6 +107,25 @@ func TestReadRoutesOfCompiledEgressIngressAndAI(t *testing.T) {
 		t.Errorf("%+v", shipment)
 	}
 
+	if shipment.App != "shipment" {
+		t.Errorf("the application of an ingress route is its backend's key: %+v", shipment)
+	}
+	raw := compiledYAML(t, filepath.Join(root, "contracts/gateway/ingress-compile-spec.example.json"))
+	_, apps, err := domain.ReadRoutesAndApps(raw)
+	if err != nil || len(apps) != 2 {
+		t.Fatalf("ingress applications: %v %+v", err, apps)
+	}
+	// 接入客户的页面照着这几样写给客户看的话，所以拿真的编译输出核对，不拿手写的样子。
+	if a := apps[1]; a.App != "shipment" || a.Hostname != "api.cargopai.example" || a.Issuer != "https://issuer.example/ingress" ||
+		len(a.Audiences) != 1 || a.Audiences[0] != "example-ingress" || a.JSONErrors {
+		t.Errorf("%+v", a)
+	}
+	for _, route := range egress {
+		if route.App != "" {
+			t.Errorf("an egress route has no application: %+v", route)
+		}
+	}
+
 	// AI 的 LLM 配置没有 routes（它是 llm 模型表，不是路由）：读得通，没有路由，照实空着。
 	if routes, err := domain.ReadRoutes(compiledYAML(t, filepath.Join(root, "contracts/gateway/ai-compile-spec.example.json"))); err != nil || len(routes) != 0 {
 		t.Errorf("the LLM example: %v %+v", err, routes)
@@ -121,5 +141,27 @@ func TestReadRoutesOfCompiledEgressIngressAndAI(t *testing.T) {
 				t.Errorf("%s: a field is missing on %+v", name, route)
 			}
 		}
+	}
+}
+
+// ADR-0038 的开关在快照里认得出来：页面据此决定给客户哪一张错误表。
+func TestReadAppsSeesTheJSONErrors(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "contracts/gateway/ingress-compile-spec.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	spec["pool"].(map[string]any)["caller_errors"] = "JSON"
+	raw, _ = json.Marshal(spec)
+	path := filepath.Join(t.TempDir(), "spec.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, apps, err := domain.ReadRoutesAndApps(compiledYAML(t, path))
+	if err != nil || len(apps) != 2 || !apps[0].JSONErrors || !apps[1].JSONErrors {
+		t.Fatalf("%v %+v", err, apps)
 	}
 }

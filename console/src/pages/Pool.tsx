@@ -72,10 +72,10 @@ function PoolStatus({ pool, params, data, rev, canWrite, sub }: { pool: PoolOver
   const headline = top
     ? attentionText(top).title
     : state === "unreadable"
-      ? "读不到这个池的看守"
+      ? "读不到这个池的守护程序"
       : state === "ok"
         ? "没有需要处理的事"
-        : "看守的状态不是「健康」，见下面的逐项检查";
+        : "守护程序的状态不正常，见下面的逐项检查";
   // 去处就是这一页的不再给链接
   const target = top ? attentionLink(top, pool.kind === "ingress") : null;
   const link = target && target.page !== "pool" ? target : null;
@@ -110,7 +110,7 @@ function PoolStatus({ pool, params, data, rev, canWrite, sub }: { pool: PoolOver
         </div>
         <div className="muted">
           数据读于 <Time iso={data.generated_at} />
-          {k.last_look_at ? <>，看守最后一次看是 {ago(k.last_look_at)}</> : null}
+          {k.last_look_at ? <>，守护程序最后一次检查是 {ago(k.last_look_at)}</> : null}
         </div>
       </section>
 
@@ -193,9 +193,9 @@ function Renew({ pool, expiring }: { pool: PoolOverview; expiring: boolean }) {
         <details className="how">
           <summary>怎么重签</summary>
           <ol className="how-to">
-            <li>停看守：<span className="mono">systemctl stop &lt;池名&gt;-keep.service</span>。它开着时下一步会拒绝。</li>
+            <li>停守护程序：<span className="mono">systemctl stop &lt;池名&gt;-keep.service</span>。它开着时下一步会拒绝。</li>
             <li>跑 <span className="mono">install.sh &lt;site.env&gt; certs-renew</span>：不到 30 天到期的一起重签，留下旧的一份，再把用到它们的容器一个一个重启，最后重启网关，并核对对外出示的已经是新的。中途断了，重跑会接着做完。</li>
-            <li>起看守：<span className="mono">systemctl start &lt;池名&gt;-keep.service</span>。</li>
+            <li>再启动守护程序：<span className="mono">systemctl start &lt;池名&gt;-keep.service</span>。</li>
           </ol>
           <p>容器重启时经过它的请求会失败，三种池的演练里，一次续期加起来都不到 3 秒。要换回旧的，用 <span className="mono">certs-restore</span> 加上一步说的那个目录。</p>
           <p><span className="mono">ca.crt</span> 和 <span className="mono">ops-ca.crt</span> 不在里面：换了它们，下面签的证书要全部重做。</p>
@@ -219,8 +219,8 @@ function LimiterPanel({ pool }: { pool: PoolOverview }) {
         <dl className="kv">
           <dt>额度版本</dt>
           <dd><code>{l.limits_version ?? "—"}</code></dd>
-          <dt>规则、桶</dt>
-          <dd>{l.rules ?? "?"} 条规则，{l.buckets ?? "?"} 个桶</dd>
+          <dt>规则</dt>
+          <dd>{l.rules ?? "?"} 条，正在分别计数的有 {l.buckets ?? "?"} 个</dd>
           <dt>封禁</dt>
           <dd>
             <a className="link-inline" href={hrefOf("limits", { pool: pool.name, tab: "blocks" })}>{l.active_blocks ?? "?"} 条生效中</a>

@@ -41,14 +41,30 @@ test("the map: ingress above egress, four layers in the order a request passes t
   expect([...xs].sort((a, b) => a - b)).toEqual(xs);
   // 四个调用方、一条准入到路由、三个后端
   await expect(lane(page, "ingress").locator("path.edge")).toHaveCount(8);
-  // 放行加停下就是池的请求数
+  // 准入那一格的几个数加起来就是池的请求数，不用另写一句解释
   const n = (t: string) => Number(t.replace(/[^\d]/g, ""));
   const gate = await node(page, "gate:ingress").locator("strong").allInnerTexts();
-  expect(n(gate[0]) + n(gate[1])).toBe(n(await lane(page, "ingress").locator(".lane-rate strong").innerText()));
+  expect(gate.length).toBeGreaterThanOrEqual(2);
+  expect(gate.reduce((a, t) => a + n(t), 0)).toBe(n(await lane(page, "ingress").locator(".lane-rate strong").innerText()));
   // Fabric 的池列出操作；支撑层写出不好的那一项
   await expect(node(page, "routes:wanbexpress")).toContainText("由 API Fabric 发布");
   await expect(lane(page, "wanbexpress").locator(".n-op")).toHaveCount(3);
   await expect(lane(page, "ingress").locator(".lane-base")).toContainText("gateway-limiter.crt");
+  await expectClean(s);
+});
+
+test("one definition: the gate on the map, its detail and the numbers under the map say the same parts of the same requests", async ({ page, context }) => {
+  const s = await open(page, context);
+  await node(page, "gate:ingress").click();
+  await expect(page.getByText("只算 ingress")).toBeVisible();
+  const n = (t: string) => Number(t.replace(/[^\d]/g, ""));
+  const gate = (await node(page, "gate:ingress").locator(".n-line").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim()).filter((t) => / [\d,]+$/.test(t));
+  expect(gate.map((t) => t.split(" ")[0])).toEqual(["放行", "被拦下", "没匹配到路由"]);
+  const requests = page.locator('[data-kpi="requests"]');
+  await expect(requests.locator(".kpi-sub")).toHaveText(gate.join("，"));
+  await expect(page.locator('[data-kpi="blocked"] .kpi-value')).toHaveText(gate[1].split(" ")[1]);
+  expect(gate.reduce((a, t) => a + n(t), 0)).toBe(n(await requests.locator(".kpi-value").innerText()));
+  for (const t of gate) await expect(detail(page).locator(".fields")).toContainText(new RegExp(t.replace(" ", "\\s*")));
   await expectClean(s);
 });
 
@@ -453,8 +469,8 @@ test("ten pools: only the ones that need handling start open, a folded one says 
   await expect(page.locator(".lane-body")).toHaveCount(1);
   await expect(page.getByText("10 个池，展开了 1 个")).toBeVisible();
   const sfintl = lane(page, "sfintl");
-  await expect(sfintl).toContainText("看守拉起过 sfintl 里的容器");
-  await expect(sfintl.locator(".lane-rate")).toContainText(/个请求，停下 \d+/);
+  await expect(sfintl).toContainText("守护程序拉起过 sfintl 里的容器");
+  await expect(sfintl.locator(".lane-rate")).toContainText(/个请求，被拦下 \d+/);
   await expect(lane(page, "ingress").locator(".lane-body .n-chip").first()).toBeVisible();
   expect(new Set((await reads(s)).map((r) => r.query.pool))).toEqual(new Set(["ingress"]));
   // 展开一个，才读那一个；已经读过的不重读

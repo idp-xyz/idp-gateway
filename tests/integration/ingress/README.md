@@ -37,6 +37,7 @@
 .venv/bin/python tests/integration/ingress/pool.py --control location-unchecked
 .venv/bin/python tests/integration/ingress/pool.py --control gateway-keeps-location
 .venv/bin/python tests/integration/ingress/pool.py --control gateway-keeps-cookie
+.venv/bin/python tests/integration/ingress/pool.py --control app-unmarked
 ```
 
 要 docker、`/usr/local/go/bin/go`、锁定的 agentgateway 1.7.0 二进制，以及仓库的 `.venv`（PyJWT、cryptography、PyYAML）。`--evidence` 把这一次运行记到 `evidence/pool-standin.json`，与万邦、顺丰的池套件同一个做法：先提交代码，从干净的工作区跑，证据单独提交，文件里的 `commit` 指向被测的那份代码。它不能和 `--control` 一起用：对照不是这份配置的证据。
@@ -135,6 +136,9 @@
 | IN-65 | 桥的第三个后端 `later`，它的应用在套件开始时不存在（名字解析不了）：桥照常起来、另一个后端照常答 200，`later` 答 502 或 503，日志里没有 `host not found in upstream`；之后起一个名字是 `later-app` 的应用容器，桥不重启、30 秒内经桥得到它的 200（`upstream` 里 `server … resolve`，ADR-0035） |
 | IN-66 | `docker stop` 限流服务的容器（停止信号是 nginx 镜像里设的 SIGQUIT）：它以 0 退出，日志里说停下了、没有 goroutine 堆栈；再起来池照常服务 |
 | IN-67 | 经桥有一个要 9 秒的请求在途时 `docker stop` 桥的容器：调用方得到 200，桥以 0 退出；再起来池照常服务（桥的停止时限见 `mkbridge.py`） |
+| IN-68 | 规格写了 `caller_errors: "JSON"`（ADR-0038）：没有令牌、乱写的令牌、过期的、别的后端的受众、没有 `sub`、没登记的路径和方法，各是自己的 `error.code`；应答的 `Content-Type` 是 `application/json`，`WWW-Authenticate` 照规矩写；正文、`X-Request-Id` 和网关日志里是同一个编号，不是调用方自己送的那个。`HEAD` 没有正文。429 的正文里限流服务以前的三项还在 |
+| IN-69 | 应用自己答的 400、401、403、404、429、500、503、504（`text/plain`，长得像网关写的）：正文一个字节不变，不加 `WWW-Authenticate`，网关做的记号到不了调用方，编号到得了 |
+| IN-70 | 放行的请求：编号还给调用方，也在网关日志里；正文不动；没列名的 `X-Request-Id` 不送给应用 |
 
 ## 对照
 
@@ -163,6 +167,7 @@
 | `location-unchecked` | front 加前缀，但校验的正则换成什么都收 | IN-10、IN-62（绝对地址变成 `/direct` 加地址，相对写法、控制字符、非 ASCII 都被「修」成了东西） |
 | `gateway-keeps-location` | 网关的移除名单只剩 `set-cookie`（所有后端） | IN-10、IN-63（没选的后端把应用的 `Location` 送出去） |
 | `gateway-keeps-cookie` | 网关的移除名单只剩 `location` | IN-10、IN-62、IN-64（`Set-Cookie` 到了调用方） |
+| `app-unmarked` | 网关不在应用的应答上做记号 | IN-69（应用自己写的错误被当成网关的，换掉了） |
 
 ## 结果（2026-12-02，未提交的工作树）
 

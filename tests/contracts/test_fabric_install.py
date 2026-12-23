@@ -180,6 +180,23 @@ class Unit(unittest.TestCase):
         self.assertIn('After=docker.service p.service', unit)
         self.assertIn('PartOf=p.service', unit)
 
+    def test_the_ingress_unit_is_the_egress_one_without_the_egress_flags(self):
+        def unit(*extra):
+            args = ['unit', '--pool-name', 'p', '--root', '/r', '--user', 'u', '--group', 'g', '--listen', '1.2.3.4:5', '--target-id', 't', '--identity', 'i',
+                    '--readback-port', '2', '--staging-image', 'img', '--staging-port', '3', *extra]
+            return subprocess.run([sys.executable, '-B', str(R / 'deploy/install/install/mkfabric.py'), *args], capture_output=True, text=True, check=True).stdout
+        egress, ingress = unit('--authz-port', '9'), unit()
+        flags = lambda doc: re.findall(r'--([a-z-]+)', doc.split('ExecStart=', 1)[1].split('Restart=', 1)[0])
+        egress_only = ['bindings', 'authz-policy-file', 'authz', 'authz-name']
+        self.assertEqual(flags(ingress), [f for f in flags(egress) if f not in egress_only])
+        self.assertEqual(sorted(set(flags(egress)) - set(flags(ingress))), sorted(egress_only))
+        # 每一行（除最后一行）仍以续行符结尾，命令没有断开
+        command = ingress.split('ExecStart=', 1)[1].split('\nRestart=', 1)[0].splitlines()
+        self.assertTrue(all(line.endswith(' \\') for line in command[:-1]) and not command[-1].endswith('\\'))
+        # main.go 说的「只有出站池给」的几项与这里去掉的是同一批
+        main = text('cmd/gateway-fabric/main.go')
+        self.assertEqual(sorted(re.findall(r'add\(&o\.\w+, "([a-z-]+)", "[^"]*只有出站池给", false\)', main)), sorted(egress_only))
+
     def test_each_restart_key_is_in_the_section_systemd_reads_it_from(self):
         unit = mkfabric.UNIT.format(name='p', root='/r', listen='1.2.3.4:5', user='u', group='g', target='t', identity='i', authz_port=1,
                                     readback=2, image='img', staging_port=3)
@@ -341,6 +358,26 @@ class FabricClientFromRequest(unittest.TestCase):
         self.assertNotIn('leaf fabric-client', text('deploy/install/install/mkpki.sh'))
 
 
+class OpenedBackends(unittest.TestCase):
+    """入口池交给 Fabric 的后端写在入口规格里（ADR-0039）；一个也没有就不往下走。"""
+
+    def spec(self):
+        return json.loads(text('contracts/gateway/ingress-compile-spec.example.json'))
+
+    def test_lists_each_opened_backend_with_its_scope(self):
+        spec = self.spec()
+        spec['backends'][0]['fabric'] = {'path_prefixes': ['/v1', '/v2'], 'methods': ['GET']}
+        spec['backends'][1]['fabric'] = {'path_prefixes': ['/']}
+        hand = [sum(1 for r in spec['routes'] if r['backend'] == b['key']) for b in spec['backends']]
+        self.assertEqual(mkfabric.opened_backends(spec), [f'shipment：/v1 /v2（GET），手写的路由 {hand[0]} 条', f'orders：/（所有方法），手写的路由 {hand[1]} 条'])
+
+    def test_refuses_a_spec_that_opens_nothing_and_an_egress_one(self):
+        with self.assertRaises(mkfabric.Refused):
+            mkfabric.opened_backends(self.spec())
+        with self.assertRaises(mkfabric.Refused):
+            mkfabric.opened_backends(json.loads(text('deploy/providers/wanbexpress/compile-spec.json')))
+
+
 class FabricSiteChecks(unittest.TestCase):
     """install.sh 的 site.env 检查在任何一步之前就跑，用一个不存在的步骤名跑到它们过完为止。"""
     INSTALL = str(R / 'deploy/install/install/install.sh')
@@ -362,6 +399,18 @@ class FabricSiteChecks(unittest.TestCase):
     def test_the_checks_pass_with_a_new_identity_and_a_request(self):
         done = self.run_install()
         self.assertIn('未知步骤', done.stderr)
+
+    def test_an_ingress_pool_takes_everything_but_the_authz_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ingress = dict(KIND='ingress', CARRIER=None, ISSUER=None, CALLER_HOST=None, PDP_UPSTREAM=None, INGRESS_SPEC=f'{tmp}/spec.json',
+                           LIMITS_FILE=f'{tmp}/limits.json', LIMITER_ADMIN_PORT='28099')
+            done = self.run_install(**ingress)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn('FABRIC_AUTHZ_PORT 只给出站池', done.stderr)
+            self.assertIn('未知步骤', self.run_install(**ingress, FABRIC_AUTHZ_PORT=None).stderr)
+            done = self.run_install(**ingress, FABRIC_AUTHZ_PORT=None, FABRIC_TARGET_ID=None)
+            self.assertIn('就要写 FABRIC_TARGET_ID', done.stderr)
+        self.assertIn('就要写 FABRIC_AUTHZ_PORT', self.run_install(FABRIC_AUTHZ_PORT=None).stderr)
 
     def test_the_identity_must_be_in_the_trust_domain_idp_xyz(self):
         for bad in ('spiffe://idp.test/fabric/publisher', 'spiffe://other.example/fabric/publisher', 'spiffe://idp.xyz.evil/x', 'spiffe://idp.xyz'):

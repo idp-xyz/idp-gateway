@@ -387,5 +387,104 @@ class LocationFront(unittest.TestCase):
             self.assertIn('response_location', done.stderr)
 
 
+
+class CallerErrors(unittest.TestCase):
+    """pool.caller_errors: "JSON" (ADR-0038). What the script does with real answers is tests/integration/ingress IN-68 to IN-70."""
+
+    def generated(self, value='JSON', **extra):
+        spec = specs()['several']
+        if value is not None:
+            spec['pool']['caller_errors'] = value
+        for item in spec['backends']:
+            item.update(extra.get(item['key'], {}))
+        with tempfile.TemporaryDirectory() as tmp:
+            return generate(spec, bridges()['several'], Path(tmp))
+
+    def test_left_out_nothing_is_written(self):
+        files = self.generated(None)
+        self.assertNotIn('ingress-errors.js', files)
+        for name in ('ingress-front.nginx.conf', 'ingress-front.yml'):
+            self.assertEqual(digest(files[name]), GOLDEN[f'several/{name}'])
+
+    def test_the_script_is_the_one_in_the_repository_and_is_mounted(self):
+        files = self.generated()
+        self.assertEqual(files['ingress-errors.js'], (INSTALL / 'ingress-errors.js').read_text(encoding='utf-8'))
+        self.assertIn('- "./ingress-errors.js:/etc/front/errors.js:ro"', files['ingress-front.yml'])
+        self.assertIn('js_path /etc/front/;', files['ingress-front.nginx.conf'])
+        self.assertIn('js_import errors from errors.js;', files['ingress-front.nginx.conf'])
+
+    def test_turning_it_off_removes_the_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = specs()['several']
+            for value, there in (('JSON', True), (None, False)):
+                spec['pool'].pop('caller_errors', None)
+                if value:
+                    spec['pool']['caller_errors'] = value
+                done = subprocess.run([sys.executable, str(INSTALL / 'mkfront.py'), str(write(Path(tmp) / 's.json', spec)), tmp], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual((Path(tmp) / 'ingress-errors.js').exists(), there)
+
+    def test_every_forwarding_location_filters_and_returns_the_id(self):
+        text = self.generated(shop={'response_location': 'PREFIX_PATH'})['ingress-front.nginx.conf']
+        blocks = re.findall(r'location = /_ig/(\S+) \{(.*?)\n        \}', text, re.S)
+        self.assertEqual([name for name, _ in blocks], ['standin', 'shop', 'mine', 'direct'])
+        for name, block in blocks:
+            self.assertIn('js_header_filter errors.header;', block)
+            self.assertIn('js_body_filter errors.body buffer_type=buffer;', block)
+            # a location with an add_header of its own does not inherit the server's: it has to repeat the id
+            self.assertEqual('add_header X-Request-Id $request_id always;' in block, 'add_header Location' in block, name)
+        for line in ('proxy_set_header X-Request-Id $request_id;', 'proxy_hide_header X-Request-Id;', 'proxy_hide_header X-Idp-Answered-By;',
+                     'add_header X-Request-Id $request_id always;'):
+            self.assertIn('\n        ' + line, text)
+        self.assertNotIn('proxy_intercept_errors', text)   # it would throw away the application's own error bodies
+
+    def test_own_errors_have_a_handler_in_the_script(self):
+        text = self.generated()['ingress-front.nginx.conf']
+        script = (INSTALL / 'ingress-errors.js').read_text(encoding='utf-8')
+        exported = re.search(r'export default \{([^}]*)\}', script).group(1)
+        for code in mkfront.OWN_ERRORS:
+            # not a named location: a request whose URI nginx cannot read has none, and would be answered 500
+            self.assertIn(f'error_page {code} /_ig_error/{code};', text)
+            self.assertIn(f'location = /_ig_error/{code} {{ internal; client_max_body_size 0; js_content errors.e{code}; }}', text)
+            self.assertRegex(exported, rf'\be{code}\b')
+
+    def test_the_limiter_reasons_are_the_ones_the_limiter_has(self):
+        service = (R / 'internal/ingresslimit/application/service.go').read_text(encoding='utf-8')
+        reasons = set(re.findall(r'\tReason\w+ += "([A-Z_]+)"', service)) - {'WITHIN_LIMITS'}
+        script = (INSTALL / 'ingress-errors.js').read_text(encoding='utf-8')
+        table = re.search(r'const REASONS = \{(.*?)\};', script, re.S).group(1)
+        self.assertEqual(set(re.findall(r'^  ([A-Z_]+):', table, re.M)), reasons)
+
+    def test_every_code_has_a_message_and_is_documented(self):
+        script = (INSTALL / 'ingress-errors.js').read_text(encoding='utf-8')
+        codes = set(re.findall(r"^  ([a-z_]+): '", re.search(r'const CODES = \{(.*?)\};', script, re.S).group(1), re.M))
+        used = set(re.findall(r"return '([a-z_]+)'|\? '([a-z_]+)' : '([a-z_]+)'|own\(\d+, '([a-z_]+)'\)|: '([a-z_]+)',\n|: '([a-z_]+)';", script))
+        self.assertLessEqual({name for group in used for name in group if name}, codes)
+        adr = (R / 'docs/adr/ADR-0038.md').read_text(encoding='utf-8')
+        for code in codes:
+            self.assertIn(f'`{code}`', adr)
+
+    def test_the_bridge_marks_its_own_errors_and_only_then(self):
+        text = self.generated()['backend-bridge.nginx.conf']
+        servers = len(bridges()['several']['backends'])
+        self.assertEqual(text.count('proxy_hide_header X-Idp-Bridge-Error;'), servers)   # the application cannot send the mark
+        for code in (502, 504):
+            self.assertEqual(text.count(f'add_header X-Idp-Bridge-Error {code} always;'), servers)
+        self.assertNotIn('proxy_intercept_errors', text)
+        self.assertEqual(digest(self.generated(None)['backend-bridge.nginx.conf']), GOLDEN['several/backend-bridge.nginx.conf'])
+
+    def test_values(self):
+        schema = Draft202012Validator(SCHEMA['$defs']['pool']['properties']['caller_errors'])
+        self.assertTrue(schema.is_valid('JSON'))
+        for value in ('json', 'TEXT', '', True, None):
+            self.assertFalse(schema.is_valid(value), value)
+        spec = copy.deepcopy(HOST_SPEC)
+        spec['pool']['caller_errors'] = 'json'
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run([sys.executable, str(INSTALL / 'mkfront.py'), str(write(Path(tmp) / 's.json', spec)), tmp], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('caller_errors', done.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

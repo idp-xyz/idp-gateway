@@ -57,6 +57,7 @@ function buildItems(ctx: Ctx, pool: string, stats: StatsReport | null, names: Re
   }
   for (const [page, label] of [["overview", "总览"], ["requests", "请求"], ["callers", "调用方"], ["limits", "限流与封禁"], ["pool", "池"], ["changes", "修改记录"], ["roles", "谁能用控制台"]] as const)
     add("页面", label, hrefOf(page, page === "overview" || page === "roles" || page === "changes" ? {} : { pool }), page);
+  if (firstIn) add("页面", "接入客户", hrefOf("onboard", { pool: firstIn.name }), "onboard customer client jieru 新客户 客户端", firstIn.name);
   return out;
 }
 
@@ -114,7 +115,7 @@ function Body({ ctx, pool, onClose }: { ctx: Ctx; pool: string; onClose: () => v
     if (id && list.length === 0) {
       const f = found?.id === id ? found.f : null;
       for (const [n, h] of (f?.hits ?? []).entries())
-        list.push({ id: `hit-${n}`, group: "找到的请求", label: `${h.row.gateway?.method ?? ""} ${h.row.gateway?.path ?? "只有判定行"}`.trim(), hint: `${h.pool}，${markOf(h.row, ctx.pools?.find((p) => p.name === h.pool)?.kind).text}，${fmtShort(h.row.at)}`, words: "", href: requestHref(h.pool, h.row) });
+        list.push({ id: `hit-${n}`, group: "找到的请求", label: `${h.row.gateway?.method ?? ""} ${h.row.gateway?.path ?? "只有准入检查的记录"}`.trim(), hint: `${h.pool}，${markOf(h.row, ctx.pools?.find((p) => p.name === h.pool)?.kind).text}，${fmtShort(h.row.at)}`, words: "", href: requestHref(h.pool, h.row) });
       // 找完了确实没有的，不再列「到某个池里搜」：去了也是空的
       if (!f || f.hits.length > 0 || (f.partial.length === 0 && f.failed.length === 0)) return list;
     }
@@ -181,7 +182,7 @@ function Body({ ctx, pool, onClose }: { ctx: Ctx; pool: string; onClose: () => v
         autoComplete="off"
         spellCheck={false}
         maxLength={128}
-        placeholder="池、调用方、后端、判定编号、trace id、要做的事"
+        placeholder="池、调用方、后端、准入编号、trace id、要做的事"
         value={q}
         onChange={(e) => { setQ(e.target.value); setAt(0); }}
         onKeyDown={onKey}

@@ -15,7 +15,7 @@ const none = async () => undefined;
 const STATES: State[] = [
   { id: "selected-limited", scenario: "normal", hash: "/requests?pool=ingress", ready: pickRow(/429 被限流/) },
   { id: "selected-upstream", scenario: "normal", hash: "/requests?pool=ingress", ready: pickRow(/502 后端出错/) },
-  { id: "selected-only-decision", scenario: "normal", hash: "/requests?pool=ingress", ready: pickRow(/只有判定行/) },
+  { id: "selected-only-decision", scenario: "normal", hash: "/requests?pool=ingress", ready: pickRow(/只有准入检查的记录/) },
   { id: "selected-unlisted", scenario: "normal", hash: "/requests?pool=ingress", ready: pickRow(/BRAND_NEW_REASON/) },
   { id: "egress", scenario: "normal", hash: "/requests?pool=wanbexpress", ready: none },
   { id: "egress-selected", scenario: "normal", hash: "/requests?pool=wanbexpress", ready: pickRow(/403 账户已停用/) },

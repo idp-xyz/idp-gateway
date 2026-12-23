@@ -70,9 +70,9 @@ function RollbackForm({ pool, target, current, sub, busy, setBusy, onClose, onOu
 
   let changes;
   if (diff.kind === "loading") changes = <Skeleton label="正在读取回滚会改哪些路由" />;
-  else if (diff.kind === "none") changes = <p className="muted" data-rollback-diff="unreadable">这个池没有配发布历史的读口，读不出回滚会改哪些路由，所以不能确认。</p>;
+  else if (diff.kind === "none") changes = <p className="muted" data-rollback-diff="unreadable">控制台没有接上这个池的发布历史，读不出回滚会改哪些路由，所以不能确认。</p>;
   else if (diff.kind === "error") changes = <ReadFailed what="回滚会改哪些路由" failure={diff.failure} onRetry={retry} />;
-  else if (diff.data.diff === null) changes = <p className="muted" data-rollback-diff="unreadable">看守没有给出这两条之间的差别，读不出回滚会改哪些路由，所以不能确认。</p>;
+  else if (diff.data.diff === null) changes = <p className="muted" data-rollback-diff="unreadable">守护程序没有给出这两条之间的差别，读不出回滚会改哪些路由，所以不能确认。</p>;
   else {
     const d = diff.data.diff;
     changes =
@@ -121,7 +121,7 @@ function RollbackForm({ pool, target, current, sub, busy, setBusy, onClose, onOu
       {blank ? <Notice tone="alarm">要写理由。它会记进发布历史和修改记录。</Notice> : null}
       <ExpiredNotice show={expired} again="确认回滚" />
       {busy ? (
-        <p role="status" data-rollback="waiting">正在回滚：看守在换上去并等网关报告，通常要几秒，最多约一分半。请不要关掉这个页面。</p>
+        <p role="status" data-rollback="waiting">正在回滚：守护程序在换上去并等网关报告，通常要几秒，最多约一分半。请不要关掉这个页面。</p>
       ) : null}
       <div className="form-actions">
         <button type="button" className="btn" disabled={busy} onClick={onClose}>

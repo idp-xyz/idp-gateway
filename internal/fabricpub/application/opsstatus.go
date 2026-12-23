@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"go.idp.xyz/idp-gateway/internal/fabricpub/domain"
@@ -44,6 +45,9 @@ type OpsStatusView struct {
 // OpsStatus 返回运维控制台要的状态。
 func (s *Service) OpsStatus(ctx context.Context) (OpsStatusView, error) {
 	view := OpsStatusView{TargetID: s.targetID, Pool: s.base.Pool.Name, Active: []OpsActive{}}
+	if s.ingress != nil {
+		view.Pool = s.ingress.Name
+	}
 	err := s.withState(ctx, func(st *ports.State) error {
 		var newest *ports.Record
 		for i := range st.Records {
@@ -60,6 +64,13 @@ func (s *Service) OpsStatus(ctx context.Context) (OpsStatusView, error) {
 		}
 		for _, item := range st.Active {
 			view.Active = append(view.Active, OpsActive{IntentID: item.IntentID, OperationID: item.OperationID, Method: item.Method, LogicalPath: item.LogicalPath})
+		}
+		if s.ingress != nil {
+			// 入口的意图没有 operation_id，这里放路由名；路径写成调用方看到的样子（/<后端 key> 加后端自己的路径），几个后端才分得开。
+			for _, item := range s.ingress.Effective(st.IngressActive, st.IngressTaken) {
+				view.Active = append(view.Active, OpsActive{IntentID: item.IntentID, OperationID: item.RouteID,
+					Method: strings.Join(item.AllowedMethods, " "), LogicalPath: "/" + item.Backend + item.LogicalPath})
+			}
 		}
 		return errReadOnly
 	})

@@ -10,13 +10,15 @@ import type { useCallerNames } from "../../names";
 import { Badge, CopyButton, LoadError, Loading, Person, Time, until } from "../../ui";
 import type { Actions } from "../limits/actions";
 import type { Row as Stopped } from "../limits/EgressTab";
-import { n0 } from "../overview/traffic";
+import { n0, share } from "../overview/traffic";
 import { Meter } from "./Meter";
-import { fillText, type Closest, type Row } from "./words";
+import { TrendChart, type Step } from "./Trend";
+import { fillText } from "./usage";
+import type { Closest, Row } from "./words";
 
 type Backends = { names: string[]; rows: number } | null;
 
-export function CallerDetail({ row, pool, kind, names, block, closest, stopped, canWrite, act, range, since, until: to, onClose }: {
+export function CallerDetail({ row, pool, kind, names, block, closest, stopped, steps, canWrite, act, range, since, until: to, onClose }: {
   row: Row;
   pool: string;
   kind: "ingress" | "egress";
@@ -25,6 +27,8 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
   closest: Closest | undefined;
   // 出站的账户被停用了
   stopped: Stopped | undefined;
+  // 走势，一段一格
+  steps: Step[];
   canWrite: boolean;
   act: Actions;
   // 页面上选的时间范围：「看它的请求」看的是同一段
@@ -58,6 +62,7 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
     };
   }, [pool, kind, row.id, since, to]);
 
+  const copyId = <CopyButton value={row.id} label={kind === "egress" ? "账户" : "调用方编号"} />;
   return (
     <aside id="caller-detail" className="panel req-detail" aria-label="调用方详情" tabIndex={0}>
       <div className="req-detail-head">
@@ -65,22 +70,20 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
         {stopped ? <Badge tone="alarm">已停用</Badge> : null}
         <button type="button" className="btn btn-sm" onClick={onClose}>收起</button>
       </div>
-      <h2 className="req-title">{n ? n.name : <span className="mono">{row.id}</span>}</h2>
-      <div className="row">
-        <span className="mono id-line" title={row.id}>{row.id}</span>
-        <CopyButton value={row.id} label={kind === "egress" ? "账户" : "调用方编号"} />
-      </div>
+      {/* 没有名字时标题就是编号，不在下面再写一遍 */}
+      <h2 className={`req-title${n ? "" : " id-title copy-always"}`}>{n ? n.name : <><span className="mono">{row.id}</span> {copyId}</>}</h2>
+      {n ? <div className="row copy-always"><span className="mono id-line" title={row.id}>{row.id}</span>{copyId}</div> : null}
       {kind === "ingress" && !n ? <p className="muted">名单里没有这个编号（没有登记名字）。</p> : null}
 
       <dl className="fields copy-always">
         <div className="kv-row"><dt>请求</dt><dd>{n0(row.requests)}</dd></div>
-        <div className="kv-row"><dt>被拦下</dt><dd>{n0(row.denied)}</dd></div>
-        <div className="kv-row"><dt>后端出错</dt><dd>{n0(row.gateway_5xx)}</dd></div>
+        <div className="kv-row"><dt>被拦下</dt><dd>{n0(row.denied)}<span className="cell-sub">占 {share(row.denied, row.requests)}</span></dd></div>
+        <div className="kv-row"><dt>出错</dt><dd>{n0(row.gateway_5xx)}<span className="cell-sub">占 {share(row.gateway_5xx, row.requests)}，网关答 5xx 的</span></dd></div>
         {n ? <div className="kv-row"><dt>租户</dt><dd>{n.tenant_name || "—"}</dd></div> : null}
         {n ? <div className="kv-row"><dt>类别</dt><dd>{lookup("caller_kind", n.kind).text}</dd></div> : null}
         {kind === "ingress" && closest ? (
           <div className="kv-row">
-            <dt>离限额最近</dt>
+            <dt>额度用量</dt>
             <dd>
               <Meter c={closest} />
               <span className="cell-sub">规则 {closest.rule} · {fillText(closest.bucket.seconds_to_full)}</span>
@@ -96,6 +99,8 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
         {stopped ? <div className="kv-row"><dt>停用理由</dt><dd>{stopped.reason || "（没有写）"}<span className="cell-sub"><Person id={stopped.by} /> 在 <Time iso={stopped.at} short /> 停的</span></dd></div> : null}
       </dl>
 
+      <TrendChart steps={steps} />
+
       {kind === "ingress" ? (
         <section aria-labelledby="caller-backends-h">
           <h3 id="caller-backends-h">最近出现过的后端</h3>
@@ -110,7 +115,7 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
                 <p className="muted">取自最近的 {backends.rows} 条请求日志，只说明它调过这些后端，不是授权。</p>
               </>
             ) : (
-              <p className="muted">这段时间的请求日志里没有看到后端（只有判定行里才有后端）。这不是授权。</p>
+              <p className="muted">这段时间的请求日志里没有看到后端。这不是授权。</p>
             )
           ) : null}
         </section>

@@ -87,7 +87,7 @@ var intentFields = map[string]struct{}{
 	"upstream_sni": {}, "provider_account_strategy": {}, "route_priority": {},
 }
 
-// Intent 是一期出站 RouteIntent 里本进程要核的字段。
+// Intent 是 RouteIntent 里本进程要核的字段。出站和入口各用各的那些，另一支的留空。
 type Intent struct {
 	IntentID                string
 	GatewayPool             string
@@ -112,6 +112,12 @@ type Intent struct {
 	PolicyBundleRef         string
 	RoutePriority           int
 	HasRoutePriority        bool
+
+	// 入口（INGRESS）那一支的，见 ingress.go。
+	PublicHostname    string
+	BackendServiceRef string
+	BackendKey        string
+	APIAssetRef       string
 }
 
 // Envelope 是规范化之后的 RoutePublicationIntent。Hash 是规范化 JSON 的 SHA-256。
@@ -124,7 +130,7 @@ type Envelope struct {
 	Hash           string
 }
 
-// ParseEnvelope 严格解析发布信封和内嵌的出站 RouteIntent。
+// ParseEnvelope 严格解析发布信封和内嵌的 RouteIntent。
 func ParseEnvelope(data []byte) (Envelope, error) {
 	doc, err := parseDocument(data)
 	if err != nil {
@@ -137,17 +143,9 @@ func ParseEnvelope(data []byte) (Envelope, error) {
 	if err := unknownFields(obj, envelopeFields); err != nil {
 		return Envelope{}, err
 	}
-	key, ok := asString(obj["idempotency_key"])
-	if !ok || !reIdempotency.MatchString(key) {
-		return Envelope{}, invalid("schema")
-	}
-	release, ok := asString(obj["release_ref"])
-	if !ok || len(release) < 4 || len(release) > 160 || !plainText(release) {
-		return Envelope{}, invalid("schema")
-	}
-	target, ok := asString(obj["target_id"])
-	if !ok || len(target) < 4 || len(target) > 160 || !plainText(target) {
-		return Envelope{}, invalid("schema")
+	key, release, target, err := envelopeHead(obj)
+	if err != nil {
+		return Envelope{}, err
 	}
 	intentValue, ok := obj["intent"]
 	if !ok {
@@ -167,39 +165,37 @@ func ParseEnvelope(data []byte) (Envelope, error) {
 	}, nil
 }
 
+// envelopeHead 是发布和撤下共有的三项：幂等键、发布引用、目标。
+func envelopeHead(obj map[string]any) (key, release, target string, err error) {
+	key, ok := asString(obj["idempotency_key"])
+	if !ok || !reIdempotency.MatchString(key) {
+		return "", "", "", invalid("schema")
+	}
+	release, ok = asString(obj["release_ref"])
+	if !ok || len(release) < 4 || len(release) > 160 || !plainText(release) {
+		return "", "", "", invalid("schema")
+	}
+	target, ok = asString(obj["target_id"])
+	if !ok || len(target) < 4 || len(target) > 160 || !plainText(target) {
+		return "", "", "", invalid("schema")
+	}
+	return key, release, target, nil
+}
+
 func parseIntent(value any) (Intent, error) {
 	obj, ok := asObject(value)
 	if !ok {
 		return Intent{}, invalid("schema")
 	}
+	if class, _ := asString(obj["traffic_class"]); class == "INGRESS" {
+		return parseIngressIntent(obj)
+	}
 	if err := unknownFields(obj, intentFields); err != nil {
 		return Intent{}, err
 	}
-	var in Intent
-	var err error
-	if in.IntentID, err = needPattern(obj, "intent_id", reIntentID); err != nil {
+	in, err := parseIntentHead(obj)
+	if err != nil {
 		return Intent{}, err
-	}
-	if in.GatewayPool, err = needPattern(obj, "gateway_pool", reGatewayPool); err != nil {
-		return Intent{}, err
-	}
-	if in.TrafficClass, err = needString(obj, "traffic_class"); err != nil {
-		return Intent{}, err
-	}
-	if in.TrafficClass != "EGRESS" {
-		return Intent{}, invalid("schema")
-	}
-	if in.Environment, err = needString(obj, "environment"); err != nil {
-		return Intent{}, err
-	}
-	switch in.Environment {
-	case "DEV", "TEST", "PROD":
-	default:
-		return Intent{}, invalid("schema")
-	}
-	pool := rePoolName.FindStringSubmatch(in.GatewayPool)
-	if pool == nil || strings.ToUpper(pool[1]) != in.TrafficClass || strings.ToUpper(pool[2]) != in.Environment {
-		return Intent{}, invalid("schema")
 	}
 	if in.ProviderID, err = needPattern(obj, "provider_id", reProviderID); err != nil {
 		return Intent{}, err
@@ -236,17 +232,6 @@ func parseIntent(value any) (Intent, error) {
 		return Intent{}, invalid("schema")
 	}
 	in.UpstreamPort = port
-	if in.AuthzProfile, err = needString(obj, "authz_profile"); err != nil || len(in.AuthzProfile) < 3 || len(in.AuthzProfile) > 100 {
-		return Intent{}, invalid("schema")
-	}
-	if in.ApprovalRef, err = needString(obj, "approval_ref"); err != nil || len(in.ApprovalRef) < 4 || len(in.ApprovalRef) > 128 {
-		return Intent{}, invalid("schema")
-	}
-	generation, ok := asInt(obj["expected_generation"])
-	if !ok || generation < 0 {
-		return Intent{}, invalid("schema")
-	}
-	in.ExpectedGeneration = generation
 	if in.ContractRef, err = needString(obj, "contract_ref"); err != nil || in.ContractRef == "" || len(in.ContractRef) > 160 {
 		return Intent{}, invalid("schema")
 	}
@@ -278,21 +263,72 @@ func parseIntent(value any) (Intent, error) {
 	if in.ProviderAccountStrategy, err = needString(obj, "provider_account_strategy"); err != nil || in.ProviderAccountStrategy != "GATEKEEPER_DECISION_BINDING" {
 		return Intent{}, invalid("schema")
 	}
-	if in.Transport, err = needString(obj, "transport"); err != nil || in.Transport != "HTTP" {
+	if err := parseIntentTail(obj, &in); err != nil {
+		return Intent{}, err
+	}
+	return in, nil
+}
+
+// parseIntentHead 是两支共有的开头：编号、池、流量类、环境，池名里的类和环境要与意图写的相同。
+func parseIntentHead(obj map[string]any) (Intent, error) {
+	var in Intent
+	var err error
+	if in.IntentID, err = needPattern(obj, "intent_id", reIntentID); err != nil {
+		return Intent{}, err
+	}
+	if in.GatewayPool, err = needPattern(obj, "gateway_pool", reGatewayPool); err != nil {
+		return Intent{}, err
+	}
+	if in.TrafficClass, err = needString(obj, "traffic_class"); err != nil {
+		return Intent{}, err
+	}
+	if in.TrafficClass != "EGRESS" && in.TrafficClass != "INGRESS" {
 		return Intent{}, invalid("schema")
 	}
-	if in.PolicyBundleRef, err = needPattern(obj, "policy_bundle_ref", rePolicyBundle); err != nil {
+	if in.Environment, err = needString(obj, "environment"); err != nil {
 		return Intent{}, err
+	}
+	switch in.Environment {
+	case "DEV", "TEST", "PROD":
+	default:
+		return Intent{}, invalid("schema")
+	}
+	pool := rePoolName.FindStringSubmatch(in.GatewayPool)
+	if pool == nil || strings.ToUpper(pool[1]) != in.TrafficClass || strings.ToUpper(pool[2]) != in.Environment {
+		return Intent{}, invalid("schema")
+	}
+	return in, nil
+}
+
+// parseIntentTail 是两支共有的其余几项：授权档、批准、代次、传输、策略包、优先级。
+func parseIntentTail(obj map[string]any, in *Intent) error {
+	var err error
+	if in.AuthzProfile, err = needString(obj, "authz_profile"); err != nil || len(in.AuthzProfile) < 3 || len(in.AuthzProfile) > 100 {
+		return invalid("schema")
+	}
+	if in.ApprovalRef, err = needString(obj, "approval_ref"); err != nil || len(in.ApprovalRef) < 4 || len(in.ApprovalRef) > 128 {
+		return invalid("schema")
+	}
+	generation, ok := asInt(obj["expected_generation"])
+	if !ok || generation < 0 {
+		return invalid("schema")
+	}
+	in.ExpectedGeneration = generation
+	if in.Transport, err = needString(obj, "transport"); err != nil || in.Transport != "HTTP" {
+		return invalid("schema")
+	}
+	if in.PolicyBundleRef, err = needPattern(obj, "policy_bundle_ref", rePolicyBundle); err != nil {
+		return err
 	}
 	if raw, ok := obj["route_priority"]; ok {
 		priority, ok := asInt(raw)
 		if !ok || priority < 0 || priority > 10000 {
-			return Intent{}, invalid("schema")
+			return invalid("schema")
 		}
 		in.RoutePriority = priority
 		in.HasRoutePriority = true
 	}
-	return in, nil
+	return nil
 }
 
 func needString(obj map[string]any, key string) (string, error) {
