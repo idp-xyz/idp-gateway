@@ -105,7 +105,7 @@
 
 **应答里的 `Location` 和 `Set-Cookie`（ADR-0034 决定 2、3）。** `Set-Cookie` 永远去掉，不能配置：公网只有一个域名，各应用都在 `/<key>/…` 下，一个应用设的 cookie 会被送给别的应用。`Location` 按后端选，规格里 `response_location`：不写或 `STRIP`（默认）是网关去掉它，编译结果与以前一个字节不差；`PREFIX_PATH` 是网关放行、front 校验：只收以单个 `/` 开头、其后全是可打印 ASCII（没有空格和反斜杠）、不超过 4096 字节的值，加上 `/<key>` 交给调用方（应用答 `/orders/7`，调用方得到 `/<key>/orders/7`）；绝对地址（含应用自己的名字）、`//主机`、`/\主机`、相对写法、非 ASCII、控制字符、空值和过长的值都丢掉，调用方得到没有 `Location` 的同一个应答。应用送几个 `Location` 头，只看第一个，别的到不了调用方。选了 `PREFIX_PATH` 的后端，front 的那个 `location` 里多出 `proxy_hide_header Location`、`add_header Location $ig_location always` 和更大的应答头缓冲（16k）；没选的后端，front 的文件一行都不多。应用的应答头总共超过 16k 时 front 答 502（nginx 的限制，量到的）。
 
-**调用方看到的报错（`pool.caller_errors`，ADR-0038）。** 规格的 `pool` 里写 `"caller_errors": "JSON"`，池自己答的错（网关、限流服务、front）就是同一个形状 `{"error":{"code","message"},"request_id"}`，`code` 说得出是没带令牌、令牌过期、没有这个接口还是超过限额；每个应答都带 `X-Request-Id`，网关的访问日志记同一个编号，在控制台「请求」页的搜索框粘贴它就找到那一次请求。应用自己答的错一个字节不动。不写这一项，生成的文件与以前一字不差。写了以后 `mkfront.py` 多生成一个 `ingress-errors.js`，front 用镜像自带的 njs 模块装它；`layout`、`config`、`start` 的步骤不变，`start` 会重建 front（停一下，约一秒）。宿主机站点自己答的 413、502 不经过 front，同一形状的写法在 `nginx-site.ingress.example.https`。
+**调用方看到的报错（`pool.caller_errors`，ADR-0038）。** 规格的 `pool` 里写 `"caller_errors": "JSON"`，池自己答的错（网关、限流服务、front）就是同一个形状 `{"error":{"code","message"},"request_id"}`，`code` 说得出是没带令牌、令牌过期、没有这个接口还是超过限额；每个应答都带 `X-Request-Id`，网关的访问日志记同一个编号，在控制台「请求」页的搜索框粘贴它就找到那一次请求。应用自己答的错一个字节不动。不写这一项，生成的文件与以前一字不差。写了以后 `mkfront.py` 多生成一个 `ingress-errors.js`，front 用镜像自带的 njs 模块装它；`layout`、`config`、`start` 的步骤不变，`start` 会重建 front，有桥时也重建桥（各断一下，每下不超过半秒；步骤和量到的数字见「从 `ca06ce4` 的包升级到这一版」）。宿主机站点自己答的 413、502 不经过 front，同一形状的写法在 `nginx-site.ingress.example.https`。
 
 访问日志（`http.path`）里入口只记路径，不记查询串：调用方把令牌、签名、手机号放在查询串里。这只管网关的日志；宿主机 nginx 的 `access.log` 仍记完整的请求行（含查询串），front 在答 413 时 nginx 的错误日志也写请求行；网关若被调到 debug 或 trace 级别，它自己会把完整的 URI 写进日志，别调。
 
@@ -1104,6 +1104,62 @@ systemctl start <POOL_NAME>-keep.service
 另外看到：`gateway-authz` 停下时收到的是 SIGQUIT（nginx 镜像里设的停止信号），程序只处理 SIGTERM/SIGINT，于是打印堆栈直接退出，不等在途的请求；限流服务用同一个镜像，应当也一样。当时没有改。**之后改了**（`internal/platform/stopsignal`）：这个镜像里跑的 Go 程序都接 SIGQUIT，收到后停止接受新连接，等在途的请求做完再以 0 退出；`provider-signer` 的停止时限改成 12 秒。装上带这个改动的包之后才生效；停止时限写在容器上，`restart` 不换它，`signer` 要重建过才是 12 秒。
 
 **同一天下午换成了 `28a4054`（上面这处停止的改动，加上桥的停止时限），用的是一个一个来的次序，真机上跑通了。** 每个池停看守、`layout`、`config`，然后逐个：`DC restart jwks`，`DC restart gateway-authz`（入口池 `gateway-limiter`），`DC up -d --no-deps --force-recreate signer`（只有 `sfintl`）或 `backend-bridge`（入口池）；每个之后比一次地址、`egress forget`，最后起看守。重建只用于这两个，因为停止时限写在容器上。地址都没变，没有新的发布；入口池每 0.2 秒一个的探测里 2 个 503，出站池的无令牌探测没有异常；顺丰的第一个查询又因现领令牌得 503 一次（之后改了，也装了，见上面 `sfintl` 一条）。在途请求做完再退这一点，真机上只用不在请求路径上的 `jwks` 重启过一次来看（没有堆栈），带着在途请求的情形是在开发机上量的（IN-66、IN-67、SF-16、`cmd/gateway-limiter/stop_test.go`）。
+
+### 从 `ca06ce4` 的包升级到这一版（入口池，ADR-0038、ADR-0041）
+
+两件事分开做，第二件可以以后再做，也可以不做：
+
+| 做什么 | 换来什么 | 动哪些容器 | 调用方看到的 |
+|---|---|---|---|
+| **A. 只换看守** | 控制台「接入客户」页能写出命令和给客户的那段话（[ADR-0041](../../docs/adr/ADR-0041.md)） | 一个也不动 | 没有影响 |
+| **B. 打开统一的报错** | 池自己答的错是同一个 JSON 形状，带原因和编号（[ADR-0038](../../docs/adr/ADR-0038.md)） | 重建 `backend-bridge` 和 `front` | 断两下，每下不超过 0.5 秒 |
+
+数字是 2026-12-23 在开发机上量的（`tests/integration/bodies/caller_errors_upgrade_rehearsal.py`：真的 `install.sh`、真的 docker、真的看守，两个后端是替身，每 0.25 秒一个探测），**不是验收**，也不是宿主机的数字。**还没有在宿主机上做过。**
+
+**两个包差在哪。** 新包是 `40b2e5f`；用更晚的提交出包，要重新比一遍。`gateway-limiter`、`gateway-authz`、`provider-signer` 逐字节相同，compose 文件也相同；池用到的只有 `gateway-control`、`gateway-fabric` 和安装脚本变了。看守的单元用两个包生成出来一字不差，不用换。
+
+**0. 预检。** 新包解开在旧包旁边（旧包留着，退回要用），`sha256sum -c SHA256SUMS`，`cat SOURCE` 要包含这一版的提交；备份 `$ROOT/bin/`、`$ROOT/deploy/compose/`、`$ROOT/control/` 和规格文件。看 `$ROOT/limiter/limits.json` 的 `version`：是 `console-<n>` 就先 `limits-export`，否则 `layout` 会拒绝（退出码 3，什么也不改）。
+
+**A. 只换看守。**
+
+```
+<新包>/install/install.sh <site.env> layout
+systemctl restart <POOL_NAME>-keep.service
+```
+
+`layout` 把新的 `gateway-control` 放进 `$ROOT/bin/`，容器读的文件一个也没有变（对每个文件算摘要比过），所以没有容器要重启。演练里 62 个探测乘两个后端全是 200，封禁和限额都还在。验：看守的运维接口 `GET /v1/ops/releases/<n>/routes`（`<n>` 是在用的那一次发布）的应答里有 `apps`，每个应用带着自己的受众；控制台「接入客户」页出现表单。看守停着的几秒里控制台不能改这个池。做完 A 之后，规格没有变时再跑新包的 `start`，也不动任何容器（量过）。
+
+退回：旧包的 `layout`，再 `systemctl restart` 看守。
+
+**B. 打开统一的报错。** 先有新的 `gateway-logd`（由新包的 `ops` 装），不然错误里的编号在控制台查不到：旧的 `gateway-logd` 一个编号也没有存下，新的都存下了。然后在规格的 `pool` 里加 `"caller_errors": "JSON"`：
+
+```
+systemctl stop <POOL_NAME>-keep.service
+<新包>/install/install.sh <site.env> layout
+<新包>/install/install.sh <site.env> config
+<新包>/install/install.sh <site.env> start
+systemctl start <POOL_NAME>-keep.service
+```
+
+`start` 用了 13 到 18 秒（机器很忙时有一次 32 秒），其间先重建桥、再重建 front，发布历史多一条。来回切换 14 次（开 7 次、关 7 次），每次每个后端最多断两下：换桥时一两个 503，换 front 时一两个连接被重置，每下 0.25 到 0.5 秒，两下加起来最多 1 秒；`start` 以外的时间没有一个探测失败，容器的地址没有变。验：不带令牌调一次得 401，正文里 `code` 是 `token_missing`，应答带 `X-Request-Id`；拿这个编号在控制台「请求」页查得到这一次。
+
+退回：**先从规格里去掉这一行**（旧包不认识它），再用旧包照上面四步做一遍。会留下一个没有人用的 `$ROOT/deploy/compose/ingress-errors.js`，不影响什么。
+
+**B 的代价**（同一天在开发机上比的，`tests/integration/bodies/caller_errors_load.py --rounds 8 --seconds 12`：同一个池，关、开各 8 轮，交替着来；下面是 8 轮的中位数，括号里是最低和最高）：
+
+| 负载 | p50 毫秒，关 → 开 | p99 毫秒，关 → 开 | front 每个请求的 CPU（微秒），关 → 开 |
+|---|---|---|---|
+| 放行，每秒 500 | 3.9（2.7–5.4） → 4.1（3.0–5.2） | 22.6（10.2–30.1） → 17.8（11.0–25.8） | 246 → 308 |
+| 放行，每秒 2000 | 9.6（3.0–29.9） → 7.8（3.7–29.8） | 46.5（20.1–235.4） → 45.0（23.7–190.7） | 132 → 158 |
+| 放行，32 个并发，全速 | 10.3（8.1–21.6） → 12.5（7.8–17.5） | 27.7（23.2–69.4） → 34.9（22.1–44.3） | 100 → 130 |
+| 被拒（没带令牌），每秒 1000 | 1.8（1.5–2.0） → 1.9（1.5–2.1） | 10.3（8.6–13.6） → 9.5（8.2–13.1） | 192 → 245 |
+
+- **CPU 是量得准的**：front 每个请求的中位数多 27 到 63 微秒，32 组对比里 31 组是多的，也就是每秒 1000 个请求多用不到 0.1 个核。
+- **固定速率下，延迟分不出差别。** 机器是共享的，每一格里整机忙着 10 到 19 个核（共 20 个），延迟跟着它走，不跟着开关走。
+- **全速压时，打开之后吞吐多半更低**：中位数每秒 2880 → 2348（约低 18%），8 轮里 6 轮更低。机器忙闲不一，这个比例不能当真，但应当按「会低一些」来打算。起始限额是每个应用每秒 100 个，离这里很远。
+- 没有一个意外的状态码，也没有连接错误。
+
+**没有验的。** 真机（root、账号与属主、`systemctl`）；切换的那一刻有很大的在途请求；大正文开着统一报错时的开销。
 
 ### 告警发到企业微信（ADR-0037）
 
