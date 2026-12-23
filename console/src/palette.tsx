@@ -11,6 +11,7 @@ import { noneText } from "./pages/requests/Elsewhere";
 import { idOf, markOf } from "./requestwords";
 import { hrefOf } from "./router";
 import { fmtShort, type Ctx } from "./ui";
+import { isTestBackend, testText } from "./wording";
 
 type Item = { id: string; group: string; label: string; hint?: string; words: string; href: string };
 const PER_GROUP = 8;
@@ -53,7 +54,7 @@ function buildItems(ctx: Ctx, pool: string, stats: StatsReport | null, names: Re
   }
   for (const b of stats?.backends ?? []) {
     if (b.backend === null) continue;
-    add("后端", b.backend, hrefOf("overview", { sel: `backend:${b.pool}:${b.backend}` }), "backend houduan", `${b.pool}，在图上看`);
+    add("后端", testText(b.backend, isTestBackend(pools.find((p) => p.name === b.pool), b.backend)), hrefOf("overview", { sel: `backend:${b.pool}:${b.backend}` }), "backend houduan", `${b.pool}，在图上看`);
   }
   for (const [page, label] of [["overview", "总览"], ["requests", "请求"], ["callers", "调用方"], ["limits", "限流与封禁"], ["pool", "池"], ["changes", "修改记录"], ["roles", "谁能用控制台"]] as const)
     add("页面", label, hrefOf(page, page === "overview" || page === "roles" || page === "changes" ? {} : { pool }), page);

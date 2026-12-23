@@ -22,12 +22,13 @@ import { updateParams, useParam } from "../../router";
 import { DataTable, TIME_ORDER, columnsOf } from "../../table/DataTable";
 import { useRange } from "../../table/useRange";
 import { PAGE_SIZES, useTableState, type Sorts } from "../../table/useTableState";
-import { Badge, Chips, CopyButton, Filters, NoMatch, Notice, Person, SearchBox, Time, Trunc } from "../../ui";
+import { Badge, Chips, CopyButton, Filters, NoMatch, Notice, Person, SearchBox, Time, Trunc, TestMark } from "../../ui";
 import { DiffLists, diffTotal } from "./Diff";
 import { RollbackDialog, RollbackOutcomeNotice } from "./Rollback";
 import { ReadFailed, Skeleton, useRead, type Load } from "./read";
 import type { RollbackOutcome } from "./rollbackwords";
 import { canRollbackTo, checkSnapshot, commandText, parseConsoleNote, dash, hasTemplate, matchText, publishedByFabric, releaseStateText, releaseTone, timeoutText } from "./words";
+import { isTestBackend } from "../../wording";
 
 // 看守一次最多给这么多条；再早的读不到，页面上说明
 const READ_AT_MOST = 200;
@@ -78,7 +79,7 @@ function RoutesPanel({ pool, params, list, routes, current, retryList, retryRout
   else if (routes.kind === "loading") body = <Skeleton label="正在读取路由" />;
   else if (routes.kind === "none") body = <p className="panel-note muted" data-state="not-configured">{NO_PORT}</p>;
   else if (routes.kind === "error") body = <ReadFailed what="路由" failure={routes.failure} onRetry={retryRoutes} />;
-  else body = <RouteTable routes={routes.data.routes} params={params} />;
+  else body = <RouteTable pool={pool} routes={routes.data.routes} params={params} />;
   const release = list.kind === "ok" ? list.data.releases.find((r) => r.number === current) : undefined;
   return (
     <section aria-labelledby="routes-h" className="panel panel-flush" data-block="routes">
@@ -137,7 +138,7 @@ const seconds = (raw: string): number | undefined => {
   return m ? Number(m[1]) * { ms: 0.001, s: 1, m: 60, h: 3600 }[m[2] as "ms" | "s" | "m" | "h"] : undefined;
 };
 const routeCol = columnsOf<SnapshotRoute>();
-const ROUTE_COLUMNS = routeCol.columns([
+const routeColumns = (pool: PoolOverview) => routeCol.columns([
   routeCol.accessor("name", { id: "name", header: "名字", meta: { className: "wrap" }, cell: ({ row }) => row.original.name }),
   routeCol.accessor("method", { id: "method", header: "方法", cell: ({ row }) => dash(row.original.method) }),
   routeCol.accessor("path", {
@@ -146,14 +147,15 @@ const ROUTE_COLUMNS = routeCol.columns([
     meta: { className: "wrap", fold: true },
     cell: ({ row: { original: r } }) => <><span className="mono">{dash(r.path)}</span>{r.path_match ? <span className="cell-sub">{matchText(r.path_match)}</span> : null}</>,
   }),
-  routeCol.accessor("backend", { id: "backend", header: "后端", meta: { className: "wrap", fold: true }, cell: ({ row }) => <span className="mono">{dash(row.original.backend)}</span> }),
+  routeCol.accessor("backend", { id: "backend", header: "后端", meta: { className: "wrap", fold: true }, cell: ({ row }) => <span className="badges"><span className="mono">{dash(row.original.backend)}</span><TestMark on={isTestBackend(pool, row.original.app)} /></span> }),
   routeCol.accessor((r) => seconds(r.timeout), { id: "timeout", header: "超时", meta: { order: ["从短到长", "从长到短"] }, cell: ({ row: { original: r } }) => <span title={r.timeout || undefined}>{r.timeout ? timeoutText(r.timeout) : "—"}</span> }),
 ]);
 
-function RouteTable({ routes, params }: { routes: SnapshotRoute[]; params: URLSearchParams }) {
+function RouteTable({ pool, routes, params }: { pool: PoolOverview; routes: SnapshotRoute[]; params: URLSearchParams }) {
   const [q, setQ] = useParam("pool", params, "routes_q");
   const needle = q.trim().toLowerCase();
   const shown = useMemo(() => (needle ? routes.filter((r) => [r.name, r.method, r.path, r.backend].some((t) => t.toLowerCase().includes(needle))) : routes), [routes, needle]);
+  const columns = useMemo(() => routeColumns(pool), [pool]);
   // 缺省照快照里的次序：它就是网关匹配的次序
   const state = useTableState({ page: "pool", params, sorts: ROUTE_SORTS, by: "", prefix: "routes_", resetKey: needle });
   if (routes.length === 0) return <p className="panel-note muted">这一版里没有业务路由。</p>;
@@ -162,7 +164,7 @@ function RouteTable({ routes, params }: { routes: SnapshotRoute[]; params: URLSe
       {hasTemplate(routes) ? <p className="panel-note muted">路径里的 {"{*}"} 是一段变量；变量名没有记在快照里，所以这里写不出。</p> : null}
       {routes.length > FEW || q ? <Filters label="路由筛选"><SearchBox value={q} onChange={setQ} placeholder="名字、方法、路径、后端" /></Filters> : null}
       {shown.length === 0 ? <NoMatch onClear={() => setQ("")}>没有符合搜索的路由。</NoMatch> : (
-        <DataTable label="路由" caption="在用的路由" className="routes" columns={ROUTE_COLUMNS} data={shown} rowId={(r) => r.name} state={state} rowProps={(r) => ({ "data-route": r.name })} />
+        <DataTable label="路由" caption="在用的路由" className="routes" columns={columns} data={shown} rowId={(r) => r.name} state={state} rowProps={(r) => ({ "data-route": r.name })} />
       )}
     </>
   );

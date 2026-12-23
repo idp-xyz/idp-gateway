@@ -43,6 +43,8 @@ export type PoolOverview = {
   // 最近到期的那张证书；一张也没读到就没有。
   nearest_certificate?: { file: string; days_left: number };
   limiter?: LimiterSummary;
+  // 只用来测试的后端（池的 site.env 里的 TEST_BACKENDS）；没有就没有这一项。
+  test_backends?: string[];
 };
 
 // 「需要处理」：后端只给种类、级别、起点和事实，话由页面按 kind 写（contracts/console/openapi.yaml 的 AttentionItem）。

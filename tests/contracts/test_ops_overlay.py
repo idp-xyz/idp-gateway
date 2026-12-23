@@ -601,6 +601,13 @@ class OpsSide(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.pools('in|ingress|/opt/a|127.0.0.1:9618|9446||||2')
 
+    def test_test_backends_reach_the_pool_list_of_an_ingress_pool_only(self):
+        pools = {p['name']: p for p in self.pools('in|ingress|/opt/a|127.0.0.1:9618|9446|||||standin  echo standin', 'b|ingress|/opt/b|127.0.0.1:9619|9447|||||')}
+        self.assertEqual(pools['in']['test_backends'], ['standin', 'echo'])
+        self.assertNotIn('test_backends', pools['b'])
+        with self.assertRaises(AssertionError):
+            self.pools('sf|egress|/opt/s|127.0.0.1:9621||||||standin')
+
     def test_the_bodies_retention_is_passed_only_when_asked_and_never_longer_than_the_logs(self):
         done, plain = self.units()
         logd = plain['idp-gateway-ops-logd.service'] if 'idp-gateway-ops-logd.service' in plain else [v for k, v in plain.items() if 'logd' in k][0]
@@ -717,6 +724,16 @@ class OpsSide(unittest.TestCase):
             noname = self.ops_status(tmp, [self.site(tmp, 'aa', FABRIC_OPS_PORT='29111', OPS_AUTHZ_PORT='9641')])
             self.assertEqual(noname.returncode, 2)
             self.assertIn('FABRIC_SERVER_NAME', noname.stderr)
+            # TEST_BACKENDS：对着池在用的规格核对，写错的名字不会悄悄没有标记；出站池不写
+            Path(tmp, 'in/control').mkdir(parents=True)
+            Path(tmp, 'in/control/ingress-spec.json').write_text('{"backends": [{"key": "standin"}, {"key": "myshop"}]}')
+            inbound = dict(KIND='ingress', ROOT=tmp + '/in', LIMITER_ADMIN_PORT='9446')
+            self.assertEqual(self.ops_status(tmp, [self.site(tmp, 'in', TEST_BACKENDS='standin', **inbound)]).returncode, 0)
+            for kw, said in ((dict(inbound, TEST_BACKENDS='standin stadnin'), 'stadnin'), (dict(inbound, ROOT=tmp + '/none', TEST_BACKENDS='standin'), 'layout'),
+                             (dict(TEST_BACKENDS='standin'), '出站池')):
+                refused = self.ops_status(tmp, [self.site(tmp, 'in', **kw)])
+                self.assertEqual(refused.returncode, 2, kw)
+                self.assertIn(said, refused.stderr)
             Path(tmp, 'ops.env').write_text(Path(tmp, 'ops.env').read_text() + 'CALLERS_FILE=/etc/callers.json\n')
             bad = subprocess.run(['bash', str(R / 'deploy/install/install/install.sh'), str(Path(tmp, 'ops.env')), 'ops-status'], capture_output=True, text=True)
             self.assertEqual(bad.returncode, 2)

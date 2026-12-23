@@ -145,7 +145,7 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
             sel={params.get("sel")}
             range={range}
             attentionPanel={<AttentionList items={attention} pools={pools} />}
-            table={<><PoolTable pools={pools} attention={attention} generatedAt={shown.generated_at} params={params} />{traffic.stats ? <Backends s={traffic.stats} range={range} params={params} /> : null}</>}
+            table={<><PoolTable pools={pools} attention={attention} generatedAt={shown.generated_at} params={params} />{traffic.stats ? <Backends s={traffic.stats} pools={pools} range={range} params={params} /> : null}</>}
             traffic={(pool) => <Traffic all={traffic} pool={pool} count={pools.length} params={params} range={range} round={round} />}
           />
           {withErrors.length > 0 ? <TechDetails>{withErrors.map((p) => `${p.name}：${p.keeper_error}`).join("\n")}</TechDetails> : null}

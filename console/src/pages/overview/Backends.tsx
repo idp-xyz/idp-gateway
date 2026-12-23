@@ -1,13 +1,15 @@
 // 总览的后端表：每个池每个后端一行，请求数、5xx 比例、P95。「没走到后端」那一项是没匹配到路由的 404、没过令牌的 401，
 // 或记录里没有写后端的请求，不是一个叫这个名字的后端。
 import { useMemo } from "react";
-import type { StatsReport } from "../../api";
+import type { PoolOverview, StatsReport } from "../../api";
 import { rangeParams, type Range } from "../../range";
 import { hrefOf } from "../../router";
 import { DataTable, columnsOf } from "../../table/DataTable";
 import { useTableState, type Sorts } from "../../table/useTableState";
 import { ratioText } from "./map/parts";
 import { TRAFFIC_DEFAULT, availability, n0 } from "./traffic";
+import { TestMark } from "../../ui";
+import { isTestBackend } from "../../wording";
 
 type BackendRow = StatsReport["backends"][number];
 // 缺省是请求多的在前（后端给的次序）
@@ -16,7 +18,7 @@ const col = columnsOf<BackendRow>();
 
 const NOWHERE = "「没走到后端」是还没分到哪个后端就结束了的请求：没匹配到路由的（多半是 404）、令牌没过的（401）。";
 
-export function Backends({ s, range, params }: { s: StatsReport; range: Range; params: URLSearchParams }) {
+export function Backends({ s, pools, range, params }: { s: StatsReport; pools: PoolOverview[]; range: Range; params: URLSearchParams }) {
   const state = useTableState({ page: "overview", params, sorts: SORTS, by: "requests", prefix: "backends_" });
   const columns = useMemo(() => {
     const poolKind = (name: string) => s.pools.find((p) => p.name === name)?.kind;
@@ -28,7 +30,7 @@ export function Backends({ s, range, params }: { s: StatsReport; range: Range; p
           b.backend === null ? (
             <span className="muted" title={NOWHERE}>没走到后端</span>
           ) : poolKind(b.pool) === "ingress" ? (
-            <a href={hrefOf("requests", { pool: b.pool, backend: b.backend, ...rangeParams(range, TRAFFIC_DEFAULT) })}>{b.backend}</a>
+            <><a href={hrefOf("requests", { pool: b.pool, backend: b.backend, ...rangeParams(range, TRAFFIC_DEFAULT) })}>{b.backend}</a> <TestMark on={isTestBackend(pools.find((p) => p.name === b.pool), b.backend)} /></>
           ) : (
             <span title="出站请求按承运商记，请求页还不能按它筛">{b.backend}</span>
           ),
@@ -43,7 +45,7 @@ export function Backends({ s, range, params }: { s: StatsReport; range: Range; p
         cell: ({ row: { original: b } }) => (b.p95_ms === null ? "—" : b.p95_capped ? "超过 10 秒" : `${n0(Math.round(b.p95_ms))} ms`),
       }),
     ]);
-  }, [s.pools, range]);
+  }, [s.pools, pools, range]);
   // 日志收集没在跑时这些数不是「现在」的数：不列，原因在上面的流量里说过。
   if (!availability(s).ok) return null;
   return (

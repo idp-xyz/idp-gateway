@@ -1026,7 +1026,8 @@ components:
             numbers and the request lookup just stop seeing new traffic). marker is stale (last_alive_at, seconds_since_alive, since = last_alive_at),
             missing (no marker file: this gateway-logd is an older version, or it never ran), or unreadable.
             backend_errors - of the requests forwarded to a backend (egress: the provider) in the last window_seconds (900), a share failed or timed out
-            (class upstream_error). One item per pool; backends lists the ones over the threshold, worst first: backend, forwarded, errors, ratio (0 to 1).
+            (class upstream_error). One item per pool; backends lists the ones over the threshold, worst first: backend, forwarded, errors, ratio (0 to 1),
+            test (true, only on a backend listed in the pool's test_backends).
             A backend with fewer than min_requests (20) forwarded is not judged; watch from 5 percent, action from 20 percent. The window does not depend on
             any range asked for elsewhere. Not reported when the counts cannot be read or gateway-logd is not running (log_collection_down says that).
           additionalProperties: true
@@ -1203,6 +1204,10 @@ components:
           properties:
             file: {type: string}
             days_left: {type: integer, description: "Whole days, rounded down; negative once expired"}
+        test_backends:
+          type: array
+          description: Backends of this ingress pool that are there for testing only (TEST_BACKENDS in the pool's site.env); the console marks them. Absent when there is none
+          items: {type: string}
         limiter:
           type: object
           properties:

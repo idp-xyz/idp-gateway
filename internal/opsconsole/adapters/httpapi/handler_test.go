@@ -156,7 +156,7 @@ func newFixtureWith(t *testing.T, keeper map[string]string, stats ports.Stats) *
 		t.Fatal(err)
 	}
 	pools := []domain.Pool{
-		{Name: "ingress", Kind: domain.KindIngress, KeeperMetricsURL: "http://127.0.0.1:1/metrics", PKIDir: dir, LogRoot: dir,
+		{Name: "ingress", Kind: domain.KindIngress, KeeperMetricsURL: "http://127.0.0.1:1/metrics", PKIDir: dir, LogRoot: dir, TestBackends: []string{"standin"},
 			Limiter: &domain.LimiterTarget{AdminURL: "https://x", ServerName: "l"}},
 		{Name: "wan", Kind: domain.KindEgress, KeeperMetricsURL: "http://127.0.0.1:1/metrics", LogRoot: dir},
 	}
@@ -870,8 +870,9 @@ func TestOverviewCarriesTheAttentionListAndLeavesTheOtherFieldsAlone(t *testing.
 	var body struct {
 		GeneratedAt string `json:"generated_at"`
 		Pools       []struct {
-			Name        string
-			Certificate *struct {
+			Name         string
+			TestBackends []string `json:"test_backends"`
+			Certificate  *struct {
 				File     string
 				DaysLeft int `json:"days_left"`
 			} `json:"nearest_certificate"`
@@ -886,6 +887,9 @@ func TestOverviewCarriesTheAttentionListAndLeavesTheOtherFieldsAlone(t *testing.
 	}
 	if err := json.Unmarshal(got.Body.Bytes(), &body); err != nil || body.GeneratedAt == "" || len(body.Pools) != 2 {
 		t.Fatalf("%v %s", err, got.Body)
+	}
+	if len(body.Pools[0].TestBackends) != 1 || body.Pools[0].TestBackends[0] != "standin" || body.Pools[1].TestBackends != nil {
+		t.Fatalf("test backends: %+v", body.Pools)
 	}
 	if c := body.Pools[0].Certificate; c == nil || c.File != "gateway.crt" || c.DaysLeft != 6 {
 		t.Fatalf("nearest certificate: %+v", body.Pools[0])

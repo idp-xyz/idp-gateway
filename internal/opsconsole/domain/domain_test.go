@@ -204,6 +204,9 @@ func TestPools(t *testing.T) {
 		"path in name":            `[{"name":"../w","kind":"egress"}]`,
 		"empty":                   `[]`,
 		"unknown field":           `[{"name":"w","kind":"egress","x":1}]`,
+		"test backend twice":      `[{"name":"i","kind":"ingress","limiter":{"admin_url":"https://x","server_name":"l"},"test_backends":["a","a"]}]`,
+		"empty test backend":      `[{"name":"i","kind":"ingress","limiter":{"admin_url":"https://x","server_name":"l"},"test_backends":[""]}]`,
+		"egress test backends":    `[{"name":"w","kind":"egress","test_backends":["a"]}]`,
 		"plain http limiter":      `[{"name":"i","kind":"ingress","limiter":{"admin_url":"http://x","server_name":"l"}}]`,
 	} {
 		if _, err := domain.ParsePools([]byte(raw)); err == nil {
