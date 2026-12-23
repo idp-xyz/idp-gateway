@@ -1,16 +1,24 @@
-// 出站停用标签：出站池上停用的承运商账户和操作，一张表。「停用…」开表单（种类、值、理由）并在框里写明后果，恢复是确认框加理由。
-import { FormEvent, useCallback, useEffect, useState } from "react";
+// 出站停用标签：出站池上停用的承运商账户和操作，一张表，能搜、按种类和停用时间筛、排序、分页。「停用…」开表单（种类、值、理由）并在框里写明后果，恢复是确认框加理由。
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { changeOperationBan, changeRevocation, getOperationBans, getRevocations, type BannedOperation, type Failure, type Outcome, type RevokedAccount } from "../../api";
-import { hrefOf } from "../../router";
+import { usePeople } from "../../names";
+import { ANY, RECORD_PRESETS, inWindow, rangeParams, readRange, windowOf, type Range } from "../../range";
+import { hrefOf, updateParams, useParam } from "../../router";
+import { DataTable, TIME_ORDER, columnsOf } from "../../table/DataTable";
+import { useRange } from "../../table/useRange";
+import { useTableState, type Sorts } from "../../table/useTableState";
 import { classifyWrite, type WriteProblem } from "../../writes";
 import { ExpiredNotice, WriteResult } from "../../writeui";
-import { Field, LoadError, Loading, Modal, Person, Segmented, Time, Trunc, ago, type Ctx } from "../../ui";
+import { Chips, Field, Filters, LoadError, Loading, Modal, NoMatch, Person, SearchBox, Segmented, Time, Trunc, ago, type Ctx } from "../../ui";
 
 export type Kind = "account" | "operation";
 export type Row = { kind: Kind; name: string; reason: string; by: string; at: string };
 export const WORD: Record<Kind, string> = { account: "账户", operation: "操作" };
 
-export function EgressTab({ ctx, pool }: { ctx: Ctx; pool: string }) {
+const SORTS: Sorts = { name: "up", by: "up", at: "down" };
+const col = columnsOf<Row>();
+
+export function EgressTab({ ctx, pool, params }: { ctx: Ctx; pool: string; params: URLSearchParams }) {
   const [accounts, setAccounts] = useState<RevokedAccount[] | null>(null);
   const [bans, setBans] = useState<BannedOperation[] | null>(null);
   const [accError, setAccError] = useState<Failure | null>(null);
@@ -47,10 +55,48 @@ export function EgressTab({ ctx, pool }: { ctx: Ctx; pool: string }) {
     if (!p || p.reread) void load();
   }
 
-  const rows: Row[] = [
+  const rows: Row[] = useMemo(() => [
     ...(accounts ?? []).map((r) => ({ kind: "account" as const, name: r.account_id, reason: r.reason, by: r.revoked_by, at: r.revoked_at })),
     ...(bans ?? []).map((r) => ({ kind: "operation" as const, name: r.operation_id, reason: r.reason, by: r.banned_by, at: r.banned_at })),
-  ];
+  ], [accounts, bans]);
+
+  const { whoIs } = usePeople();
+  const [q, setQ] = useParam("limits", params, "q");
+  const [rawKind, setKind] = useParam("limits", params, "state");
+  const kind: Kind | "" = rawKind === "account" || rawKind === "operation" ? rawKind : "";
+  const [range, setRange] = useState(() => readRange(params, RECORD_PRESETS, ANY.id));
+  const pickRange = (r: Range) => {
+    setRange(r);
+    updateParams("limits", rangeParams(r, ANY.id));
+  };
+  const time = useRange({ legend: "停用时间", name: "stop-at", presets: RECORD_PRESETS, value: range, onChange: pickRange, limits: { bounded: false }, shift: false });
+  const found = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    const w = windowOf(range, RECORD_PRESETS);
+    return rows.filter((r) => inWindow(r.at, w) && (!needle || [r.name, r.reason, r.by, whoIs(r.by)].some((t) => t?.toLowerCase().includes(needle))));
+  }, [rows, q, range, whoIs]);
+  const shown = useMemo(() => found.filter((r) => !kind || r.kind === kind), [found, kind]);
+  const tableState = useTableState({ page: "limits", params, sorts: SORTS, by: "at", resetKey: JSON.stringify([q, kind, range]) });
+  const canWrite = ctx.canWrite;
+  const columns = useMemo(
+    () => col.columns([
+      col.accessor("name", {
+        id: "name",
+        header: "名字",
+        cell: ({ row: { original: r } }) => <><Trunc value={r.name} size="lg" copy label={WORD[r.kind]} /><span className="cell-sub">{WORD[r.kind]}</span></>,
+      }),
+      col.accessor("reason", { id: "reason", header: "原因", meta: { className: "wrap", fold: true }, cell: ({ row: { original: r } }) => <span className="lines-2" title={r.reason}>{r.reason || "（没有写）"}</span> }),
+      col.accessor((r) => whoIs(r.by), { id: "by", header: "谁停的", meta: { fold: true }, cell: ({ row: { original: r } }) => <Person id={r.by} size="md" /> }),
+      col.accessor((r) => Date.parse(r.at), { id: "at", header: "停用时间", meta: { order: TIME_ORDER }, cell: ({ row: { original: r } }) => <><Time iso={r.at} short /><span className="cell-sub">{ago(r.at)}</span></> }),
+      ...(canWrite ? [col.display({
+        id: "do",
+        header: () => <span className="sr-only">恢复</span>,
+        meta: { className: "actions-cell", fold: true },
+        cell: ({ row: { original: r } }) => <button type="button" className="btn btn-sm" onClick={() => setRestoring(r)}>恢复…<span className="sr-only"> {r.name}</span></button>,
+      })] : []),
+    ]),
+    [canWrite, whoIs],
+  );
   const loading = !accError && !banError && (accounts === null || bans === null);
 
   return (
@@ -60,52 +106,29 @@ export function EgressTab({ ctx, pool }: { ctx: Ctx; pool: string }) {
       <LoadError what="停用的账户" error={accError} onRetry={() => void load()} />
       <LoadError what="停用的操作" error={banError} onRetry={() => void load()} />
       {loading ? <Loading label="正在读取停用表" lines={2} /> : null}
-      {ctx.canWrite ? (
-        <div>
-          <button type="button" className="btn btn-primary" onClick={() => setStopping(true)}>
-            停用…
-          </button>
-        </div>
+      {ctx.canWrite || rows.length > 0 ? (
+        <>
+          <Filters label="停用筛选" below={time.row}>
+            {rows.length > 0 ? <SearchBox value={q} onChange={setQ} placeholder="账户、操作、原因、谁停的" /> : null}
+            {rows.length > 0 ? time.picker : null}
+            {ctx.canWrite ? <button type="button" className="btn btn-primary filters-end" onClick={() => setStopping(true)}>停用…</button> : null}
+          </Filters>
+          {rows.length > 0 ? (
+            <Chips
+              label="种类"
+              id="stop-kind"
+              value={kind}
+              onChange={setKind}
+              options={[{ id: "", label: "全部", count: found.length }, ...(["account", "operation"] as const).map((k) => ({ id: k, label: WORD[k], count: found.filter((r) => r.kind === k).length }))]}
+            />
+          ) : null}
+        </>
       ) : null}
       {accounts && bans && rows.length === 0 ? <p className="empty">{pool} 上没有停用的账户和操作。</p> : null}
-      {rows.length > 0 ? (
-        <div className="panel panel-flush table-wrap">
-          <table>
-            <caption className="sr-only">停用的账户和操作</caption>
-            <thead>
-              <tr>
-                <th scope="col">种类</th>
-                <th scope="col">名字</th>
-                <th scope="col">原因</th>
-                <th scope="col">谁 · 时间</th>
-                {ctx.canWrite ? (
-                  <th scope="col" className="actions-cell">
-                    <span className="sr-only">恢复</span>
-                  </th>
-                ) : null}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.kind + r.name}>
-                  <td>{WORD[r.kind]}</td>
-                  <td><Trunc value={r.name} size="lg" copy label={WORD[r.kind]} /></td>
-                  <td><Trunc value={r.reason} size="lg" /></td>
-                  <td>
-                    <Person id={r.by} size="sm" />
-                    <span className="cell-sub"><Time iso={r.at} />（{ago(r.at)}）</span>
-                  </td>
-                  {ctx.canWrite ? (
-                    <td className="actions-cell">
-                      <button type="button" className="btn btn-sm" onClick={() => setRestoring(r)}>
-                        恢复…
-                      </button>
-                    </td>
-                  ) : null}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {rows.length > 0 && shown.length === 0 ? <NoMatch onClear={() => { setQ(""); setKind(""); pickRange({ id: ANY.id, from: "", to: "" }); }}>没有符合条件的停用。</NoMatch> : null}
+      {shown.length > 0 ? (
+        <div className="panel panel-flush">
+          <DataTable label="停用" caption="停用的账户和操作" columns={columns} data={shown} rowId={(r) => `${r.kind}/${r.name}`} state={tableState} />
         </div>
       ) : null}
       <StopDialog

@@ -36,7 +36,7 @@ test("old bookmarks land on the right page and tab, and the address is rewritten
   await visit(s, "#/blocks");
   await settledHeading(page, "限流与封禁");
   await expect(page.getByRole("tab", { name: "封禁" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("heading", { name: "正在拦截的" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "封禁表" })).toBeVisible();
   await expect(page).toHaveURL(/#\/limits\?.*tab=blocks/);
   // 带着预填的参数也一样
   await visit(s, "#/blocks?pool=ingress&kind=tenant&value=acme&backend=inventory");
@@ -156,27 +156,24 @@ test("a plain link to #/requests?pool=… searches by itself, the latest hour of
   expect(span).toBeLessThan(3660_000 + 5000);
 });
 
-test("the changes filters are in the address: kind, pool, who, count", async ({ page, context }) => {
-  const s = await start(page, context, "normal");
+test("the changes filters are in the address: kind, pool, who, page size", async ({ page, context }) => {
+  const s = await start(page, context, "many");
   await visit(s, "/changes");
   await waitContent(page, "changes");
-  await page.getByRole("radio", { name: "封禁", exact: true }).check();
+  await page.getByRole("button", { name: "封禁", exact: true }).click();
   await expect(page).toHaveURL(/kind=block/);
   await page.getByLabel("谁", { exact: true }).selectOption("ops-check");
   await expect(page).toHaveURL(/who=ops-check/);
   await page.getByLabel("池", { exact: true }).selectOption("ingress");
   await expect(page).toHaveURL(/pool=ingress/);
-  await page.getByLabel("最多读几条").selectOption("20");
-  await expect(page).toHaveURL(/limit=20/);
-  await page.getByRole("radio", { name: "池回滚", exact: true }).check();
-  await expect(page).toHaveURL(/kind=rollback/);
-  await page.getByRole("radio", { name: "封禁", exact: true }).check();
-  await expect(page).toHaveURL(/kind=block/);
+  await expect(page.locator(".pager-text")).toBeVisible();
+  await page.getByLabel("每页", { exact: true }).selectOption("25");
+  await expect(page).toHaveURL(/size=25/);
   await page.reload();
-  await expect(page.getByRole("radio", { name: "封禁", exact: true })).toBeChecked();
+  await expect(page.getByRole("button", { name: "封禁", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel("池", { exact: true })).toHaveValue("ingress");
   await expect(page.getByLabel("谁", { exact: true })).toHaveValue("ops-check");
-  await expect(page.getByLabel("最多读几条")).toHaveValue("20");
+  await expect(page.getByLabel("每页", { exact: true })).toHaveValue("25");
 });
 
 // 出站审计并进了请求页：旧书签落到第一个出站池，旧参数变成搜索词和结果类别，对不上的丢掉。
@@ -224,7 +221,7 @@ test("old #/requests bookmarks with subject, backend, decision_id and status sti
   await visit(s, "#/requests?pool=ingress&limit=2");
   await waitContent(page, "requests");
   await expect(page.getByText("已显示 2 条")).toBeVisible();
-  await expect(page.getByRole("button", { name: "继续加载更早的" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "下一页" })).toBeEnabled();
 });
 
 test("a link to the block form fills it in, and says so when the caller is already blocked", async ({ page, context }) => {

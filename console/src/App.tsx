@@ -147,7 +147,7 @@ export function App() {
         {route.page === "rule" ? <RuleForm key={"rule" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "pool" ? <Pool key={"pool" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "changes" ? <Changes key={"changes" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
-        {route.page === "roles" ? <Roles key={"roles" + attempt + route.rev} ctx={ctx} /> : null}
+        {route.page === "roles" ? <Roles key={"roles" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         </PageFrame>
       </Shell>
       <Palette open={palette} onClose={() => setPalette(false)} ctx={ctx} pool={sharedPool} />

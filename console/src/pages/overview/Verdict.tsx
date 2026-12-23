@@ -4,7 +4,8 @@ import type { AttentionItem, Failure, PoolOverview, StatsReport } from "../../ap
 import { Badge, TopbarSlot, fmtClock } from "../../ui";
 import { attentionText, heaviest, POOL_STATE_TEXT, verdictOf } from "../../wording";
 import { STATE_TONE } from "./map/parts";
-import { trafficLine, type RangeId } from "./traffic";
+import type { Range } from "../../range";
+import { trafficLine } from "./traffic";
 
 // 最多列这么多个池，要紧的在先；再多就写个数，全部的在「需要处理」里
 const POOLS_NAMED = 3;
@@ -17,7 +18,7 @@ export function Verdict({ pools, attention, stats, statsError, range, staleAt, p
   attention: AttentionItem[];
   stats: StatsReport | null;
   statsError: Failure | null;
-  range: RangeId;
+  range: Range;
   // 这一次没有刷新成功时，说的是哪一刻的情况
   staleAt?: string;
   picked: string;

@@ -54,9 +54,9 @@ test("stop and restore an account: the real gateway-authz refuses at once and le
   }
   await page.goto("/ops/#/changes?kind=egress");
   await waitContent(page, "changes");
-  await expect(page.locator("li.event", { hasText: "real: stop account" })).toHaveCount(1);
-  await expect(page.locator("li.event", { hasText: "real: stop account" })).toContainText("acct-1");
-  await expect(page.locator("li.event", { hasText: "real: restore account" })).toHaveCount(1);
+  await expect(page.locator("tr.event", { hasText: "real: stop account" })).toHaveCount(1);
+  await expect(page.locator("tr.event", { hasText: "real: stop account" })).toContainText("acct-1");
+  await expect(page.locator("tr.event", { hasText: "real: restore account" })).toHaveCount(1);
   await expectClean(s);
 });
 
@@ -80,8 +80,8 @@ test("stop and restore an operation: the real gateway-authz refuses that operati
   }
   await page.goto("/ops/#/changes?kind=egress");
   await waitContent(page, "changes");
-  await expect(page.locator("li.event", { hasText: "real: stop operation" })).toHaveCount(1);
-  await expect(page.locator("li.event", { hasText: "real: restore operation" })).toHaveCount(1);
+  await expect(page.locator("tr.event", { hasText: "real: stop operation" })).toHaveCount(1);
+  await expect(page.locator("tr.event", { hasText: "real: restore operation" })).toHaveCount(1);
   await expectClean(s);
 });
 

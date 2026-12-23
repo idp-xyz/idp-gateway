@@ -152,17 +152,20 @@ test("paging against the real rows: older rows are added below, the same rows in
   await visit(s, "/requests?pool=ingress&page_size=4");
   await waitContent(page, "requests");
   await expect(rowsOf(page)).toHaveCount(4);
+  // 一页一页往前翻，每一页接在一起就是一次查完的那一份
+  const paged = await cells(page);
+  const next = page.getByRole("button", { name: "下一页" });
   let clicks = 0;
   for (; clicks < 40; clicks++) {
-    const more = page.getByRole("button", { name: "继续加载更早的" });
-    if ((await more.count()) === 0) break;
-    const before = await rowsOf(page).count();
-    await more.click();
-    await expect(rowsOf(page)).toHaveCount(Math.min(before + 4, once.length));
+    if ((await next.getAttribute("aria-disabled")) === "true") break;
+    await next.click();
+    const from = (clicks + 1) * 4 + 1;
+    await expect(page.locator(".pager-text")).toContainText(`第 ${from}–${Math.min(from + 3, once.length)} 条`);
+    paged.push(...(await cells(page)));
   }
   await expect(page.getByText("已经到这段时间的开头。")).toBeVisible();
   expect(clicks).toBe(Math.ceil(once.length / 4) - 1);
-  expect(await cells(page)).toEqual(once);
+  expect(paged).toEqual(once);
   await expectClean(s);
 });
 

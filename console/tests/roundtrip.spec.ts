@@ -77,11 +77,11 @@ test.describe("what refused this request, and what can be done about it here", (
   });
 
   test("blocking from a request and from the callers page opens the same dialog as the map and stays there", async ({ page, context }) => {
-    const s = await open(page, context, "/callers?pool=ingress&range=1h", "callers");
+    const s = await open(page, context, "/callers?pool=ingress&range=7d", "callers");
     await page.getByRole("row", { name: /Acme 物流对账/ }).locator(".req-pick").click();
     const d = page.getByRole("complementary", { name: "调用方详情" });
-    // 选的是 1 小时，去看请求也是 1 小时
-    await expect(d.getByRole("link", { name: "看它的请求" })).toHaveAttribute("href", /range=1h/);
+    // 选的是 7 天，去看请求也是 7 天
+    await expect(d.getByRole("link", { name: "看它的请求" })).toHaveAttribute("href", /range=7d/);
     await d.getByRole("button", { name: "封禁此调用方…" }).click();
     const dialog = page.getByRole("dialog", { name: "封禁 Acme 物流对账" });
     await dialog.getByLabel(/^理由/).fill("凭证泄漏");
@@ -197,7 +197,7 @@ test.describe("from the tables to the requests they stopped", () => {
     const s = await open(page, context, "/limits?pool=ingress&tab=blocks", "limits-blocks");
     const row = page.getByRole("row", { name: /压测结束后忘记停/ });
     await expect(row.getByRole("link", { name: /在图上看/ })).toHaveAttribute("href", /sel=caller%3Aingress%3Aload-test-client/);
-    await row.getByRole("link", { name: /被拦下的请求/ }).click();
+    await row.getByRole("link", { name: /^看请求/ }).click();
     await expect(page).toHaveURL(/q=load-test-client&class=blocked|class=blocked.*q=load-test-client/);
     await visit(s, "/limits?pool=ingress&tab=rules");
     await page.getByRole("link", { name: /看被它拦下的请求.*tenant-myshop-0193-per-backend/ }).click();
@@ -208,23 +208,24 @@ test.describe("from the tables to the requests they stopped", () => {
 
   test("the changes page: names instead of ids, body views folded away but counted, search, time, links", async ({ page, context }) => {
     const s = await open(page, context, "/changes", "changes");
-    await expect(page.locator('li.event[data-operation="request.body.reveal"]')).toHaveCount(0);
-    await expect(page.getByText(/另有 \d+ 条「看正文」的记录没有列在这里/)).toBeVisible();
-    const all = await page.locator("li.event").count();
+    await expect(page.locator('tr.event[data-operation="request.body.reveal"]')).toHaveCount(0);
+    await expect(page.locator('[data-count="reveal"]')).toContainText("6");
+    const all = await page.locator("tr.event").count();
     await page.getByLabel("搜索", { exact: true }).fill("压测脚本"); // 名单里 load-test-client 的名字
-    await expect.poll(() => page.locator("li.event").count()).toBeLessThan(all);
-    const first = page.locator("li.event").first();
+    await expect.poll(() => page.locator("tr.event").count()).toBeLessThan(all);
+    const first = page.locator("tr.event").first();
     await expect(first).toContainText("压测脚本");
     await expect(first).toContainText("load-test-client");
     await expect(first.getByRole("link", { name: /在图上看/ })).toBeVisible();
     await expect(page).toHaveURL(/q=/);
     await page.getByLabel("搜索", { exact: true }).fill("");
-    await page.getByLabel("时间", { exact: true }).selectOption("1");
-    await expect.poll(() => page.locator("li.event").count()).toBeLessThan(all);
-    await page.getByLabel("时间", { exact: true }).selectOption("");
-    await page.getByRole("button", { name: "看这些" }).click();
-    await expect(page.getByRole("radio", { name: "看正文", exact: true })).toBeChecked();
-    await expect(page.locator('li.event[data-operation="request.body.reveal"]').first()).toBeVisible();
+    await page.getByRole("radio", { name: "24 小时" }).check();
+    await expect(page).toHaveURL(/range=24h/);
+    await expect.poll(() => page.locator("tr.event").count()).toBeLessThan(all);
+    await page.getByRole("radio", { name: "不限" }).check();
+    await page.getByRole("button", { name: "看正文", exact: true }).click();
+    await expect(page.getByRole("button", { name: "看正文", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('tr.event[data-operation="request.body.reveal"]').first()).toBeVisible();
     await expectClean(s);
   });
 });
@@ -336,7 +337,7 @@ test("callers: the column heads sort, the address keeps it, and the ones without
   const up = nums(await col(4));
   expect(up).toEqual([...up].sort((a, b) => a - b));
   await expect(page).toHaveURL(/sort=errors&dir=up/);
-  await expect(page.getByRole("status").filter({ hasText: "后端出错少的在前" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "按后端出错排，从少到多" })).toBeVisible();
   await page.reload();
   await expect(head("后端出错")).toHaveAttribute("aria-sort", "ascending");
   // 离限额最近：没有数的在最后，两个方向都是

@@ -2,12 +2,14 @@
 // 「由 Fabric 发布：已连接」、「没有配（这个池由人用命令发布）」、「读不到 Fabric 状态」；配了但还没收到过发布意图，另说一句。
 import { useEffect, useState } from "react";
 import { getFabricStatus, isNotConfigured, type Failure, type FabricStatus, type PoolOverview } from "../../api";
+import { DataTable, columnsOf } from "../../table/DataTable";
+import { useTableState, type Sorts } from "../../table/useTableState";
 import { Badge, LoadError, Time, Trunc, ago } from "../../ui";
 import { fabricStateText, fabricTone } from "./words";
 
 type State = { kind: "loading" } | { kind: "none" } | { kind: "error"; failure: Failure } | { kind: "ok"; data: FabricStatus };
 
-export function FabricPanel({ pool, rev }: { pool: PoolOverview; rev: number }) {
+export function FabricPanel({ pool, params, rev }: { pool: PoolOverview; params: URLSearchParams; rev: number }) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [again, setAgain] = useState(0);
   useEffect(() => {
@@ -52,7 +54,7 @@ export function FabricPanel({ pool, rev }: { pool: PoolOverview; rev: number }) 
       );
       break;
     case "ok":
-      body = <FabricBody status={state.data} />;
+      body = <FabricBody status={state.data} params={params} />;
       break;
   }
   return (
@@ -65,7 +67,17 @@ export function FabricPanel({ pool, rev }: { pool: PoolOverview; rev: number }) 
   );
 }
 
-function FabricBody({ status }: { status: FabricStatus }) {
+type Intent = FabricStatus["active_intents"][number];
+const SORTS: Sorts = { method: "up", path: "up", operation: "up" };
+const col = columnsOf<Intent>();
+const COLUMNS = col.columns([
+  col.accessor("method", { id: "method", header: "方法", cell: ({ row }) => row.original.method }),
+  col.accessor("logical_path", { id: "path", header: "路径", meta: { className: "wrap", main: true }, cell: ({ row }) => <span className="mono">{row.original.logical_path}</span> }),
+  col.accessor("operation_id", { id: "operation", header: "操作", meta: { fold: true }, cell: ({ row }) => <Trunc value={row.original.operation_id} size="lg" /> }),
+]);
+
+function FabricBody({ status, params }: { status: FabricStatus; params: URLSearchParams }) {
+  const table = useTableState({ page: "pool", params, sorts: SORTS, by: "", prefix: "fabric_" });
   const last = status.last_intent;
   return (
     <>
@@ -92,26 +104,7 @@ function FabricBody({ status }: { status: FabricStatus }) {
       {status.active_intents.length === 0 ? (
         <p className="panel-note muted">现在没有记着的目标。</p>
       ) : (
-        <div className="table-wrap">
-          <table className="intents">
-            <thead>
-              <tr>
-                <th scope="col">方法</th>
-                <th scope="col">路径</th>
-                <th scope="col">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {status.active_intents.map((i) => (
-                <tr key={i.intent_id}>
-                  <td>{i.method}</td>
-                  <td className="wrap"><span className="mono">{i.logical_path}</span></td>
-                  <td><Trunc value={i.operation_id} size="lg" /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable label="现在记着的目标" className="intents" columns={COLUMNS} data={status.active_intents} rowId={(i) => i.intent_id} state={table} unit="个" />
       )}
     </>
   );

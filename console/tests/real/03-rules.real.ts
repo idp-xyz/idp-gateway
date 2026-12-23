@@ -125,7 +125,7 @@ test("edit the rule: the history event has before and after in words that match 
   expect(rate).toBe("每分钟 4 次 最多连发 4 次");
   await page.goto("/ops/#/changes");
   await waitContent(page, "changes");
-  const line = page.locator("li.event", { hasText: "real: edit rule" });
+  const line = page.locator("tr.event", { hasText: "real: edit rule" });
   await expect(line).toHaveCount(1);
   await expect(line).toContainText("改了额度规则「real-rule-1」");
   const diff = (await line.locator(".event-diff").innerText()).replace(/\s+/g, " ").trim();
@@ -155,7 +155,7 @@ test("delete the rules: a confirm dialog, the real limiter stops enforcing, the 
   expect(events[0].limiter_record).toBeTruthy();
   await page.goto("/ops/#/changes");
   await waitContent(page, "changes");
-  const line = page.locator("li.event", { hasText: "real: delete rule" });
+  const line = page.locator("tr.event", { hasText: "real: delete rule" });
   await expect(line).toContainText("删除了额度规则「real-rule-1」");
   await expect(line).toContainText("删除前：每分钟 4 次，最多连发 4 次");
 

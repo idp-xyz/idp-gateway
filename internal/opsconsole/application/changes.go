@@ -13,7 +13,17 @@ import (
 type ChangesQuery struct {
 	Pool   string // 空：控制台自己的审计加所有入口池的 changes.jsonl
 	Source string // "", "console", "limiter"
-	Limit  int
+	// Since、Until 是事件的时间段 [Since, Until)；零值是那一头不限。
+	Since, Until time.Time
+	Limit        int
+	// Offset 是跳过这段时间里最新的几条事件：接着往更早处读。改动记录只追加，配上同一个 Until（应答里带回来的那个），
+	// 新来的改动不会把后面的挤动。
+	Offset int
+}
+
+// covers：这一刻在不在查的时间段里。
+func (q ChangesQuery) covers(t time.Time) bool {
+	return (q.Since.IsZero() || !t.Before(q.Since)) && (q.Until.IsZero() || t.Before(q.Until))
 }
 
 // ChangesResult 是改动记录的应答。Records 是两份文件的行，各列各的（旧的读法，页面换过去之后再删）；
@@ -22,7 +32,29 @@ type ChangesResult struct {
 	Records     []map[string]any
 	Events      []ChangeEvent
 	Unavailable []string
+	// Total 是这段时间里（筛过池与来源之后）一共有几条事件，Events 是其中从 Offset 起的至多 Limit 条。
+	Total int
+	// Until 是这一次用的上界：没有给 Until 时是现在（或者最新那条之后一点，两台机器的钟会差一点）。
+	Until time.Time
+	// CutShort 是没有读到底的来源：一次读多深是有界的，更早的行不在 Total 与 Events 里。查的时间段够不到那里时不列。
+	CutShort []CutShort
 }
+
+// CutShort 说一个来源早于 Before 的行这一次没有读。
+type CutShort struct {
+	Source string    `json:"source"` // console 或 limiter
+	Pool   string    `json:"pool,omitempty"`
+	Before time.Time `json:"before"`
+}
+
+// 每次读多深，与要几条（Limit）无关：先按同一个深度读全、对好，再按时间段挑，这样「一共几条」和翻页才是准的。
+//
+// auditDepth：控制台审计一行几百字节，一千多字节是上限附近，4000 行正好在 files 的 maxTail（4 MiB）之内，
+// 所以先碰到的总是行数，CutShort 说得准。limiterDepth 是限流服务的管理接口一次最多给的行数。
+const (
+	auditDepth   = 4000
+	limiterDepth = 200
+)
 
 // PairWindow 是控制台那行与限流服务那行的时间最多差多少才算同一件事。
 //
@@ -84,19 +116,18 @@ type ChangeEvent struct {
 type draft struct {
 	event      ChangeEvent
 	at         time.Time
-	consoleAt  time.Time
 	limiterAt  time.Time
 	hasConsole bool
 	hasLimiter bool
 }
 
-// Changes 合并读控制台审计与各入口池限流服务的改动记录，新的在前。控制台审计只读文件末尾 Limit 行；
-// 限流服务的记录经它的管理接口读（GET /v1/ops/changes?limit=），文件是 0600、属池的账号，控制台读不了。
-// 总量有界：每个来源至多 Limit 行。某个池的限流服务答不出来时，这个池记入 Unavailable，别的来源照常给，
-// 页面不会因为一个池停了就整页打不开。
+// Changes 合并读控制台审计与各入口池限流服务的改动记录，新的在前。控制台审计只读文件末尾 auditDepth 行；
+// 限流服务的记录经它的管理接口读（GET /v1/ops/changes?limit=），文件是 0600、属池的账号，控制台读不了，一次至多 limiterDepth 行。
+// 某个池的限流服务答不出来时，这个池记入 Unavailable，别的来源照常给，页面不会因为一个池停了就整页打不开。
 //
-// Events 由同一批行对出来。对的规则在 pairChanges；两边各只读了末尾一段，一段的最旧处对不上的事件说不准是真的没有另一行，
-// 还是另一行落在读到的范围之外，这样的事件不给（见下面的 reliable），所以事件在最旧处可能比 Limit 少几条。
+// Events 由同一批行对出来，对的规则在 pairChanges；对完再按时间段挑，所以时间段的边切不开同一件事的两行。
+// 两边各只读了末尾一段：控制台有而限流服务那边没读到那么早的，照样给（它确实是经控制台改的，只是少了改前改后）；
+// 限流服务有而控制台那边没读到那么早的，说不准是不是经控制台改的，不给（见下面的 reliable）。
 func (s *Service) Changes(ctx context.Context, q ChangesQuery) (ChangesResult, error) {
 	if q.Limit == 0 {
 		q.Limit = DefaultChanges
@@ -107,23 +138,32 @@ func (s *Service) Changes(ctx context.Context, q ChangesQuery) (ChangesResult, e
 	if q.Source != "" && q.Source != "console" && q.Source != "limiter" {
 		return ChangesResult{}, fmt.Errorf("%w: source", ErrBadRequest)
 	}
+	if q.Offset < 0 {
+		return ChangesResult{}, fmt.Errorf("%w: offset", ErrBadRequest)
+	}
+	if !q.Since.IsZero() && !q.Until.IsZero() && !q.Since.Before(q.Until) {
+		return ChangesResult{}, fmt.Errorf("%w: since must be before until", ErrBadRequest)
+	}
 	var result ChangesResult
+	// 早于 horizon 的没有读：查的时间段够得到那里才算。
+	cut := func(source, pool string, horizon time.Time) {
+		if q.Since.IsZero() || q.Since.Before(horizon) {
+			result.CutShort = append(result.CutShort, CutShort{Source: source, Pool: pool, Before: horizon.UTC()})
+		}
+	}
 
 	// 控制台的审计。限流服务的事件要对它，所以 source=limiter 也读。
 	var consoleRows []map[string]any
 	consoleTruncated := false
 	var consoleHorizon time.Time
 	{
-		n := q.Limit
-		if q.Pool != "" {
-			n = MaxChanges * 5
-		}
-		raw, err := s.Journal.Recent(s.Journal.ConsoleAuditPath(), n)
+		raw, err := s.Journal.Recent(s.Journal.ConsoleAuditPath(), auditDepth)
 		if err != nil {
 			return ChangesResult{}, err
 		}
-		if len(raw) >= n && len(raw) > 0 {
+		if len(raw) >= auditDepth {
 			consoleTruncated, consoleHorizon = true, timeOf(raw[len(raw)-1])
+			cut("console", "", consoleHorizon)
 		}
 		for _, r := range raw {
 			if q.Pool == "" || r["pool"] == q.Pool {
@@ -131,55 +171,74 @@ func (s *Service) Changes(ctx context.Context, q ChangesQuery) (ChangesResult, e
 			}
 		}
 	}
+	// 原始行：时间段之内的，先排、先截，留下来的再加字段（加字段要抄一份）。
+	type rawRow struct {
+		at   time.Time
+		row  map[string]any
+		tags []string
+	}
+	var rawRows []rawRow
+	keep := func(r map[string]any, tags ...string) {
+		if t := timeOf(r); q.covers(t) {
+			rawRows = append(rawRows, rawRow{t, r, tags})
+		}
+	}
 	if q.Source != "limiter" {
 		for _, r := range consoleRows {
-			result.Records = append(result.Records, tagged(r, "source", "console"))
+			keep(r, "source", "console")
 		}
 	}
 
 	// 各入口池限流服务的改动记录。
 	limiterRows := map[string][]map[string]any{}
-	limiterHorizon := map[string]time.Time{}
 	if q.Source != "console" {
 		for _, p := range s.Config.Pools {
 			if p.Limiter == nil || (q.Pool != "" && q.Pool != p.Name) {
 				continue
 			}
-			records, ok := s.limiterChanges(ctx, p.Name, q.Limit)
+			records, ok := s.limiterChanges(ctx, p.Name, limiterDepth)
 			if !ok {
 				result.Unavailable = append(result.Unavailable, p.Name)
 				continue
 			}
 			limiterRows[p.Name] = records
-			if len(records) >= q.Limit {
-				limiterHorizon[p.Name] = timeOf(records[len(records)-1])
+			if len(records) >= limiterDepth {
+				cut("limiter", p.Name, timeOf(records[len(records)-1]))
 			}
 			for _, r := range records {
-				result.Records = append(result.Records, tagged(r, "source", "limiter", "pool", p.Name))
+				keep(r, "source", "limiter", "pool", p.Name)
 			}
 		}
 	}
-	sort.SliceStable(result.Records, func(i, j int) bool { return timeOf(result.Records[i]).After(timeOf(result.Records[j])) })
-	if len(result.Records) > q.Limit {
-		result.Records = result.Records[:q.Limit]
-	}
-	if result.Records == nil {
-		result.Records = []map[string]any{}
+	sort.SliceStable(rawRows, func(i, j int) bool { return rawRows[i].at.After(rawRows[j].at) })
+	rawRows = rawRows[:min(len(rawRows), q.Limit, MaxChangeRecords)]
+	result.Records = make([]map[string]any, len(rawRows))
+	for i, r := range rawRows {
+		result.Records[i] = tagged(r.row, r.tags...)
 	}
 
 	// 事件。
 	drafts := pairChanges(consoleRows, limiterRows)
 	var events []draft
+	result.Until = q.Until
+	if q.Until.IsZero() {
+		result.Until = s.Clock.Now()
+	}
 	for _, d := range drafts {
 		if q.Source == "limiter" && !d.hasLimiter {
 			continue
 		}
-		if q.Source != "console" && !reliable(d, consoleTruncated, consoleHorizon, limiterHorizon) {
+		if !q.covers(d.at) || !reliable(d, consoleTruncated, consoleHorizon) {
 			continue
+		}
+		if q.Until.IsZero() && !d.at.Before(result.Until) {
+			result.Until = d.at.Add(time.Nanosecond)
 		}
 		events = append(events, d)
 	}
 	sort.SliceStable(events, func(i, j int) bool { return events[i].at.After(events[j].at) })
+	result.Total = len(events)
+	events = events[min(q.Offset, len(events)):]
 	if len(events) > q.Limit {
 		events = events[:q.Limit]
 	}
@@ -190,26 +249,10 @@ func (s *Service) Changes(ctx context.Context, q ChangesQuery) (ChangesResult, e
 	return result, nil
 }
 
-// reliable：两边只读了末尾一段。只有一边的事件，如果另一边那一行有可能落在读到的范围之外（离那一边读到的最旧一行不到 PairWindow
-// 或者更旧），就说不准它是不是真的只有一边，不给。已经对成一对的，两行都在，没有这个问题。
-func reliable(d draft, consoleTruncated bool, consoleHorizon time.Time, limiterHorizon map[string]time.Time) bool {
-	switch {
-	case d.hasConsole && d.hasLimiter:
-		return true
-	case d.hasConsole:
-		if _, backed := limiterOperation[str(d.event.ConsoleRecord, "operation")]; !backed {
-			return true // 出站的撤销与封禁，本来就只有控制台一行
-		}
-		if horizon, ok := limiterHorizon[d.event.Pool]; ok {
-			return !d.consoleAt.Add(-PairWindow).Before(horizon)
-		}
-		return true
-	default:
-		if consoleTruncated {
-			return !d.limiterAt.Add(-PairWindow).Before(consoleHorizon)
-		}
-		return true
-	}
+// reliable：只有限流服务一行的事件会被说成「不是经控制台改的」。控制台的审计只读了末尾一段时，那一行如果有可能落在读到的范围之外
+// （离读到的最旧一行不到 PairWindow，或者更旧），就说不准，不给。控制台那一行在的事件没有这个问题：它就是经控制台改的。
+func reliable(d draft, consoleTruncated bool, consoleHorizon time.Time) bool {
+	return d.hasConsole || !consoleTruncated || !d.limiterAt.Add(-PairWindow).Before(consoleHorizon)
 }
 
 // pairChanges 把控制台的行和限流服务的行对成事件。规则：
@@ -240,6 +283,10 @@ func pairChanges(consoleRows []map[string]any, limiterRows map[string][]map[stri
 			ls = append(ls, lrow{name, r, timeOf(r)})
 		}
 	}
+	consoleAt := make([]time.Time, len(consoleRows))
+	for ci, c := range consoleRows {
+		consoleAt[ci] = timeOf(c)
+	}
 	consoleClaimed := make([]int, len(consoleRows)) // 对上的限流服务行的下标加 1；0 是没对上
 	limiterClaimed := make([]bool, len(ls))
 
@@ -254,14 +301,12 @@ func pairChanges(consoleRows []map[string]any, limiterRows map[string][]map[stri
 				continue
 			}
 			for li, l := range ls {
-				if limiterClaimed[li] || !eligible(c, l) {
-					continue
-				}
-				gap := timeOf(c).Sub(l.at)
+				// 时间先比：两边各有几千行、几百行，绝大多数在这里就过去了
+				gap := consoleAt[ci].Sub(l.at)
 				if gap < 0 {
 					gap = -gap
 				}
-				if gap > PairWindow {
+				if gap > PairWindow || limiterClaimed[li] || !eligible(c, l) {
 					continue
 				}
 				pairs = append(pairs, pair{ci, li, gap})
@@ -288,7 +333,7 @@ func pairChanges(consoleRows []map[string]any, limiterRows map[string][]map[stri
 
 	var out []draft
 	for ci, c := range consoleRows {
-		d := draft{at: timeOf(c), consoleAt: timeOf(c), hasConsole: true, event: ChangeEvent{
+		d := draft{at: consoleAt[ci], hasConsole: true, event: ChangeEvent{
 			Time: str(c, "time"), Sub: str(c, "sub"), Role: str(c, "role"), Pool: str(c, "pool"), Operation: str(c, "operation"),
 			Target: str(c, "target"), Reason: str(c, "reason"), Result: resultOf(str(c, "result")), ViaConsole: true, ConsoleRecord: c,
 		}}

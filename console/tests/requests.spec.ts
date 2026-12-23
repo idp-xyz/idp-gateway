@@ -47,8 +47,8 @@ test("the filter bar: the search box, the range and the five classes (the counts
   await open(page, context, INGRESS);
   const search = page.getByLabel("搜索", { exact: true });
   await expect(search).toHaveAttribute("placeholder", /调用方、租户、路径、后端、判定编号、账户、操作、trace id/);
-  await expect(page.getByRole("radio")).toHaveCount(4);
-  await expect(page.locator('label.seg')).toHaveText(["15 分钟", "1 小时", "24 小时", "自定义"]);
+  await expect(page.getByRole("radio")).toHaveCount(5);
+  await expect(page.locator('label.seg')).toHaveText(["15 分钟", "1 小时", "24 小时", "7 天", "自定义"]);
   await expect(page.getByRole("group", { name: "结果类别" }).getByRole("button")).toHaveText([/^全部/, /^成功/, /^被拦下/, /^后端出错/, /^令牌没过/, /^其它/]);
   // 每一类的条数来自 /v1/stats（tests/requestcounts.spec.ts 测它）；按钮的名字仍是类别本身
   for (const name of ["全部", "成功", "被拦下", "后端出错", "令牌没过", "其它"]) await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
@@ -78,45 +78,83 @@ test("custom range: the two times are in the address and the query uses them; mo
   await expect(page.getByRole("radio", { name: "自定义" })).toBeChecked();
 });
 
-test("paging: older rows are added below, none lost and none twice, and the end is said", async ({ page, context }) => {
+test("paging: one page at a time, none lost and none twice, the end is said, and going back does not read again", async ({ page, context }) => {
   const s = await open(page, context, `${INGRESS}&page_size=5`);
   await expect(rows(page)).toHaveCount(5);
   await expect(page.getByText("已经到这段时间的开头")).toHaveCount(0);
-  const more = page.getByRole("button", { name: "继续加载更早的" });
-  await more.click();
-  await expect(rows(page)).toHaveCount(10);
-  // 焦点落在新加载的第一行，不留在消失了的按钮上
-  await expect(page.locator('[data-row-index="5"] .req-pick')).toBeFocused();
-  await more.click();
-  await expect(rows(page)).toHaveCount(12);
-  await expect(more).toHaveCount(0);
-  await expect(page.getByText("已经到这段时间的开头。")).toBeVisible();
+  const next = page.getByRole("button", { name: "下一页" });
+  const prev = page.getByRole("button", { name: "上一页" });
+  const text = page.locator(".pager-text");
+  await expect(text).toContainText("第 1–5 条");
+  await expect(prev).toHaveAttribute("aria-disabled", "true");
   // （时间列不比：替身每次查询把固定数据平移到「现在」，两次查询差几秒）
   const cells = (page: Page) => rows(page).evaluateAll((els) => els.map((e) => Array.from(e.querySelectorAll("td")).slice(1).map((td) => (td as HTMLElement).innerText).join("|")));
   const paged = await cells(page);
-  // 与一次查完（page_size=200）逐行相同，次序也相同
-  const s2 = await open(page, context, `${INGRESS}&page_size=200`);
-  await expect(rows(page)).toHaveCount(12);
-  const once = await cells(page);
-  expect(paged).toEqual(once);
-  expect(new Set(once).size).toBe(12);
+  await next.click();
+  await expect(text).toContainText("第 6–10 条");
+  await expect(page).toHaveURL(/page=2/);
+  await expect(rows(page)).toHaveCount(5);
+  await expect(next).toBeFocused(); // 焦点留在按钮上，接着按就接着翻
+  paged.push(...(await cells(page)));
+  await next.click();
+  await expect(text).toHaveText("第 11–12 条，共 12 条");
+  await expect(rows(page)).toHaveCount(2);
+  paged.push(...(await cells(page)));
+  await expect(next).toHaveAttribute("aria-disabled", "true");
+  await expect(next).toBeFocused(); // 到头了焦点也不丢
+  await expect(page.getByText("已经到这段时间的开头。")).toBeVisible();
   // 第二页与以后的带着游标，不再带时间范围
   const q = (await queries(s)).map((r) => r.query);
+  expect(q).toHaveLength(3);
   expect(q[0].cursor).toBeUndefined();
   expect(q[1].cursor).toBeTruthy();
   expect(q[2].cursor).toBeTruthy();
   expect(q[1].since).toBeUndefined();
   expect(q[1].page_size).toBe("5");
-  void s2;
+  // 往回翻：手里有的，不重新读
+  await page.getByRole("button", { name: "第 1 页", exact: true }).click();
+  await expect(text).toHaveText("第 1–5 条，共 12 条");
+  await expect(page).not.toHaveURL(/page=2|page=3/);
+  expect(await queries(s)).toHaveLength(3);
+  // 与一次查完（page_size=200）逐行相同，次序也相同
+  await open(page, context, `${INGRESS}&page_size=200`);
+  await expect(rows(page)).toHaveCount(12);
+  const once = await cells(page);
+  expect(paged).toEqual(once);
+  expect(new Set(once).size).toBe(12);
+});
+
+test("paging: the page size is in the address and is what the read asks for", async ({ page, context }) => {
+  const s = await open(page, context, `${INGRESS}&page_size=5`);
+  await page.getByLabel("每页", { exact: true }).selectOption("10");
+  await expect(page).toHaveURL(/page_size=10/);
+  await expect(rows(page)).toHaveCount(10);
+  expect((await queries(s)).at(-1)!.query.page_size).toBe("10");
+  await page.getByLabel("每页", { exact: true }).selectOption("50");
+  await expect(page).not.toHaveURL(/page_size/); // 缺省的不写
+  await expect(rows(page)).toHaveCount(12);
+});
+
+test("paging: coming back from another page lands on the page that was open", async ({ page, context }) => {
+  const s = await open(page, context, `${INGRESS}&page_size=5`);
+  await page.getByRole("button", { name: "下一页" }).click();
+  await expect(page.locator(".pager-text")).toContainText("第 6–10 条");
+  await page.getByRole("link", { name: "调用方", exact: true }).first().click();
+  await expect(page.locator("main h1")).toHaveText("调用方");
+  await page.goBack();
+  await expect(page.locator(".pager-text")).toContainText("第 6–10 条");
+  await expectClean(s);
 });
 
 test("paging on the egress pool and with a class: the cursor keeps the condition", async ({ page, context }) => {
   const s = await open(page, context, `${EGRESS}&page_size=1&class=blocked`);
+  const text = page.locator(".pager-text");
+  await expect(text).toContainText("第 1–1 条");
+  await page.getByRole("button", { name: "下一页" }).click();
+  await expect(text).toContainText("第 2–2 条");
+  await page.getByRole("button", { name: "下一页" }).click();
+  await expect(text).toHaveText("第 3–3 条，共 3 条");
   await expect(rows(page)).toHaveCount(1);
-  await page.getByRole("button", { name: "继续加载更早的" }).click();
-  await expect(rows(page)).toHaveCount(2);
-  await page.getByRole("button", { name: "继续加载更早的" }).click();
-  await expect(rows(page)).toHaveCount(3);
   await expect(page.getByText("已经到这段时间的开头。")).toBeVisible();
   const qs = (await queries(s)).map((r) => r.query);
   for (const q of qs) expect(q.class).toBe("blocked");
@@ -132,9 +170,10 @@ test("scanLimit: a short page says only a part of the log was read, offers 'keep
   await expect(page.getByText("已经到这段时间的开头")).toHaveCount(0);
   await shot(page, "requests-scanlimit", "light", 1440, "scanLimit");
   await notice.getByRole("button", { name: "继续查" }).click();
-  await expect(notice).toBeVisible();
+  // 接着查的算在一起：还是这一页，一共查了 8 行
+  await expect(page.getByRole("alert").filter({ hasText: "这一次只查了一部分日志（8 行），还没查完。" })).toBeVisible();
   await expect(rows(page)).toHaveCount(0);
-  await notice.getByRole("button", { name: "继续查" }).click();
+  await page.getByRole("button", { name: "继续查" }).click();
   await expect(rows(page)).toHaveCount(1);
   await expect(page.getByText("已经到这段时间的开头。")).toBeVisible();
   await expect(page.getByText("这一次只查了一部分日志")).toHaveCount(0);
@@ -201,16 +240,16 @@ test("a read that fails is said once, with a retry, and the retry works", async 
   await expectClean(s, { networkNoise: true });
 });
 
-test("loading: a skeleton while the first page comes, and at the bottom while an older page comes", async ({ page, context }) => {
+test("loading: a skeleton while the first page comes; the page in view stays while an older one comes", async ({ page, context }) => {
   const s = await start(page, context, "slow");
   await visit(s, `${INGRESS}&page_size=5`);
   await expect(page.locator("[aria-busy=true] .skeleton").first()).toBeVisible({ timeout: 6000 });
   await expect(page.getByRole("status").filter({ hasText: "正在查询" })).toHaveCount(1);
   await expect(rows(page)).toHaveCount(5, { timeout: 8000 });
-  await page.getByRole("button", { name: "继续加载更早的" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "正在加载更早的" })).toHaveCount(1);
+  await page.getByRole("button", { name: "下一页" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "正在读更早的" })).toHaveCount(1);
   await expect(rows(page)).toHaveCount(5); // 已有的还在
-  await expect(rows(page)).toHaveCount(10, { timeout: 8000 });
+  await expect(page.locator(".pager-text")).toContainText("第 6–10 条", { timeout: 8000 });
 });
 
 // ---- 五类 ----
@@ -512,12 +551,15 @@ test("narrow: the detail comes under the list and is brought into view; the page
   await shot(page, "requests-selected", "light", 390, "normal");
 });
 
-test("wide: the detail is on the right of the list at 1440 and under it at 1280", async ({ page, context }) => {
+test("wide: the detail is on the right of the list at 1440 and 1280 and under it at 1100", async ({ page, context }) => {
   await open(page, context, INGRESS, "normal", 1440);
   await pick(page, /429 被限流/);
   let [list, det] = await Promise.all([page.locator("table.requests").boundingBox(), detail(page).boundingBox()]);
   expect(det!.x).toBeGreaterThan(list!.x + list!.width - 1);
   await page.setViewportSize({ width: 1280, height: 900 });
+  [list, det] = await Promise.all([page.locator("table.requests").boundingBox(), detail(page).boundingBox()]);
+  expect(det!.x).toBeGreaterThan(list!.x + list!.width - 1);
+  await page.setViewportSize({ width: 1100, height: 900 });
   [list, det] = await Promise.all([page.locator("table.requests").boundingBox(), detail(page).boundingBox()]);
   expect(det!.y).toBeGreaterThan(list!.y + list!.height - 1);
 });

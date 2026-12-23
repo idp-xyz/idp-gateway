@@ -747,9 +747,17 @@ func TestChangesNewestFirstAndBounded(t *testing.T) {
 	}
 	// 控制台审计行的时间是 fixedNow（12:00），最新。
 	got := f.do(req{path: "/v1/changes", token: f.token("viewer")})
-	var out struct{ Records []map[string]any }
+	var out struct {
+		Records []map[string]any
+		Events  []map[string]any
+		Total   int
+		Until   time.Time
+	}
 	if err := json.Unmarshal(got.Body.Bytes(), &out); err != nil || len(out.Records) != 3 {
 		t.Fatalf("%v %s", err, got.Body)
+	}
+	if out.Total != 3 || !out.Until.After(fixedNow) || strings.Contains(got.Body.String(), "cut_short") {
+		t.Fatalf("total %d until %v: %s", out.Total, out.Until, got.Body)
 	}
 	if out.Records[0]["source"] != "console" || out.Records[1]["operation"] != "upsert_rule" || out.Records[2]["operation"] != "add_block" {
 		t.Fatalf("order: %v", out.Records)
@@ -757,7 +765,7 @@ func TestChangesNewestFirstAndBounded(t *testing.T) {
 	if out.Records[1]["pool"] != "ingress" || out.Records[1]["source"] != "limiter" {
 		t.Fatalf("%v", out.Records[1])
 	}
-	if last := f.limiter.calls[len(f.limiter.calls)-1]; last != "GET ingress /v1/ops/changes?limit=50" {
+	if last := f.limiter.calls[len(f.limiter.calls)-1]; last != "GET ingress /v1/ops/changes?limit=200" {
 		t.Fatalf("the limiter was asked %q", last)
 	}
 	got = f.do(req{path: "/v1/changes?limit=1", token: f.token("viewer")})
@@ -765,7 +773,19 @@ func TestChangesNewestFirstAndBounded(t *testing.T) {
 	if len(out.Records) != 1 {
 		t.Fatalf("limit: %v", out.Records)
 	}
-	for _, p := range []string{"/v1/changes?limit=201", "/v1/changes?limit=0", "/v1/changes?source=x"} {
+	// 时间段与往后续读：从地址到应答
+	got = f.do(req{path: "/v1/changes?since=2026-12-03T10:00:00Z&until=2026-12-03T11:00:00.5Z", token: f.token("viewer")})
+	_ = json.Unmarshal(got.Body.Bytes(), &out)
+	if out.Total != 1 || len(out.Records) != 1 || out.Events[0]["operation"] != "block.add" || out.Events[0]["time"] != "2026-12-03T10:00:00Z" {
+		t.Fatalf("range: %s", got.Body)
+	}
+	got = f.do(req{path: "/v1/changes?limit=1&offset=1", token: f.token("viewer")})
+	_ = json.Unmarshal(got.Body.Bytes(), &out)
+	if out.Total != 3 || len(out.Events) != 1 || out.Events[0]["operation"] != "limits.upsert_rule" {
+		t.Fatalf("offset: %s", got.Body)
+	}
+	for _, p := range []string{"/v1/changes?limit=501", "/v1/changes?limit=0", "/v1/changes?source=x", "/v1/changes?since=yesterday", "/v1/changes?until=1",
+		"/v1/changes?offset=-1", "/v1/changes?offset=x", "/v1/changes?since=2026-12-03T11:00:00Z&until=2026-12-03T10:00:00Z"} {
 		if got := f.do(req{path: p, token: f.token("viewer")}); got.Code != 400 {
 			t.Errorf("%s: %d", p, got.Code)
 		}

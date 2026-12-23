@@ -1,14 +1,18 @@
-// 调用方（ADR-0032 决策 7、工作包 4 的页面）：谁在调、调了多少、被拦下多少、正被封禁吗、离限额多远。照 docs/design/console-v2-prototype/Callers.dc.html。
-// 点列头排序：从大到小，再点一次反过来；写在地址里（sort、dir）。
+// 调用方（ADR-0032 决策 7、工作包 4 的页面）：谁在调、调了多少、被拦下多少、正被封禁吗、离限额多远。
+// 点列头排序：数量从大到小，再点一次反过来；排序、页码、时间范围、搜索词都写在地址里。
 // 数据：请求数、被拦下数、5xx 数来自 GET /v1/stats 的调用方计数（按整小时）；名字来自名单文件（names.ts，所有格子共用一次读）；
-// 封禁来自封禁表；离限额最近的桶来自限流服务的用量读口（只给每条规则最接近上限的若干个）。条件写进地址：pool、range、q、caller。
+// 封禁来自封禁表；离限额最近的桶来自限流服务的用量读口（只给每条规则最接近上限的若干个）。
 // 出站池的调用方是账户：没有名字、没有限额这一列。读不到的那一块只在它的位置上说，其余照常。
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getBlocks, getLimitUsage, getRevocations, getStats, type Block, type Failure, type LimitUsage, type StatsReport } from "../api";
-import { updateParams } from "../router";
+import { updateParams, useParam } from "../router";
 import { useCallerNames } from "../names";
+import { TRAFFIC_PRESETS, rangeParams, readRange, windowOf, type Range } from "../range";
+import { DataTable, columnsOf, type Column } from "../table/DataTable";
+import { useRange } from "../table/useRange";
+import { useTableState, type Sorts } from "../table/useTableState";
 import { lookup } from "../wording";
-import { Badge, Field, LoadError, Loading, Notice, PoolScope, Segmented, TechDetails, Time, usePoolChoice, type Ctx } from "../ui";
+import { Badge, Filters, LoadError, Loading, NoMatch, Notice, PoolScope, SearchBox, TechDetails, Time, usePoolChoice, type Ctx } from "../ui";
 import { availability, n0 } from "./overview/traffic";
 import { closestBuckets, namesLine, type Closest, type Row } from "./callers/words";
 import { Meter } from "./callers/Meter";
@@ -16,30 +20,16 @@ import { CallerDetail } from "./callers/Detail";
 import { useActions } from "./limits/actions";
 import type { Row as Stopped } from "./limits/EgressTab";
 
-type RangeId = "1h" | "24h";
-const RANGES: { id: RangeId; label: string; ms: number }[] = [
-  { id: "1h", label: "最近 1 小时", ms: 3600_000 },
-  { id: "24h", label: "最近 24 小时", ms: 24 * 3600_000 },
-];
-const rangeOf = (raw: string | null): RangeId => (raw === "1h" ? "1h" : "24h");
+const DEFAULT_RANGE = "24h";
 // 能排的列；缺省是请求数从多到少（后端给的次序）
-type SortId = "name" | "requests" | "denied" | "errors" | "limit";
-type Sort = { by: SortId; down: boolean };
-// 用掉了几成：越大离限额越近
-const usedOf = (c: Closest | undefined) => (c ? 1 - c.bucket.remaining / c.bucket.capacity : null);
-const SORTS: Record<SortId, string> = { name: "名字", requests: "请求", denied: "被拦下", errors: "后端出错", limit: "离限额最近" };
-const sortOf = (by: string | null, dir: string | null): Sort => {
-  const id = by && by in SORTS ? (by as SortId) : "requests";
-  return { by: id, down: dir ? dir === "down" : id !== "name" };
-};
+const SORTS: Sorts = { name: "up", requests: "down", denied: "down", errors: "down", limit: "down" };
 
 export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
   const [pools, pool, setPool] = usePoolChoice(ctx.pools, "any", params, "callers");
   const kind = pools.find((p) => p.name === pool)?.kind;
-  const [range, setRange] = useState<RangeId>(rangeOf(params.get("range")));
-  const [q, setQ] = useState(params.get("q") ?? "");
+  const [range, setRange] = useState(() => readRange(params, TRAFFIC_PRESETS, DEFAULT_RANGE));
+  const [q, setQ] = useParam("callers", params, "q");
   const [picked, setPicked] = useState(params.get("caller") ?? "");
-  const [sort, setSort] = useState<Sort>(sortOf(params.get("sort"), params.get("dir")));
   const names = useCallerNames();
 
   const [stats, setStats] = useState<StatsReport | null>(null);
@@ -56,7 +46,16 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   const act = useActions(() => setGateRev((n) => n + 1));
   const [stopped, setStopped] = useState<Stopped[]>([]);
 
-  const ms = RANGES.find((r) => r.id === range)!.ms;
+  const time = useRange({
+    name: "callers-range",
+    presets: TRAFFIC_PRESETS,
+    value: range,
+    onChange: (r: Range) => {
+      setRange(r);
+      updateParams("callers", rangeParams(r, DEFAULT_RANGE));
+    },
+    limits: { bounded: true },
+  });
   useEffect(() => {
     if (!pool || !kind) return;
     let alive = true;
@@ -64,9 +63,10 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
     setStatsError(null);
     setUsage(null);
     setUsageError(null);
+    const w = windowOf(range, TRAFFIC_PRESETS);
     void (async () => {
       const [s, u] = await Promise.all([
-        getStats({ pool, since: new Date(Date.now() - ms).toISOString(), callers: 50 }),
+        getStats({ pool, since: w.since?.toISOString(), until: w.until?.toISOString(), callers: 50 }),
         kind === "ingress" ? getLimitUsage(pool, 50) : null,
       ]);
       if (!alive) return;
@@ -78,7 +78,7 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
     return () => {
       alive = false;
     };
-  }, [pool, kind, ms, nonce]);
+  }, [pool, kind, range, nonce]);
   useEffect(() => {
     setBlocks(null);
     setBlocksError(null);
@@ -117,36 +117,11 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
 
   // 搜索：名字、编号、租户名、内部或外部
   const needle = q.trim().toLowerCase();
-  const found = rows.filter((r) => {
+  const found = useMemo(() => rows.filter((r) => {
     if (!needle) return true;
     const n = names.find(r.id);
-    return [r.id, n?.name, n?.tenant_name, n ? lookup("caller_kind", n.kind).text : ""].some((t) => t?.toLowerCase().includes(needle));
-  });
-  // 没有数的（离限额最近只列出最接近上限的那些）总在最后，不管哪个方向
-  const weight = (r: Row): number | string | null => {
-    switch (sort.by) {
-      case "name": return (kind === "egress" ? r.id : names.find(r.id)?.name) ?? r.id;
-      case "requests": return r.requests;
-      case "denied": return r.denied;
-      case "errors": return r.gateway_5xx;
-      case "limit": return usedOf(closest.get(r.id));
-    }
-  };
-  const shown = found
-    .map((r) => ({ r, w: weight(r) }))
-    .sort((a, b) => {
-      if (a.w === null || b.w === null) return a.w === b.w ? 0 : a.w === null ? 1 : -1;
-      const d = typeof a.w === "string" ? a.w.localeCompare(String(b.w), "zh-Hans") : a.w - Number(b.w);
-      return (sort.down ? -d : d) || b.r.requests - a.r.requests;
-    })
-    .map((x) => x.r);
-  function sortBy(by: SortId) {
-    const next = sort.by === by ? { by, down: !sort.down } : sortOf(by, null);
-    setSort(next);
-    const plain = sortOf(next.by, null).down === next.down;
-    updateParams("callers", { sort: next.by === "requests" ? undefined : next.by, dir: plain ? undefined : next.down ? "down" : "up" });
-  }
-  const head = (by: SortId, num = false) => <SortHead by={by} sort={sort} num={num} onSort={sortBy}>{by === "name" ? (kind === "egress" ? "账户" : "调用方") : SORTS[by]}</SortHead>;
+    return [r.id, r.subject, n?.name, n?.tenant_name, n ? lookup("caller_kind", n.kind).text : ""].some((t) => t?.toLowerCase().includes(needle));
+  }), [rows, needle, names.find]);
   const sel = picked ? rows.find((r) => r.id === picked) : undefined;
 
   function pick(id: string) {
@@ -156,7 +131,15 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   }
   const line = namesLine(names.state);
   const ingress = kind === "ingress";
-  const colCount = ingress ? 6 : 4;
+  const state = useTableState({ page: "callers", params, sorts: SORTS, by: "requests", resetKey: JSON.stringify([pool, q, range]) });
+  const listed = names.state.data?.status === "ok" || names.state.data?.status === "stale";
+  const nameOf = names.find;
+  const columns = useMemo(
+    () => callerColumns({ ingress, picked, listed, nameOf, blockOf, blocksKnown: blocks !== null, closest, usageKnown: usage !== null, onPick: pick }),
+    // pick 只用到 picked
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ingress, picked, listed, nameOf, blockOf, blocks !== null, closest, usage !== null],
+  );
 
   const limiterDown = ingress && (blocksError || usageError);
 
@@ -165,7 +148,7 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
     <div className="stack">
       {act.result}
       {act.dialogs}
-      <div className="req-filter">
+      <Filters label="调用方筛选" below={time.row}>
         <PoolScope
           pools={pools}
           value={pool}
@@ -175,46 +158,12 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
             updateParams("callers", { pool: v, caller: undefined });
           }}
         />
-        <Segmented
-          legend="时间范围"
-          name="callers-range"
-          value={range}
-          options={RANGES.map((r) => ({ id: r.id, label: r.label }))}
-          onChange={(v) => {
-            setRange(v);
-            updateParams("callers", { range: v === "24h" ? undefined : v });
-          }}
-        />
-        <div className="req-search">
-          <Field label="搜索">
-            <input
-              type="search"
-              value={q}
-              placeholder="名字、编号或租户"
-              maxLength={128}
-              onChange={(e) => {
-                setQ(e.target.value);
-                updateParams("callers", { q: e.target.value.trim() || undefined });
-              }}
-            />
-          </Field>
-        </div>
+        <SearchBox value={q} onChange={setQ} placeholder={ingress ? "名字、编号或租户" : "账户"} />
+        {time.picker}
         <button type="button" className="btn" onClick={() => setNonce((n) => n + 1)}>
           重新读取
         </button>
-      </div>
-
-      <p className="muted" role="status" id="names-line">
-        <Badge tone={line.tone}>{line.badge}</Badge> {line.text}
-      </p>
-      {names.state.data?.error ? <TechDetails>{names.state.data.error}</TechDetails> : null}
-
-      <p className="muted">
-        请求数、被拦下数和后端出错数按<strong>整小时</strong>统计：
-        {stats && avail?.ok ? <>范围是 <Time iso={stats.callers.from} short /> 到 <Time iso={stats.callers.to} short />，{stats.callers.changing ? "最近一个小时还没过完，数字还会变。" : "数字已经定下来。"}</> : "读到数据之后在这里写明范围。"}
-        {ingress && usage ? " 「离限额最近」只列出最接近上限的桶，没列出的调用方这一格写“—”。" : ""}
-        {kind === "egress" ? " 出站池的调用方是账户，没有名字和额度这两项；停用账户在「限流与封禁」的出站停用标签里。" : ""}
-      </p>
+      </Filters>
 
       <LoadError what="调用方的请求数" error={statsError} onRetry={() => setNonce((n) => n + 1)} />
       {limiterDown ? (
@@ -237,53 +186,39 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
         <div className={sel ? "req-split has-detail" : "req-split"}>
           <div className="stack">
             <p role="status" className="muted">
-              {shown.length} 个调用方 · 池 {pool} · {sort.by === "name" ? "按名字排" : sort.by === "limit" ? `离限额${sort.down ? "近" : "远"}的在前` : `${SORTS[sort.by]}${sort.down ? "多" : "少"}的在前`} · 查于 <Time iso={at} />
+              {n0(found.length)} 个{ingress ? "调用方" : "账户"}{needle ? `符合搜索（一共 ${n0(rows.length)} 个）` : ""}，按整小时统计：<Time iso={stats.callers.from} short /> 到 <Time iso={stats.callers.to} short />{stats.callers.changing ? "，最近一个小时还没过完，数字还会变" : ""}。查于 <Time iso={at} />
             </p>
             {rows.length === 0 && !nobody ? <p className="empty">这段时间没有调用方。</p> : null}
-            {rows.length > 0 && shown.length === 0 ? <p className="empty">没有符合搜索的调用方。</p> : null}
-            {shown.length > 0 || nobody ? (
-              <div className="panel panel-flush table-wrap">
-                <table className="callers">
-                  <caption className="sr-only">调用方。列头是按钮，点一下按那一列排</caption>
-                  <thead>
-                    <tr>
-                      {head("name")}
-                      {head("requests", true)}
-                      {head("denied", true)}
-                      {head("errors", true)}
-                      {ingress ? <th scope="col">封禁</th> : null}
-                      {ingress ? head("limit") : null}
+            {rows.length > 0 && found.length === 0 ? <NoMatch onClear={() => setQ("")}>没有符合搜索的调用方。</NoMatch> : null}
+            {found.length > 0 || (nobody && !needle) ? (
+              <div className="panel panel-flush">
+                <DataTable
+                  label={ingress ? "调用方" : "账户"}
+                  caption="调用方。列头是按钮，点一下按那一列排"
+                  className="callers"
+                  unit="个"
+                  columns={columns}
+                  data={found}
+                  rowId={(r) => r.id}
+                  state={state}
+                  rowProps={(r) => ({ className: picked === r.id ? "is-selected" : undefined })}
+                  foot={(cols) => nobody && !needle ? (
+                    <tr className="foot-row">
+                      <td>
+                        <span title="令牌里没有调用方，或判定行里没有账户">没有调用方</span>
+                        <span className="cell-sub">没有调用方的请求合在这一行{cols < 4 ? `：${n0(nobody.requests)} 个，被拦下 ${n0(nobody.denied)}` : ""}</span>
+                      </td>
+                      {cols < 4 ? <td colSpan={cols - 1} /> : (
+                        <>
+                          <td className="num">{n0(nobody.requests)}</td>
+                          <td className="num">{n0(nobody.denied)}</td>
+                          <td className="num">{n0(nobody.gateway_5xx)}</td>
+                          {cols > 4 ? <td colSpan={cols - 4} /> : null}
+                        </>
+                      )}
                     </tr>
-                  </thead>
-                  <tbody>
-                    {shown.map((r) => (
-                      <CallerRow
-                        key={r.id}
-                        row={r}
-                        ingress={ingress}
-                        selected={picked === r.id}
-                        onPick={() => pick(r.id)}
-                        block={blockOf.get(r.id)}
-                        blocksKnown={blocks !== null}
-                        closest={closest.get(r.id)}
-                        usageKnown={usage !== null}
-                        names={names}
-                      />
-                    ))}
-                    {nobody && !needle ? (
-                      <tr>
-                        <td>
-                          <span title="令牌里没有调用方，或判定行里没有账户">没有调用方</span>
-                          <span className="cell-sub">没有调用方的请求合在这一行</span>
-                        </td>
-                        <td className="num">{n0(nobody.requests)}</td>
-                        <td className="num">{n0(nobody.denied)}</td>
-                        <td className="num">{n0(nobody.gateway_5xx)}</td>
-                        {ingress ? <td colSpan={colCount - 4}>—</td> : null}
-                      </tr>
-                    ) : null}
-                  </tbody>
-                </table>
+                  ) : null}
+                />
               </div>
             ) : null}
             {stats.callers.other && stats.callers.other.requests > 0 ? (
@@ -291,7 +226,15 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
                 其余调用方共 {n0(stats.callers.other.requests)} 个请求（被拦下 {n0(stats.callers.other.denied)}）：每小时超过上限的部分并在一起，累计 {n0(stats.callers.other.merged_callers)} 个，所以不在上表里。
               </p>
             ) : null}
-            {stats.callers.truncated ? <p className="muted">调用方太多，只列出请求最多的 50 个{sort.by === "requests" ? "" : "，排序也只在这 50 个里排"}。</p> : null}
+            {stats.callers.truncated ? <p className="muted">调用方太多，只读得到请求最多的 50 个，搜索和排序也只在这 50 个里。</p> : null}
+            <div className="notes muted">
+              <p role="status" id="names-line">
+                <Badge tone={line.tone}>{line.badge}</Badge> {line.text}
+              </p>
+              {ingress && usage ? <p>「离限额最近」只列出最接近上限的桶，没列出的调用方这一格写“—”。</p> : null}
+              {kind === "egress" ? <p>出站池的调用方是账户，没有名字和额度这两项；停用账户在「限流与封禁」的出站停用标签里。</p> : null}
+            </div>
+            {names.state.data?.error ? <TechDetails>{names.state.data.error}</TechDetails> : null}
           </div>
           {sel ? (
             <CallerDetail
@@ -305,8 +248,9 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
               stopped={stopped.find((x) => x.name === sel.id)}
               canWrite={ctx.canWrite}
               act={act}
-              range={range}
+              range={rangeParams(range, "1h")}
               since={stats.callers.from}
+              until={stats.callers.to}
               onClose={() => pick(sel.id)}
             />
           ) : null}
@@ -316,72 +260,73 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   );
 }
 
-// 能排的列头：一个按钮；只有正在排的那一列有 aria-sort，箭头是给看的
-function SortHead({ by, sort, num, onSort, children }: { by: SortId; sort: Sort; num: boolean; onSort: (by: SortId) => void; children: ReactNode }) {
-  const on = sort.by === by;
-  return (
-    <th scope="col" className={num ? "num" : undefined} aria-sort={on ? (sort.down ? "descending" : "ascending") : undefined}>
-      <button type="button" className="th-sort" onClick={() => onSort(by)}>
-        {children}
-        <span aria-hidden="true" className="th-arrow">{on ? (sort.down ? "↓" : "↑") : "↕"}</span>
-      </button>
-    </th>
-  );
-}
+const col = columnsOf<Row>();
 
-function CallerRow({ row, ingress, selected, onPick, block, blocksKnown, closest, usageKnown, names }: {
-  row: Row;
+function callerColumns({ ingress, picked, listed, nameOf, blockOf, blocksKnown, closest, usageKnown, onPick }: {
   ingress: boolean;
-  selected: boolean;
-  onPick: () => void;
-  block: Block | undefined;
+  picked: string;
+  // 名单读到了：名单里没有的要标出来
+  listed: boolean;
+  nameOf: ReturnType<typeof useCallerNames>["find"];
+  blockOf: Map<string, Block>;
   blocksKnown: boolean;
-  closest: Closest | undefined;
+  closest: Map<string, Closest>;
   usageKnown: boolean;
-  names: ReturnType<typeof useCallerNames>;
-}) {
-  const n = ingress ? names.find(row.id) : undefined;
-  const listed = names.state.data?.status === "ok" || names.state.data?.status === "stale";
-  return (
-    <tr className={selected ? "is-selected" : undefined}>
-      <td>
-        <span className="req-cell">
-          <button type="button" className="req-pick" aria-pressed={selected} aria-controls={selected ? "caller-detail" : undefined} title={n ? `${n.name}（编号 ${row.id}）` : row.id} onClick={onPick}>
-            <span className={n ? "clip-fill" : "mono clip-fill"}>{n ? n.name : row.id}</span>
-          </button>
-        </span>
-        {ingress ? (
-          n ? (
-            <span className="cell-sub clip-fill" title={`${n.tenant_name} · ${lookup("caller_kind", n.kind).text}`}>
-              {n.tenant_name ? `${n.tenant_name} · ` : ""}{lookup("caller_kind", n.kind).text}
-            </span>
-          ) : listed ? (
-            <span className="cell-sub"><Badge tone="unknown">没有登记名字</Badge></span>
-          ) : null
-        ) : row.subject && row.subject !== row.id ? (
-          <span className="cell-sub clip-fill" title={`发起：${row.subject}`}>发起：{row.subject}</span>
-        ) : null}
-      </td>
-      <td className="num">{n0(row.requests)}</td>
-      <td className="num">{n0(row.denied)}</td>
-      <td className="num">{n0(row.gateway_5xx)}</td>
-      {ingress ? (
-        <td>
-          {!blocksKnown ? "—" : block ? (
-            <>
-              <Badge tone="alarm">封禁中</Badge>
-              {block.backend ? <span className="cell-sub">只封后端 {block.backend}</span> : null}
-            </>
-          ) : (
-            <span className="muted">没有</span>
-          )}
-        </td>
-      ) : null}
-      {ingress ? (
-        <td>
-          {!usageKnown ? <span className="muted" title="限流服务的用量读不到">读不到</span> : closest ? <Meter c={closest} /> : <span title="限流服务只列出最接近上限的桶，这个调用方不在里面">—</span>}
-        </td>
-      ) : null}
-    </tr>
-  );
+  onPick: (id: string) => void;
+}): Column<Row>[] {
+  return col.columns([
+    col.accessor((r) => (ingress ? nameOf(r.id)?.name : undefined) ?? r.id, {
+      id: "name",
+      header: ingress ? "调用方" : "账户",
+      cell: ({ row: { original: r } }) => {
+        const n = ingress ? nameOf(r.id) : undefined;
+        const on = picked === r.id;
+        return (
+          <>
+            <button type="button" className="req-pick" aria-pressed={on} aria-controls={on ? "caller-detail" : undefined} title={n ? `${n.name}（编号 ${r.id}）` : r.id} onClick={() => onPick(r.id)}>
+              <span className={n ? "clip-fill" : "mono clip-fill"}>{n ? n.name : r.id}</span>
+            </button>
+            {ingress ? (
+              n ? (
+                <span className="cell-sub clip-fill" title={`${n.tenant_name} · ${lookup("caller_kind", n.kind).text}`}>
+                  {n.tenant_name ? `${n.tenant_name} · ` : ""}{lookup("caller_kind", n.kind).text}
+                </span>
+              ) : listed ? (
+                <span className="cell-sub">没有登记名字</span>
+              ) : null
+            ) : r.subject && r.subject !== r.id ? (
+              <span className="cell-sub clip-fill" title={`发起：${r.subject}`}>发起：{r.subject}</span>
+            ) : null}
+          </>
+        );
+      },
+    }),
+    col.accessor("requests", { id: "requests", header: "请求", meta: { num: true }, cell: ({ row }) => n0(row.original.requests) }),
+    col.accessor("denied", { id: "denied", header: "被拦下", meta: { num: true, fold: true }, cell: ({ row }) => n0(row.original.denied) }),
+    col.accessor("gateway_5xx", { id: "errors", header: "后端出错", meta: { num: true, fold: true }, cell: ({ row }) => n0(row.original.gateway_5xx) }),
+    ...(ingress ? [
+      col.display({
+        id: "block",
+        header: "封禁",
+        meta: { fold: true },
+        cell: ({ row: { original: r } }) => {
+          const block = blockOf.get(r.id);
+          if (!blocksKnown) return "—";
+          if (!block) return <span className="muted">没有</span>;
+          return <><Badge tone="alarm">封禁中</Badge>{block.backend ? <span className="cell-sub">只封后端 {block.backend}</span> : null}</>;
+        },
+      }),
+      // 用掉了几成：越大离限额越近；没有数的排在最后
+      col.accessor((r) => { const c = closest.get(r.id); return c ? 1 - c.bucket.remaining / c.bucket.capacity : undefined; }, {
+        id: "limit",
+        header: "离限额最近",
+        meta: { fold: true, order: ["离得远的在前", "离得近的在前"] },
+        cell: ({ row: { original: r } }) => {
+          const c = closest.get(r.id);
+          if (!usageKnown) return <span className="muted" title="限流服务的用量读不到">读不到</span>;
+          return c ? <Meter c={c} /> : <span title="限流服务只列出最接近上限的桶，这个调用方不在里面">—</span>;
+        },
+      }),
+    ] : []),
+  ]);
 }

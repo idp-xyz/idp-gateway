@@ -1,12 +1,18 @@
-// 请求（ADR-0032 决策 6、工作包 2）：打开就查所选池最近的请求，能往前翻，能按结果类别筛，一个框搜；点一行，右边（窄屏时在下面）是这一条经过了什么。
+// 请求（ADR-0032 决策 6、工作包 2）：打开就查所选池最近的请求，能一页一页往前翻，能按结果类别筛，一个框搜；点一行，右边（窄屏时在下面）是这一条经过了什么。
 // 入口池与出站池是同一个页面：出站的行里是 gateway-authz 的判定（原来的「出站审计」并进了这里）。
 // 条件全在地址里（池、时间范围、结果类别、搜索词、自定义起止，以及旧书签带来的 subject、backend、decision_id、status、page_size）：
 // 改条件写一条新的历史（pushParams）并重新查，所以「后退」回到上一个条件；刷新还原；地址被别人改了页面重新挂载（router.ts）。
-import { FormEvent, useEffect, useRef, useState } from "react";
+// 翻页：读口给的是游标，只能往前接着要，所以翻过的页留在手里，往回翻不用再读；第几页也写在地址里，从别的页退回来还是那一页（刷新回到第一页）。
+import { useEffect, useMemo, useRef, useState } from "react";
 import { REQUEST_CLASSES, getRequests, getStats, type Failure, type RequestClass, type RequestRow } from "../api";
 import { getSharedPool, pushParams, updateParams } from "../router";
-import { idOf, callerCell, listItems, markOf, mergeRows, missingDayText, noLogsAtAll, pick, rowKey, type PoolKind } from "../requestwords";
-import { Badge, CopyButton, ErrorNotice, Field, LoadError, Loading, Notice, PoolScope, Segmented, Time, fmtSecond, fromLocalInput, toLocalInput, useNarrow, type Ctx } from "../ui";
+import { idOf, callerCell, listItems, markOf, missingDayText, noLogsAtAll, pick, rowKey, type ListItem, type PoolKind } from "../requestwords";
+import { Badge, Chips, CopyButton, ErrorNotice, Filters, LoadError, Loading, Notice, PoolScope, Time, fmtSecond, toLocalInput, useAtLeast, useNarrow, type Ctx } from "../ui";
+import { TRAFFIC_PRESETS, isLive, rangeParams, readRange, windowOf, type Range } from "../range";
+import { DataTable, columnsOf, type Column } from "../table/DataTable";
+import { Pager } from "../table/Pager";
+import { useRange } from "../table/useRange";
+import { PAGE_SIZES, PLAIN, type TableState } from "../table/useTableState";
 import { useCallerNames } from "../names";
 import { rowRef } from "../lookup";
 import { useActions } from "./limits/actions";
@@ -15,11 +21,9 @@ import { Elsewhere } from "./requests/Elsewhere";
 
 const MAX_RANGE_MS = 7 * 24 * 3600 * 1000;
 const MAX_Q_BYTES = 128;
-const PRESETS: { id: string; label: string; ms: number }[] = [
-  { id: "15m", label: "15 分钟", ms: 15 * 60 * 1000 },
-  { id: "1h", label: "1 小时", ms: 3600 * 1000 },
-  { id: "24h", label: "24 小时", ms: 24 * 3600 * 1000 },
-];
+const DEFAULT_RANGE = "1h";
+const DEFAULT_SIZE = 50;
+const SIZES = [...PAGE_SIZES, 200];
 const CLASS_OPTIONS: { id: RequestClass | ""; label: string }[] = [
   { id: "", label: "全部" },
   { id: "ok", label: "成功" },
@@ -38,29 +42,21 @@ const LEGACY_FILTERS = [
 
 type Cond = {
   pool: string;
-  range: string;
-  since: string;
-  until: string;
+  range: Range;
   cls: RequestClass | "";
   q: string;
   size: string;
   legacy: Record<string, string>;
 };
 
-// 直达一条请求的链接（lookup.ts 的 requestHref）里的起止是带时区的：别的时区的人打开也是同一段。页面上用本地时间。
-const toLocal = (v: string) => (/Z$/.test(v) && fromLocalInput(v) ? toLocalInput(fromLocalInput(v)!) : v);
-
 function condOf(params: URLSearchParams): Cond {
-  const range = params.get("range") ?? "1h";
   const cls = params.get("class") ?? "";
   const size = params.get("page_size") ?? params.get("limit") ?? "";
   const legacy: Record<string, string> = {};
   for (const [k] of LEGACY_FILTERS) if (params.get(k)) legacy[k] = params.get(k) ?? "";
   return {
     pool: params.get("pool") ?? "",
-    range: range === "custom" || PRESETS.some((p) => p.id === range) ? range : "1h",
-    since: toLocal(params.get("since") ?? ""),
-    until: toLocal(params.get("until") ?? ""),
+    range: readRange(params, TRAFFIC_PRESETS, DEFAULT_RANGE),
     cls: (REQUEST_CLASSES as string[]).includes(cls) ? (cls as RequestClass) : "",
     q: params.get("q") ?? "",
     size: /^\d+$/.test(size) && Number(size) >= 1 && Number(size) <= 200 ? size : "",
@@ -71,9 +67,7 @@ function condOf(params: URLSearchParams): Cond {
 function paramsOf(c: Cond): Record<string, string | undefined> {
   return {
     pool: c.pool,
-    range: c.range === "1h" ? undefined : c.range,
-    since: c.range === "custom" ? c.since : undefined,
-    until: c.range === "custom" ? c.until : undefined,
+    ...rangeParams(c.range, DEFAULT_RANGE),
     class: c.cls || undefined,
     q: c.q || undefined,
     page_size: c.size || undefined,
@@ -81,20 +75,10 @@ function paramsOf(c: Cond): Record<string, string | undefined> {
   };
 }
 
-// 查哪一段：预设是「到现在为止的最近一段」，每次查都按现在算；自定义是填的起止。出错时返回话。
-function windowOf(c: Cond): { since: Date; until: Date } | string {
-  if (c.range === "custom") {
-    const f = fromLocalInput(c.since);
-    const t = fromLocalInput(c.until);
-    if (!f || !t) return "自定义时间范围要填开始和结束";
-    if (t <= f) return "结束时间要晚于开始时间";
-    if (t.getTime() - f.getTime() > MAX_RANGE_MS) return "时间范围最多 7 天";
-    return { since: f, until: t };
-  }
-  // 预设的起点取到整分钟（向下）：类别按钮上的条数来自 /v1/stats，它的范围就是向外取整到分钟的，两边范围一样条数才是同一个数。
-  const until = new Date();
-  const from = until.getTime() - (PRESETS.find((p) => p.id === c.range)?.ms ?? 3600_000);
-  return { since: new Date(Math.floor(from / 60_000) * 60_000), until };
+// 查哪一段，写成读口要的样子；自定义的没有填全时是 null（表单上会说）。
+function askOf(r: Range): { since: Date; until: Date } | null {
+  const w = windowOf(r, TRAFFIC_PRESETS);
+  return w.since && w.until && w.since < w.until ? { since: w.since, until: w.until } : null;
 }
 
 // 地址里的参数，键排好序、去掉空的：比较两个条件是不是同一个。
@@ -108,16 +92,11 @@ const REFRESH_MS = 30_000;
 // 开着自动刷新去看了别的页再回来还是开着；重新打开控制台是关的
 let autoOn = false;
 
-type Loaded = {
-  rows: RequestRow[];
-  cursor?: string;
-  scanReached: boolean;
-  scanLines: number;
-  missing: string[];
-  since: Date;
-  until: Date;
-  at: Date;
-};
+// 一页。cursor 是接着往更早处要用的，没有就是到头了；读口一次读的日志有上限，到了上限这一页可能还没装满。
+type Sheet = { rows: RequestRow[]; cursor?: string; scanReached: boolean; scanLines: number };
+type Loaded = { sheets: Sheet[]; missing: string[]; since: Date; until: Date; at: Date };
+// 离开这一页的时候翻到了哪里：退回来（地址里有 page）照原样摆出来
+let left: { key: string; data: Loaded; sheet: number } | null = null;
 
 export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
   const names = useCallerNames();
@@ -127,8 +106,6 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   const kindHint = params.get("kind");
   const [cond, setCond] = useState<Cond>(initial);
   const [draftQ, setDraftQ] = useState(initial.q);
-  const [draftSince, setDraftSince] = useState(initial.since);
-  const [draftUntil, setDraftUntil] = useState(initial.until);
   const [formError, setFormError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
 
@@ -144,12 +121,15 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   }, [pool]);
 
   const [data, setData] = useState<Loaded | null>(null);
+  // 正在看第几页，从 1 起
+  const [sheet, setSheet] = useState(1);
+  const size = Number(cond.size) || DEFAULT_SIZE;
   const [phase, setPhase] = useState<"loading" | "more" | "idle">("loading");
   const [error, setError] = useState<Failure | null>(null);
   const [moreError, setMoreError] = useState<Failure | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const seq = useRef(0);
-  const focusFrom = useRef<number | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLElement>(null);
   // 选中的那条写在地址里（row=判定编号）：刷新、后退、发给别人都还是它。wanted 是要在读回来的行里选中的那条
   const wanted = useRef(params.get("row") ?? "");
@@ -171,9 +151,9 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   const [stale, setStale] = useState(false);
   // 选中的那条：刷新之后它不在列表里了，右边的详情也不收走
   const [kept, setKept] = useState<RequestRow | null>(null);
-  const live = auto && cond.range !== "custom";
+  const live = auto && isLive(cond.range);
   const withCondition = !!cond.q || Object.keys(cond.legacy).length > 0;
-  const countsKey = JSON.stringify([pool, cond.range, cond.since, cond.until, withCondition, nonce]);
+  const countsKey = JSON.stringify([pool, cond.range, withCondition, nonce]);
   const countsFor = useRef("");
   useEffect(() => {
     // 自动刷新的那几次不先清掉，数字原地换
@@ -184,8 +164,8 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     countsFor.current = countsKey;
     if (!pool) return;
     if (withCondition) return setCountsWhy("有搜索词或别的限定条件时，类别按钮上不显示条数");
-    const win = windowOf(cond);
-    if (typeof win === "string") return;
+    const win = askOf(cond.range);
+    if (!win) return;
     let alive = true;
     void getStats({ pool, since: win.since.toISOString(), until: win.until.toISOString() }).then((r) => {
       if (!alive || !r.ok) return;
@@ -201,7 +181,8 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [countsKey, beat]);
 
-  const key = JSON.stringify([pool, paramsOf(cond), nonce]);
+  const which = JSON.stringify([pool, paramsOf(cond)]);
+  const key = `${which}#${nonce}`;
   useEffect(() => {
     if (!pool) return;
     const mine = ++seq.current;
@@ -213,19 +194,36 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     setFresh(0);
     setStale(false);
     setMissingRow("");
-    const win = windowOf(cond);
-    if (typeof win === "string") {
-      setFormError(win);
+    const win = askOf(cond.range);
+    if (!win) {
       setPhase("idle");
+      time.commit();
       return;
     }
     setFormError(null);
+    const page = Number(new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("page"));
+    if (page > 1) {
+      const back = left?.key === which && left.sheet === page ? left : null;
+      if (back) {
+        setData(back.data);
+        setSheet(back.sheet);
+        const hit = wanted.current ? back.data.sheets[back.sheet - 1].rows.find((x) => rowRef(x) === wanted.current) : undefined;
+        if (hit) {
+          setSelected(rowKey(hit));
+          setKept(hit);
+        }
+        setPhase("idle");
+        return;
+      }
+      updateParams("requests", { page: undefined });
+    }
+    setSheet(1);
     setPhase("loading");
     void getRequests({ ...filtersOf(cond, pool), since: win.since.toISOString(), until: win.until.toISOString() }).then((r) => {
       if (mine !== seq.current) return;
       setPhase("idle");
       if (!r.ok) return setError(r);
-      setData({ rows: r.data.requests, cursor: r.data.next_cursor, scanReached: r.data.scan_limit_reached, scanLines: r.data.scanned_lines, missing: r.data.missing_days, since: win.since, until: win.until, at: new Date() });
+      setData({ sheets: [{ rows: r.data.requests, cursor: r.data.next_cursor, scanReached: r.data.scan_limit_reached, scanLines: r.data.scanned_lines }], missing: r.data.missing_days, since: win.since, until: win.until, at: new Date() });
       const hit = wanted.current ? r.data.requests.find((x) => rowRef(x) === wanted.current) : idOf(cond.q) && r.data.requests.length === 1 ? r.data.requests[0] : undefined;
       if (hit) {
         setSelected(rowKey(hit));
@@ -235,28 +233,33 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+  useEffect(() => {
+    if (data) left = { key: which, data, sheet };
+    // 只跟着读到的东西走：条件刚换、旧的还没清掉的那一次不记
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, sheet]);
 
-  // 每 30 秒读一次第一页。正在改条件、开着框、在往前翻、页面在后台时跳过这一次；读不到就留着原来的列表，写明不是最新的。
-  const now = useRef({ data, phase });
-  now.current = { data, phase };
+  // 每 30 秒读一次第一页。正在改条件、开着框、在看更早的页、页面在后台时跳过这一次；读不到就留着原来的列表，写明不是最新的。
+  const now = useRef({ data, phase, sheet });
+  now.current = { data, phase, sheet };
   const quiet = useRef(() => {});
   quiet.current = () => {
-    if (document.hidden || phase !== "idle" || draftQ.trim() !== cond.q || document.querySelector("dialog[open]")) return setPaused(true);
+    if (document.hidden || phase !== "idle" || sheet !== 1 || draftQ.trim() !== cond.q || document.querySelector("dialog[open]")) return setPaused(true);
     setPaused(false);
-    const win = windowOf(cond);
-    if (!pool || typeof win === "string") return;
+    const win = askOf(cond.range);
+    if (!pool || !win) return;
     const mine = seq.current;
     void getRequests({ ...filtersOf(cond, pool), since: win.since.toISOString(), until: win.until.toISOString() }).then((r) => {
       // 等应答的时候人换了条件，或者点了往前翻：这一次不要了
-      if (mine !== seq.current || now.current.phase !== "idle") return;
+      if (mine !== seq.current || now.current.phase !== "idle" || now.current.sheet !== 1) return;
       setStale(!r.ok);
       if (!r.ok) return;
       const d = now.current.data;
-      const m = mergeRows(d?.rows ?? [], r.data.requests, !!r.data.next_cursor);
-      const page = { rows: m.rows, since: win.since, until: win.until, at: new Date(), cursor: r.data.next_cursor, scanReached: r.data.scan_limit_reached, scanLines: r.data.scanned_lines, missing: r.data.missing_days };
+      const had = new Set(d?.sheets[0].rows.map(rowKey));
       setError(null);
-      setFresh(d ? m.fresh : 0);
-      setData(m.replaced || !d ? page : { ...page, cursor: d.cursor, scanReached: d.scanReached, scanLines: d.scanLines });
+      setFresh(d ? r.data.requests.filter((x) => !had.has(rowKey(x))).length : 0);
+      // 第一页换了，手里更早的那几页接不上了：不要了，再翻的时候重新读
+      setData({ sheets: [{ rows: r.data.requests, cursor: r.data.next_cursor, scanReached: r.data.scan_limit_reached, scanLines: r.data.scanned_lines }], missing: r.data.missing_days, since: win.since, until: win.until, at: new Date() });
       setBeat((n) => n + 1);
     });
   };
@@ -266,42 +269,65 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     const t = window.setInterval(() => quiet.current(), REFRESH_MS);
     return () => window.clearInterval(t);
   }, [live, key]);
+  useEffect(() => {
+    if (sheet === 1) setPaused(false);
+  }, [sheet]);
 
-  // 往前翻：游标接着上一页，条件不变；加载的接在后面（后端保证不丢不重）。
-  async function more() {
-    if (!data?.cursor || phase !== "idle") return;
+  function show(n: number) {
+    setSheet(n);
+    setMoreError(null);
+    setFresh(0);
+    setSelected(null);
+    setKept(null);
+    setMissingRow("");
+    wanted.current = "";
+    updateParams("requests", { page: n > 1 ? String(n) : undefined, row: undefined });
+    // 翻页条在下面：翻过去之后从这一页的头开始看
+    if (listRef.current && listRef.current.getBoundingClientRect().top < 0) listRef.current.scrollIntoView({ block: "start" });
+  }
+  // 翻到第 n 页：手里有就直接摆，没有就接着上一页的游标要（条件不变，后端保证不丢不重）。
+  async function go(n: number) {
+    if (!data || phase !== "idle") return;
+    if (n <= data.sheets.length) return show(n);
+    const cursor = data.sheets.at(-1)?.cursor;
+    if (!cursor) return;
     const mine = seq.current;
     setPhase("more");
     setMoreError(null);
-    const r = await getRequests({ ...filtersOf(cond, pool), cursor: data.cursor });
+    const r = await getRequests({ ...filtersOf(cond, pool), cursor });
     if (mine !== seq.current) return;
     setPhase("idle");
     if (!r.ok) return setMoreError(r);
-    focusFrom.current = data.rows.length;
-    setData({ ...data, rows: [...data.rows, ...r.data.requests], cursor: r.data.next_cursor, scanReached: r.data.scan_limit_reached, scanLines: r.data.scanned_lines, missing: r.data.missing_days });
+    setData({ ...data, sheets: [...data.sheets, { rows: r.data.requests, cursor: r.data.next_cursor, scanReached: r.data.scan_limit_reached, scanLines: r.data.scanned_lines }], missing: r.data.missing_days });
+    show(n);
   }
-  // 接上之后把焦点放到新加载的第一行，键盘和读屏的人不会停在一个消失了的按钮上。
-  useEffect(() => {
-    if (focusFrom.current === null) return;
-    document.querySelector<HTMLElement>(`[data-row-index="${focusFrom.current}"] .req-pick`)?.focus();
-    focusFrom.current = null;
-  }, [data?.rows.length]);
+  // 这一页还没装满（日志太多，读口读到上限就停了）：接着读，填在这一页里，只要还差的那几条。
+  async function fill() {
+    const last = data?.sheets.at(-1);
+    if (!data || !last?.cursor || phase !== "idle") return;
+    const mine = seq.current;
+    setPhase("more");
+    setMoreError(null);
+    const r = await getRequests({ ...filtersOf(cond, pool), page_size: Math.max(1, size - last.rows.length), cursor: last.cursor });
+    if (mine !== seq.current) return;
+    setPhase("idle");
+    if (!r.ok) return setMoreError(r);
+    setData({ ...data, sheets: [...data.sheets.slice(0, -1), { rows: [...last.rows, ...r.data.requests], cursor: r.data.next_cursor, scanReached: r.data.scan_limit_reached, scanLines: last.scanLines + r.data.scanned_lines }], missing: r.data.missing_days });
+  }
 
   // 改条件：和现在的一样就只是重新查；否则写一条新的历史、换条件、重新查。
   function apply(patch: Partial<Cond>) {
-    const next: Cond = { ...cond, pool, q: draftQ.trim(), since: draftSince, until: draftUntil, ...patch };
+    const next: Cond = { ...cond, pool, q: draftQ.trim(), ...patch };
     if (new TextEncoder().encode(next.q).length > MAX_Q_BYTES) return setFormError("搜索词最长 128 个字节（大约 40 个汉字）");
     if (/[\u0000-\u001f\u007f]/.test(next.q)) return setFormError("搜索词里不能有控制字符");
-    if (next.range === "custom") {
-      const bad = windowOf(next);
-      if (typeof bad === "string") return setFormError(bad);
-    }
     setFormError(null);
     setDraftQ(next.q);
     const nextParams = paramsOf(next);
     const current = Object.fromEntries(new URLSearchParams(window.location.hash.split("?")[1] ?? ""));
-    delete current.row; // 选中了哪一条不算条件
+    delete current.row; // 选中了哪一条、在第几页，不算条件
+    delete current.page;
     if (canon(nextParams) === canon(current)) {
+      updateParams("requests", { page: undefined });
       setNonce((n) => n + 1);
       return;
     }
@@ -310,16 +336,11 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     setCond(next);
   }
 
-  function pickRange(id: string) {
-    if (id === "custom") {
-      const now = new Date();
-      const until = draftUntil || toLocalInput(now);
-      const since = draftSince || toLocalInput(new Date(now.getTime() - 3600_000));
-      setDraftUntil(until);
-      setDraftSince(since);
-      return apply({ range: "custom", since, until });
-    }
-    apply({ range: id });
+  const time = useRange({ name: "range", presets: TRAFFIC_PRESETS, value: cond.range, onChange: (range) => apply({ range }), limits: { bounded: true }, own: false });
+  // 整张表单一起提交：搜索词和自定义的起止都按现在填的算
+  function submit() {
+    const range = time.commit();
+    if (range) apply({ range });
   }
 
   function select(row: RequestRow) {
@@ -331,15 +352,52 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     wanted.current = on ? rowRef(row) : "";
     updateParams("requests", { row: wanted.current || undefined });
     // 窄屏时详情在列表下面：选中后让它进到视野里（宽屏时它在右边，一直在）
-    if (on && !window.matchMedia("(min-width: 90rem)").matches) window.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: "nearest" }));
+    if (on && !window.matchMedia("(min-width: 80rem)").matches) window.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: "nearest" }));
   }
 
-  const selectedRow = selected ? (data?.rows.find((r) => rowKey(r) === selected) ?? kept) : null;
+  const page = data?.sheets[sheet - 1];
+  const last = data?.sheets.at(-1);
+  // 看的是手里最后一页，它后面还有没有
+  const atEnd = !!data && sheet === data.sheets.length && !last?.cursor;
+  const selectedRow = selected ? (page?.rows.find((r) => rowKey(r) === selected) ?? kept) : null;
   const id = idOf(cond.q);
   const legacyActive = LEGACY_FILTERS.filter(([k]) => cond.legacy[k]);
-  const items = data ? listItems(data.rows, data.missing, !data.cursor) : [];
-  const noLogs = data ? data.rows.length === 0 && noLogsAtAll(data.since, data.until, data.missing) : false;
-  const unfinished = !!data && data.scanReached && !!data.cursor;
+  const noLogs = data && page ? page.rows.length === 0 && noLogsAtAll(data.since, data.until, data.missing) : false;
+  const unfinished = !!page && page.scanReached && !!page.cursor && page.rows.length < size;
+  // 分日的小标题、没有日志的那几天：插在哪一行之前；都没有行可插的放在最后。上一页说过的缺口不再说一遍。
+  const marks = useMemo(() => {
+    const before = new Map<string, Mark[]>();
+    let waiting: Mark[] = [];
+    const top = sheet > 1 ? data?.sheets[sheet - 2].rows.at(-1)?.at : undefined;
+    const missing = (data?.missing ?? []).filter((d) => !top || Date.parse(`${d}T00:00:00Z`) < Date.parse(top));
+    for (const it of listItems(page?.rows ?? [], missing, atEnd)) {
+      if (it.kind !== "row") waiting.push(it);
+      else if (waiting.length > 0) {
+        before.set(rowKey(it.row), waiting);
+        waiting = [];
+      }
+    }
+    return { before, after: waiting };
+  }, [data, page, sheet, atEnd]);
+
+  const wide = useAtLeast(120);
+  const huge = useAtLeast(150);
+  const nameOf = names.find;
+  const columns = useMemo(
+    () => requestColumns({ narrow, wide, huge, kind: poolKind, nameOf, selected, onPick: (row) => pickRow.current(row) }),
+    [narrow, wide, huge, poolKind, nameOf, selected],
+  );
+  const pickRow = useRef(select);
+  pickRow.current = select;
+  // 次序是读口定的（新的在前），不能排；每页几条是查询的条件
+  const tableState: TableState = { ...PLAIN, size };
+  const from = (data?.sheets.slice(0, sheet - 1).reduce((n, x) => n + x.rows.length, 0) ?? 0) + 1;
+  const to = from + (page?.rows.length ?? 0) - 1;
+  // 一共几条：翻到头了就是数出来的；没到头用类别按钮上的那个数（没有就不写）
+  const total = last && !last.cursor ? data!.sheets.reduce((n, x) => n + x.rows.length, 0) : undefined;
+  const about = total === undefined && counts ? Math.max(counts.n[cond.cls] ?? 0, to) : undefined;
+  const span = `第 ${from.toLocaleString("en-US")}–${to.toLocaleString("en-US")} 条`;
+  const pagerText = total !== undefined ? `${span}，共 ${total.toLocaleString("en-US")} 条` : about !== undefined ? `${span}，共${counts?.approx ? "约" : ""} ${about.toLocaleString("en-US")} 条` : span;
 
   if (ctx.pools && list.length === 0) return <p className="empty">池清单是空的，没有可查的池。</p>;
 
@@ -347,63 +405,34 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
     <div className="stack">
       {act.result}
       {act.dialogs}
-      <form
-        onSubmit={(e: FormEvent) => {
-          e.preventDefault();
-          apply({});
-        }}
-        className="panel"
-        aria-label="请求筛选"
+      <Filters
+        label="请求筛选"
+        onSubmit={submit}
+        below={<>{time.row}{formError ? <ErrorNotice error={formError} /> : null}</>}
       >
-        <div className="req-filter">
-          <PoolScope pools={list} value={pool} onChange={(v) => apply({ pool: v })} />
-          <div className="field req-search">
-            <div className="field-head">
-              <label className="field-label" htmlFor="req-q">搜索</label>
-              <span className="hint" id="req-q-hint">不分大小写，按回车查询</span>
-            </div>
-            <input
-              id="req-q"
-              type="search"
-              value={draftQ}
-              maxLength={128}
-              placeholder="调用方、租户、路径、后端、判定编号、账户、操作、trace id"
-              aria-describedby="req-q-hint"
-              onChange={(e) => setDraftQ(e.target.value)}
-            />
+        <PoolScope pools={list} value={pool} onChange={(v) => apply({ pool: v })} />
+        <div className="field filters-search">
+          <div className="field-head">
+            <label className="field-label" htmlFor="req-q">搜索</label>
+            <span className="hint" id="req-q-hint">不分大小写，按回车查询</span>
           </div>
-          <Segmented
-            legend="时间范围"
-            name="range"
-            value={cond.range}
-            onChange={pickRange}
-            options={[...PRESETS.map((p) => ({ id: p.id, label: p.label })), { id: "custom", label: "自定义" }]}
+          <input
+            id="req-q"
+            type="search"
+            value={draftQ}
+            maxLength={128}
+            placeholder="调用方、租户、路径、后端、判定编号、账户、操作、trace id"
+            aria-describedby="req-q-hint"
+            onChange={(e) => setDraftQ(e.target.value)}
           />
-          <button type="submit" className="btn btn-primary" disabled={!pool}>
-            {phase === "loading" ? "查询中…" : "查询"}
-          </button>
         </div>
-        {cond.range === "custom" ? (
-          <div className="form-grid section-gap">
-            <Field label="开始（本地时间）">
-              <input type="datetime-local" value={draftSince} onChange={(e) => setDraftSince(e.target.value)} required />
-            </Field>
-            <Field label="结束（本地时间）" hint="最长 7 天">
-              <input type="datetime-local" value={draftUntil} onChange={(e) => setDraftUntil(e.target.value)} required />
-            </Field>
-          </div>
-        ) : null}
-        {formError ? <div className="section-gap"><ErrorNotice error={formError} /></div> : null}
-      </form>
+        {time.picker}
+        <button type="submit" className="btn btn-primary" disabled={!pool}>
+          {phase === "loading" ? "查询中…" : "查询"}
+        </button>
+      </Filters>
 
-      <div className="chips" role="group" aria-label="结果类别">
-        {CLASS_OPTIONS.map((o) => (
-          <button key={o.id || "all"} type="button" className="chip" aria-pressed={cond.cls === o.id} aria-describedby={counts ? `chip-count-${o.id || "all"}` : undefined} onClick={() => apply({ cls: o.id })}>
-            {o.label}
-            {counts ? <span className="chip-count" id={`chip-count-${o.id || "all"}`} aria-hidden="true" data-count={o.id || "all"}>{counts.approx ? "约 " : ""}{(counts.n[o.id] ?? 0).toLocaleString("en-US")}</span> : null}
-          </button>
-        ))}
-      </div>
+      <Chips label="结果类别" id="chip" value={cond.cls} approx={counts?.approx} onChange={(cls) => apply({ cls })} options={CLASS_OPTIONS.map((o) => ({ ...o, count: counts ? counts.n[o.id] ?? 0 : undefined }))} />
       {countsWhy ? <p className="muted chips-note" data-counts="hidden">{countsWhy}。</p> : null}
 
       {legacyActive.length > 0 ? (
@@ -432,17 +461,17 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
       {data ? (
         <>
           <div className="row req-status muted">
-            <span role="status">{noLogs ? "这段时间没有日志。" : `新的在前 · 已显示 ${data.rows.length} 条 · 池 ${pool} · 点一行看它经过了什么`}{fresh > 0 ? `。刚才又来了 ${fresh} 条` : ""}{stale ? "。刚才那次自动刷新没有读到，下面不是最新的" : ""}</span>
-            {noLogs ? null : <span>查于 <Time iso={data.at.toISOString()} />{live && paused ? "（正在操作，暂停刷新）" : ""}</span>}
-            {cond.range === "custom" ? null : (
+            <span role="status">{noLogs ? "这段时间没有日志。" : `新的在前 · ${sheet > 1 ? `第 ${sheet} 页，` : ""}已显示 ${page?.rows.length ?? 0} 条 · 池 ${pool} · 点一行看它经过了什么`}{fresh > 0 ? `。刚才又来了 ${fresh} 条` : ""}{stale ? "。刚才那次自动刷新没有读到，下面不是最新的" : ""}</span>
+            {noLogs ? null : <span>查于 <Time iso={data.at.toISOString()} />{live && sheet > 1 ? "（在看更早的，回到第 1 页才自动刷新）" : live && paused ? "（正在操作，暂停刷新）" : ""}</span>}
+            {!isLive(cond.range) ? null : (
               <label className="check">
                 <input type="checkbox" checked={auto} onChange={(e) => { autoOn = e.target.checked; setAuto(autoOn); }} /> 每 30 秒自动刷新
               </label>
             )}
           </div>
-          {data.rows.length === 0 && !unfinished && id ? <Elsewhere key={id} id={id} pools={list} /> : null}
+          {page && page.rows.length === 0 && !unfinished && id ? <Elsewhere key={id} id={id} pools={list} /> : null}
           {missingRow ? (
-            <Notice tone="unknown" action={<button type="button" className="btn btn-sm" onClick={() => { const now = new Date(); apply({ q: missingRow, cls: "", legacy: {}, range: "custom", since: toLocalInput(new Date(now.getTime() - MAX_RANGE_MS + 60_000)), until: toLocalInput(new Date(now.getTime() + 60_000)) }); }}>在 7 天里找它</button>}>
+            <Notice tone="unknown" action={<button type="button" className="btn btn-sm" onClick={() => { const now = new Date(); apply({ q: missingRow, cls: "", legacy: {}, range: { id: "custom", from: toLocalInput(new Date(now.getTime() - MAX_RANGE_MS + 60_000)), to: toLocalInput(new Date(now.getTime() + 60_000)) } }); }}>在 7 天里找它</button>}>
               地址里指的那条请求（<span className="mono">{missingRow}</span>）不在下面列出的这些里。
             </Notice>
           ) : null}
@@ -457,63 +486,55 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
           ) : (
             <div className={selectedRow ? "req-split has-detail" : "req-split"}>
               <div className="stack">
-                {data.rows.length === 0 && !unfinished ? (
+                {page && page.rows.length === 0 && !unfinished ? (
                   <>
                     <p className="empty">没有符合条件的请求。</p>
-                    {!id && (cond.range === "15m" || cond.range === "1h") ? <div className="row"><button type="button" className="btn" onClick={() => apply({ range: "24h" })}>看最近 24 小时的</button></div> : null}
+                    {!id && (cond.range.id === "15m" || cond.range.id === "1h") ? <div className="row"><button type="button" className="btn" onClick={() => apply({ range: { id: "24h", from: "", to: "" } })}>看最近 24 小时的</button></div> : null}
                     {data.missing.map((d) => <Notice key={d} tone="warn">{missingDayText(d)}</Notice>)}
                   </>
                 ) : null}
-                {data.rows.length > 0 ? (
-                  <div className="panel panel-flush table-wrap">
-                    <table className={narrow ? "requests is-narrow" : "requests"}>
-                      <caption className="sr-only">请求，新的在前</caption>
-                      <colgroup>
-                        {narrow ? null : <col className="c-time" />}
-                        <col className="c-request" />
-                        <col className="c-result" />
-                        {narrow ? null : <><col className="c-caller" /><col className="c-dur" /></>}
-                      </colgroup>
-                      <thead>
-                        <tr>
-                          {narrow ? null : <th scope="col">时间</th>}
-                          <th scope="col">请求</th>
-                          <th scope="col">结果</th>
-                          {narrow ? null : <><th scope="col">调用方</th><th scope="col" className="num">耗时</th></>}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {items.map((it) =>
-                          it.kind === "day" ? (
-                            <tr key={it.key} className="day-row"><td colSpan={narrow ? 2 : 5}>{it.label}</td></tr>
-                          ) : it.kind === "missing" ? (
-                            <tr key={it.key} className="missing-row">
-                              <td colSpan={narrow ? 2 : 5}><span aria-hidden="true">! </span>{missingDayText(it.day)}</td>
-                            </tr>
-                          ) : (
-                            <Row key={it.key} narrow={narrow} row={it.row} index={it.index} kind={poolKind} selected={selected === rowKey(it.row)} onPick={() => select(it.row)} names={names} />
-                          ),
-                        )}
-                      </tbody>
-                    </table>
+                {page && page.rows.length > 0 ? (
+                  <div className={phase === "more" ? "panel panel-flush is-old" : "panel panel-flush"} aria-busy={phase === "more" || undefined}>
+                    <DataTable
+                      label="请求"
+                      caption="请求，新的在前"
+                      className="requests"
+                      columns={columns}
+                      data={page.rows}
+                      rowId={rowKey}
+                      state={tableState}
+                      rowProps={(row, i) => ({ className: selected === rowKey(row) ? "is-selected" : undefined, "data-row-index": from - 1 + i })}
+                      before={(row, _prev, cols) => <MarkRows marks={marks.before.get(rowKey(row))} cols={cols} />}
+                      foot={(cols) => <MarkRows marks={marks.after} cols={cols} />}
+                      pager={data.sheets.length > 1 || last?.cursor || page.rows.length > SIZES[0] ? (
+                        <Pager
+                          label="请求"
+                          text={pagerText}
+                          page={sheet}
+                          pages={data.sheets.length}
+                          more={!!last?.cursor && !unfinished}
+                          busy={phase !== "idle"}
+                          size={size}
+                          sizes={SIZES}
+                          onPage={(n) => void go(n)}
+                          onSize={(n) => apply({ size: n === DEFAULT_SIZE ? "" : String(n) })}
+                        />
+                      ) : null}
+                    />
                   </div>
                 ) : null}
 
-                {phase === "more" ? <Loading label="正在加载更早的" lines={2} /> : null}
-                <LoadError what="更早的请求" error={moreError} onRetry={() => void more()} />
-                {unfinished ? (
+                {phase === "more" ? <p className="muted" role="status">正在读更早的…</p> : null}
+                <LoadError what="更早的请求" error={moreError} onRetry={() => void (unfinished ? fill() : go((data?.sheets.length ?? 0) + 1))} />
+                {unfinished && page ? (
                   <Notice
                     tone="warn"
-                    action={<button type="button" className="btn btn-sm" disabled={phase !== "idle"} onClick={() => void more()}>继续查</button>}
+                    action={<button type="button" className="btn btn-sm" disabled={phase !== "idle"} onClick={() => void fill()}>继续查</button>}
                   >
-                    这一次只查了一部分日志（{data.scanLines.toLocaleString("en-US")} 行），还没查完。
-                    {data.rows.length === 0 ? "查过的这一部分里还没找到符合条件的，不代表后面没有。" : ""}
+                    这一次只查了一部分日志（{page.scanLines.toLocaleString("en-US")} 行），还没查完。
+                    {page.rows.length === 0 ? "查过的这一部分里还没找到符合条件的，不代表后面没有。" : ""}
                   </Notice>
-                ) : data.cursor ? (
-                  <div className="row">
-                    <button type="button" className="btn" disabled={phase !== "idle"} onClick={() => void more()}>继续加载更早的</button>
-                  </div>
-                ) : data.rows.length > 0 ? (
+                ) : atEnd && page && page.rows.length > 0 ? (
                   <p className="muted">已经到这段时间的开头。</p>
                 ) : null}
               </div>
@@ -526,43 +547,108 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   );
 }
 
-function Row({ row, index, kind, selected, onPick, names, narrow }: { narrow: boolean; row: RequestRow; index: number; kind: PoolKind; selected: boolean; onPick: () => void; names: ReturnType<typeof useCallerNames> }) {
-  const mark = markOf(row, kind);
-  const caller = callerCell(row, kind);
-  // 名单里有就写名字，编号放进 title；出站池的是账户，不查
-  const named = kind === "ingress" ? names.find(caller.main) : undefined;
-  const method = row.gateway?.method;
-  const path = row.gateway?.path ?? "";
-  const who = named ? named.name : caller.main || "—";
-  const took = row.duration_ms !== null && row.duration_ms !== undefined ? `${row.duration_ms.toLocaleString("en-US")} ms` : "—";
-  const when = <time dateTime={row.at} title={row.at}>{fmtSecond(row.at)}</time>;
+type Mark = Exclude<ListItem, { kind: "row" }>;
+function MarkRows({ marks, cols }: { marks: Mark[] | undefined; cols: number }) {
   return (
-    <tr className={selected ? "is-selected" : undefined} data-row-index={index}>
-      {narrow ? null : <td className="nw">{when}</td>}
-      <td>
-        <span className="req-cell">
-          <button type="button" className="req-pick" aria-pressed={selected} aria-controls={selected ? "request-detail" : undefined} title={path || undefined} onClick={onPick}>
-            <span className="mono req-method">{method || "—"}</span>
-            {path ? <span className="mono req-path">{path}</span> : <span className="req-path muted">只有判定行{pick(row, "route") ? ` · ${pick(row, "route")}` : ""}</span>}
-          </button>
-          {path && !narrow ? <CopyButton value={path} label="路径" /> : null}
-        </span>
-        {narrow ? <span className="cell-sub clip-fill req-more">{when} · {who} · {took}</span> : null}
-      </td>
-      <td>
-        <Badge tone={mark.tone}>{mark.text}</Badge>
-        {mark.unlisted ? (
-          <span className="cell-sub unlisted-line" title={`对照表里没有这个码：${mark.unlisted}`}>
-            <span className="badge tone-warn"><span aria-hidden="true">!</span> 未收录</span>
-            <span className="mono clip-fill">{mark.unlisted}</span>
-          </span>
-        ) : null}
-      </td>
-      {narrow ? null : <td>
-        <span className="clip-fill" title={named ? `${named.name}（编号 ${caller.main}）` : caller.main || undefined}>{who}</span>
-        {caller.sub ? <span className="cell-sub clip-fill" title={caller.sub}>{caller.sub}</span> : null}
-      </td>}
-      {narrow ? null : <td className="num">{took}</td>}
-    </tr>
+    <>
+      {marks?.map((m) => m.kind === "day" ? (
+        <tr key={m.key} className="day-row"><td colSpan={cols}>{m.label}</td></tr>
+      ) : (
+        <tr key={m.key} className="missing-row"><td colSpan={cols}><span aria-hidden="true">! </span>{missingDayText(m.day)}</td></tr>
+      ))}
+    </>
   );
+}
+
+const col = columnsOf<RequestRow>();
+
+// 窄屏两列：时间、调用方、耗时并成请求下面的一行小字；很宽的屏上路径用不完：1920 起多给后端（出站是操作）和路由，2400 起再多给判定编号。
+function requestColumns({ narrow, wide, huge, kind, nameOf, selected, onPick }: { narrow: boolean; wide: boolean; huge: boolean; kind: PoolKind; nameOf: ReturnType<typeof useCallerNames>["find"]; selected: string | null; onPick: (row: RequestRow) => void }): Column<RequestRow>[] {
+  const when = (row: RequestRow) => <time dateTime={row.at} title={row.at}>{fmtSecond(row.at)}</time>;
+  const took = (row: RequestRow) => (row.duration_ms !== null && row.duration_ms !== undefined ? `${row.duration_ms.toLocaleString("en-US")} ms` : "—");
+  // 名单里有就写名字，编号放进 title；出站池的是账户，不查
+  const who = (row: RequestRow) => {
+    const caller = callerCell(row, kind);
+    const named = kind === "ingress" ? nameOf(caller.main) : undefined;
+    return { ...caller, named, text: named ? named.name : caller.main || "—" };
+  };
+  const plain = (id: string, header: string, cls: string, text: (row: RequestRow) => string) =>
+    col.display({ id, header, meta: { col: cls }, cell: ({ row: { original: r } }) => <span className="clip-fill" title={text(r) || undefined}>{text(r) || "—"}</span> });
+  const request = col.display({
+    id: "request",
+    header: "请求",
+    meta: { col: "c-request" },
+    cell: ({ row: { original: row } }) => {
+      const on = selected === rowKey(row);
+      const method = row.gateway?.method;
+      const path = row.gateway?.path ?? "";
+      return (
+        <>
+          <span className="req-cell">
+            <button type="button" className="req-pick" aria-pressed={on} aria-controls={on ? "request-detail" : undefined} title={path || undefined} onClick={() => onPick(row)}>
+              <span className="mono req-method">{method || "—"}</span>
+              {path ? <span className="mono req-path">{path}</span> : <span className="req-path muted">只有判定行{pick(row, "route") ? ` · ${pick(row, "route")}` : ""}</span>}
+            </button>
+            {path && !narrow ? <CopyButton value={path} label="路径" /> : null}
+          </span>
+          {narrow ? <span className="cell-sub clip-fill req-more">{when(row)} · {who(row).text} · {took(row)}</span> : null}
+        </>
+      );
+    },
+  });
+  const result = col.display({
+    id: "result",
+    header: "结果",
+    meta: { col: "c-result" },
+    cell: ({ row: { original: row } }) => {
+      const mark = markOf(row, kind);
+      return (
+        <>
+          <Badge tone={mark.tone}>{mark.text}</Badge>
+          {mark.unlisted ? (
+            <span className="cell-sub unlisted-line" title={`对照表里没有这个码：${mark.unlisted}`}>
+              <span className="badge tone-warn"><span aria-hidden="true">!</span> 未收录</span>
+              <span className="mono clip-fill">{mark.unlisted}</span>
+            </span>
+          ) : null}
+        </>
+      );
+    },
+  });
+  if (narrow) return col.columns([request, result]);
+  return col.columns([
+    col.display({ id: "at", header: "时间", meta: { col: "c-time", className: "nw" }, cell: ({ row }) => when(row.original) }),
+    request,
+    result,
+    ...(wide ? [
+      kind === "egress" ? plain("operation", "操作", "c-backend", (r) => pick(r, "operation_id")) : plain("backend", "后端", "c-backend", (r) => pick(r, "backend")),
+      plain("route", "路由", "c-route", (r) => pick(r, "route")),
+    ] : []),
+    ...(huge ? [col.display({
+      id: "decision",
+      header: "判定编号",
+      meta: { col: "c-decision" },
+      cell: ({ row: { original: r } }) => {
+        const id = pick(r, "decision_id");
+        return id ? <span className="req-cell"><span className="mono clip-fill" title={id}>{id}</span><CopyButton value={id} label="判定编号" /></span> : "—";
+      },
+    })] : []),
+    col.display({
+      id: "caller",
+      header: kind === "egress" ? "账户" : "调用方",
+      meta: { col: "c-caller" },
+      cell: ({ row: { original: row } }) => {
+        const c = who(row);
+        // 操作已经自成一列时，账户下面不再写一遍
+        const sub = wide && kind === "egress" ? "" : c.sub;
+        return (
+          <>
+            <span className="clip-fill" title={c.named ? `${c.named.name}（编号 ${c.main}）` : c.main || undefined}>{c.text}</span>
+            {sub ? <span className="cell-sub clip-fill" title={sub}>{sub}</span> : null}
+          </>
+        );
+      },
+    }),
+    col.display({ id: "took", header: "耗时", meta: { col: "c-dur", num: true }, cell: ({ row }) => took(row.original) }),
+  ]);
 }

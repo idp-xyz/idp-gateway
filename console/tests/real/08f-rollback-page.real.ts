@@ -58,7 +58,7 @@ test("an operator rolls back through the page: the difference comes from the rea
   await waitContent(page, "changes");
   const event = page.locator('.event[data-operation="pool.rollback"]', { hasText: REASON_TEXT });
   await expect(event).toContainText("把池回滚到了发布 #2（发布历史里新的一条是 #4）");
-  await expect(event).toContainText(`理由：${REASON_TEXT}`);
+  await expect(event.locator("td", { hasText: REASON_TEXT })).toHaveCount(1); // 理由自成一列
   await expect(event).toContainText("已生效");
   await expectClean(s);
 });

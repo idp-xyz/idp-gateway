@@ -12,6 +12,10 @@ const VIEWS = [
   { id: "overview", hash: "/overview", action: "立即刷新", size: [390, 844], scenario: "lull" },
   { id: "limits-blocks", hash: "/limits?pool=ingress&tab=blocks", action: "tab:额度规则", size: [1280, 720], scenario: "normal" },
   { id: "requests", hash: "/requests?pool=ingress", action: "row:", size: [1280, 720], scenario: "normal" },
+  // 行很多的表：翻一页要快，后读到的（下一批记录、名单、离限额最近）不把表往下推
+  { id: "changes", hash: "/changes", action: "下一页", size: [1440, 900], scenario: "many" },
+  { id: "callers", hash: "/callers?pool=ingress", action: "下一页", size: [1440, 900], scenario: "many" },
+  { id: "limits-blocks", hash: "/limits?pool=ingress&tab=blocks", action: "下一页", size: [390, 844], scenario: "many" },
 ] as const;
 for (const { id, hash, action, size: [width, height], scenario } of VIEWS) {
   test(`web vitals on ${id}, ${width} wide, ${scenario}`, async ({ page, context }) => {

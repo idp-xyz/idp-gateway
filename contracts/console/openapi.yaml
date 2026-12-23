@@ -488,14 +488,35 @@ paths:
         on its own (a refused or failed change, or an egress revoke or ban); a
         limiter row with no partner is an event with via_console false (not
         changed through the console, for example a limits file replaced by an
-        install script). Events whose other row could lie outside the part of
-        the files that was read are left out. With source=console no limiter is
-        asked and events carry the console row only.
+        install script). With source=console no limiter is asked and events
+        carry the console row only.
+
+
+        Range and paging. since and until pick events by their time, in
+        [since, until), after the rows have been merged, so an edge of the range
+        never cuts one change in half. total is how many events the range has;
+        events is limit of them from offset on. To read further back, pass
+        offset as the number of events already held and until as the answer's
+        until: the files are append-only, so changes made in between do not move
+        the older ones.
+
+
+        Bounded. However the range is set, the last 4000 rows of the console's
+        audit are read and the last 200 of each limiter (the most its admin API
+        gives). When a source had more and the range reaches that far, cut_short
+        names it and the instant before which its rows were not read: a change
+        made through the console is then still an event, without before and
+        after; a limiter row whose console row may be among the unread ones is
+        left out, because it cannot be said whether it was made through the
+        console.
 
       parameters:
         - {in: query, name: pool, schema: {type: string}, description: "Only records of this pool"}
         - {in: query, name: source, schema: {type: string, enum: [console, limiter]}}
-        - {$ref: "#/components/parameters/limit"}
+        - {in: query, name: since, description: "Only events at or after this instant. No limit when absent.", schema: {type: string, format: date-time}}
+        - {in: query, name: until, description: "Only events before this instant. No limit when absent.", schema: {type: string, format: date-time}}
+        - {in: query, name: offset, description: "Skip this many of the newest events of the range.", schema: {type: integer, minimum: 0, default: 0}}
+        - {in: query, name: limit, description: "At most this many events, newest first; records are never more than 200.", schema: {type: integer, minimum: 1, maximum: 500, default: 50}}
       responses:
         "200":
           description: Records; each has source (console or limiter) and, for the limiter, pool
@@ -504,7 +525,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [records, events]
+                required: [records, events, total, until]
                 properties:
                   records:
                     type: array
@@ -513,6 +534,19 @@ paths:
                     type: array
                     description: One entry per thing done, newest first, at most limit
                     items: {$ref: "#/components/schemas/ChangeEvent"}
+                  total: {type: integer, minimum: 0, description: "How many events the range has, listed here or not"}
+                  until: {type: string, format: date-time, description: "The upper end used - the one given, or now. Pass it back with offset to read further back"}
+                  cut_short:
+                    type: array
+                    description: Sources that were not read all the way back to since; absent when there are none
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [source, before]
+                      properties:
+                        source: {type: string, enum: [console, limiter]}
+                        pool: {type: string, description: Which pool's limiter; absent for the console}
+                        before: {type: string, format: date-time, description: Rows from before this instant were not read}
                   unavailable:
                     type: array
                     description: Pools whose limiter did not answer; their records are missing from this page, the rest is complete
@@ -1025,7 +1059,7 @@ components:
         limiter_record:
           nullable: true
           type: object
-          description: The limiter's changes.jsonl row as the limiter wrote it; null when there is none (refused, failed, egress, an unanswering limiter)
+          description: The limiter's changes.jsonl row as the limiter wrote it; null when there is none (refused, failed, egress, an unanswering limiter, or older than what the limiter gives)
     RoleList:
       type: object
       additionalProperties: false

@@ -20,7 +20,7 @@ const STATES: State[] = [
   { id: "egress", scenario: "normal", hash: "/requests?pool=wanbexpress", ready: none },
   { id: "egress-selected", scenario: "normal", hash: "/requests?pool=wanbexpress", ready: pickRow(/403 账户已停用/) },
   { id: "egress-trace", scenario: "normal", hash: "/requests?pool=wanbexpress", ready: pickRow(/212 ms/) },
-  { id: "paged", scenario: "normal", hash: "/requests?pool=ingress&page_size=5", ready: async (page) => { await page.getByRole("button", { name: "继续加载更早的" }).click(); await expect(page.locator("tr[data-row-index]")).toHaveCount(10); } },
+  { id: "paged", scenario: "normal", hash: "/requests?pool=ingress&page_size=5", ready: async (page) => { await page.getByRole("button", { name: "下一页" }).click(); await expect(page.getByText(/^第 6–10 条/)).toBeVisible(); } },
   { id: "class-blocked", scenario: "normal", hash: "/requests?pool=ingress&class=blocked&q=myshop&range=24h", ready: none },
   { id: "custom-range", scenario: "normal", hash: "/requests?pool=ingress&range=custom&since=2026-12-08T00:00&until=2026-12-09T00:00", ready: none },
   { id: "legacy-filters", scenario: "normal", hash: "/requests?pool=ingress&subject=load-test-client&status=403", ready: none },

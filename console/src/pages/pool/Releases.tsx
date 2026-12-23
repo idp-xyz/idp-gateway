@@ -2,7 +2,7 @@
 // 状态：加载中是骨架；池清单里没有配看守的口是一句平常的话（不是错误）；读不到（502）是「读不到」加重试；
 // 历史里最后生效的那一条的快照与看守报告的不一致时明说，不悄悄显示其中一个。
 // 回滚（工作包 6）：到过 ACTIVE 又不是在用的那一条有一个按钮，只给操作员、人手发布的池、看守开了回滚的开关的池；确认框在 Rollback.tsx。
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   getFabricStatus,
   getPoolReleases,
@@ -16,13 +16,23 @@ import {
   type ReleaseView,
   type SnapshotRoute,
 } from "../../api";
-import { Badge, CopyButton, Notice, Person, Time, Trunc } from "../../ui";
+import { usePeople } from "../../names";
+import { ANY, RECORD_PRESETS, inWindow, rangeParams, readRange, windowOf, type Range } from "../../range";
+import { updateParams, useParam } from "../../router";
+import { DataTable, TIME_ORDER, columnsOf } from "../../table/DataTable";
+import { useRange } from "../../table/useRange";
+import { PAGE_SIZES, useTableState, type Sorts } from "../../table/useTableState";
+import { Badge, Chips, CopyButton, Filters, NoMatch, Notice, Person, SearchBox, Time, Trunc } from "../../ui";
 import { DiffLists, diffTotal } from "./Diff";
 import { RollbackDialog, RollbackOutcomeNotice } from "./Rollback";
 import { ReadFailed, Skeleton, useRead, type Load } from "./read";
 import type { RollbackOutcome } from "./rollbackwords";
 import { canRollbackTo, checkSnapshot, commandText, parseConsoleNote, dash, hasTemplate, matchText, publishedByFabric, releaseStateText, releaseTone, timeoutText } from "./words";
 
+// 看守一次最多给这么多条；再早的读不到，页面上说明
+const READ_AT_MOST = 200;
+// 只有几行的表不摆筛选条
+const FEW = PAGE_SIZES[0];
 const NO_PORT = "这个池没有配发布历史的读口（池清单里没有写看守的操作员口），所以这里读不到它的路由和发布历史。";
 
 // 回滚给不给：fabric（池由 Fabric 发布，只能看）、unsure（读不到 Fabric 状态，说不准）、checking（还在读）、
@@ -42,8 +52,8 @@ export function rollbackMode(pool: PoolOverview, list: Load<PoolReleases>, fabri
   return list.data.rollback_enabled ? "ready" : "off";
 }
 
-export function PoolReleasesPanels({ pool, rev, canWrite, sub }: { pool: PoolOverview; rev: number; canWrite: boolean; sub: string }) {
-  const [list, retryList] = useRead<PoolReleases>(() => getPoolReleases(pool.name), [pool.name, rev]);
+export function PoolReleasesPanels({ pool, params, rev, canWrite, sub }: { pool: PoolOverview; params: URLSearchParams; rev: number; canWrite: boolean; sub: string }) {
+  const [list, retryList] = useRead<PoolReleases>(() => getPoolReleases(pool.name, READ_AT_MOST), [pool.name, rev]);
   const current = list.kind === "ok" ? list.data.current : null;
   const [routes, retryRoutes] = useRead<ReleaseRoutes>(() => getReleaseRoutes(pool.name, current ?? 0), [pool.name, current, rev], current !== null);
   // 这个池是不是由 Fabric 发布：出站池读一下 Fabric 状态口（没配就是人手发布）；历史里在用的那一条是 Fabric 发的也算。
@@ -51,15 +61,15 @@ export function PoolReleasesPanels({ pool, rev, canWrite, sub }: { pool: PoolOve
   const mode = rollbackMode(pool, list, fabric, canWrite);
   return (
     <>
-      <HistoryPanel pool={pool} list={list} retry={retryList} mode={mode} canWrite={canWrite} sub={sub} />
-      <RoutesPanel pool={pool} list={list} routes={routes} current={current} retryList={retryList} retryRoutes={retryRoutes} />
+      <HistoryPanel pool={pool} params={params} list={list} retry={retryList} mode={mode} canWrite={canWrite} sub={sub} />
+      <RoutesPanel pool={pool} params={params} list={list} routes={routes} current={current} retryList={retryList} retryRoutes={retryRoutes} />
     </>
   );
 }
 
 // ---- 路由 ----
 
-function RoutesPanel({ pool, list, routes, current, retryList, retryRoutes }: { pool: PoolOverview; list: Load<PoolReleases>; routes: Load<ReleaseRoutes>; current: number | null; retryList: () => void; retryRoutes: () => void }) {
+function RoutesPanel({ pool, params, list, routes, current, retryList, retryRoutes }: { pool: PoolOverview; params: URLSearchParams; list: Load<PoolReleases>; routes: Load<ReleaseRoutes>; current: number | null; retryList: () => void; retryRoutes: () => void }) {
   let body;
   if (list.kind === "loading") body = <Skeleton label="正在读取路由" />;
   else if (list.kind === "none") body = <p className="panel-note muted" data-state="not-configured">{NO_PORT}</p>;
@@ -68,7 +78,7 @@ function RoutesPanel({ pool, list, routes, current, retryList, retryRoutes }: { 
   else if (routes.kind === "loading") body = <Skeleton label="正在读取路由" />;
   else if (routes.kind === "none") body = <p className="panel-note muted" data-state="not-configured">{NO_PORT}</p>;
   else if (routes.kind === "error") body = <ReadFailed what="路由" failure={routes.failure} onRetry={retryRoutes} />;
-  else body = <RouteTable routes={routes.data.routes} />;
+  else body = <RouteTable routes={routes.data.routes} params={params} />;
   const release = list.kind === "ok" ? list.data.releases.find((r) => r.number === current) : undefined;
   return (
     <section aria-labelledby="routes-h" className="panel panel-flush" data-block="routes">
@@ -120,45 +130,47 @@ function SnapshotAgreement({ pool, releases }: { pool: PoolOverview; releases: R
   );
 }
 
-function RouteTable({ routes }: { routes: SnapshotRoute[] }) {
+const ROUTE_SORTS: Sorts = { name: "up", method: "up", path: "up", backend: "up", timeout: "down" };
+// 超时写成 9s、500ms、2m：按长短排，不按字排
+const seconds = (raw: string): number | undefined => {
+  const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/.exec(raw);
+  return m ? Number(m[1]) * { ms: 0.001, s: 1, m: 60, h: 3600 }[m[2] as "ms" | "s" | "m" | "h"] : undefined;
+};
+const routeCol = columnsOf<SnapshotRoute>();
+const ROUTE_COLUMNS = routeCol.columns([
+  routeCol.accessor("name", { id: "name", header: "名字", meta: { className: "wrap" }, cell: ({ row }) => row.original.name }),
+  routeCol.accessor("method", { id: "method", header: "方法", cell: ({ row }) => dash(row.original.method) }),
+  routeCol.accessor("path", {
+    id: "path",
+    header: "路径",
+    meta: { className: "wrap", fold: true },
+    cell: ({ row: { original: r } }) => <><span className="mono">{dash(r.path)}</span>{r.path_match ? <span className="cell-sub">{matchText(r.path_match)}</span> : null}</>,
+  }),
+  routeCol.accessor("backend", { id: "backend", header: "后端", meta: { className: "wrap", fold: true }, cell: ({ row }) => <span className="mono">{dash(row.original.backend)}</span> }),
+  routeCol.accessor((r) => seconds(r.timeout), { id: "timeout", header: "超时", meta: { order: ["从短到长", "从长到短"] }, cell: ({ row: { original: r } }) => <span title={r.timeout || undefined}>{r.timeout ? timeoutText(r.timeout) : "—"}</span> }),
+]);
+
+function RouteTable({ routes, params }: { routes: SnapshotRoute[]; params: URLSearchParams }) {
+  const [q, setQ] = useParam("pool", params, "routes_q");
+  const needle = q.trim().toLowerCase();
+  const shown = useMemo(() => (needle ? routes.filter((r) => [r.name, r.method, r.path, r.backend].some((t) => t.toLowerCase().includes(needle))) : routes), [routes, needle]);
+  // 缺省照快照里的次序：它就是网关匹配的次序
+  const state = useTableState({ page: "pool", params, sorts: ROUTE_SORTS, by: "", prefix: "routes_", resetKey: needle });
   if (routes.length === 0) return <p className="panel-note muted">这一版里没有业务路由。</p>;
   return (
     <>
       {hasTemplate(routes) ? <p className="panel-note muted">路径里的 {"{*}"} 是一段变量；变量名没有记在快照里，所以这里写不出。</p> : null}
-      <div className="table-wrap">
-        <table className="routes">
-          <thead>
-            <tr>
-              <th scope="col">名字</th>
-              <th scope="col">方法</th>
-              <th scope="col">路径</th>
-              <th scope="col">后端</th>
-              <th scope="col">超时</th>
-            </tr>
-          </thead>
-          <tbody>
-            {routes.map((r) => (
-              <tr key={r.name} data-route={r.name}>
-                <td className="wrap">{r.name}</td>
-                <td>{dash(r.method)}</td>
-                <td className="wrap">
-                  <span className="mono">{dash(r.path)}</span>
-                  {r.path_match ? <span className="cell-sub">{matchText(r.path_match)}</span> : null}
-                </td>
-                <td className="wrap"><span className="mono">{dash(r.backend)}</span></td>
-                <td title={r.timeout || undefined}>{r.timeout ? timeoutText(r.timeout) : "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {routes.length > FEW || q ? <Filters label="路由筛选"><SearchBox value={q} onChange={setQ} placeholder="名字、方法、路径、后端" /></Filters> : null}
+      {shown.length === 0 ? <NoMatch onClear={() => setQ("")}>没有符合搜索的路由。</NoMatch> : (
+        <DataTable label="路由" caption="在用的路由" className="routes" columns={ROUTE_COLUMNS} data={shown} rowId={(r) => r.name} state={state} rowProps={(r) => ({ "data-route": r.name })} />
+      )}
     </>
   );
 }
 
 // ---- 发布历史 ----
 
-function HistoryPanel({ pool, list, retry, mode, canWrite, sub }: { pool: PoolOverview; list: Load<PoolReleases>; retry: () => void; mode: RollbackMode; canWrite: boolean; sub: string }) {
+function HistoryPanel({ pool, params, list, retry, mode, canWrite, sub }: { pool: PoolOverview; params: URLSearchParams; list: Load<PoolReleases>; retry: () => void; mode: RollbackMode; canWrite: boolean; sub: string }) {
   const [target, setTarget] = useState<ReleaseView | null>(null);
   const [outcome, setOutcome] = useState<RollbackOutcome | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -192,30 +204,18 @@ function HistoryPanel({ pool, list, retry, mode, canWrite, sub }: { pool: PoolOv
       <>
         {list.data.truncated ? (
           <p className="panel-note muted" data-state="truncated">
-            历史里一共有 {list.data.total} 条，这里只显示最近 {list.data.releases.length} 条。
+            历史里一共有 {list.data.total} 条，这里只读得到最近 {list.data.releases.length} 条。
           </p>
         ) : null}
-        <div className="table-wrap">
-          <table className="releases">
-            <thead>
-              <tr>
-                <th scope="col">编号</th>
-                <th scope="col">状态</th>
-                <th scope="col">开始</th>
-                <th scope="col">命令</th>
-                <th scope="col">谁</th>
-                <th scope="col">备注</th>
-                <th scope="col">快照</th>
-                <th scope="col"><span className="sr-only">改了什么</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.data.releases.map((r) => (
-                <ReleaseRow key={r.number} pool={pool.name} release={r} rollback={ready ? { enabled: currentNumber !== null && canRollbackTo(r, currentRelease) && !r.would_lose_records, blocked: currentNumber !== null && canRollbackTo(r, currentRelease) && r.would_lose_records === true, start: () => { setOutcome(null); setTarget(r); } } : undefined} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ReleaseTable
+          pool={pool.name}
+          releases={list.data.releases}
+          params={params}
+          rollback={ready && currentNumber !== null ? {
+            state: (r) => (!canRollbackTo(r, currentRelease) ? "no" : r.would_lose_records ? "blocked" : "yes"),
+            start: (r) => { setOutcome(null); setTarget(r); },
+          } : undefined}
+        />
         <RollbackNote mode={mode} canWrite={canWrite} />
         {ready && list.data.releases.some((r) => r.would_lose_records) ? <LosesRecordsNote driver={list.data.log_driver ?? ""} /> : null}
       </>
@@ -260,66 +260,153 @@ function RollbackNote({ mode, canWrite }: { mode: RollbackMode; canWrite: boolea
   }
 }
 
-function ReleaseRow({ pool, release: r, rollback }: { pool: string; release: ReleaseView; rollback?: { enabled: boolean; blocked?: boolean; start: () => void } }) {
-  const [open, setOpen] = useState(false);
-  const fabric = publishedByFabric(r);
-  // 经控制台回滚写进历史的备注：备注只写理由，谁是「经控制台 · 名字」（操作者是控制台转来的登录身份）
-  const viaConsole = parseConsoleNote(r.note);
-  const panelId = `diff-${r.number}`;
-  return (
-    <>
-      <tr data-release={r.number} data-state={r.state}>
-        <td>#{r.number}</td>
-        <td title={r.reason || undefined}><Badge tone={releaseTone(r.state)} icon={r.state === "SUPERSEDED" ? "–" : undefined}>{releaseStateText(r.state)}</Badge></td>
-        <td><Time iso={r.started_at} short /></td>
-        <td>{commandText(r)}</td>
-        <td title={r.initiator_workload || undefined}>
-          {viaConsole ? (
-            <span className="cell" data-via="console">
-              <span>经控制台 ·</span> <Person id={viaConsole.by} size="md" />
-            </span>
-          ) : (
-            <Trunc value={r.initiator_account} size="lg" />
-          )}
-        </td>
-        <td>
-          {fabric ? <span className="badge tone-unknown"><span>Fabric 发布</span></span> : r.has_note ? <Trunc value={viaConsole ? viaConsole.reason : r.note} size="lg" /> : "—"}
-        </td>
-        <td>
-          <span className="cell">
-            <span className="mono" title={r.snapshot_id}>{r.snapshot}</span>
-            <CopyButton value={r.snapshot_id} label="快照摘要" />
-          </span>
-        </td>
-        <td>
-          <button type="button" className="btn btn-link" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)}>
-            {open ? "收起" : "改了什么"}
-            <span className="sr-only"> #{r.number}</span>
-          </button>
-          {rollback?.enabled ? (
-            <span className="cell-sub">
-              <button type="button" className="btn btn-sm" onClick={rollback.start}>
-                回滚到这一版…
+type Rollback = { state: (r: ReleaseView) => "yes" | "blocked" | "no"; start: (r: ReleaseView) => void };
+type Outcome = "" | "took" | "failed" | "open";
+const tookEffect = (r: ReleaseView) => r.state === "ACTIVE" || r.state === "SUPERSEDED";
+const hasOutcome = (r: ReleaseView, o: Outcome) => (o === "took" ? tookEffect(r) : o === "failed" ? r.state === "FAILED" : o === "open" ? !tookEffect(r) && r.state !== "FAILED" : true);
+const RELEASE_SORTS: Sorts = { number: "down" };
+const releaseCol = columnsOf<ReleaseView>();
+
+function ReleaseTable({ pool, releases, params, rollback }: { pool: string; releases: ReleaseView[]; params: URLSearchParams; rollback?: Rollback }) {
+  const { whoIs } = usePeople();
+  const [q, setQ] = useParam("pool", params, "q");
+  const [rawState, setOutcome] = useParam("pool", params, "state");
+  const outcome: Outcome = rawState === "took" || rawState === "failed" || rawState === "open" ? rawState : "";
+  const [range, setRange] = useState(() => readRange(params, RECORD_PRESETS, ANY.id));
+  const pickRange = (r: Range) => {
+    setRange(r);
+    updateParams("pool", rangeParams(r, ANY.id));
+  };
+  const time = useRange({ legend: "开始时间", name: "release-at", presets: RECORD_PRESETS, value: range, onChange: pickRange, limits: { bounded: false }, shift: false });
+  const found = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    const w = windowOf(range, RECORD_PRESETS);
+    return releases.filter((r) => {
+      if (!inWindow(r.started_at, w)) return false;
+      const by = parseConsoleNote(r.note)?.by;
+      return !needle || [`#${r.number}`, r.note, r.initiator_account, r.snapshot_id, by, by ? whoIs(by) : ""].some((t) => t?.toLowerCase().includes(needle));
+    });
+  }, [releases, q, range, whoIs]);
+  const shown = useMemo(() => found.filter((r) => hasOutcome(r, outcome)), [found, outcome]);
+  const state = useTableState({ page: "pool", params, sorts: RELEASE_SORTS, by: "number", size: 10, resetKey: JSON.stringify([q, outcome, range]) });
+  // 展开着哪几条：记在表外面，翻页、排序回来还开着
+  const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
+  const toggle = (n: number) => setOpen((was) => {
+    const next = new Set(was);
+    if (!next.delete(n)) next.add(n);
+    return next;
+  });
+  const columns = useMemo(() => releaseCol.columns([
+    releaseCol.accessor("number", { id: "number", header: "编号", meta: { order: TIME_ORDER }, cell: ({ row }) => `#${row.original.number}` }),
+    releaseCol.display({
+      id: "state",
+      header: "状态",
+      cell: ({ row: { original: r } }) => <span title={r.reason || undefined}><Badge tone={releaseTone(r.state)} icon={r.state === "SUPERSEDED" ? "–" : undefined}>{releaseStateText(r.state)}</Badge></span>,
+    }),
+    releaseCol.display({ id: "at", header: "开始", meta: { className: "nw" }, cell: ({ row }) => <Time iso={row.original.started_at} short /> }),
+    releaseCol.display({ id: "command", header: "命令", meta: { fold: true }, cell: ({ row }) => commandText(row.original) }),
+    releaseCol.display({
+      id: "who",
+      header: "谁",
+      meta: { fold: true },
+      cell: ({ row: { original: r } }) => {
+        // 经控制台回滚写进历史的备注：备注只写理由，谁是「经控制台 · 名字」（操作者是控制台转来的登录身份）
+        const via = parseConsoleNote(r.note);
+        return via ? (
+          <span className="cell" data-via="console" title={r.initiator_workload || undefined}><span>经控制台 ·</span> <Person id={via.by} size="md" /></span>
+        ) : <Trunc value={r.initiator_account} size="lg" />;
+      },
+    }),
+    releaseCol.display({
+      id: "note",
+      header: "备注",
+      meta: { fold: true },
+      cell: ({ row: { original: r } }) => {
+        if (publishedByFabric(r)) return <span className="badge tone-unknown"><span>Fabric 发布</span></span>;
+        return r.has_note ? <Trunc value={parseConsoleNote(r.note)?.reason ?? r.note} size="lg" /> : "—";
+      },
+    }),
+    releaseCol.display({
+      id: "snapshot",
+      header: "快照",
+      meta: { fold: true },
+      cell: ({ row: { original: r } }) => (
+        <span className="cell">
+          <span className="mono" title={r.snapshot_id}>{r.snapshot}</span>
+          <CopyButton value={r.snapshot_id} label="快照摘要" />
+        </span>
+      ),
+    }),
+    releaseCol.display({
+      id: "do",
+      header: () => <span className="sr-only">改了什么</span>,
+      meta: { className: "actions-cell", fold: true },
+      cell: ({ row: { original: r } }) => {
+        const on = open.has(r.number);
+        const back = rollback?.state(r) ?? "no";
+        return (
+          <>
+            <span className="row-actions">
+              <button type="button" className="btn btn-link" aria-expanded={on} aria-controls={`diff-${r.number}`} onClick={() => toggle(r.number)}>
+                {on ? "收起" : "改了什么"}
                 <span className="sr-only"> #{r.number}</span>
               </button>
+              {back === "yes" ? (
+                <button type="button" className="btn btn-sm" onClick={() => rollback?.start(r)}>
+                  回滚到这一版…
+                  <span className="sr-only"> #{r.number}</span>
+                </button>
+              ) : null}
             </span>
-          ) : rollback?.blocked ? (
-            <span className="cell-sub muted" data-rollback-blocked="would_lose_records">
-              不能回到这一版<span className="sr-only"> #{r.number}</span>：回去之后这个池就没有请求记录了
-            </span>
-          ) : null}
-        </td>
-      </tr>
-      {open ? (
-        <tr className="detail-row" id={panelId}>
-          <td colSpan={8}>
-            <div className="detail-box">
-              <ReleaseChanges pool={pool} release={r} />
-              {r.state === "FAILED" && r.reason ? <p className="muted">没有生效的原因：{r.reason}</p> : null}
-            </div>
-          </td>
-        </tr>
+            {back === "blocked" ? (
+              <span className="cell-sub muted" data-rollback-blocked="would_lose_records">
+                不能回到这一版<span className="sr-only"> #{r.number}</span>：回去之后这个池就没有请求记录了
+              </span>
+            ) : null}
+          </>
+        );
+      },
+    }),
+  ]), [open, rollback]);
+  const count = (o: Outcome) => found.filter((r) => hasOutcome(r, o)).length;
+  return (
+    <>
+      {releases.length > FEW || q || outcome || range.id !== ANY.id ? (
+        <Filters label="发布筛选" below={time.row}>
+          <SearchBox value={q} onChange={setQ} placeholder="编号、谁、备注、快照" />
+          {time.picker}
+          <Chips label="结局" id="release" value={outcome} onChange={setOutcome} options={[
+            { id: "", label: "全部", count: found.length },
+            { id: "took", label: "生效过", count: count("took") },
+            { id: "failed", label: "没有生效", count: count("failed") },
+            ...(releases.some((r) => hasOutcome(r, "open")) ? [{ id: "open" as const, label: "还没有结局", count: count("open") }] : []),
+          ]} />
+        </Filters>
       ) : null}
+      {shown.length === 0 ? (
+        <NoMatch onClear={() => { setQ(""); setOutcome(""); pickRange({ id: ANY.id, from: "", to: "" }); }}>没有符合条件的发布。</NoMatch>
+      ) : (
+        <DataTable
+          label="发布"
+          caption="发布历史，新的在前"
+          className="releases"
+          columns={columns}
+          data={shown}
+          rowId={(r) => String(r.number)}
+          state={state}
+          rowProps={(r) => ({ "data-release": r.number, "data-state": r.state })}
+          after={(r, cols) => open.has(r.number) ? (
+            <tr className="detail-row" id={`diff-${r.number}`}>
+              <td colSpan={cols}>
+                <div className="detail-box">
+                  <ReleaseChanges pool={pool} release={r} />
+                  {r.state === "FAILED" && r.reason ? <p className="muted">没有生效的原因：{r.reason}</p> : null}
+                </div>
+              </td>
+            </tr>
+          ) : null}
+        />
+      )}
     </>
   );
 }

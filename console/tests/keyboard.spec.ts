@@ -97,7 +97,7 @@ test("blocks: add a block with the keyboard only (an expiry preset by arrow keys
   await tabTo(page, page.getByRole("radio", { name: "不自动解封" }));
   expect(await focusIsVisible(page)).toBe(true);
   await page.keyboard.press("ArrowLeft");
-  await expect(page.getByRole("radio", { name: "7 天" })).toBeChecked();
+  await expect(page.getByRole("group", { name: "多久之后自动解封" }).getByRole("radio", { name: "7 天" })).toBeChecked();
   await tabTo(page, page.getByLabel(REASON));
   await page.keyboard.type("keyboard test");
   await page.keyboard.press("Enter"); // 在输入框里按 Enter 提交表单：只到确认，不发
@@ -243,7 +243,7 @@ test("egress: stop and restore with the keyboard only", async ({ page, context }
   await expect.poll(async () => (await posts(s)).length).toBe(1);
   await expect(dialog).toBeHidden();
 
-  const restore = page.getByRole("button", { name: "恢复…" }).first();
+  const restore = page.getByRole("row", { name: /账户/ }).getByRole("button", { name: "恢复…" }).first();
   await tabTo(page, restore);
   await page.keyboard.press("Enter");
   await page.keyboard.type("keyboard restore");
@@ -266,18 +266,20 @@ test("changes: the filters work by keyboard", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   await visit(s, "/changes");
   await waitContent(page, "changes");
-  await tabTo(page, page.getByRole("radio", { name: "所有改动", exact: true }));
-  await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("radio", { name: "封禁", exact: true })).toBeChecked();
-  await expect(page).toHaveURL(/kind=block/);
-  await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("radio", { name: "池回滚", exact: true })).toBeChecked();
-  await expect(page).toHaveURL(/kind=rollback/);
-  await tabTo(page, page.getByLabel("最多读几条"));
+  // 时间范围是一组单选：方向键换，换了就重读
+  await tabTo(page, page.getByRole("radio", { name: "不限" }));
   const before = (await log(s)).filter((r) => r.path === "/v1/changes").length;
-  await page.keyboard.press("ArrowUp"); // 缺省是最后一档 200
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("radio", { name: "24 小时" })).toBeChecked();
+  await expect(page).toHaveURL(/range=24h/);
+  // 种类是按钮
+  const kind = page.getByRole("button", { name: "封禁", exact: true });
+  await tabTo(page, kind);
+  expect(await focusIsVisible(page)).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(kind).toHaveAttribute("aria-pressed", "true");
+  await expect(kind).toBeFocused();
+  await expect(page).toHaveURL(/kind=block/);
   await expect.poll(async () => (await log(s)).filter((r) => r.path === "/v1/changes").length).toBeGreaterThan(before);
 });
 

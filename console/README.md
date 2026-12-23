@@ -1,6 +1,6 @@
 # 控制台页面
 
-运维控制台的页面（ADR-0031 工作包 6；ADR-0032 工作包 1 换了骨架、视觉规范和页面）：总览、请求（出站审计并在里面）、限流与封禁、池、修改记录、谁能用控制台，一个应用，只用 React，没有状态库。
+运维控制台的页面（ADR-0031 工作包 6；ADR-0032 工作包 1 换了骨架、视觉规范和页面）：总览、请求（出站审计并在里面）、限流与封禁、池、修改记录、谁能用控制台，一个应用，用 React；表格的排序和分页用 TanStack Table（`@tanstack/react-table`，不带样式），没有状态库。
 接口以 `contracts/console/openapi.yaml` 为准；`src/api.ts` 里的类型照它写，openapi 里写成 `object` 的几处（封禁表、限额表、判定行、改动记录）照限流服务与 `gateway-logd` 实际写出的形状补。
 
 ## 页面与地址
@@ -9,16 +9,38 @@
 
 | 地址 | 页面 | 地址里的参数 |
 |---|---|---|
-| `#/overview` | 总览：顶栏里一句结论（有没有事、在哪个池、这段时间有多少请求）；分层图（见下）或同样内容的表格；图的下面是流量，图上选中了东西就只算那个池；右边一列是「需要处理」（十八种情况，每项一行：级别、标题、后果、去处）或选中的东西的详情 | `range`（`15m`、`1h`、`24h`）、`view`（`table`；没写是图）、`sel`（选中的：`pool:池`、`gate:池`、`routes:池`、`caller:池:编号`、`backend:池:名字`、`layer:层`） |
-| `#/requests` | 请求：打开就查所选池最近的请求，能往前翻，按结果类别筛，一个框搜，点一行看它经过了什么；入口池与出站池同一页（见下） | `pool`、`range`（`15m`、`1h`、`24h`、`custom`；没写是 `1h`）、`since`、`until`（`custom` 时，本地时间）、`class`（`ok`、`blocked`、`upstream_error`、`unauthenticated`、`other`）、`q`（搜索词）、`row`（选中的那一条：判定编号，没有就用网关行的编号）、`page_size`（没有界面，测试与书签用）；旧书签带来的 `subject`、`backend`、`decision_id`、`status`、`limit` |
-| `#/callers` | 调用方：谁在调、调了多少、被拦下多少、封着没有、离限额多远；点列头排序 | `pool`、`range`（`1h`；没写是 24 小时）、`q`、`caller`（选中的）、`sort`（`name`、`denied`、`errors`、`limit`；没写按请求数）、`dir`（`up`、`down`；没写用那一列的缺省方向） |
-| `#/limits` | 限流与封禁：入口池两个标签（封禁、额度规则），出站池一个（出站停用） | `pool`、`tab`（`blocks`、`rules`、`egress`）；封禁表单的预填 `kind`、`value`、`backend`（请求页的「封禁此调用方」带来的） |
+| `#/overview` | 总览：顶栏里一句结论（有没有事、在哪个池、这段时间有多少请求）；分层图（见下）或同样内容的表格；图的下面是流量，图上选中了东西就只算那个池；右边一列是「需要处理」（十八种情况，每项一行：级别、标题、后果、去处）或选中的东西的详情 | 时间范围、`view`（`table`；没写是图）、`sel`（选中的：`pool:池`、`gate:池`、`routes:池`、`caller:池:编号`、`backend:池:名字`、`layer:层`） |
+| `#/requests` | 请求：打开就查所选池最近的请求，能往前翻，按结果类别筛，一个框搜，点一行看它经过了什么；入口池与出站池同一页（见下） | `pool`、时间范围、`class`（`ok`、`blocked`、`upstream_error`、`unauthenticated`、`other`）、`q`（搜索词）、`row`（选中的那一条：判定编号，没有就用网关行的编号）、`page`（第几页；刷新回到第 1 页）、`page_size`（每页几条，没写是 50）；旧书签带来的 `subject`、`backend`、`decision_id`、`status`、`limit` |
+| `#/callers` | 调用方：谁在调、调了多少、被拦下多少、封着没有、离限额多远；点列头排序 | `pool`、时间范围（没写是 24 小时）、`q`、`caller`（选中的）、表格的那几个 |
+| `#/limits` | 限流与封禁：入口池两个标签（封禁、额度规则），出站池一个（出站停用） | `pool`、`tab`（`blocks`、`rules`、`egress`）；`q`、`state`（封禁：`on`、`old`、`expired`；出站停用：`account`、`operation`）、时间范围（封禁和停用的时间）、表格的那几个；封禁表单的预填 `kind`、`value`、`backend`（请求页的「封禁此调用方」带来的） |
 | `#/limits/rule` | 添加（没有 `id`）与修改（有 `id`）额度规则，五步加「保存之后会怎样」 | `pool`、`id`；添加时的预填 `subject`、`tenant`、`backend`；`back`（取消和保存之后回到哪里，只认 `#/` 开头的） |
-| `#/pool` | 池：逐项检查、发布历史（能回滚的给按钮）、路由、出站池的 Fabric、证书、入口池的限流服务；有证书快到期时证书排到发布历史前面 | `pool`、`at`（`history`：打开就滚到发布历史） |
-| `#/changes` | 修改记录：一件事一行，按本地日期分组；「看正文」是查看，默认不列，写明有几条 | `kind`（`block`、`limit`、`egress`、`rollback`、`reveal`）、`pool`、`who`、`days`（`1`、`7`、`30`）、`q`、`limit`（没写是 200） |
-| `#/roles` | 谁能用控制台：名单上的名字、账号和角色，只读；写了名字、现在不在名单上的另列。这份名字别的页面也用（`src/names.ts` 的 `usePeople`、`src/ui.tsx` 的 `Person`） | 无 |
+| `#/pool` | 池：逐项检查、发布历史（能回滚的给按钮）、路由、出站池的 Fabric、证书、入口池的限流服务；有证书快到期时证书排到发布历史前面 | `pool`、`at`（`history`：打开就滚到发布历史）；发布历史的 `q`、`state`（`took`、`failed`、`open`）、时间范围和表格的那几个；路由、证书、Fabric 的表各带前缀 `routes_`、`cert_`、`fabric_` |
+| `#/changes` | 修改记录：一件事一行，按本地日期分组；「看正文」是查看，不算在「所有改动」里，种类按钮上写着有几条 | `kind`（`block`、`limit`、`egress`、`rollback`、`reveal`）、`pool`、`who`、`result`、时间范围、`q`、表格的那几个（没写 `size` 是 50）；旧书签的 `days` 换成时间范围，`limit` 去掉 |
+| `#/roles` | 谁能用控制台：名单上的名字、账号和角色，只读；写了名字、现在不在名单上的另列。这份名字别的页面也用（`src/names.ts` 的 `usePeople`、`src/ui.tsx` 的 `Person`） | `q`、表格的那几个 |
+
+- **时间范围**，各页一样：`range` 是 `15m`、`1h`、`24h`、`7d`（看流量的：总览、请求、调用方）或 `24h`、`7d`、`30d`（翻记录的：修改记录、封禁、停用、发布；没写就是不限），或者 `custom`；`custom` 时有 `since`、`until`（本地时间，也认带 `Z` 的）。看流量的两头都要有，最长 7 天；翻记录的哪一头空着那一头就不限。
+- **表格的那几个**：`sort`（按哪一列）、`dir`（`up`、`down`；没写用那一列的缺省方向）、`page`、`size`（10、25、50、100）。都是缺省时地址里不写。换了条件回到第 1 页。
 
 旧书签：`#/blocks` 落在限流与封禁的封禁标签（带着原来的预填参数），`#/limits` 没写 `tab` 时落在入口池的额度规则标签，`#/audit` 与 `#/egress`（出站审计并进了请求页）落在请求页的第一个出站池：路由还不知道池的清单，地址先写成 `#/requests?kind=egress`，请求页读到清单后换成 `pool=…` 并去掉 `kind`；旧参数 `trace_id` 成了搜索词 `q`（又带着 `decision_id` 时，trace id 是搜索词，判定编号留作精确的 `decision_id` 条件），只有 `decision_id` 时它成了搜索词，`outcome` 成了结果类别（`DENY` 是 `blocked`，`ALLOW` 是 `ok`，别的值对不上，丢掉，不报错），`limit` 照旧是 `page_size`；`#/overview`、`#/requests`、`#/changes` 照旧。旧名在 `src/router.ts` 的 `LEGACY` 里，打开时地址栏换成新的写法。不认得的地址落在总览。
+
+## 表格、翻页与时间范围
+
+每张表都是 `src/table/DataTable.tsx` 画的一个语义化的 `<table>`；排序、分页交给 TanStack Table（选它是仓库所有者指定的，见 [ADR-0036](../docs/adr/ADR-0036.md) V1.3）。
+
+| 文件 | 管什么 |
+|---|---|
+| `src/table/DataTable.tsx` | 列头排序、分页、手机上折列、表头跟着滚、排完翻完说一句（`role=status`） |
+| `src/table/useTableState.ts` | 排序、第几页、每页几条，写进地址；一页上几张表时各用各的 `prefix` |
+| `src/table/Pager.tsx` | 翻页条；`pageList` 是写出来的页码 |
+| `src/table/useRange.tsx`、`src/range.ts` | 选时间段的控件，和它背后的纯函数（预设、校验、往前往后挪一段、写成话） |
+
+加一张表时要知道的：
+
+- `columns` 和 `data` 的引用要稳（写在组件外面或 `useMemo`）。列的 `cell` 是当普通函数调的，**里面不能用 hook**：当组件挂的话，列的定义一变格子就整个换掉，刚按过的按钮没了，焦点也没了。
+- 手机（46rem 以下）放不下的列写 `meta.fold`，并到第一格下面写成「列名 值」；能排的列另有一个下拉。
+- 80rem 以上表头和翻页条跟着滚。内容比框宽时（很长的名字）自动退回横着滚，不会把右边的操作切掉。
+- 行数不超过 10 时不出翻页条。到头的「下一页」是 `aria-disabled`，不是 `disabled`：按着它翻到头的人，焦点还在上面。
+- 前端分页的表一次把数据读全（封禁、规则、停用、名单、发布最多 200 条）；修改记录每次读 500 件，用 `offset` 接着读，`until` 钉在第一次读的那一刻，中间来了新的也不会错位；请求用后端的游标，一页一读。
 
 ## 总览的分层图
 
@@ -41,14 +63,14 @@
 
 ## 请求页
 
-打开就查，不用先点「查询」：没有条件时是所选池最近 1 小时，新的在前，一次 50 条。条件全在地址里；改条件（池、时间范围的预设、结果类别、详情里的「只看这个调用方」等）写一条新的历史并重新查，所以浏览器的「后退」回到上一个条件（重新查，回到那一页结果的开头），刷新还原；搜索词和自定义起止在点「查询」或回车时才提交。类别按钮上的条数来自 `/v1/stats`；有搜索词时不显示。
+打开就查，不用先点「查询」：没有条件时是所选池最近 1 小时，新的在前，一页 50 条。条件全在地址里；改条件（池、时间范围的预设、结果类别、详情里的「只看这个调用方」等）写一条新的历史并重新查，所以浏览器的「后退」回到上一个条件（重新查，回到那一页结果的开头），刷新还原；搜索词和自定义起止在点「查询」或回车时才提交。类别按钮上的条数来自 `/v1/stats`；有搜索词时不显示。
 
-- **筛选栏**（一行：搜索、时间范围、查询；池在顶栏里，各页都一样；选「自定义」才多出起止一行）：搜索框（占位文字与下面的说明写明能搜调用方、租户、路径、后端、判定编号、账户、操作、trace id，不分大小写的子串，最长 128 字节）；时间范围（15 分钟、1 小时、24 小时、自定义，最长 7 天）；结果类别一排按钮（`aria-pressed`）：全部、成功、被拦下、后端出错、令牌没过、其它。
+- **筛选栏**（一行：搜索、时间范围、查询；池在顶栏里，各页都一样；选「自定义」才多出起止一行）：搜索框（占位文字与下面的说明写明能搜调用方、租户、路径、后端、判定编号、账户、操作、trace id，不分大小写的子串，最长 128 字节）；时间范围（15 分钟、1 小时、24 小时、7 天、自定义，最长 7 天；两边的箭头往前、往后挪一整段）；结果类别一排按钮（`aria-pressed`）：全部、成功、被拦下、后端出错、令牌没过、其它。
 - **旧参数**：`subject`、`backend`、`decision_id`、`status` 照旧当精确匹配的条件传给后端（并进搜索词会变成子串匹配，查出别的东西），页面在筛选栏下写明「还限定了：调用方 x（去掉）」（总览上「看它的请求」也用 `backend`），能一个个去掉。`limit` 是 `page_size`。
-- **列表**：一行一条不折行，时间｜请求（方法加路径，用足这一格的宽度再省略，完整值在 `title` 里、能复制）｜结果（状态码加一句短话）｜调用方（入口池：调用方加租户；出站池：账户加操作）｜耗时（`duration_ms`，没有写「—」，不写 0；logd 不写 0，所以不到 1 毫秒的请求也没有）。按本地日期分隔（今天、昨天、月日）。每一行里「请求」那个是真的按钮（`aria-pressed`），键盘 Tab 到、回车选中，再点一次取消。窄屏（46rem 以下）是两列：时间、调用方、耗时并成请求下面的一行小字。
-- **自动刷新**：「每 30 秒自动刷新」缺省是关的，自定义时间范围没有它。只重读第一页，接到已有的列表上（`requestwords.ts` 的 `mergeRows`）；一次来的比一页还多就整个换掉，不留看不出来的缺口。选中的那条留着。正在打搜索词、开着框、页面在后台时跳过；没读到就留着原来的列表，写明不是最新的。
+- **列表**：一行一条不折行，时间｜请求（方法加路径，用足这一格的宽度再省略，完整值在 `title` 里、能复制）｜结果（状态码加一句短话）｜调用方（入口池：调用方加租户；出站池：账户加操作）｜耗时（`duration_ms`，没有写「—」，不写 0；logd 不写 0，所以不到 1 毫秒的请求也没有）。按本地日期分隔（今天、昨天、月日）。每一行里「请求」那个是真的按钮（`aria-pressed`），键盘 Tab 到、回车选中，再点一次取消。窄屏（46rem 以下）是两列：时间、调用方、耗时并成请求下面的一行小字。宽屏多给几列：120rem 以上多后端（出站是操作）和路由，150rem 以上再多判定编号。
+- **自动刷新**：「每 30 秒自动刷新」缺省是关的，自定义时间范围没有它。只在第 1 页刷新，整页换成新读到的，写明来了几条；手里更早的几页接不上了就不要了，再翻时重读。选中的那条留着。在看更早的页、正在打搜索词、开着框、页面在后台时跳过；没读到就留着原来的列表，写明不是最新的。
 - **按编号找**（`src/lookup.ts`）：搜索词是一个编号而这个池里没有时，去所有池里找（先 24 小时，没有再 7 天，最多同时读 4 个池），列出在哪；`Ctrl K` 里贴编号也是这样，按回车就在找到之后直接打开。
-- **往前翻**：底部「继续加载更早的」用 `next_cursor`，加载的接在后面，焦点落在新加载的第一行；没有更早的了写「已经到这段时间的开头。」。`scan_limit_reached` 为真时写「这一次只查了一部分日志（N 行），还没查完。」加「继续查」，这一页为空也不写成「没有符合条件的请求」。
+- **翻页**：「下一页」用 `next_cursor` 往更早处读，读过的页留在手里，往回翻不重读；从别的页退回来还在那一页。游标只能一页一页往前，所以页码只列到读过的那一页。共几条来自 `/v1/stats`，写「共约 N 条」，翻到头了就是数出来的。没有更早的了写「已经到这段时间的开头。」。`scan_limit_reached` 为真时写「这一次只查了一部分日志（N 行），还没查完。」加「继续查」，查到的填进这一页；这一页为空也不写成「没有符合条件的请求」。
 - **缺的日子**：`missing_days` 里的日期在列表里对的位置（第一条比它旧的行之前；比最旧的已加载的行还旧的，等没有更早的了才写）插一行「某月某日（UTC）这一天没有日志：…不代表没有请求」；范围里每一天都缺就写「这段时间没有日志」，不写「没有符合条件的请求」。
 - **详情**（选中一行才出现，没选中时列表占满整个宽度；宽屏在右边，窄屏在列表下面）：结果标记、完整时间、方法加完整路径、一句话的结论、「这个请求经过了什么」、字段（调用方、租户、后端与路由、判定编号、trace id、账户、操作、策略版本；编号类的能复制）、操作（只看这个调用方、只看这个后端、按 trace id 找、在图上看、复制这条的链接、封禁此调用方…或解封…；后两个只有操作员在入口池上才有，就地开框）、折叠的「原始记录」。被拦下的请求在结论下面多一块（`src/pages/requests/Remedy.tsx`）：现在是哪条封禁、哪条额度规则、哪个停用在拦它，谁做的、为什么，能就地解封、限额、恢复；已经不拦了也写明。
 - **没有逐步的耗时，没有「令牌有效」这一步**：步骤只由存在的行拼（网关行、限流判定行、授权判定行、后端按判定行算好的 `forwarded`），只有网关行有耗时，写在最后「总共 N 毫秒」；没有网关行的写明「没有对应的网关行」。能走到判定说明令牌验过了，是推断，只在说明文字里写一句。
@@ -78,16 +100,16 @@ npm run build          # tsc --noEmit 加 vite build，产物在 console/dist
 cd console
 npm ci
 npm run build          # 测试对着 dist，先构建
-npm test               # playwright test：一条命令跑完，约半分钟
+npm test               # playwright test：一条命令跑完，约一分半钟
 npm run test:unit      # 只跑不需要浏览器的两组（对比度按色值算；对照表与写话的纯函数）
 ```
 
 只用 chromium（`@playwright/test` 钉在 1.65.1；浏览器在 `~/.cache/ms-playwright/` 里，没有就先 `npx playwright install chromium`，这一步要联网）。
 测试对着 `tests/stub/server.mjs`：纯 Node 的替身后端，提供 `dist`，发与 `gateway-console` 相同的 CSP 头（`csp.spec.ts` 读 `cmd/gateway-console/static.go` 与 `server.go` 逐字比较），在 `/ops/v1/…` 上答 `tests/stub/fixtures.json` 的固定数据。`GET /v1/requests` 的翻页、结果类别与一个框搜在 `tests/stub/requests.mjs` 里按固定数据算（规则与真的后端相同：同一份例子 `contracts/console/request-rules.json`，`tests/stubrequests.spec.ts` 与 `cmd/gateway-console/rows_test.go` 各跑一遍）。
 数据的形状照真的处理器写出来的，**不要在 fixtures 里加真的后端不写的字段**：`tests/contracts/test_console_stub_fixtures.py` 核对每个应答的顶层字段都在 `contracts/console/openapi.yaml` 里，日志行的字段都在 `gateway-logd` 的 `Entry` 里。
-情形由 cookie `idp_stub=<情形>.<编号>` 选（`tests/helpers.ts` 的 `start`）：normal、viewer、empty、quiet、lull（都正常，最近 3 小时没有请求）、poolDown、poolDownFresh、keeperStale、limiterDown、allAttention（十八种「需要处理」各一项）、scanLimit（请求查询带条件时每次只读 4 行就停下，给 `scan_limit_reached` 与游标）、missingDay（请求查询的 `missing_days` 是昨天）、noLogs（范围里每一天都没有日志）、requestsDown（只有请求查询答 502）、statsGap（流量数字里 logd 停过 15 分钟，那一段是 null）、statsDown（logd 45 分钟前停了没起，总览多「日志收集没在跑」）、statsNone（一个格子也没有）、backendErrors（入口池的后端 `items` 最近 15 分钟约四成出错）、backendDown、expired、denied、slow、noEnv、evilEnv，各自的意思在 `server.mjs` 开头。写操作的几个固定触发（理由写成 `not-persisted`、`unknown-result`、`record-missing`，封禁的值 `dup`，理由 `stale-test`）也在那里，形状照 `internal/opsconsole` 的 `Surface` 与 `Mutate` 写出来的。替身按编号记 `/v1` 请求，`GET /__stub/log?id=…` 读出来，测试靠它断言「确认之前没有发出 POST」。
+情形由 cookie `idp_stub=<情形>.<编号>` 选（`tests/helpers.ts` 的 `start`）：normal、viewer、empty、quiet、lull（都正常，最近 3 小时没有请求）、poolDown、poolDownFresh、keeperStale、limiterDown、allAttention（十八种「需要处理」各一项）、scanLimit（请求查询带条件时每次只读 4 行就停下，给 `scan_limit_reached` 与游标）、missingDay（请求查询的 `missing_days` 是昨天）、noLogs（范围里每一天都没有日志）、requestsDown（只有请求查询答 502）、statsGap（流量数字里 logd 停过 15 分钟，那一段是 null）、statsDown（logd 45 分钟前停了没起，总览多「日志收集没在跑」）、statsNone（一个格子也没有）、backendErrors（入口池的后端 `items` 最近 15 分钟约四成出错）、backendDown、expired、denied、slow、noEnv、evilEnv、many（每张表都有很多行，`tests/stub/many.mjs`），各自的意思在 `server.mjs` 开头。写操作的几个固定触发（理由写成 `not-persisted`、`unknown-result`、`record-missing`，封禁的值 `dup`，理由 `stale-test`）也在那里，形状照 `internal/opsconsole` 的 `Surface` 与 `Mutate` 写出来的。替身按编号记 `/v1` 请求，`GET /__stub/log?id=…` 读出来，测试靠它断言「确认之前没有发出 POST」。
 
-每页、每个标签、规则表单页（`tests/helpers.ts` 的 `PAGES`，十个视图）都跑的断言（`pages.spec.ts`，浅色与深色、1440 与 390 宽；`tables.spec.ts` 1280 与 1440 下没有一张表横向滚动）：没有 CSP 违例和控制台报错、整页不横向溢出、每个控件有可访问的名字（浏览器自己的无障碍树）、可点目标不小于 24×24、渲染出来的文字对比度不低于 4.5、当前页有 `aria-current`。其余：`contrast.spec.ts` 按 `src/styles/tokens.css` 的色值逐对算对比度（不用浏览器）；`wording.spec.ts` 对照表与写话的纯函数（上限的换算、对谁生效、修改记录的一句话、写失败的分类，不用浏览器）；`keyboard.spec.ts` 只用键盘走主要操作（新增封禁并选到期预设、解封、添加、修改、删除规则、出站停用与恢复；确认框 Esc 关闭且焦点回到打开它的按钮）；`viewer.spec.ts` 查看者没有写的控件；`writes.spec.ts` 写操作的确认关口、每种写的请求正文、三种非常规结局；`overview.spec.ts` 十八种「需要处理」各出现一次、没有一条显示成原始的 kind；`pool.spec.ts` 池页的逐项检查与「不知道」；`changes.spec.ts` 一件事一行、改前改后、不是经控制台改的；`codes.spec.ts` 请求页（入口与出站）的短话、一句话结论与每一步里的码换成话、未收录的有标记；`requests.spec.ts` 请求页：打开就查、改条件地址跟着变、翻页接在后面不重不丢、扫描上限与缺的一天与没有日志、五类各点一次、搜索、详情（被限流、被封禁、出站被拒、后端出错、令牌没过、只有判定行各一条，没有编出来的耗时）、键盘；`requestsstates.spec.ts` 请求页各种状态（选中一行、出站、翻页、扫描上限、缺一天、没有日志、空、读不到、加载中、查看者）过 `pages.spec.ts` 那一组通用断言（两个宽度、明暗）并截图，1280 与 1440 下表不横向滚动；`requestwords.spec.ts` 请求页的话与缺的日子的位置（纯函数，不用浏览器）；`states.spec.ts` 加载中、空、读不到、登录过期、不在名单上、环境标识；`routing.spec.ts` 导航次序、旧书签、池的选择与筛选条件在地址里；`roundtrip.spec.ts` 页面之间来回：从被拦的请求就地处理、按编号找、登录过期不丢内容、后端出错的提醒、自动刷新、排序、手机上的请求页；`lookup.spec.ts` 编号的认法、出错的分级、自动刷新的合并（纯函数）；`map.spec.ts` 分层图的选中、拖放、菜单、键盘、折叠；`overviewlayout.spec.ts` 总览的版面：顶栏的结论、没有请求的池收成一行、流量跟着选中的池、四种屏幕大小下图和流量之间没有空白、两次点击到解封；`motion.spec.ts` 减少动效；`vitals.spec.ts` 量总览（四种屏幕大小）、限流与封禁、请求页（打开、点一行、再按一个键）的 LCP、CLS、INP 并打印。
+每页、每个标签、规则表单页（`tests/helpers.ts` 的 `PAGES`，十个视图）都跑的断言（`pages.spec.ts`，浅色与深色、1440 与 390 宽；`tables.spec.ts` 1280 与 1440 下没有一张表横向滚动）：没有 CSP 违例和控制台报错、整页不横向溢出、每个控件有可访问的名字（浏览器自己的无障碍树）、可点目标不小于 24×24、渲染出来的文字对比度不低于 4.5、当前页有 `aria-current`。其余：`contrast.spec.ts` 按 `src/styles/tokens.css` 的色值逐对算对比度（不用浏览器）；`wording.spec.ts` 对照表与写话的纯函数（上限的换算、对谁生效、修改记录的一句话、写失败的分类，不用浏览器）；`keyboard.spec.ts` 只用键盘走主要操作（新增封禁并选到期预设、解封、添加、修改、删除规则、出站停用与恢复；确认框 Esc 关闭且焦点回到打开它的按钮）；`viewer.spec.ts` 查看者没有写的控件；`writes.spec.ts` 写操作的确认关口、每种写的请求正文、三种非常规结局；`overview.spec.ts` 十八种「需要处理」各出现一次、没有一条显示成原始的 kind；`pool.spec.ts` 池页的逐项检查与「不知道」；`changes.spec.ts` 一件事一行、改前改后、不是经控制台改的；`codes.spec.ts` 请求页（入口与出站）的短话、一句话结论与每一步里的码换成话、未收录的有标记；`requests.spec.ts` 请求页：打开就查、改条件地址跟着变、一页一页翻不重不丢、往回翻不重读、扫描上限与缺的一天与没有日志、五类各点一次、搜索、详情（被限流、被封禁、出站被拒、后端出错、令牌没过、只有判定行各一条，没有编出来的耗时）、键盘；`requestsstates.spec.ts` 请求页各种状态（选中一行、出站、翻页、扫描上限、缺一天、没有日志、空、读不到、加载中、查看者）过 `pages.spec.ts` 那一组通用断言（两个宽度、明暗）并截图，1280 与 1440 下表不横向滚动；`requestwords.spec.ts` 请求页的话与缺的日子的位置（纯函数，不用浏览器）；`states.spec.ts` 加载中、空、读不到、登录过期、不在名单上、环境标识；`routing.spec.ts` 导航次序、旧书签、池的选择与筛选条件在地址里；`roundtrip.spec.ts` 页面之间来回：从被拦的请求就地处理、按编号找、登录过期不丢内容、后端出错的提醒、自动刷新、排序、手机上的请求页；`lookup.spec.ts` 编号的认法、出错的分级（纯函数）；`map.spec.ts` 分层图的选中、拖放、菜单、键盘、折叠；`overviewlayout.spec.ts` 总览的版面：顶栏的结论、没有请求的池收成一行、流量跟着选中的池、四种屏幕大小下图和流量之间没有空白、两次点击到解封；`many.spec.ts` 每张表都有很多行时的翻页、排序、搜索、时间段、键盘、手机，九个视图在 390 到 2560 五个宽度、明暗下都不溢出；`range.spec.ts` 时间范围（纯函数）；`motion.spec.ts` 减少动效；`vitals.spec.ts` 量总览（四种屏幕大小）、限流与封禁、请求页（打开、点一行、再按一个键）的 LCP、CLS、INP 并打印。
 截图在 `test-results/screenshots/`（git 忽略），文件名是 `页-宽度-明暗-情形.png`，只给人看，不做像素对比。
 
 CI（`.github/workflows/ci.yml`）现在不构建 `console/`，也不跑这些测试。
@@ -96,7 +118,7 @@ CI（`.github/workflows/ci.yml`）现在不构建 `console/`，也不跑这些�
 
 样式只写在 `src/styles/`，一份视觉规范：`tokens.css`（颜色、间距、字号、圆角、控件尺寸的 CSS 变量，浅色与深色）、`base.css`（排版、焦点、`prefers-reduced-motion`）、`layout.css`（页面骨架）、`components.css`（面板、表格、表单控件、按钮、状态标记、提示条、分段选择、标签页、骨架占位）、`map.css`（总览的分层图、详情栏、搜索框）。底色是偏青的冷灰；`--c-in`（蓝）与 `--c-out`（紫）只表示入口、出站这两个方向，绿、黄、红只表示状态（ADR-0036）。
 CSP 是 `style-src 'self'`：**不写内联 `style`**。注意 React 的 `style={…}` 是经 CSSOM 设的，CSP 拦不住它，所以测试另外查页面上不许有带 `style` 属性的元素。按数据变化的尺寸这样做：骨架占位用 `.pct-10` … `.pct-100` 这组宽度类；用量条之类用原生的 `<meter>` / `<progress>`（数值在 `value` 属性里，样式见 `components.css`）。
-表格一行一条不折行：长值用 `<Trunc>`（省略号、完整值在 `title`、可选的复制按钮），窄屏时表格在自己的框（`.table-wrap`）里横向滚动，整页不溢出。可点目标不小于 24×24（单选、复选框也是）。
+表格一行一条不折行：长值用 `<Trunc>`（省略号、完整值在 `title`、可选的复制按钮），窄屏时放不下的列折到第一格下面，还放不下就在自己的框（`.table-wrap`）里横向滚动，整页不溢出。可点目标不小于 24×24（单选、复选框也是）。
 
 ## 环境标识与退出登录
 

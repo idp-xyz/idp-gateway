@@ -25,7 +25,7 @@ export function closestBuckets(usage: LimitUsage | null): Map<string, Closest> {
 }
 
 // 剩余是小数（桶在不停地补）：整数写整数，否则一位小数。
-export const amount = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+export const amount = (v: number) => v.toLocaleString("en-US", { maximumFractionDigits: 1 });
 
 // 照现在的速度多久补满。
 export function fillText(seconds: number): string {

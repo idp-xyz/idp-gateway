@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { getOverview, type AttentionItem, type Failure, type Overview as OverviewData, type PoolOverview } from "../api";
 import { hrefOf, updateParams } from "../router";
 import { attentionLink, attentionText, poolState, POOL_STATE_TEXT } from "../wording";
@@ -8,7 +8,11 @@ import { Traffic } from "./overview/Traffic";
 import { Backends } from "./overview/Backends";
 import { Board } from "./overview/map/Board";
 import { STATE_TONE } from "./overview/map/parts";
-import { availability, RANGES, rangeOf, type RangeId } from "./overview/traffic";
+import { TRAFFIC_PRESETS, isLive, rangeParams, readRange, type Range } from "../range";
+import { DataTable, TIME_ORDER, columnsOf } from "../table/DataTable";
+import { useRange } from "../table/useRange";
+import { useTableState, type Sorts } from "../table/useTableState";
+import { TRAFFIC_DEFAULT, availability, spanText } from "./overview/traffic";
 import { useStats } from "./overview/useStats";
 import { VerdictSpace } from "./overview/Verdict";
 
@@ -22,15 +26,21 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   // tick：总览每读成一次加一，图上的封禁、额度、停用跟着重读；manual：人点了「立即刷新」，发布和路由也重读
   const [tick, setTick] = useState(0);
   const [manual, setManual] = useState(0);
-  // 流量数字的时间范围写在地址里（range=15m、1h、24h）；流量读不到不影响总览的其余部分。
-  const [range, setRange] = useState<RangeId>(rangeOf(params.get("range")));
+  // 流量数字的时间范围写在地址里（range=15m、1h、24h、7d，或者 custom 加 since、until）；流量读不到不影响总览的其余部分。
+  const [range, setRange] = useState(() => readRange(params, TRAFFIC_PRESETS, TRAFFIC_DEFAULT));
   // round 每刷新一次加一：流量（所有池的、选中的那个池的）跟着重读
   const [round, setRound] = useState(0);
   const traffic = useStats({ range }, round);
-  function pickRange(r: RangeId) {
-    setRange(r);
-    updateParams("overview", { range: r === "1h" ? undefined : r });
-  }
+  const time = useRange({
+    name: "traffic-range",
+    presets: TRAFFIC_PRESETS,
+    value: range,
+    onChange: (r: Range) => {
+      setRange(r);
+      updateParams("overview", rangeParams(r, TRAFFIC_DEFAULT));
+    },
+    limits: { bounded: true },
+  });
   const [data, setData] = useState<OverviewData | null>(null);
   const [error, setError] = useState<Failure | null>(null);
   const [at, setAt] = useState<string>("");
@@ -84,6 +94,8 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
   const unreadable = pools.filter((p) => p.keeper.health === "unreachable" && !attention.some((i) => i.pool === p.name && i.kind === "keeper_down"));
   const withErrors = pools.filter((p) => p.keeper_error);
 
+  // 控制台没有配流量读口：时间范围没有用处，不摆
+  const noTraffic = traffic.error?.status === 404 && !traffic.stats;
   // 图上没有数字的时候为什么：整句只在下面「流量」里说一遍，这里只指过去
   const usable = traffic.stats ? availability(traffic.stats) : null;
   const missing = traffic.stats ? (usable && !usable.ok ? "没有流量数据，图上只有结构；原因见下面的「流量」。" : "") : traffic.error ? "流量数字没有读到，图上只有结构。" : "";
@@ -94,9 +106,7 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
         {shown ? (
           <Segmented legend="看成" name="overview-view" value={view} onChange={(v) => { setView(v); updateParams("overview", { view: v === "table" ? v : undefined }); }} options={[{ id: "map", label: "分层图" }, { id: "table", label: "表格" }]} />
         ) : null}
-        {traffic.error?.status === 404 && !traffic.stats ? null : (
-          <Segmented legend="时间范围" name="traffic-range" value={range} onChange={pickRange} options={RANGES.map((r) => ({ id: r.id, label: r.label }))} />
-        )}
+        {noTraffic ? null : time.picker}
         <span className="refresh">
           <span role="status">更新于 {at ? fmtTime(at) : "—"}{paused ? "（正在填写表单，暂停刷新）" : ""}</span>
           <label className="check">
@@ -107,6 +117,12 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
           </button>
         </span>
       </div>
+      {noTraffic || !time.row ? null : (
+        <div className="panel range-panel">
+          {time.row}
+          {isLive(range) ? null : <p className="range-note">请求数是 {spanText(range)} 的；池的状态、封禁和额度总是现在的。</p>}
+        </div>
+      )}
       <LoadError what="总览" error={error} onRetry={() => void load()} />
       {!shown && !error ? <><VerdictSpace /><Loading label="正在读取总览" lines={4} /></> : null}
       {shown ? (
@@ -129,8 +145,8 @@ export function Overview({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
             sel={params.get("sel")}
             range={range}
             attentionPanel={<AttentionList items={attention} pools={pools} />}
-            table={<><PoolTable pools={pools} attention={attention} generatedAt={shown.generated_at} />{traffic.stats ? <Backends s={traffic.stats} range={range} /> : null}</>}
-            traffic={(pool) => <Traffic all={traffic} pool={pool} count={pools.length} range={range} round={round} />}
+            table={<><PoolTable pools={pools} attention={attention} generatedAt={shown.generated_at} params={params} />{traffic.stats ? <Backends s={traffic.stats} range={range} params={params} /> : null}</>}
+            traffic={(pool) => <Traffic all={traffic} pool={pool} count={pools.length} params={params} range={range} round={round} />}
           />
           {withErrors.length > 0 ? <TechDetails>{withErrors.map((p) => `${p.name}：${p.keeper_error}`).join("\n")}</TechDetails> : null}
         </>
@@ -209,7 +225,49 @@ function AttentionRow({ item, inbound }: { item: AttentionItem; inbound: boolean
   );
 }
 
-function PoolTable({ pools, attention, generatedAt }: { pools: PoolOverview[]; attention: AttentionItem[]; generatedAt: string }) {
+const POOL_SORTS: Sorts = { name: "up", state: "down", release: "down", cert: "up" };
+const STATE_RANK = { ok: 0, unreadable: 1, watch: 2, action: 3 } as const;
+const poolCol = columnsOf<PoolOverview>();
+
+function PoolTable({ pools, attention, generatedAt, params }: { pools: PoolOverview[]; attention: AttentionItem[]; generatedAt: string; params: URLSearchParams }) {
+  // 缺省照池清单的次序
+  const state = useTableState({ page: "overview", params, sorts: POOL_SORTS, by: "", prefix: "pools_" });
+  const columns = useMemo(() => poolCol.columns([
+    poolCol.accessor("name", {
+      id: "name",
+      header: "池",
+      cell: ({ row: { original: p } }) => <><a href={hrefOf("pool", { pool: p.name })}>{p.name}</a><span className="cell-sub">{p.kind === "ingress" ? "入口池" : "出站池"}</span></>,
+    }),
+    poolCol.accessor((p) => STATE_RANK[poolState(p, attention)], {
+      id: "state",
+      header: "状态",
+      meta: { order: ["从好到坏", "从坏到好"] },
+      cell: ({ row: { original: p } }) => <Badge tone={STATE_TONE[poolState(p, attention)]}>{POOL_STATE_TEXT[poolState(p, attention)]}</Badge>,
+    }),
+    poolCol.accessor((p) => (p.keeper.health !== "unreachable" && p.keeper.release ? Date.parse(p.keeper.release.activated_at) : undefined), {
+      id: "release",
+      header: "在用的发布",
+      meta: { fold: true, order: TIME_ORDER },
+      cell: ({ row: { original: p } }) => {
+        const rel = p.keeper.release;
+        if (p.keeper.health === "unreachable") return <span className="muted">读不到</span>;
+        if (!rel) return <span className="muted" title="看守的指标里没有发布这一项">没有记录</span>;
+        return <><span title={`快照 ${rel.snapshot}`}>#{rel.id}</span><span className="cell-sub">{ago(rel.activated_at)}生效</span></>;
+      },
+    }),
+    poolCol.accessor((p) => (p.certificates_error ? undefined : p.nearest_certificate?.days_left), {
+      id: "cert",
+      header: "最近到期的证书",
+      meta: { fold: true, order: ["快到期的在前", "晚到期的在前"] },
+      cell: ({ row: { original: p } }) => {
+        const near = p.nearest_certificate;
+        if (p.certificates_error) return <span className="muted">读不到</span>;
+        if (!near) return "—";
+        return <><Badge tone={certTone(near.days_left)}>{near.days_left < 0 ? "已过期" : `${near.days_left} 天`}</Badge><span className="cell-sub"><Trunc value={near.file} size="md" /></span></>;
+      },
+    }),
+    poolCol.display({ id: "limiter", header: "限流服务", meta: { fold: true }, cell: ({ row: { original: p } }) => (p.kind === "ingress" ? <LimiterCell pool={p} /> : <span className="muted">—</span>) }),
+  ]), [attention]);
   if (pools.length === 0) return <p className="empty">池清单是空的。</p>;
   return (
     <section aria-labelledby="pools-h" className="stack">
@@ -217,63 +275,8 @@ function PoolTable({ pools, attention, generatedAt }: { pools: PoolOverview[]; a
         <h2 id="pools-h">池</h2>
         <small>数据读于 <Time iso={generatedAt} />，到这一刻为止</small>
       </div>
-      <div className="panel panel-flush table-wrap">
-        <table>
-          <caption className="sr-only">每个池一行：状态、在用的发布、最近到期的证书、限流服务</caption>
-          <thead>
-            <tr>
-              <th scope="col">池</th>
-              <th scope="col">状态</th>
-              <th scope="col">在用的发布</th>
-              <th scope="col">最近到期的证书</th>
-              <th scope="col">限流服务</th>
-            </tr>
-          </thead>
-          <tbody>
-            {pools.map((p) => {
-              const state = poolState(p, attention);
-              const down = p.keeper.health === "unreachable";
-              const rel = p.keeper.release;
-              const near = p.nearest_certificate;
-              return (
-                <tr key={p.name}>
-                  <td>
-                    <a href={hrefOf("pool", { pool: p.name })}>{p.name}</a>
-                    <span className="cell-sub">{p.kind === "ingress" ? "入口池" : "出站池"}</span>
-                  </td>
-                  <td>
-                    <Badge tone={STATE_TONE[state]}>{POOL_STATE_TEXT[state]}</Badge>
-                  </td>
-                  <td>
-                    {down ? (
-                      <span className="muted">读不到</span>
-                    ) : rel ? (
-                      <>
-                        <span title={`快照 ${rel.snapshot}`}>#{rel.id}</span>
-                        <span className="cell-sub">{ago(rel.activated_at)}生效</span>
-                      </>
-                    ) : (
-                      <span className="muted" title="看守的指标里没有发布这一项">没有记录</span>
-                    )}
-                  </td>
-                  <td>
-                    {p.certificates_error ? (
-                      <span className="muted">读不到</span>
-                    ) : near ? (
-                      <>
-                        <Badge tone={certTone(near.days_left)}>{near.days_left < 0 ? "已过期" : `${near.days_left} 天`}</Badge>
-                        <span className="cell-sub"><Trunc value={near.file} size="md" /></span>
-                      </>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                  <td>{p.kind === "ingress" ? <LimiterCell pool={p} /> : <span className="muted">—</span>}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+      <div className="panel panel-flush">
+        <DataTable label="池" caption="每个池一行：状态、在用的发布、最近到期的证书、限流服务" columns={columns} data={pools} rowId={(p) => p.name} state={state} unit="个" />
       </div>
     </section>
   );

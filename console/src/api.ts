@@ -325,7 +325,15 @@ export type ChangeEvent = {
   console_record: ChangeRecord | null;
   limiter_record: ChangeRecord | null;
 };
-export type ChangesResult = { records: ChangeRecord[]; events: ChangeEvent[]; unavailable?: string[] };
+// total 是这段时间一共几件事；until 是这一次用的上界，接着往更早处读时带回去；cut_short 是没有读到底的来源。
+export type ChangesResult = {
+  records: ChangeRecord[];
+  events: ChangeEvent[];
+  total: number;
+  until: string;
+  unavailable?: string[];
+  cut_short?: { source: "console" | "limiter"; pool?: string; before: string }[];
+};
 
 // 名单上的人：只读。name 是名单文件里写的名字，没写就没有；former 是写了名字、现在不在名单上的人（旧记录里还有他们的编号）。
 export type RoleMember = { sub: string; role: Role; name?: string };

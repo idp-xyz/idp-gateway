@@ -37,6 +37,7 @@
 //   fabricDown  正常，但 Fabric 的状态口读不到（502 downstream_unreachable）
 //   poolBodiesOff 正常，但池清单说这些池不记头与正文（record_bodies:false）：没有 req_id 的请求的详情答 pool_off
 //   revealAuditDown 正常，但「显示完整」写不成审计行（500 audit_not_written，没有正文）
+//   many        每张表都有很多行（many.mjs）
 //   historyMismatch 正常，但看守报告万邦池在跑的快照与发布历史里最后生效的那一条的不一致
 //
 // 写操作的几个固定的触发（理由写成这几个词；形状照 internal/opsconsole 的 Surface 与 Mutate 写出来的，见 console/src/writes.ts）：
@@ -59,6 +60,7 @@ import { derive, search as searchRequests } from "./requests.mjs";
 import { backendErrorItems, stats as statsReport } from "./stats.mjs";
 import { poolDetail } from "./pooldetail.mjs";
 import { rollback, view } from "./rollback.mjs";
+import { many } from "./many.mjs";
 import { bodyPart, detail as bodiesDetail, reveal as bodiesReveal, withReqIds } from "./bodies.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -75,6 +77,7 @@ const API_CSP = "default-src 'none'; frame-ancestors 'none'";
 
 const fixtures = JSON.parse(fs.readFileSync(path.join(here, "fixtures.json"), "utf8"));
 const baseTime = Date.parse(fixtures.base_time);
+const crowded = many(fixtures);
 
 // 固定数据里所有的时间都按「现在」平移，页面上看到的「几分钟前」「还剩几天」才讲得通。
 const ISO = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z/g;
@@ -189,7 +192,7 @@ async function api(req, res, url, scenario) {
   if (POOL_DETAIL_ROUTES.has(route)) {
     bucket.push(record);
     if (req.method !== "GET") return reply(405, { error: "method_not_allowed" }, { Allow: "GET" });
-    const out = poolDetail({ ...fixtures, pool_detail: view(fixtures.pool_detail, rolledBack.get(scenario.id)) }, scenario.name, route, url.searchParams, shifted);
+    const out = poolDetail({ ...fixtures, pool_detail: view((scenario.name === "many" ? crowded : fixtures).pool_detail, rolledBack.get(scenario.id)) }, scenario.name, route, url.searchParams, shifted);
     return reply(out.status, out.body);
   }
   // 一个请求的头与正文（bodies.mjs）：不在 fixtures.get 里；角色决定给多少
@@ -292,7 +295,7 @@ async function api(req, res, url, scenario) {
   bucket.push(record);
   if (!(route in fixtures.get)) return reply(405, { error: "method_not_allowed" }, { Allow: "POST" });
 
-  const data = shifted(fixtures.get[route]);
+  const data = shifted((scenario.name === "many" ? crowded : fixtures).get[route]);
   const pool = url.searchParams.get("pool") ?? "";
   const q = (k) => url.searchParams.get(k) ?? "";
   const needPool = (kind) => {
@@ -420,20 +423,27 @@ async function api(req, res, url, scenario) {
       return reply(200, data);
     }
     case "/v1/changes": {
+      // 与 internal/opsconsole/application/changes.go 一样：时间段 [since, until) 挑事件，total 是挑完之后的条数，再跳过 offset 条给至多 limit 条
+      const limit = Number(q("limit") || 50);
+      const offset = Number(q("offset") || 0);
+      const instant = (k) => (q(k) ? Date.parse(q(k)) : null);
+      const [since, until] = [instant("since"), instant("until")];
+      if (!(limit >= 1 && limit <= 500) || !(offset >= 0) || Number.isNaN(since) || Number.isNaN(until) || (since !== null && until !== null && since >= until)) return reply(400, { error: "bad_request" });
+      const within = (r) => (since === null || Date.parse(r.time) >= since) && (until === null || Date.parse(r.time) < until);
       let rows = data.records;
       if (empty) rows = [];
       if (quiet) rows = rows.slice(0, 1);
       if (q("pool")) rows = rows.filter((r) => r.pool === q("pool"));
       if (q("source")) rows = rows.filter((r) => r.source === q("source"));
-      rows = rows.slice(0, Number(q("limit") || 50));
+      rows = rows.filter(within).slice(0, Math.min(limit, 200));
       let events = [...(reveals.get(scenario.id) ?? []), ...data.events];
       if (empty) events = [];
       if (quiet) events = events.slice(0, 1);
       if (q("pool")) events = events.filter((e) => e.pool === q("pool"));
       if (q("source") === "console") events = events.filter((e) => e.console_record);
       if (q("source") === "limiter") events = events.filter((e) => e.limiter_record);
-      events = events.slice(0, Number(q("limit") || 50));
-      const body = { records: rows, events };
+      events = events.filter(within);
+      const body = { records: rows, events, total: 0, until: q("until") || new Date().toISOString() };
       if (scenario.name === "limiterDown") {
         body.records = rows.filter((r) => r.source === "console");
         // 限流服务不应答：只剩控制台那一行，配对的事件里限流服务那一边没有了；只有限流服务一行的事件整条没有。
@@ -446,6 +456,18 @@ async function api(req, res, url, scenario) {
           });
         body.unavailable = ["ingress"];
       }
+      // 情形 many：限流服务一次只给 200 行，更早的事只剩控制台那一行
+      if (scenario.name === "many" && q("source") !== "console") {
+        const before = new Date(Date.now() - 34 * 86400_000).toISOString();
+        if (since === null || since < Date.parse(before)) body.cut_short = [{ source: "limiter", pool: "ingress", before }];
+        body.events = body.events.map((e) => {
+          if (!e.limiter_record || e.time >= before) return e;
+          const { before: b, after, ...rest } = e;
+          return { ...rest, limiter_record: null };
+        });
+      }
+      body.total = body.events.length;
+      body.events = body.events.slice(offset, offset + limit);
       return reply(200, body);
     }
     case "/v1/roles":
@@ -484,7 +506,7 @@ async function api(req, res, url, scenario) {
 //   callersStale       名单读不成，沿用上一份：status stale，有 error 与 error_at
 //   callersUnreadable  名单读不成，也没有上一份：status unreadable，没有条目
 //   callersOld         名单正常，但是 45 天前生成的
-//   usageIdle          用量读口答「每条规则现在都没有桶」（额度规则页写「现在没有在计数的调用方」）
+//   usageIdle          用量读口答「每条规则现在都没有桶」（额度规则页那一列写“—”）
 //   usageDown          只有用量读口读不到（502 downstream_unreachable），额度表与封禁表照常
 //   limiterDown        限流服务读不到：用量是 502 downstream_unreachable（与额度表、封禁表一样）
 //   empty              用量里每条规则都没有桶

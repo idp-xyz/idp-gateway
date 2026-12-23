@@ -28,10 +28,11 @@ var (
 // StaleBlockAge 是「封了超过多久」要在总览里单列：决策 4 说封禁默认不到期，漏解封要在页面上看得见。
 const StaleBlockAge = 7 * 24 * time.Hour
 
-// MaxChanges 是改动记录一次最多返回多少条。
+// MaxChanges 是改动记录一次最多返回多少条事件；MaxChangeRecords 是同一份应答里最多带多少行原始行。
 const (
-	DefaultChanges = 50
-	MaxChanges     = 200
+	DefaultChanges   = 50
+	MaxChanges       = 500
+	MaxChangeRecords = 200
 )
 
 // Config 是装配进来的东西。

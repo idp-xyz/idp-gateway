@@ -2,12 +2,15 @@
 // 入口池两个标签：封禁、额度规则；出站池一个：出站停用。标签和池都写进地址。
 // 旧书签：#/blocks 带着 tab=blocks 来（router.ts 的 LEGACY），#/limits 没写 tab 时落在额度规则。
 import { useEffect, useState } from "react";
+import { clearTable } from "../table/useTableState";
 import { getSharedPool, setSharedPool, updateParams } from "../router";
 import { PoolScope, TabPanel, Tabs, type Ctx } from "../ui";
 import { BlocksTab } from "./limits/BlocksTab";
 import { EgressTab } from "./limits/EgressTab";
 import { RulesTab } from "./limits/RulesTab";
 
+// 换标签、换池：上一张表的筛选、排序、页码不带过去
+const CLEAR = { q: undefined, state: undefined, range: undefined, since: undefined, until: undefined, ...clearTable() };
 type TabId = "blocks" | "rules" | "egress";
 const LABEL: Record<TabId, string> = { blocks: "封禁", rules: "额度规则", egress: "出站停用" };
 
@@ -38,6 +41,7 @@ export function Limits({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
         pools={pools}
         value={pool}
         onChange={(v) => {
+          updateParams("limits", CLEAR);
           setSharedPool(v);
           setChosen(v);
           setPicked(null);
@@ -45,11 +49,11 @@ export function Limits({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
       />
       {pool ? (
         <>
-          <Tabs label="限流与封禁" tabs={tabs.map((id) => ({ id, label: LABEL[id] }))} current={tab} onChange={(id) => setPicked(id)} />
+          <Tabs label="限流与封禁" tabs={tabs.map((id) => ({ id, label: LABEL[id] }))} current={tab} onChange={(id) => { updateParams("limits", { ...CLEAR, tab: id }); setPicked(id); }} />
           <TabPanel id={tab}>
             {tab === "blocks" ? <BlocksTab key={"b" + pool} ctx={ctx} pool={pool} params={params} /> : null}
-            {tab === "rules" ? <RulesTab key={"r" + pool} ctx={ctx} pool={pool} /> : null}
-            {tab === "egress" ? <EgressTab key={"e" + pool} ctx={ctx} pool={pool} /> : null}
+            {tab === "rules" ? <RulesTab key={"r" + pool} ctx={ctx} pool={pool} params={params} /> : null}
+            {tab === "egress" ? <EgressTab key={"e" + pool} ctx={ctx} pool={pool} params={params} /> : null}
           </TabPanel>
         </>
       ) : null}

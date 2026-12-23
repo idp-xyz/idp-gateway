@@ -112,6 +112,19 @@ export function updateParams(page: Page, patch: Record<string, string | undefine
   routeSetters.forEach((set) => set(state));
 }
 
+// 写在地址里的一个条件（搜索词、状态之类）：开始时从地址读，改了写回去；空的和缺省的不写。
+export function useParam(page: Page, params: URLSearchParams, key: string, fallback = ""): [string, (v: string) => void] {
+  const [value, setValue] = useState(params.get(key) ?? fallback);
+  return [
+    value,
+    (v) => {
+      setValue(v);
+      const written = v.trim();
+      updateParams(page, { [key]: written === fallback ? undefined : written });
+    },
+  ];
+}
+
 // 条件变了、要能用「后退」回到上一个条件时用：和 updateParams 一样不触发 hashchange（页面自己管自己的状态），但写成一条新的历史，
 // 参数整个换掉（不是在原有的上面改）。「后退」会触发 hashchange，页面按那个地址重新挂载、重新查。
 export function pushParams(page: Page, params: Record<string, string | undefined>) {

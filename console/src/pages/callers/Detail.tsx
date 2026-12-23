@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { getRequests, type Failure } from "../../api";
 import type { Block } from "../../api";
 import { hrefOf } from "../../router";
+import { MAX_DAYS } from "../../range";
 import { lookup } from "../../wording";
 import { pick } from "../../requestwords";
 import type { useCallerNames } from "../../names";
@@ -15,7 +16,7 @@ import { fillText, type Closest, type Row } from "./words";
 
 type Backends = { names: string[]; rows: number } | null;
 
-export function CallerDetail({ row, pool, kind, names, block, closest, stopped, canWrite, act, range, since, onClose }: {
+export function CallerDetail({ row, pool, kind, names, block, closest, stopped, canWrite, act, range, since, until: to, onClose }: {
   row: Row;
   pool: string;
   kind: "ingress" | "egress";
@@ -27,8 +28,9 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
   canWrite: boolean;
   act: Actions;
   // 页面上选的时间范围：「看它的请求」看的是同一段
-  range: string;
+  range: Record<string, string | undefined>;
   since: string;
+  until: string;
   onClose: () => void;
 }) {
   const n = kind === "ingress" ? names.find(row.id) : undefined;
@@ -39,7 +41,9 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
   useEffect(() => {
     if (kind !== "ingress") return;
     let alive = true;
-    void getRequests({ pool, q: row.id, since, page_size: 50 }).then((r) => {
+    // 统计按整小时，7 天的那一段两头取整之后可能超过读口的 7 天：起点往后挪到放得下
+    const from = new Date(Math.max(Date.parse(since), Math.min(Date.parse(to), Date.now()) - MAX_DAYS * 86400_000 + 60_000)).toISOString();
+    void getRequests({ pool, q: row.id, since: from, until: to, page_size: 50 }).then((r) => {
       if (!alive) return;
       if (!r.ok) return setError(r);
       const seen: string[] = [];
@@ -52,7 +56,7 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
     return () => {
       alive = false;
     };
-  }, [pool, kind, row.id, since]);
+  }, [pool, kind, row.id, since, to]);
 
   return (
     <aside id="caller-detail" className="panel req-detail" aria-label="调用方详情" tabIndex={0}>
@@ -113,7 +117,7 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
       ) : null}
 
       <div className="row req-actions">
-        <a className="btn btn-sm" href={hrefOf("requests", { pool, q: row.id, range })}>看它的请求</a>
+        <a className="btn btn-sm" href={hrefOf("requests", { pool, q: row.id, ...range })}>看它的请求</a>
         <a className="btn btn-sm" href={hrefOf("overview", { sel: `caller:${pool}:${row.id}` })}>在图上看</a>
         {canWrite && kind === "ingress" ? (
           <>

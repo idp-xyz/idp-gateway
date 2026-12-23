@@ -9,11 +9,11 @@ export type Ctx = { canWrite: boolean; sub: string; pools: PoolOverview[] | null
 
 // ---- 时间（纯函数在 time.ts，这里转出去，页面都从 ui 引） ----
 export { ago, fmtTime, fmtShort, fmtDate, fmtClock, fmtSecond, fromLocalInput, toLocalInput, until, span } from "./time";
-import { fmtDate, fmtShort, fmtTime } from "./time";
+import { fmtClock, fmtDate, fmtShort, fmtTime } from "./time";
 
-export function Time({ iso, short = false, date = false }: { iso?: string; short?: boolean; date?: boolean }) {
+export function Time({ iso, short = false, date = false, clock = false }: { iso?: string; short?: boolean; date?: boolean; clock?: boolean }) {
   if (!iso) return <>—</>;
-  return <time dateTime={iso} title={`${fmtTime(iso)}（${iso}）`}>{date ? fmtDate(iso) : short ? fmtShort(iso) : fmtTime(iso)}</time>;
+  return <time dateTime={iso} title={`${fmtTime(iso)}（${iso}）`}>{clock ? fmtClock(iso) : date ? fmtDate(iso) : short ? fmtShort(iso) : fmtTime(iso)}</time>;
 }
 
 // ---- 状态标记：颜色之外一律带图标和文字 ----
@@ -142,6 +142,60 @@ export function Field({ label, children, hint }: { label: string; children: Reac
   );
 }
 
+// 筛选条：每页一块，长得一样。查询马上算的页面没有提交按钮，回车不做事；children 是一行里的控件，below 是下面多出来的那几行。
+export function Filters({ label, children, below, onSubmit }: { label: string; children: ReactNode; below?: ReactNode; onSubmit?: () => void }) {
+  return (
+    <form
+      className="panel filters"
+      aria-label={label}
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit?.();
+      }}
+    >
+      <div className="filters-row">{children}</div>
+      {below}
+    </form>
+  );
+}
+
+export function SearchBox({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
+  return (
+    <div className="filters-search">
+      <Field label="搜索">
+        <input type="search" value={value} maxLength={128} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+      </Field>
+    </div>
+  );
+}
+
+// 一排可点的选项（结果类别、状态），后面能带条数。条数对读屏是说明，不并进按钮的名字。
+export function Chips<T extends string>({ label, id, value, options, approx = false, onChange }: { label: string; id: string; value: T; options: { id: T; label: string; count?: number }[]; approx?: boolean; onChange: (v: T) => void }) {
+  return (
+    <div className="chips" role="group" aria-label={label}>
+      {options.map((o) => {
+        const key = o.id || "all";
+        const count = o.count !== undefined ? `${id}-count-${key}` : undefined;
+        return (
+          <button key={key} type="button" className="chip" aria-pressed={value === o.id} aria-describedby={count} onClick={() => onChange(o.id)}>
+            {o.label}
+            {o.count !== undefined ? <span className="chip-count" id={count} aria-hidden="true" data-count={key}>{approx ? "约 " : ""}{o.count.toLocaleString("en-US")}</span> : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// 筛完一条也没有：说清楚是筛没的，给一个去掉条件的按钮
+export function NoMatch({ children, onClear }: { children: ReactNode; onClear: () => void }) {
+  return (
+    <p className="empty">
+      {children} <button type="button" className="btn btn-link" onClick={onClear}>去掉筛选条件</button>
+    </p>
+  );
+}
+
 // 分段选择：单选组的外观。每个选项的 input 铺满自己的框，键盘用方向键换。
 export function Segmented<T extends string>({ legend, name, value, options, onChange }: { legend: string; name: string; value: T; options: { id: T; label: string }[]; onChange: (v: T) => void }) {
   return (
@@ -233,7 +287,7 @@ export function PoolSelect({ pools, value, onChange, allLabel }: { pools: PoolOv
 
 // ---- 表格里的长值：一行不折，省略号，完整值在 title 里并能复制 ----
 
-type Size = "sm" | "md" | "lg";
+type Size = "sm" | "md" | "lg" | "id";
 
 export function Trunc({ value, size = "md", copy = false, label }: { value?: string; size?: Size; copy?: boolean; label?: string }) {
   if (!value) return <>—</>;
@@ -388,13 +442,19 @@ export function ExpandableRow({ cells, extra, detail, colSpan }: { cells: ReactN
 // 窄屏（手机）：表格少几列、图一开始收着。宽度变了跟着变
 const NARROW = "(max-width: 46rem)";
 export const isNarrow = () => window.matchMedia(NARROW).matches;
-export function useNarrow(): boolean {
-  return useSyncExternalStore((cb) => {
-    const m = window.matchMedia(NARROW);
-    m.addEventListener("change", cb);
-    return () => m.removeEventListener("change", cb);
-  }, isNarrow);
+function useMedia(query: string): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      const m = window.matchMedia(query);
+      m.addEventListener("change", cb);
+      return () => m.removeEventListener("change", cb);
+    },
+    () => window.matchMedia(query).matches,
+  );
 }
+export const useNarrow = () => useMedia(NARROW);
+// 很宽的屏上表格多给几列，不是把两列拉开
+export const useAtLeast = (rem: number) => useMedia(`(min-width: ${rem}rem)`);
 
 export function formInProgress(): boolean {
   const el = document.activeElement;

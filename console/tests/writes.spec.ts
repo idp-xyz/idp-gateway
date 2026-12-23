@@ -51,7 +51,7 @@ test("add a block: no POST before confirming, none after cancelling, one after c
 
 test("add a block with an expiry preset: expires_at is that long from now; a custom time is sent as picked", async ({ page, context }) => {
   const s = await open(page, context, BLOCKS, "limits-blocks");
-  await page.getByRole("radio", { name: "24 小时" }).check();
+  await page.getByRole("group", { name: "多久之后自动解封" }).getByRole("radio", { name: "24 小时" }).check();
   await expect(page.getByText("24 小时后自动解封。").first()).toBeVisible();
   await fillBlock(page, "caller-24h", "r24");
   const before = Date.now();
@@ -226,8 +226,8 @@ test("egress: stop and restore an account and an operation, each waits for its c
   await dialog.getByRole("button", { name: "确认停用" }).click();
   await expect(page.getByText("已停用账户 acct-1")).toBeVisible();
   expect(await posts(s)).toHaveLength(1);
-  // 恢复表里的第一行（账户）
-  await page.getByRole("button", { name: "恢复…" }).first().click();
+  // 恢复表里的那个账户（表按停用时间排，新的在前）
+  await page.getByRole("row", { name: /承运商账户|账户/ }).getByRole("button", { name: "恢复…" }).first().click();
   dialog = page.getByRole("dialog", { name: /恢复账户/ });
   await expect(dialog).toContainText("不再被拒绝");
   await dialog.getByLabel(REASON).fill("r2");

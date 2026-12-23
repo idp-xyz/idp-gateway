@@ -96,18 +96,15 @@ test("the nearest bucket on the page is the limiter's bucket; the rules page lis
     await expect(meter).toHaveAttribute("max", "3");
     const value = Number(await meter.getAttribute("value"));
     expect(Math.abs(value - bucket.remaining)).toBeLessThan(0.05);
-    await expect(row).toContainText(`${value.toFixed(1)} / 3`);
+    await expect(row).toContainText(`${Number(value.toFixed(1))} / 3`);
     await expectClean(s);
 
-    // 规则页：这条规则下面有它，用的是名字，剩余与读口一致
+    // 规则页：这条规则那一行里有它，用的是名字，剩余与读口一致
     await visit(s, "/limits?pool=ingress&tab=rules");
     await waitContent(page, "limits-rules");
-    const usageRows = page.locator("tr.usage-row");
-    await expect(usageRows.first()).toBeVisible();
-    const ruleIndex = (await apiGet<any>(request, "/limits?pool=ingress")).body.rules.findIndex((r: any) => r.id === "cp-slow");
-    const mine = usageRows.nth(ruleIndex);
+    const mine = page.locator("table.rules tbody tr").filter({ hasText: "cp-slow" }).locator("td.usage-cell");
     await expect(mine).toContainText("重度客户");
-    await expect(mine).toContainText(`${value.toFixed(1)} / 3`);
+    await expect(mine).toContainText(`${Number(value.toFixed(1))} / 3`);
     await expect(mine).toContainText("补满");
     await expectClean(s);
 
