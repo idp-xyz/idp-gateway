@@ -1,0 +1,292 @@
+{
+ "generated_by": "tests/contracts/test_ingress_target.py --write (deploy/install/install/mkfabric.py)",
+ "spec": {
+  "traffic_class": "INGRESS",
+  "pool": {
+   "name": "ingress-test",
+   "environment": "TEST",
+   "listen_port": 8081,
+   "bind_address": "127.0.0.1",
+   "admin_addr": "127.0.0.1:15000",
+   "stats_addr": "127.0.0.1:15020",
+   "readiness_addr": "127.0.0.1:15021",
+   "readback_port": 8443,
+   "publisher_identity": "spiffe://idp.test/gateway-control/publisher",
+   "tls_dir": "tls",
+   "jwt_issuer": "https://issuer.example/ingress",
+   "jwks_file": "tls/jwks.json",
+   "limiter": {
+    "host": "limiter.ingress.test",
+    "port": 8445,
+    "tls_hostname": "limiter.ingress.test",
+    "timeout": "1s"
+   },
+   "frontend_limits": {
+    "max_concurrent_requests": 500,
+    "max_connections": 2000
+   },
+   "notes": "Example only. The limiter host and the frontend_limits numbers are examples with .test names, not measured or recommended values; the starting limit numbers live in the limit file the limiter reads, not here. A deployment replaces every hostname, limiter address, jwt_issuer, audience, jwks_file, header name, and backend upstream. None of these values is a product constant. This pool is not the carrier egress pool."
+  },
+  "backends": [
+   {
+    "key": "shipment",
+    "backend_service_ref": "service:cargopai/shipment-api",
+    "hostname": "api.cargopai.example",
+    "audiences": [
+     "example-ingress"
+    ],
+    "caller_token": "STRIP",
+    "upstream_host": "shipment-api.example",
+    "upstream_port": 443,
+    "upstream_tls": "VERIFY_REQUIRED",
+    "upstream_sni": "shipment-api.example",
+    "route_timeout": "9s",
+    "max_request_body": "1m",
+    "fabric": {
+     "path_prefixes": [
+      "/v1/shipments",
+      "/v1/labels"
+     ],
+     "methods": [
+      "GET",
+      "HEAD",
+      "POST"
+     ]
+    }
+   },
+   {
+    "key": "orders",
+    "backend_service_ref": "service:cargopai/orders-api",
+    "hostname": "orders.cargopai.example",
+    "audiences": [
+     "example-orders"
+    ],
+    "caller_token": "PRESERVE",
+    "forward_request_headers": [
+     "idempotency-key"
+    ],
+    "upstream_host": "orders-api.example",
+    "upstream_port": 443,
+    "upstream_tls": "VERIFY_REQUIRED",
+    "route_timeout": "15s",
+    "max_request_body": "1m"
+   },
+   {
+    "key": "billing",
+    "backend_service_ref": "service:cargopai/billing-api",
+    "hostname": "billing.cargopai.example",
+    "audiences": [
+     "example-ingress"
+    ],
+    "caller_token": "STRIP",
+    "upstream_host": "shipment-api.example",
+    "upstream_port": 443,
+    "upstream_tls": "VERIFY_REQUIRED",
+    "upstream_sni": "shipment-api.example",
+    "route_timeout": "9s",
+    "max_request_body": "1m",
+    "fabric": {
+     "path_prefixes": [
+      "/"
+     ]
+    }
+   },
+   {
+    "key": "returns",
+    "backend_service_ref": "service:cargopai/returns-api",
+    "hostname": "returns.cargopai.example",
+    "audiences": [
+     "example-orders"
+    ],
+    "caller_token": "PRESERVE",
+    "forward_request_headers": [
+     "idempotency-key"
+    ],
+    "upstream_host": "orders-api.example",
+    "upstream_port": 443,
+    "upstream_tls": "VERIFY_REQUIRED",
+    "route_timeout": "15s",
+    "max_request_body": "1m",
+    "fabric": {
+     "path_prefixes": [
+      "/v1"
+     ]
+    }
+   }
+  ],
+  "routes": [
+   {
+    "intent_id": "gwi-public-001",
+    "route_id": "public-shipments-get",
+    "backend": "shipment",
+    "logical_path": "/v1/shipments",
+    "allowed_methods": [
+     "GET",
+     "HEAD"
+    ],
+    "api_asset_ref": "apiasset:cargopai/shipment/v1",
+    "authz_profile": "public-oidc-jwt-v1",
+    "approval_ref": "APPROVAL-PENDING-002",
+    "expected_generation": 0,
+    "transport": "HTTP",
+    "policy_bundle_ref": "policy:ingress-standard-v1"
+   },
+   {
+    "intent_id": "gwi-returns-001",
+    "route_id": "returns-collection",
+    "backend": "returns",
+    "logical_path": "/v1/orders",
+    "allowed_methods": [
+     "POST"
+    ],
+    "api_asset_ref": "apiasset:cargopai/orders/v1",
+    "authz_profile": "public-oidc-jwt-v1",
+    "approval_ref": "APPROVAL-PENDING-003",
+    "expected_generation": 0,
+    "transport": "HTTP",
+    "policy_bundle_ref": "policy:ingress-standard-v1"
+   },
+   {
+    "intent_id": "gwi-public-002",
+    "route_id": "public-shipment-item",
+    "backend": "shipment",
+    "logical_path": "/v1/shipments/{shipment_id}",
+    "allowed_methods": [
+     "GET",
+     "HEAD"
+    ],
+    "api_asset_ref": "apiasset:cargopai/shipment/v1",
+    "authz_profile": "public-oidc-jwt-v1",
+    "approval_ref": "APPROVAL-PENDING-002",
+    "expected_generation": 0,
+    "transport": "HTTP",
+    "policy_bundle_ref": "policy:ingress-standard-v1"
+   },
+   {
+    "intent_id": "gwi-orders-001",
+    "route_id": "orders-collection",
+    "backend": "orders",
+    "logical_path": "/v1/orders",
+    "allowed_methods": [
+     "POST"
+    ],
+    "api_asset_ref": "apiasset:cargopai/orders/v1",
+    "authz_profile": "public-oidc-jwt-v1",
+    "approval_ref": "APPROVAL-PENDING-003",
+    "expected_generation": 0,
+    "transport": "HTTP",
+    "policy_bundle_ref": "policy:ingress-standard-v1"
+   },
+   {
+    "intent_id": "gwi-orders-004",
+    "route_id": "orders-collection-slash",
+    "backend": "orders",
+    "logical_path": "/v1/orders/",
+    "allowed_methods": [
+     "GET"
+    ],
+    "api_asset_ref": "apiasset:cargopai/orders/v1",
+    "authz_profile": "public-oidc-jwt-v1",
+    "approval_ref": "APPROVAL-PENDING-003",
+    "expected_generation": 0,
+    "transport": "HTTP",
+    "policy_bundle_ref": "policy:ingress-standard-v1"
+   },
+   {
+    "intent_id": "gwi-orders-002",
+    "route_id": "orders-item",
+    "backend": "orders",
+    "logical_path": "/v1/orders/{order_id}",
+    "allowed_methods": [
+     "GET",
+     "PUT"
+    ],
+    "api_asset_ref": "apiasset:cargopai/orders/v1",
+    "authz_profile": "public-oidc-jwt-v1",
+    "approval_ref": "APPROVAL-PENDING-003",
+    "expected_generation": 0,
+    "transport": "HTTP",
+    "policy_bundle_ref": "policy:ingress-standard-v1"
+   },
+   {
+    "intent_id": "gwi-orders-003",
+    "route_id": "orders-item-items",
+    "backend": "orders",
+    "logical_path": "/v1/orders/{order_id}/items",
+    "allowed_methods": [
+     "GET"
+    ],
+    "api_asset_ref": "apiasset:cargopai/orders/v1",
+    "authz_profile": "public-oidc-jwt-v1",
+    "approval_ref": "APPROVAL-PENDING-003",
+    "expected_generation": 0,
+    "transport": "HTTP",
+    "policy_bundle_ref": "policy:ingress-standard-v1"
+   }
+  ]
+ },
+ "target": {
+  "format": "idp-ingress-target/v1",
+  "gateway_pool": "ingress-test",
+  "gateway_environment": "TEST",
+  "backends": [
+   {
+    "backend_key": "shipment",
+    "public_hostname": "api.cargopai.example",
+    "backend_service_ref": "service:cargopai/shipment-api",
+    "path_prefixes": [
+     "/v1/shipments",
+     "/v1/labels"
+    ],
+    "methods": [
+     "GET",
+     "HEAD",
+     "POST"
+    ],
+    "handwritten_routes": [
+     {
+      "path": "/v1/shipments",
+      "methods": [
+       "GET",
+       "HEAD"
+      ]
+     },
+     {
+      "path": "/v1/shipments/{shipment_id}",
+      "methods": [
+       "GET",
+       "HEAD"
+      ]
+     }
+    ]
+   },
+   {
+    "backend_key": "billing",
+    "public_hostname": "billing.cargopai.example",
+    "backend_service_ref": "service:cargopai/billing-api",
+    "path_prefixes": [
+     "/"
+    ],
+    "methods": [],
+    "handwritten_routes": []
+   },
+   {
+    "backend_key": "returns",
+    "public_hostname": "returns.cargopai.example",
+    "backend_service_ref": "service:cargopai/returns-api",
+    "path_prefixes": [
+     "/v1"
+    ],
+    "methods": [],
+    "handwritten_routes": [
+     {
+      "path": "/v1/orders",
+      "methods": [
+       "POST"
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}

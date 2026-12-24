@@ -1,9 +1,11 @@
 """The fabric publication HTTP surface stays aligned with its OpenAPI document."""
 
+import json
 import re
 import unittest
 from pathlib import Path
 
+import jsonschema
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,7 +31,7 @@ def fields(source, struct):
 
 class FabricOpenAPI(unittest.TestCase):
     def test_only_these_paths(self):
-        paths = {"/v1/route-intents", "/v1/route-intents/{intent_id}/status", "/v1/route-sets/{backend_key}", "/v1/route-sets/{backend_key}/status"}
+        paths = {"/v1/route-intents", "/v1/route-intents/{intent_id}/status", "/v1/route-sets/{backend_key}", "/v1/route-sets/{backend_key}/status", "/v1/ingress-target"}
         self.assertEqual(set(DOC["paths"]), paths)
         for path in paths:
             self.assertIn(f'"{path}"', HANDLER)
@@ -70,6 +72,23 @@ class FabricOpenAPI(unittest.TestCase):
             self.assertEqual(set(sent), set(schema["properties"]), struct)
             self.assertEqual(set(sent), set(schema["required"]), struct)
             self.assertFalse(any(sent.values()), struct)
+
+    def test_ingress_target_answer_matches_the_document(self):
+        schemas = DOC["components"]["schemas"]
+        source = (ROOT / "internal/fabricpub/domain/ingresstarget.go").read_text(encoding="utf-8")
+        backend = schemas["IngressTargetBackend"]
+        for struct, schema, text in (("ingressTargetBody", schemas["IngressTargetAnswer"], HANDLER), ("IngressTarget", schemas["IngressTarget"], source),
+                                     ("IngressTargetBackend", backend, source),
+                                     ("IngressTargetRoute", backend["properties"]["handwritten_routes"]["items"], source)):
+            sent = fields(text, struct)
+            self.assertEqual(set(sent), set(schema["properties"]), struct)
+            self.assertEqual(set(sent), set(schema["required"]), struct)
+            self.assertFalse(schema["additionalProperties"], struct)
+            self.assertFalse(any(sent.values()), struct)
+        golden = json.loads((ROOT / "contracts/fabric/ingress-target.golden.json").read_text(encoding="utf-8"))
+        jsonschema.validate({"generation": 0, "target": golden["target"]},
+                            {"$ref": "#/components/schemas/IngressTargetAnswer", "components": DOC["components"]},
+                            cls=jsonschema.Draft202012Validator)
 
     def test_response_fields_match_the_document(self):
         accepted = DOC["paths"]["/v1/route-intents"]["post"]["responses"]["202"]["content"]["application/json"]["schema"]

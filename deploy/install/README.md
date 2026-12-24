@@ -485,7 +485,7 @@ install.sh <site.env> certs                     # 再看一眼
 
 2. `site.env` 加 `FABRIC_LISTEN`、`FABRIC_SERVER_NAME`、`FABRIC_IDENTITY`、`FABRIC_CLIENT_DIR`、`FABRIC_CLIENT_CSR`（意思与出站池相同）；要控制台看得到，**先换上 ADR-0042 的控制台**，再加 `FABRIC_OPS_PORT`、重跑 `ops`（见「换上按接口统计的这一版」）；更早的控制台只认出站池，写了它 `ops` 会拒绝，手工把 `fabric_status` 加进池清单则控制台起不来。写了 `KEEPER_OPS_ROLLBACK` 的先去掉：接 Fabric 的池不能从控制台回滚。
 3. `install.sh <site.env> layout`、`config`、`fabric`。三步都不动在跑的池。`fabric` 会列出交出去的每个后端；规格里一个都没写、或者规格改了还没跑 `config`，它就停。
-4. 照它最后说的装单元、起 `<POOL_NAME>-fabric.service`，把地址和证书交给 Fabric 团队，把 `$ROOT/fabric/ingress-target.json` 贴进 Fabric 登记这个入口目标。要在装机之前先看这一段：`python3 install/mkfabric.py ingress-target --spec <INGRESS_SPEC> --out <文件>`。
+4. 照它最后说的装单元、起 `<POOL_NAME>-fabric.service`，把地址和证书交给 Fabric 团队，把 `$ROOT/fabric/ingress-target.json` 贴进 Fabric 登记这个入口目标。登记过之后，Fabric 从 `gateway-fabric` 的 `GET /v1/ingress-target` 读现在的这一段（ADR-0043）。要在装机之前先看这一段：`python3 install/mkfabric.py ingress-target --spec <INGRESS_SPEC> --out <文件>`。
 
 **第一次发布。** 某个后端第一次由 Fabric 发布时，它手写的路由整个换成发的那一套；这一套少了手写路由的某个方法，发布被拒绝并逐个列出，认下了才收。
 
