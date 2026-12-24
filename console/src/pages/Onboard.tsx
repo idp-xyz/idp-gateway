@@ -1,5 +1,6 @@
 // 接入客户（#/callers/onboard?pool=…，docs/adr/ADR-0041.md）：填四样，得到在服务器上跑的命令和发给客户的说明，再当场看它接上没有。
 // 应用、受众、签发者、接口都从在用的发布里读。这一页不改任何东西：建客户端要 Gatekeeper 的管理密钥，控制台没有，也不该有。
+import { Term } from "../helpui";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { getLimits, getPoolReleases, getReleaseRoutes, getRequestPage, type Failure, type LimitTable, type PoolReleases, type ReleaseRoutes, type RequestRow, type SnapshotApp } from "../api";
 import { download } from "../csv";
@@ -117,6 +118,7 @@ function Body({ pool, testBackends, routes, apps, limits }: { pool: string; test
     <div className="onboard">
       <form className="panel stack" aria-label="接入信息" onSubmit={(e) => e.preventDefault()}>
         <h2 id="ob-1">1　谁来接，能调什么</h2>
+        <p className="muted">一个客户公司是一个<Term name="租户" />；应用按<Term name="受众" />认不认它的令牌。</p>
         <div className="form-grid">
           <Field label="客户系统的名字" hint="在调用方名单里显示的就是它，同一个租户下不能重名">
             <input value={name} maxLength={128} autoComplete="off" placeholder="例如 Acme 订单同步" onChange={(e) => setName(e.target.value)} />

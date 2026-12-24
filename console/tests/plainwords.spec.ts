@@ -28,9 +28,9 @@ test("no string the console can show uses an internal word", () => {
   const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
   const bad: string[] = [];
   let seen = 0;
-  for (const f of walk("src").filter((x) => /\.(tsx?|json)$/.test(x))) {
+  for (const f of walk("src").filter((x) => /\.(tsx?|json|md)$/.test(x))) {
     const text = fs.readFileSync(f, "utf8");
-    if (f.endsWith(".json")) {
+    if (f.endsWith(".json") || f.endsWith(".md")) {
       text.split("\n").forEach((l, i) => found(l).forEach((w) => bad.push(`${f}:${i + 1} ${w}`)));
       continue;
     }

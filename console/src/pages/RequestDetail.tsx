@@ -3,9 +3,11 @@
 import { forwardRef } from "react";
 import type { RequestRow } from "../api";
 import { hrefOf } from "../router";
-import { fieldsOf, journeyOf, markOf, pick, verdictOf, type PoolKind, type Tone } from "../requestwords";
+import { fieldsOf, journeyOf, markOf, pick, statusOf, verdictOf, type PoolKind, type Tone } from "../requestwords";
 import type { useCallerNames } from "../names";
-import { lookup } from "../wording";
+import { decisionSection, lookup } from "../wording";
+import { requestHelp } from "../helpmap";
+import { HowTo, Term } from "../helpui";
 import { Badge, CodeText, CopyButton, Time } from "../ui";
 import { requestHref } from "../lookup";
 import type { Actions } from "./limits/actions";
@@ -34,6 +36,8 @@ export const RequestDetail = forwardRef<HTMLElement, {
   const mark = markOf(row, kind);
   const verdict = verdictOf(row, kind);
   const journey = journeyOf(row, kind);
+  const deny = denyOf(row);
+  const help = requestHelp(row, deny?.reason, `${decisionSection(deny?.source, kind)}_reason`, statusOf(row));
   const fields = fieldsOf(row, kind, testBackends);
   const method = row.gateway?.method ?? "";
   const path = row.gateway?.path ?? "";
@@ -72,6 +76,7 @@ export const RequestDetail = forwardRef<HTMLElement, {
           </>
         ) : null}
       </p>
+      {help ? <div><HowTo to={help} about={mark.text} /></div> : null}
 
       <Remedy row={row} pool={pool} gate={gate} canWrite={canWrite} nameOf={nameOf} start={act.start} retry={onReread} />
 
@@ -106,7 +111,7 @@ export const RequestDetail = forwardRef<HTMLElement, {
         ) : null}
         {fields.map((f) => (
           <div key={f.label} className="kv-row">
-            <dt>{f.label}</dt>
+            <dt>{f.label === "准入编号" ? <Term name="准入编号">{f.label}</Term> : f.label}</dt>
             <dd>
               <span className={f.mono ? "mono" : undefined}>{f.value}</span>
               {f.copy ? <CopyButton value={f.value} label={f.copy} /> : null}

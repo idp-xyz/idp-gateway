@@ -5,6 +5,7 @@
 // 粘进来的是一个编号（判定编号、trace id）时不让人猜它在哪个池：所有池一起找，找到了排在最前面；没找完就按了回车，找到之后自己打开。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getStats, type StatsReport } from "./api";
+import { useHelpLib, type HelpLib } from "./helpstore";
 import { findById, requestHref, type Found } from "./lookup";
 import { useCallerNames } from "./names";
 import { noneText } from "./pages/requests/Elsewhere";
@@ -17,7 +18,7 @@ type Item = { id: string; group: string; label: string; hint?: string; words: st
 const PER_GROUP = 8;
 const typed = (q: string) => q.trim() !== "";
 
-function buildItems(ctx: Ctx, pool: string, stats: StatsReport | null, names: ReturnType<typeof useCallerNames>): Item[] {
+function buildItems(ctx: Ctx, pool: string, stats: StatsReport | null, names: ReturnType<typeof useCallerNames>, help?: HelpLib): Item[] {
   const pools = ctx.pools ?? [];
   const out: Item[] = [];
   const add = (group: string, label: string, href: string, words = "", hint?: string) => out.push({ id: `${group}-${out.length}`, group, label, href, hint, words: `${label} ${words} ${hint ?? ""}`.toLowerCase() });
@@ -57,9 +58,10 @@ function buildItems(ctx: Ctx, pool: string, stats: StatsReport | null, names: Re
     if (b.backend === null) continue;
     add("后端", testText(b.backend, isTestBackend(pools.find((p) => p.name === b.pool), b.backend)), hrefOf("overview", { sel: `backend:${b.pool}:${b.backend}` }), "backend houduan", `${b.pool}，在图上看`);
   }
-  for (const [page, label] of [["overview", "总览"], ["requests", "请求"], ["callers", "调用方"], ["routes", "接口"], ["limits", "限流与封禁"], ["pool", "池"], ["changes", "修改记录"], ["roles", "谁能用控制台"]] as const)
-    add("页面", label, hrefOf(page, page === "overview" || page === "roles" || page === "changes" ? {} : { pool }), page);
+  for (const [page, label] of [["overview", "总览"], ["requests", "请求"], ["callers", "调用方"], ["routes", "接口"], ["limits", "限流与封禁"], ["pool", "池"], ["changes", "修改记录"], ["roles", "谁能用控制台"], ["help", "帮助"]] as const)
+    add("页面", label, hrefOf(page, page === "overview" || page === "roles" || page === "changes" || page === "help" ? {} : { pool }), page);
   if (firstIn) add("页面", "接入客户", hrefOf("onboard", { pool: firstIn.name }), "onboard customer client jieru 新客户 客户端", firstIn.name);
+  for (const a of help?.ARTICLES ?? []) add("帮助文章", a.title, hrefOf("help", { a: a.slug }), `${a.keywords} ${a.summary} help bangzhu`);
   return out;
 }
 
@@ -89,6 +91,7 @@ function Body({ ctx, pool, onClose }: { ctx: Ctx; pool: string; onClose: () => v
   const [at, setAt] = useState(0);
   const [stats, setStats] = useState<StatsReport | null>(null);
   const names = useCallerNames();
+  const help = useHelpLib(true).lib;
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     input.current?.focus();
@@ -102,13 +105,13 @@ function Body({ ctx, pool, onClose }: { ctx: Ctx; pool: string; onClose: () => v
   const id = idOf(q);
   const [found, setFound] = useState<{ id: string; f: Found } | null>(null);
   const goWhenFound = useRef(false);
-  const all = useMemo(() => buildItems(ctx, pool, stats, names), [ctx, pool, stats, names]);
+  const all = useMemo(() => buildItems(ctx, pool, stats, names, help), [ctx, pool, stats, names, help]);
   const shown = useMemo(() => {
     const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const count = new Map<string, number>();
     const list = all.filter((i) => {
-      // 没打字时只列操作、池和页面：调用方、后端太多，打字之后才出现
-      if (words.length === 0 && (i.group === "调用方" || i.group === "后端")) return false;
+      // 没打字时只列操作、池和页面：调用方、后端、帮助文章太多，打字之后才出现
+      if (words.length === 0 && (i.group === "调用方" || i.group === "后端" || i.group === "帮助文章")) return false;
       if (!words.every((w) => i.words.includes(w))) return false;
       const n = (count.get(i.group) ?? 0) + 1;
       count.set(i.group, n);

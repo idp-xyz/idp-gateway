@@ -1,4 +1,6 @@
 // 总览右边那一栏的详情：选中的池、层、调用方、准入、路由、后端各一种。能做的事与图上的菜单是同一份（BoardApi 的 *Actions）。
+import { ATTENTION_HELP } from "../../../helpmap";
+import { HowTo } from "../../../helpui";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Block, ReleaseView } from "../../../api";
 import { buildChecks, CHECK_TEXT, CHECK_TONE } from "../../../poolinfo";
@@ -99,7 +101,8 @@ function PoolView({ lane, api, generatedAt }: { lane: Lane; api: BoardApi; gener
                 <li key={i.kind} data-kind={i.kind}>
                   <div className="insp-line"><strong>{t.title}</strong></div>
                   {t.consequence ? <div>{t.consequence}</div> : null}
-                  {link.page === "pool" ? null : <a className="link-inline" href={hrefOf(link.page, link.params)}>{link.label}</a>}
+                  {link.page === "pool" ? null : <a className="link-inline" href={hrefOf(link.page, link.params)}>{link.label}</a>}{" "}
+                  <HowTo to={ATTENTION_HELP[i.kind]} about={t.title} />
                 </li>
               );
             })}

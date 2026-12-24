@@ -1,3 +1,5 @@
+import { ATTENTION_HELP } from "../helpmap";
+import { HowTo } from "../helpui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getOverview, type AttentionItem, type Failure, type Overview as OverviewData, type PoolOverview } from "../api";
 import { hrefOf, updateParams } from "../router";
@@ -218,9 +220,12 @@ function AttentionRow({ item, inbound }: { item: AttentionItem; inbound: boolean
           </div>
         ) : null}
       </div>
-      <a className="link-inline" href={hrefOf(link.page, link.params)}>
-        {link.label}
-      </a>
+      <span className="attn-go">
+        <HowTo to={ATTENTION_HELP[item.kind]} about={t.title} />
+        <a className="link-inline" href={hrefOf(link.page, link.params)}>
+          {link.label}
+        </a>
+      </span>
     </li>
   );
 }
