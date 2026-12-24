@@ -67,6 +67,7 @@ cp -p "$D/install/ops.env.example" "$B/ops/"
 # 只拷普通文件：工作区盖上来的目录里可能有 __pycache__，cp 遇到目录会以非零退出，set -e 下包就只做了一半。
 find "$D/install/install" -maxdepth 1 -type f -exec cp -p {} "$B/install/" \;
 cp -p "$D/install/mkunits.py" "$B/install/"
+cp -p "$D/install/app.example.json" "$B/"
 find "$D/install/gk" -maxdepth 1 -type f -exec cp -p {} "$B/gk/" \;
 cp -p "$SRC/tests/integration/gatekeeper/provider-account.types.json" "$B/gk/"
 cp -p "$D/providers/wanbexpress/agentgateway.yaml" "$B/providers/agentgateway.yaml"

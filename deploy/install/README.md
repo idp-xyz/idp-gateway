@@ -22,6 +22,7 @@
 | `nginx-site.example.http`、`nginx-site.example.https` | 宿主机 nginx 的站点：先只有 80 口（certbot 的 webroot 验证和跳转），证书有了之后再接上 443 的那一段；443 这一段一个公网名字，按路径前缀 `/providers/wanbexpress/`、`/providers/sfintl/` 分给两个池的 front |
 | `install/install.sh` | `layout`、`config`、`start`、`status` 四步，另有 `units <输出目录>`（由 `site.env` 生成这个池的两个 systemd 单元，叠加文件与 `--tend` 都对得上 `FILES`），接 gateway-fabric 的池另有 `fabric`、`fabric-rollback`（见「接上 gateway-fabric 的池」，入口池见「入口池接上 gateway-fabric」）；每步可单独、重复地跑；一次装一个池，由 `site.env` 的 `POOL_NAME`、`KIND` 和（出站池的）`CARRIER` 定是哪一个 |
 | `install/ingresscheck.py` | 入口池装之前核对入口编译规格和桥的 `bridge.json`：端口、目录、发布器身份、桥的名字、SNI 和端口都对得上才往下走；入口池必须带限流服务（ADR-0031 决策 5），规格必须有 `pool.limiter` 且三项对得上；每个后端要有 `max_request_body`，核对通过时打印其中最大的；另给桥的证书取 `server_name` 的列表 |
+| `install/app.py`、`app.example.json` | `install.sh <site.env> app …`：接一个应用、改开放范围，见「接一个应用」 |
 | `install/mkroutes.py` | 从应用的 OpenAPI 3.x 文档生成入口规格里**一个后端**的 `routes`（只写这一项，别的后端和规格的其余字节不动）：按前缀、段名、正则选路径，编译器表达不了的点名拒绝或逐条列出；说明在它自己的开头，用法和量过的东西见下面「接上第一个真的应用」 |
 | `install/mkfront.py`、`mkbridge.py` | 入口池的 front 和同机明文后端前面的桥：从规格和 `bridge.json` 生成 nginx 配置和 compose 叠加文件（两个脚本的说明在各自开头）；front 的请求体上限按后端取自规格的 `max_request_body`；等待时间取自规格的 `route_timeout`（桥也从规格取，`install.sh` 把规格给它）；`response_location: PREFIX_PATH` 的后端由 front 校验并加前缀后才把 `Location` 交给调用方（ADR-0034） |
 | `nginx-site.ingress.example.https`、`bridge.example.json` | 入口池的宿主机 nginx 站点（一个公网名字，整个转给 front）和 `bridge.json` 的样子；入口编译规格的样子见 `contracts/gateway/ingress-compile-spec.example.json` |
@@ -137,7 +138,7 @@
 
    叠加文件的先后与 `install.sh` 里 `FILES` 的一致。两个单元放进 `/etc/systemd/system/`、`systemctl enable --now`，改文件之前先停看守，都与出站池一样。
 
-**加后端、改请求体上限。** 改规格（和 `bridge.json`），停看守，`layout`、`config`、`start`，起看守。`start` 把在跑的桥和 front 换到新配置，因为两份 nginx 配置都是单文件挂载，`layout` 换入新文件之后在跑的容器仍看着旧的，`docker compose up -d` 又只在 compose 模型变了才重建：不处理，新前缀会得到 front 的 404、新后端到不了桥、改过的 `max_request_body` 不生效（2026-12-02 在开发机上量过）。做法是逐个比较容器里的文件与磁盘上的（桥另比服务端证书，nginx 只在启动时读它），**有不同才**用 `up -d --force-recreate --no-deps` 重建这一个服务；没变就什么都不动，重复跑 `layout`、`config`、`start` 不重建任何容器。次序：桥在 `egress forget` 之前、也在网关拿到引它的路由之前换（重建可能换了桥的地址，`forget` 就是为此跑的）；front 在发布之后换，这样新前缀一放进来网关就有它的路由；front 在网关的网络命名空间里，重建不换地址。重建一个服务有约 0.25 秒的中断（演练里每 0.25 秒打一次的调用方见到一个连接被重置，加上桥因新增的 docker 网络而重建时的一个 503）；front 停下时在途的请求靠 SIGQUIT 做完。看守在容器不在时跑 `docker compose up -d`，那时建出来的 front 或桥直接用磁盘上的新文件，所以看守自己重建的容器不会落后。出站池的 `front.nginx.conf` 同理：`layout` 里的 `install` 先删后建，换了包而这份文件变了，`start` 一样重建 front。
+**加后端、改请求体上限。** 接了 gateway-fabric 的池用一条命令：[接一个应用](#接一个应用app-命令)。没接的池手工做：改规格（和 `bridge.json`），停看守，`layout`、`config`、`start`，起看守。两种做法里，`start` 都是这样把在跑的桥和 front 换到新配置的。因为两份 nginx 配置都是单文件挂载，`layout` 换入新文件之后在跑的容器仍看着旧的，`docker compose up -d` 又只在 compose 模型变了才重建：不处理，新前缀会得到 front 的 404、新后端到不了桥、改过的 `max_request_body` 不生效（2026-12-02 在开发机上量过）。做法是逐个比较容器里的文件与磁盘上的（桥另比服务端证书，nginx 只在启动时读它），**有不同才**用 `up -d --force-recreate --no-deps` 重建这一个服务；没变就什么都不动，重复跑 `layout`、`config`、`start` 不重建任何容器。次序：桥在 `egress forget` 之前、也在网关拿到引它的路由之前换（重建可能换了桥的地址，`forget` 就是为此跑的）；front 在发布之后换，这样新前缀一放进来网关就有它的路由；front 在网关的网络命名空间里，重建不换地址。重建一个服务有约 0.25 秒的中断（演练里每 0.25 秒打一次的调用方见到一个连接被重置，加上桥因新增的 docker 网络而重建时的一个 503）；front 停下时在途的请求靠 SIGQUIT 做完。看守在容器不在时跑 `docker compose up -d`，那时建出来的 front 或桥直接用磁盘上的新文件，所以看守自己重建的容器不会落后。出站池的 `front.nginx.conf` 同理：`layout` 里的 `install` 先删后建，换了包而这份文件变了，`start` 一样重建 front。
 
 **桥与 front 的连接（ADR-0035）。** 桥对每个后端保持到应用的连接（`keepalive_timeout 1s`：不重放请求，所以保持的连接要比应用的闲置超时先关；应用的闲置超时若小于 1 秒，这个保证不成立）；应用的名字在运行中重新解析（`resolve`，有效期 5 秒），启动时某个应用名解析不了不拦着桥起来。桥与 front 的 `worker_connections` 都是 4096，`worker_rlimit_nofile 8192`：宿主机上容器的描述符硬限制要不低于 8192，否则 nginx 启动时写 `setrlimit(RLIMIT_NOFILE) failed`（开发机的 docker 是软 1024 / 硬 1048576；宿主机入口池的 front 与桥容器里是软 1024 / 硬 524288，2026-12-21 只读看的）。数字与依据见 [`tests/integration/ingress/LOAD.md`](../../tests/integration/ingress/LOAD.md)。
 
@@ -242,6 +243,8 @@
 
 ### 接上第一个真的应用（OpenAPI 生成路由、加到在跑的池、退回）
 
+接了 gateway-fabric 的池现在先看[接一个应用](#接一个应用app-命令)；这一节是手写路由的做法和量过的数。
+
 2026-12-21 在开发机上演练过，**这不是验收通过**，也没有碰真机。要回答的是：一张真应用大小的路由表（377 条路径、472 个操作的 OpenAPI 文档，选出其中 129 条路径、158 个操作）以前只被编译过，从来没有发布到真的二进制上、也没有经 front 服务过；现在发布了、服务了。演练是 `tests/integration/ingress/add_backend_rehearsal.py --openapi <文档> --work <目录> [--route-timeout 30s]`：用本工作树编的包，按上面的步骤装一个像真机那样的池（一个 `standin` 后端 STRIP、限流服务带 `limits.example.json`、签发者的 JWKS 三把密钥、请求头与正文走 OTLP 第二阶段且 `gateway-logd` 在跑、看守用 `mkunits.py` 生成的命令行直接跑），每 0.25 秒打一次 `standin` 的路由，再加后端 `myshop`（`PRESERVE`，受众 `myshop-api`），量，回退，去掉。应用的替身是 `tests/integration/ingress/myshop_standin.py`：明文 HTTP、自己的 docker 网络、只有桥够得着；它自己验令牌（RS256、签发者、受众 `myshop-api`，不对答 401 JSON），按 FastAPI 的规矩答 404、405，和「注册时带斜杠、请求时不带」的 307（`Location` 取自 `Host`）；另有一条路径答几 MiB 的 JSON、一条答 `Set-Cookie` 与 `Location`、一条按请求睡几秒。OpenAPI 文档是别的项目的文件，只读，不在仓库里。跑了三遍：第一遍脚本自己的三项检查没过（看守的计数方式、回滚输出的解析，都是脚本的错，已改）；后两遍（`--route-timeout` 缺省的 9s 和 30s）31 项检查全过。下面的数字取这三遍的范围。
 
 **1. 生成路由：`install/mkroutes.py`。**
@@ -282,11 +285,11 @@ python3 install/mkroutes.py --openapi <openapi.json> --backend myshop \
 
 `max_request_body` 的 `16m` 是演练里的取值，不是 myshop 的需要（只开业务接口时没有上传，真机上写 `2m`，与站点的 `client_max_body_size 2m` 一致）；宿主机 nginx 站点的 `client_max_body_size` 要不小于所有后端里最大的（`ingresscheck.py` 会打印）。**演练时 `route_timeout` 超过 10 秒没有用，2026-12-21 已改（ADR-0034 决定 1，见上面「超时」）：** 当时 front 对每个后端写死 `proxy_read_timeout 10s`，桥 15 秒，所以演练里 `route_timeout: 30s` 的后端，睡 12 秒的请求在 10.0 秒得到 front 的 HTML `504 Gateway Time-out`、网关的记录没有 `status`；`route_timeout: 9s` 时同一个请求在 9.0 秒得到网关的 `504`、正文 `request timeout`；睡 5 秒的两种都是 5.0 到 5.1 秒的 200。现在 front 和桥按各后端的 `route_timeout` 往上取，`route_timeout: 30s` 的后端睡 12 秒是 200，睡得比 30 秒久是网关在 30 秒答的 `504`（入口套件 IN-61，`route_timeout: 16s` 的后端）；规格没有变的后端，生成的文件与以前相同。
 
-**3. 在宿主机上加（与「加后端、改请求体上限」同一条路，要所有者同意的步骤另说）。**
+**3. 在宿主机上加。** 接了 gateway-fabric 的池用[接一个应用](#接一个应用app-命令)那条命令，应用的路由由 Fabric 发布，第 1、2 节的手写路由用不着。下面是没接 Fabric、路由手写的池的做法。
 
 1. 备份 `$INGRESS_SPEC`、`bridge.json`、`site.env`；`docker network ls` 里要有应用的网络，应用容器要在上面、带上 `bridge.json` 写的别名；记下 `gateway-control releases --history-dir $ROOT/pool/history --pool <POOL_NAME> --config-dir $ROOT/pool/config` 的最后一个编号（回退要用）。
 2. 在规格里加 `myshop` 的后端项，`bridge.json` 加它的一项；跑第 1 节的 `mkroutes.py`，把 `.new` 换成 `$INGRESS_SPEC`；`install/ingresscheck.py $INGRESS_SPEC bridge.json` 要过。
-3. `systemctl stop <POOL_NAME>-keep`；`install.sh <site.env> layout`、`config`、`start`；`systemctl start <POOL_NAME>-keep`。单元不用重做（叠加文件的文件名没变）。
+3. 按「加后端、改请求体上限」做。单元不用重做（叠加文件的文件名没变）。
 4. 之后核对：发布结局 `ACTIVE` 且历史多一条；`docker compose ps` 里原有的容器都在，重建的只有桥和 front；看守几个看都是 `whole`、最近一次对账 `IN_SYNC`（`curl http://127.0.0.1:<KEEPER_METRICS_LISTEN>/metrics`）；经 front 用有效令牌打 `/myshop/…` 的几条路由，用 `standin` 的令牌打 `/myshop/…` 得 401；`standin` 的路由照常 200；限流服务的日志里 `backend` 是 `myshop`。
 
 **4. 退回。** 两种，不是一回事。
@@ -489,7 +492,52 @@ install.sh <site.env> certs                     # 再看一眼
 
 **第一次发布。** 某个后端第一次由 Fabric 发布时，它手写的路由整个换成发的那一套；这一套少了手写路由的某个方法，发布被拒绝并逐个列出，认下了才收。
 
-**以后改后端**（加一个、改超时、改开放范围）：改 `INGRESS_SPEC`，`layout`、`config`、`fabric`、`start`，再 `systemctl restart <POOL_NAME>-fabric.service`；网关里的部分随 Fabric 的下一次发布生效。发布过的后端，再往规格里手写路由不生效。范围改小了，`fabric` 逐条列出发布过而落在范围外的路由：它们随下一次发布关掉，发布哪个后端都算。
+**以后改后端**（加一个、改超时、改开放范围）用下面的 `app` 命令。发布过的后端，再往规格里手写路由不生效。
+
+### 接一个应用（`app` 命令）
+
+[ADR-0043](../../docs/adr/ADR-0043.md)。给接了 gateway-fabric 的入口池，应用是同机、经桥的明文后端。一个应用一份小文件，样子见 [`app.example.json`](app.example.json)：
+
+```bash
+install.sh <site.env> app look  shop.app.json   # 只算不改：会变什么、会不会断、过不过
+install.sh <site.env> app apply shop.app.json   # 备份、改、核对；哪一步不对就自己退回
+install.sh <site.env> app check shop            # 现在对不对
+install.sh <site.env> app back  shop            # 退回最近一次 apply 之前
+install.sh <site.env> app list                  # 各应用由谁发布、几条
+```
+
+| 字段 | 意思 |
+|---|---|
+| `key` | 应用的短名，对外路径就是 `/<key>/…` |
+| `network`、`address` | 应用所在的 docker 网络，和 `容器名或别名:端口`。别名在别的应用网络里也有的，写容器名 |
+| `host_header` | 转给应用时的 `Host` |
+| `audiences` | 调用方令牌要带的受众 |
+| `path_prefixes` | 开放给 Fabric 的路径前缀，按段匹配 |
+| `methods` | 可省。开放的方法；新应用不写是全部 |
+| `route_timeout`、`max_request_body` | 可省。新应用缺省 `9s`、`1m` |
+| `caller_token` | 可省。`PRESERVE` 把调用方的令牌给应用，缺省 `STRIP` 不给 |
+| `forward_request_headers` | 可省。另外转给应用的请求头，缺省没有 |
+| `response_location` | 可省。见「应答里的 `Location` 和 `Set-Cookie`」，缺省 `STRIP` |
+
+`app.json` 里没写的可省字段，已经在规格里的应用保持原样。主机名、后端引用、桥上的名字照现有应用的样子推出来。命令只改 `INGRESS_SPEC` 和 `BRIDGE_SPEC`，原来的写法和次序不动。
+
+**`look` 查什么。** 盘上装着的是不是就是这两份输入和这个装机包生成的（不是就停，先把上一件事做完）；规格编不编得出来；手写路由有没有落在开放范围外（逐条列出，给出能盖住它们的最小前缀）；应用的网络、容器、端口连不连得上（从本机直接连容器的地址，不起临时容器）；池和看守现在是不是好的。
+
+**`apply` 做什么**（就是以前手工做的那一套）：
+
+1. 加锁，备份到 `$ROOT/backup/app-<key>-<时间>/`（0700）：两份输入、`site.env`、装到盘上的文件、在用配置、Fabric 的状态文件；日志是里面的 `app.log`。
+2. 停 `<POOL_NAME>-fabric`，确认没有没结局的发布。
+3. 只改开放范围时：不停看守，`layout`、`config`、`fabric`，不动任何容器。加应用或改后端时：停看守，`layout`、`config`、`start`、`fabric`；`start` 重建桥和 front，每个约 0.25 秒不通。最长的超时变了，网关也要重建，`look` 会说。
+4. 核对：不该动的容器、证书、在用配置、systemd 单元都没变（单元不换）。
+5. 起看守，等到 `IN_SYNC`；起 `<POOL_NAME>-fabric`。
+
+中间哪一步失败，或者按了 Ctrl-C、ssh 断了，它放回备份的文件、需要时再跑一次 `start`，核对和动手之前一样。进程被 `kill -9` 或机器重启，下一次 `apply` 会拒绝，跑 `app back <key>` 放回去。新应用在第一次从 Fabric 发布之前，地址一律不通。
+
+**`back` 什么时候拒绝。** Fabric 已经发布过这个应用（要拿下来在 Fabric 里撤下；要改回原来的范围，用原来的 `app.json` 再 `apply`）；那次之后两份输入又改过。
+
+**还要人做的**，`apply` 最后会列出来：Gatekeeper 里的受众和客户端；Fabric 里点「发布应用」；请求体上限或超时变大时，宿主机 nginx 站点的对应项。命令不碰这三处。从规格里拿掉一个早先接上的应用，不在这条命令里。
+
+**演练**（开发机）：`flock /tmp/idp-up/docker.lock python3 tests/integration/ingress/app_command_rehearsal.py --work <目录>`，约 5 分钟；真的 `install.sh`、池、看守、gateway-fabric，systemd 和 Fabric 用替身。没有在宿主机上跑过。
 
 **退回。** 先在 Fabric 一侧停用目标，`systemctl stop <POOL_NAME>-fabric.service`，再 `install.sh <site.env> fabric-rollback`：池回到手写快照，Fabric 新发的路由随之没有，状态文件挪开不删。刚退回时 Fabric 仍把发布过的后端当作自己的（本机用真的 Fabric 看到的）：这时 `REDELIVER` 它照收，网关拒绝整套并逐个列出手写的路由，什么都不会关掉。
 
