@@ -481,6 +481,8 @@ install.sh <site.env> certs                     # 再看一眼
    "fabric": {"path_prefixes": ["/v1"], "methods": ["GET", "POST"]}
    ```
 
+   这个后端手写的路由必须全部落在这个范围里，连准备关掉的也要，否则 `config` 拒绝（`route … is outside …`）。前缀按段匹配，不能写例外：`/api/v1` 会连 `/api/v1/admin` 一起放开，有不想放开的就把要开的前缀逐个写出来。
+
 2. `site.env` 加 `FABRIC_LISTEN`、`FABRIC_SERVER_NAME`、`FABRIC_IDENTITY`、`FABRIC_CLIENT_DIR`、`FABRIC_CLIENT_CSR`（意思与出站池相同）；**入口池不要写 `FABRIC_OPS_PORT`**：控制台的 Fabric 状态只给出站池，写了它 `ops` 会拒绝，手工把 `fabric_status` 加进池清单则控制台起不来。写了 `KEEPER_OPS_ROLLBACK` 的先去掉：接 Fabric 的池不能从控制台回滚。
 3. `install.sh <site.env> layout`、`config`、`fabric`。三步都不动在跑的池。`fabric` 会列出交出去的每个后端；规格里一个都没写、或者规格改了还没跑 `config`，它就停。
 4. 照它最后说的装单元、起 `<POOL_NAME>-fabric.service`，把地址和证书交给 Fabric 团队，把 `$ROOT/fabric/ingress-target.json` 贴进 Fabric 登记这个入口目标。要在装机之前先看这一段：`python3 install/mkfabric.py ingress-target --spec <INGRESS_SPEC> --out <文件>`。
@@ -495,7 +497,11 @@ install.sh <site.env> certs                     # 再看一眼
 
 **真机上（2026-12-24，所有者同意后做的，包 `85caadf`，只交出替身应用 `standin`；不是验收通过）。** `site.env` 去掉 `KEEPER_OPS_ROLLBACK`、加五项 `FABRIC_*`（`172.26.0.1:29445`），规格里只给 `standin` 写 `"fabric": {"path_prefixes": ["/v1"], "methods": ["GET", "HEAD", "POST"]}`；`layout`、`config`、`fabric` 之后停看守、换看守的单元、起 `gateway-fabric`、起看守。容器一个都没有重启，快照、在用的配置、发布历史逐字节没变，三个池每 0.2 秒一个的探测没有一次异常；替身和 myshop 带令牌的读都是 200。Fabric 的 Worker 重建后读得到 `standin`：手写，3 条路由。登记入口、导入契约、发布、撤下、恢复由所有者在门户里做，同一天做完，逐次核对过：三次各一次成功，点下到 Fabric 读到结果各约 9 秒；发布后 163 条路由的内容与手写的逐条相同，只有替身的几条换了排列位置；撤下只去掉替身的路由，`myshop` 158 条一直没变；恢复后的配置与撤下前逐字节相同。这几次前后入口没有别的请求，所以真机上调用方看到什么没有量到。替身的契约在 `tests/integration/ingress/ingress-standin.json`，与手写的路由一条不差；同一天在开发机上用真的 Fabric 和浏览器从登记产品点到发布、撤下、恢复，都通，发布约 6 秒，撤下后四个接口都是 404。
 
-**接上之后、别的后端还手写的时候要知道**：改手写后端（现在是 `myshop`）的路由，`start` 不再发布它，要等 Fabric 对这个池的下一次发布；`standin` 在 Fabric 里点一次「重新下发」就算一次。
+**第二个后端 `myshop`（真机，同一天 12:25，所有者同意后做的）。** 先在开发机上用真的 Fabric 按同样的次序试发过：29 个前缀，手写 158 个接口，契约 152 个，关 6 个、不多开；发布约 6 秒生效，152 个都是 200、关掉的 6 个都是 404，两个后端的探测没有一次失败。留下的方法不再与关掉的方法同在一条手写路由时，编出来的路由会换名字（去掉方法后缀），内容不变。真机上改规格，`layout`、`config`、`fabric`，再 `systemctl restart <POOL_NAME>-fabric.service`，没有跑 `start`：容器没有重启，在用的配置和发布历史逐字节没变，探测 60 次都正常，`standin` 仍由 Fabric 服务，`myshop` 仍是手写的 129 条。写这一段时还没有发布。
+
+**撤下不是退回手写**：发布过的后端在 Fabric 里撤下，它的接口全部关掉；要回到手写的路由，照上面的「退回」做，整个池一起回去。
+
+**接上之后、还有后端是手写的时候要知道**：改手写后端的路由，`start` 不再发布它，要等 Fabric 对这个池的下一次发布；`standin` 在 Fabric 里点一次「重新下发」就算一次。
 
 ## 外部客户的接入
 
