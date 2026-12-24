@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { loginUrl, signOutUrl, type Failure, type Me } from "./api";
+import { PageHelpButton } from "./helpui";
 import { usePeople } from "./names";
 import { hrefOf, type Page } from "./router";
 import { CopyButton, ScopeSlot, TechDetails } from "./ui";
@@ -15,15 +16,16 @@ export const TITLES: Record<Page, string> = {
   pool: "池",
   changes: "修改记录",
   roles: "谁能用控制台",
+  help: "帮助",
 };
 // 页面的标题（h1 与浏览器标签）：添加与修改规则是同一个页面，按地址里有没有 id 区分。池页旁边就是选哪个池的「池」，标题不能也只写一个「池」。
 export const titleOf = (page: Page, params: URLSearchParams) => (page === "rule" ? (params.get("id") ? "修改额度规则" : "添加额度规则") : page === "pool" ? "池的状态" : TITLES[page]);
 
 // 左侧导航：次序固定。「谁能用控制台」在用户那一块里，添加与修改规则算在限流与封禁下面，接入客户算在调用方下面。
 const UNDER: Partial<Record<Page, Page>> = { rule: "limits", onboard: "callers" };
-const NAV: Page[] = ["overview", "requests", "callers", "routes", "limits", "pool", "changes"];
+const NAV: Page[] = ["overview", "requests", "callers", "routes", "limits", "pool", "changes", "help"];
 // 修改记录也不带：带着就悄悄只剩一个池的，人会以为别的池没有人动过。
-const NO_POOL: Page[] = ["overview", "changes", "roles"];
+const NO_POOL: Page[] = ["overview", "changes", "roles", "help"];
 
 // 导航的图标：16 格的线条，只作辨认，旁边总有字。
 const ICON: Partial<Record<Page, string>> = {
@@ -34,6 +36,7 @@ const ICON: Partial<Record<Page, string>> = {
   limits: "M3 14V5M13 14V5M1.5 5h13M3 9.5h10M8 5V2",
   pool: "M2 3h12v3.5H2zM2 9.5h12V13H2zM4.5 4.75h.01M4.5 11.25h.01",
   changes: "M8 4.5V8l2.5 1.5M2.5 8a5.5 5.5 0 1 0 1.7-4M2.5 2v2.5H5",
+  help: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM6 6.25a2 2 0 1 1 2.75 1.85c-.5.2-.75.55-.75 1.15v.25M8 11.5h.01",
 };
 
 export function SkipLink() {
@@ -101,12 +104,13 @@ export function Shell({ me, page, pool, children }: { me: Me; page: Page; pool: 
 }
 
 // 顶栏加正文：标题、这一页在看哪个池（页面用 PoolScope 放进来）、搜索或执行操作。
-export function PageFrame({ title, onPalette, children }: { title: string; onPalette: () => void; children: ReactNode }) {
+export function PageFrame({ title, page, onPalette, children }: { title: string; page: Page; onPalette: () => void; children: ReactNode }) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   return (
     <ScopeSlot.Provider value={slot}>
       <header className="topbar">
         <h1>{title}</h1>
+        {page === "help" ? null : <PageHelpButton page={page} />}
         <div className="scope" ref={setSlot} />
         <button type="button" className="btn palette-open" aria-keyshortcuts="Control+K Meta+K" onClick={onPalette}>
           <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM10.5 10.5 14 14" /></svg>

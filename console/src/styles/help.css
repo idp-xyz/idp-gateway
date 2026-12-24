@@ -1,0 +1,91 @@
+/* 视觉规范之六：帮助。文章、帮助页、右侧面板、名词解释、「怎么处理」。 */
+.page-help { gap: 0.375rem; color: var(--c-text-2); font-weight: 400; }
+.page-help > [aria-hidden] { display: inline-flex; align-items: center; justify-content: center; width: 1rem; height: 1rem; border: 1px solid currentcolor; border-radius: 50%; font-size: 0.6875rem; line-height: 1; }
+@media (max-width: 40rem) {
+  .page-help { padding: 0 0.625rem; }
+  .page-help-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+
+.howto { white-space: nowrap; vertical-align: baseline; }
+.notice .btn.howto { background: transparent; border-color: transparent; color: inherit; }
+.attn-go { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); }
+
+/* 名词：虚线下划线的按钮，字和周围一样 */
+button.term {
+  display: inline; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: help;
+  text-decoration: underline dotted; text-underline-offset: 0.2em;
+  /* 行内的字不到 24 像素高：用内外边距把能点的地方撑到，不撑高这一行 */
+  padding-block: 0.3125rem; margin-block: -0.3125rem; min-width: var(--target-min);
+}
+button.term:hover:not(:disabled) { background: var(--c-neutral-bg); }
+.term-pop {
+  position: fixed; inset: auto; margin: 0; width: min(20rem, calc(100vw - 1rem)); padding: var(--s-3);
+  border: 1px solid var(--c-line-strong); border-radius: var(--r-lg); background: var(--c-panel); color: var(--c-text);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.22); font: 400 var(--fs-md) / 1.6 var(--font-sans); text-align: start; white-space: normal;
+}
+.term-pop:popover-open { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-1); }
+
+/* 文章 */
+.help-doc { max-width: 42rem; line-height: 1.75; font-size: var(--fs-lg); overflow-wrap: anywhere; }
+.help-doc > * + * { margin-top: var(--s-3); }
+.help-doc h2 { font-size: var(--fs-2xl); line-height: 1.35; }
+.help-doc h3 { font-size: var(--fs-xl); margin-top: var(--s-5); }
+.help-doc h4 { font-size: var(--fs-lg); margin: var(--s-4) 0 0; }
+.help-doc :is(h2, h3, h4) { scroll-margin-top: 4.5rem; }
+/* 标题拿焦点只是为了读屏和滚到那里，不是能操作的控件：不画框，跳到的小节在左边标一道 */
+.help-doc :is(h2, h3, h4):focus { outline: none; }
+.help-doc :is(h3, h4):focus { box-shadow: -0.75rem 0 0 -0.5rem var(--c-accent); }
+.help-doc :is(ul, ol) { margin-bottom: 0; padding-left: 1.375rem; }
+.help-doc li + li { margin-top: var(--s-1); }
+.help-lead { color: var(--c-text-2); }
+.help-note { padding: var(--s-3) var(--s-4); border-left: 3px solid var(--c-accent); border-radius: var(--r-sm); background: var(--c-neutral-bg); }
+.help-doc code { padding: 0.0625rem 0.25rem; border-radius: var(--r-sm); background: var(--c-neutral-bg); }
+/* 「…」里是界面上的字 */
+.ui-word { white-space: nowrap; margin-inline: 0.125rem; padding: 0.0625rem 0.3125rem; border: 1px solid var(--c-line-strong); border-radius: var(--r-sm); background: var(--c-panel); font-size: 0.92em; font-weight: 500; }
+
+/* 帮助页 */
+.help-home { max-width: 110rem; }
+.help-search { max-width: 36rem; }
+.help-search input { min-height: 2.5rem; font-size: var(--fs-lg); }
+.help-groups { columns: 22rem; column-gap: var(--s-4); }
+.help-groups > section { break-inside: avoid; margin-bottom: var(--s-4); }
+.help-groups ul, .help-results, .help-toc ul { list-style: none; margin: 0; padding: 0; }
+.help-groups li { padding: var(--s-2) 0; border-top: 1px solid var(--c-line-soft); }
+.help-groups li > a { display: flex; align-items: center; min-height: var(--target-min); font-weight: 600; }
+.help-groups li > span { display: block; font-size: var(--fs-sm); }
+.help-results { display: flex; flex-direction: column; gap: var(--s-3); max-width: 48rem; }
+.help-results li > a { display: inline-flex; align-items: center; min-height: var(--target-min); margin-right: var(--s-3); font-weight: 600; font-size: var(--fs-lg); }
+.help-results li > span { font-size: var(--fs-xs); }
+mark { background: var(--c-warn-bg); color: var(--c-warn); border-radius: 2px; }
+
+.help-reading { display: grid; grid-template-columns: 16rem minmax(0, 48rem); gap: var(--s-4); align-items: start; }
+.help-reading > * { min-width: 0; }
+.help-toc { position: sticky; top: 4.25rem; max-height: calc(100vh - 5rem); overflow-y: auto; }
+.help-toc h2 { margin: var(--s-3) 0 var(--s-1); font-size: var(--fs-xs); font-weight: 500; color: var(--c-text-2); }
+.help-toc li a { display: flex; align-items: center; min-height: 1.75rem; padding: 0 var(--s-2); border-radius: var(--r-sm); text-decoration: none; color: var(--c-text); }
+.help-toc li a:hover { background: var(--c-neutral-bg); }
+.help-toc li a[aria-current="page"] { background: var(--c-selected); font-weight: 600; }
+/* 窄屏一列：正文在前，目录在后 */
+@media (max-width: 70rem) {
+  .help-reading { grid-template-columns: minmax(0, 1fr); }
+  .help-toc { order: 1; position: static; max-height: none; }
+  .help-toc li a { min-height: 2.25rem; }
+}
+@media (min-width: 120rem) {
+  .help-reading { grid-template-columns: 18rem minmax(0, 52rem); }
+  .help-doc { max-width: 46rem; }
+}
+
+/* 右侧面板 */
+dialog.help-panel {
+  width: min(34rem, 100vw); max-width: 100vw; height: 100vh; height: 100dvh; max-height: 100dvh; margin: 0 0 0 auto; padding: 0;
+  border: 0; border-left: 1px solid var(--c-line-strong); background: var(--c-panel); color: var(--c-text); overscroll-behavior: contain;
+}
+dialog.help-panel::backdrop { background: rgb(10 12 16 / 0.4); }
+@media (min-width: 120rem) { dialog.help-panel { width: 40rem; } }
+@media (max-width: 40rem) { dialog.help-panel { width: 100vw; border-left: 0; } }
+.help-panel-body { padding: 0 var(--s-5) var(--s-6); }
+.help-panel-bar { position: sticky; top: 0; display: flex; align-items: center; gap: var(--s-3); margin: 0 calc(-1 * var(--s-5)) var(--s-4); padding: 0.625rem var(--s-5); background: var(--c-panel); border-bottom: 1px solid var(--c-line); }
+.help-panel-name { color: var(--c-text-2); font-size: var(--fs-sm); }
+.help-panel-close { margin-left: auto; }
+.help-more { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); margin-top: var(--s-6); padding-top: var(--s-4); border-top: 1px solid var(--c-line); }

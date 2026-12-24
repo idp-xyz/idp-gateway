@@ -266,6 +266,8 @@ tr.missing-row td, tr.missing-row:hover td { background: var(--c-warn-bg); color
   .req-detail { position: sticky; top: 4.25rem; max-height: calc(100vh - 5.25rem); overflow-y: auto; scrollbar-width: thin; }
 }
 .req-detail { display: flex; flex-direction: column; gap: var(--s-3); }
+/* 详情有最大高度、自己滚动：里面的块不许被压扁，否则长的一句话会和下一块叠在一起 */
+.req-detail > * { flex-shrink: 0; }
 .req-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); color: var(--c-text-2); }
 .req-title { overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); }
 .req-full { font-weight: 500; }

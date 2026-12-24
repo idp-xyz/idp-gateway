@@ -80,10 +80,10 @@ kbd { font-family: var(--font-sans); font-size: var(--fs-xs); padding: 0 0.3125r
   .palette-open kbd { display: none; }
   .center-card { padding: var(--s-4); }
 }
-/* 手机：七个页面一行放得下（只留字）；搜索只留图标，名字读屏照样读得到 */
+/* 手机：八个页面一行放得下（只留字）；搜索只留图标，名字读屏照样读得到 */
 @media (max-width: 40rem) {
   .side-nav ul { justify-content: space-between; gap: 0; }
-  .side-nav a { padding: 0 0.3125rem; }
+  .side-nav a { padding: 0 0.25rem; min-width: 1.5rem; justify-content: center; }
   .side-nav svg { display: none; }
   .scope .field { border-left: 0; padding-left: 0; }
   .scope .field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

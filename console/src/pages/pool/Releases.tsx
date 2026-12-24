@@ -2,6 +2,7 @@
 // 状态：加载中是骨架；池清单里没有配看守的口是一句平常的话（不是错误）；读不到（502）是「读不到」加重试；
 // 历史里最后生效的那一条的快照与看守报告的不一致时明说，不悄悄显示其中一个。
 // 回滚（工作包 6）：到过 ACTIVE 又不是在用的那一条有一个按钮，只给操作员、人手发布的池、看守开了回滚的开关的池；确认框在 Rollback.tsx。
+import { Term } from "../../helpui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   getFabricStatus,
@@ -225,7 +226,7 @@ function HistoryPanel({ pool, params, list, retry, mode, canWrite, sub }: { pool
     <section aria-labelledby="history-h" className="panel panel-flush" data-block="history">
       <div className="panel-title">
         <h2 id="history-h">发布历史</h2>
-        <small>新的在前。「谁」和备注是发布的进程与操作员自己写的，没有人核实；「经控制台」的那几条，操作者是控制台转来的登录身份。</small>
+        <small>新的在前。每一次发布有编号和<Term name="快照" />。「谁」和备注是发布的进程与操作员自己写的，没有人核实；「经控制台」的那几条，操作者是控制台转来的登录身份。</small>
       </div>
       {outcome ? <RollbackOutcomeNotice outcome={outcome} onReload={retry} boxRef={box} /> : null}
       {body}
