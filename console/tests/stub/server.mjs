@@ -100,6 +100,7 @@ const POOL_DETAIL_ROUTES = new Set(["/v1/pools/releases", "/v1/pools/release-rou
 const POOLS = { wanbexpress: "egress", sfintl: "egress", ingress: "ingress" };
 const log = new Map(); // 编号 -> 请求记录
 const reveals = new Map(); // 编号 -> 这个测试做过的「显示完整」（修改记录里要看得到）
+const ONBOARDING = new Set(["onboardOn", "onboardDown"]);
 const rolledBack = new Map(); // 编号 -> 这个测试做过的池回滚（rollback.mjs）
 
 function scenarioOf(req) {
@@ -195,6 +196,30 @@ async function api(req, res, url, scenario) {
     const out = poolDetail({ ...fixtures, pool_detail: view((scenario.name === "many" ? crowded : fixtures).pool_detail, rolledBack.get(scenario.id)) }, scenario.name, route, url.searchParams, shifted);
     return reply(out.status, out.body);
   }
+  // 客户文档页的自动更新：只有入口池接上了。docsFailed：没换成，网上还是上一次的；docsBehind：正在换；noEnv：没有接上
+  if (route === "/v1/docs") {
+    bucket.push(record);
+    const p = url.searchParams.get("pool") ?? "";
+    if (!(p in POOLS)) return reply(404, { error: "not_found" });
+    if (p !== "ingress" || scenario.name === "noEnv") return reply(200, { pool: p, configured: false });
+    const now = fixtures.pool_detail.releases.ingress.current;
+    const at = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
+    const docs = structuredClone(fixtures.docs);
+    Object.assign(docs.status, { checked_at: at(1), written_at: at(20), release: now });
+    if (scenario.name === "docsNever") docs.status = null;
+    if (scenario.name === "docsFailed" || scenario.name === "docsBehind") Object.assign(docs.status, { written_at: at(3000), release: now - 1, operations: 5 });
+    if (scenario.name === "docsFailed") Object.assign(docs.status, { state: "failed", reason: "openapi_unreadable", app: "orders" });
+    return reply(200, docs);
+  }
+  // 在页面上建客户账号（ADR-0044）：没有接上代建程序时两个路径都是 404，与真的一样。onboardDown：接上了，程序没有应答
+  if (route.startsWith("/v1/onboarding") && !ONBOARDING.has(scenario.name)) {
+    bucket.push(record);
+    return reply(404, { error: "not_found" });
+  }
+  if (route === "/v1/onboarding" && req.method === "GET") {
+    bucket.push(record);
+    return scenario.name === "onboardDown" ? reply(502, { error: "downstream_unreachable" }) : reply(200, fixtures.onboarding);
+  }
   // 一个请求的头与正文（bodies.mjs）：不在 fixtures.get 里；角色决定给多少
   if (route === "/v1/requests/detail") {
     bucket.push(record);
@@ -266,7 +291,16 @@ async function api(req, res, url, scenario) {
     // 三种非常规的结局（理由写成触发词）。
     if (reason === "unknown-result") return reply(502, { error: "downstream_unreachable" });
     let ok;
-    if (route === "/v1/revocations") {
+    if (route === "/v1/onboarding/clients") {
+      // 名字写成 Taken：已经有了；理由写成触发词：建了一半、建得慢、名单和修改记录没写成
+      if (b.name === "Taken") return reply(422, { error: "name_taken", detail: "" });
+      if (reason === "half-made") return reply(502, { error: "maybe_created", detail: "登记受众：HTTP 500。没建成的客户端 c-left 也没有删掉，要在 Gatekeeper 里手动删。" });
+      if (reason === "slow-create") await sleep(1500);
+      ok = structuredClone(fixtures.post[route]);
+      const known = fixtures.onboarding.tenants.find((t) => t.id === b.tenant);
+      Object.assign(ok, known ? { tenant_id: known.id, tenant_name: known.name } : { tenant_id: "t-new", tenant_name: b.new_tenant });
+      if (reason === "unlogged") Object.assign(ok, { listed: false, audit_written: false });
+    } else if (route === "/v1/revocations") {
       ok = shifted(fixtures.post[route]);
       Object.assign(ok, { account_id: b.account_id, revoked: b.revoked === true, outcome: b.revoked ? "REVOKED" : "LIFTED" });
     } else if (route === "/v1/operation-bans") {
@@ -312,7 +346,12 @@ async function api(req, res, url, scenario) {
   switch (route) {
     case "/v1/me":
       data.role = role;
-      if (scenario.name === "noEnv") delete data.environment;
+      if (scenario.name === "noEnv") {
+        delete data.environment;
+        delete data.site;
+      }
+      // onboardOn：几个地址都配了，也接上了代建客户账号的程序
+      if (ONBOARDING.has(scenario.name)) Object.assign(data.site, { api_base: "https://api.idp.test", token_url: "https://gk.idp.test/oauth2/token", onboarding: true });
       if (scenario.name === "evilEnv") data.environment = "<img src=x onerror=alert(1)>";
       return reply(200, data);
     case "/v1/overview": {

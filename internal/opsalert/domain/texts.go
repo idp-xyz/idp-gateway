@@ -169,6 +169,22 @@ var texts = map[string]func(Item, *time.Location) Text{
 		}
 		return t
 	},
+	"docs_stale": func(i Item, _ *time.Location) Text {
+		why := docsReason[text(i.Facts["reason"])]
+		switch {
+		case text(i.Facts["problem"]) == "stopped":
+			why = "更新它的程序停了"
+		case why == "":
+			why = "原因不明，看控制台的「发布接口」页"
+		case text(i.Facts["app"]) != "":
+			why = "应用 " + plain(text(i.Facts["app"])) + "：" + why
+		}
+		page := "网上还没有写过。"
+		if n := number(i.Facts["release"]); n > 0 {
+			page = fmt.Sprintf("网上还是发布 #%d 的那一页。", n)
+		}
+		return Text{Title: "客户文档没有跟上", Why: why + "。" + page + "接口照常能调。", Over: "客户文档又跟上了"}
+	},
 	"backend_errors": func(i Item, _ *time.Location) Text {
 		bad := objectsOf(i.Facts["backends"])
 		minutes := number(i.Facts["window_seconds"]) / 60
@@ -188,6 +204,16 @@ var texts = map[string]func(Item, *time.Location) Text{
 		}
 		return t
 	},
+}
+
+// 客户文档没换成的原因，与 console/src/wording.ts 的 DOCS_REASON 说的是同一回事。
+var docsReason = map[string]string{
+	"source_unreadable":  "读不到控制台写的接口清单",
+	"openapi_unreadable": "读不到应用自己的接口说明，应用可能没在跑",
+	"openapi_invalid":    "应用给的接口说明读不懂",
+	"nothing_matched":    "应用给的接口说明和网关开放的一个也对不上",
+	"inside_address":     "应用的接口说明里写着内部地址，要应用先改掉",
+	"write_failed":       "写不进网站的目录",
 }
 
 const maintainerStops = "它停着的时候，池里的容器停了没有谁拉起来。"

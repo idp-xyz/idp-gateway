@@ -36,6 +36,8 @@
 | `install/walk.py` | 在沙箱里把两家的业务流程各走一遍：万邦建单、查询、删除；顺丰建单、查询、面单、取消。请求体是两个套件里沙箱接受过的那两份；单号一拿到就写进日记文件，全部清掉才删 |
 | `gk/` | 改 Gatekeeper 用的脚本：`migrate_model.sh`、`fga_add_type.py`、`pdp_ask.py`、`gk_data.py`。`provider-account.types.json` 由 `make-bundle.sh` 从 `tests/integration/gatekeeper/` 取 |
 | `gk/onboard_client.py` | 外部客户的接入（ADR-0028 决定 8）：在 Gatekeeper 已有的租户下给一个客户建 M2M 客户端、只登记指定的受众、凭证写进 0600 的文件；另有 `list`、`show`、`rotate`、`revoke`。用法见下面「外部客户的接入」 |
+| `install/docs_site.py` | 客户文档页的自动更新（ADR-0044）：照控制台写的接口清单和应用自己的接口说明写网页，由 `idp-gateway-ops-docs.timer` 每两分钟起一次；没有凭证，只连本机回环。`ops.env` 写了 `DOCS_POOL` 才装。见下面「客户文档站」 |
+| `install/onboard_helper.py` | 替控制台在 Gatekeeper 里建客户账号（ADR-0044），缺省没有；`ops.env` 写了 `ONBOARD_AUDIENCES` 才装。见下面「在页面上建客户账号」 |
 | `compose/pdp-mtls.yml`、`pdp-mtls.nginx.conf.in` | 池和 Gatekeeper 授权口之间的 mTLS 代理（一个 nginx 容器）。`install.sh` 的 `layout` 把 `@PDP_UPSTREAM@` 换成 `PDP_UPSTREAM` |
 | `install/mkfabric.py`、`compose/gateway-authz-fabric.yml`、`gateway-authz-fabric-sfintl.yml` | 接 gateway-fabric 的出站池用：由承运商的编译规格和池里在用的登记表做 `pool-base.json`、绑定、核对编出来的与手写的相同、生成 gateway-fabric 的 systemd 单元；gateway-authz 的两个叠加文件（策略挂目录、回环口、发布器身份），顺丰那份另带签名器的两个参数。`mkpki.sh --fabric-client` 做 Fabric 的客户端 CA 与客户端证书 |
 | `compose/pdp-mtls.local.yml` | 只供本机演练：把 `pdp-mtls` 另接进本机 Gatekeeper 的网络。装包时要加 `--with-local-overlay` 才放进去 |
@@ -557,7 +559,7 @@ install.sh <site.env> app list                  # 各应用由谁发布、几条
 
 ## 外部客户的接入
 
-[ADR-0028](../../docs/adr/ADR-0028.md) 决定 8。一个外部客户的系统在 Gatekeeper 里有自己的一个 M2M 客户端，客户端只登记它可以调的那些应用的受众；入口池于是只在这些应用的路由上收它的令牌，别的应用的路由上令牌的受众不对，一律 401。接入靠 `gk/onboard_client.py` 加下面这套流程，由人来跑。控制台「调用方」页的「接入客户…」（[ADR-0041](../../docs/adr/ADR-0041.md)）照在用的配置写好下面第 1 步的命令和「对客户说什么」那一段，并能看客户接上没有；它自己不碰 Gatekeeper。
+[ADR-0028](../../docs/adr/ADR-0028.md) 决定 8。一个外部客户的系统在 Gatekeeper 里有自己的一个 M2M 客户端，客户端只登记它可以调的那些应用的受众；入口池于是只在这些应用的路由上收它的令牌，别的应用的路由上令牌的受众不对，一律 401。接入靠 `gk/onboard_client.py` 加下面这套流程，由人来跑。控制台「调用方」页的「接入客户…」（[ADR-0041](../../docs/adr/ADR-0041.md)）照在用的配置写好下面第 1 步的命令和「对客户说什么」那一段，并能看客户接上没有；它自己不碰 Gatekeeper。打开了「在页面上建客户账号」（下面一节，缺省没有）的机器上，第 1 步在页面上点一下就行。
 
 **谁来跑。** 仓库所有者，或他指名的人。每一次运行（`create`、`rotate`、`revoke`）都是对生产 Gatekeeper 的写，每一次都要仓库所有者对这一次运行点头；上一次的同意不算这一次的。Agent 不自己对生产跑它。`list` 和 `show` 只读，但同样用管理密钥。
 
@@ -637,11 +639,61 @@ install.sh <site.env> app list                  # 各应用由谁发布、几条
    nginx -t && systemctl reload nginx
    ```
 
-**以后更新**：接口、共用的限额或应用的文档变了，重做第 1 步和第 4 步的前两行，不用重载。它不会自己更新：页首写着哪一天生成的。
+**以后更新**：接上自动更新（下面一小节）就不用管。没接的，接口、共用的限额或应用的文档变了，重做第 1 步和第 4 步的前两行，不用重载；页首写着哪一天生成的。
 
 **退回**：去掉站点文件（或入口站点里 `include` 的那一行），`nginx -t && systemctl reload nginx`。网关和控制台不受影响。
 
 **真机上（2026-12-24 13:27，所有者选的 `/docs/` 这一种）。** 先在本机的 nginx 上用同样的配置试过。换上之后：没有口令和口令不对都是 401，对的口令是 200，页面与生成的文件逐字节相同；`/docs/` 下面别的路径仍由网关答 404；两个应用的入口和同一台 nginx 上别的六个站点，前后的状态码相同；容器和网关没有动。页面写的是 `myshop` 的 152 个接口，与当时生产的路由和 Fabric 的契约一一对上。用自动化的 Chromium 按宽 1440 和 390 各打开一次，没有报错，没有横向滚动，页内的链接都有去处；样子由所有者看。
+
+### 自动更新（ADR-0044）
+
+发布生效之后两分钟之内，网上那一页自己换好；应用只改了接口说明的，一小时之内。前提：上面四步做过，控制台是带 ADR-0044 的那一版，看守给得出 `apps`。
+
+1. `ops.env` 加：
+
+   ```bash
+   DOCS_POOL=ingress                       # 写哪个入口池的接口
+   DOCS_DIR=/var/www/idp-gateway-docs      # nginx 给人看的那个目录
+   DOCS_OPENAPI="<应用的 key>=http://127.0.0.1:<端口>/openapi.json"    # 几个应用用空格隔开；不写的只列方法和路径
+   API_BASE=https://<入口域名>
+   TOKEN_URL=<令牌端点>
+   DOCS_URL=https://<入口域名>/docs/        # 可空：写了，「发布接口」页有链接
+   FABRIC_URL=https://<Fabric 的域名>       # 可空：同上
+   ```
+
+2. 先留一份现在的 `index.html`，再 `install.sh <ops.env> ops`。它建账号 `idp-ops-docs`、`$OPS_ROOT/docs/{source,status}`，把 `DOCS_DIR` 交给这个账号，生成两个单元；控制台的单元多几项。
+3. 装上控制台的单元，重启控制台，等 `$OPS_ROOT/docs/source/source.json` 出现（半分钟之内）。
+4. 先只跑一次：装 `idp-gateway-ops-docs.{service,timer}`，`daemon-reload`，`systemctl start idp-gateway-ops-docs.service`。退出 0，和留下的那一份比：应该只有日期和真的变了的接口不同。
+5. `systemctl enable --now idp-gateway-ops-docs.timer`。控制台「发布接口」页第 3 步写着「已经换好」。
+
+**不成的时候**：网上那一页原样在。原因在「发布接口」页，`$OPS_ROOT/docs/status/status.json` 和 `journalctl -u idp-gateway-ops-docs` 里也有。连着 15 分钟不成，总览多一项「客户文档没有跟上」，接了企业微信的也会收到。说明里还有内部地址的不发布，要应用团队改掉。
+
+**关掉**：`systemctl disable --now idp-gateway-ops-docs.timer`，那一页停在最后一版，仍能照上面手动换。连控制台上的状态也不要，去掉 `DOCS_` 开头的几项，再跑一遍 `ops`，换控制台的单元并重启。
+
+## 在页面上建客户账号
+
+[ADR-0044](../../docs/adr/ADR-0044.md) 决定 5。**缺省没有，打开要仓库所有者点头**：打开之后，控制台的操作员点一下就会写生产 Gatekeeper，不再逐次问。不打开，「接入客户」照旧给一条命令。
+
+**它能做什么、不能做什么。** 只能建客户端，只能登记 `ONBOARD_AUDIENCES` 里的受众，只能建在 `ONBOARD_TENANTS` 写明的公司和它自己建过的公司下；`ONBOARD_NEW_TENANTS=1` 才能新建公司。换密钥、删客户端、别的公司都不行，仍用上面「外部客户的接入」的脚本。管理密钥只有 `idp-gateway-ops-onboard@.service` 读得到，控制台拿不到。
+
+1. `ops.env` 加：
+
+   ```bash
+   ONBOARD_AUDIENCES="<应用的受众>"                # 空格隔开；只用来测试的不要写
+   ONBOARD_TENANTS='<租户 id>=<公司的名字>'        # 分号隔开；和下一项至少写一样
+   ONBOARD_NEW_TENANTS=1                           # 可空：能在页面上新建公司
+   TOKEN_URL=<令牌端点>                            # 建完要真的取一次令牌
+   ```
+
+   Gatekeeper 的管理地址和密钥文件不写，就用 `CALLERS_EXPORT_ADMIN_URL`、`CALLERS_EXPORT_KEY_FILE`。密钥文件不是 root 的 `0600` 时，单元会多一项 `CAP_DAC_READ_SEARCH`，原因写在单元开头，道理见「每天自动导出」。
+2. `install.sh <ops.env> ops`，看一遍生成的 `idp-gateway-ops-onboard.socket` 和 `idp-gateway-ops-onboard@.service`：受众和公司写死在里面，对不对就看这里。
+3. 装这两个单元和控制台的单元，`daemon-reload`，`systemctl enable --now idp-gateway-ops-onboard.socket`，重启控制台。名单的每日导出单元也变了（多读一份它自己建过的公司），一起换。
+4. 宿主机上装好的 `/etc/nginx/snippets/idp-gateway-ops-location.conf` 手工加上新样例里的 `location = /ops/v1/onboarding/clients { … }` 那一段（嵌套在 `/ops/` 里，和回滚的那一段并排），`nginx -t && systemctl reload nginx`。不加的话，超过 15 秒就被切断：账号建成了，密钥却送不到。
+5. 验：`$OPS_ROOT/onboard` 是 `0700` 属 root；登录控制台，「接入客户」第 1 步变成选公司，第 2 步是「建账号…」按钮。第一个真的客户就是第一次试，不要为了试去建一个假的。
+
+**看得见的**：每建一个，修改记录里有一条「接入客户」（谁、为什么、哪家公司、哪个编号，没有密钥）；`journalctl -u 'idp-gateway-ops-onboard@*'` 里有一行，也没有密钥。
+
+**关掉**：`systemctl disable --now idp-gateway-ops-onboard.socket`，页面当场回到给命令。去掉 `ONBOARD_` 开头的几项再跑 `ops`，换控制台的单元并重启，就和没有装过一样。已经建的客户端不受影响。
 
 ## 运维控制台
 
@@ -656,7 +708,7 @@ install.sh <site.env> app list                  # 各应用由谁发布、几条
 | `idp-gateway-ops-jwks.service` | `gateway-control sync-jwks`（ADR-0015），每 15 秒同步 Gatekeeper 的 JWKS 到 `$OPS_ROOT/jwks/jwks.json`（0644） | 专用账号 `idp-ops-jwks`（不是控制台的账号）：控制台只读它，被攻破也改不了验签的密钥。不用 `DynamicUser`：它的状态目录在 0700 的 `/var/lib/private` 下，控制台读不到（2026-12-03 宿主机上撞到） |
 | `idp-gateway-ops-login.service` | oauth2-proxy 容器（compose 项目 `idp-gateway-ops-login`），`network_mode: host`，只听 `127.0.0.1:4180` | root 起 compose；容器不是 root、没有 capability、根文件系统只读 |
 | `idp-gateway-ops-alert.service`（可选，ADR-0037） | `gateway-alert`：读控制台写的 `attention/attention.json`，有事发到企业微信的群。不监听端口。`ops.env` 写了 `ALERT_WEBHOOK_FILE` 才有，见下面「告警发到企业微信」 | 专用账号 `idp-ops-alert`，没有网关的任何凭证，看不到各池的目录、日志和 `console/`；只有 `alert/` 可写 |
-| nginx 的 `location ^~ /ops/` | gw.idp.xyz 站点里加一段（`ops/nginx/`），`/ops/oauth2/` 上 `limit_req`；里面嵌套精确匹配 `/ops/v1/pools/rollback` 的一段，读超时 130 秒（别的接口 15 秒） | 宿主机 nginx |
+| nginx 的 `location ^~ /ops/` | gw.idp.xyz 站点里加一段（`ops/nginx/`），`/ops/oauth2/` 上 `limit_req`；里面嵌套精确匹配 `/ops/v1/pools/rollback` 和 `/ops/v1/onboarding/clients` 的两段，读超时 130 秒（别的接口 15 秒） | 宿主机 nginx |
 | 看守的操作员口（ADR-0032 决策 9、11） | `site.env` 写 `KEEPER_OPS_PORT` 的池：看守（`<池名>-keep.service`）多听 `127.0.0.1:<端口>`，双向 TLS，只认运维控制台客户端 CA 签的、身份 `spiffe://idp.xyz/ops-console` 的证书，服务 `GET /v1/ops/releases`、`/releases/{n}/routes`、`/releases/{n}/diff`；`KEEPER_OPS_ROLLBACK=1` 再服务 `POST /v1/ops/rollback`。服务端证书 `$ROOT/pki/keeper-ops.{crt,key}`（池自己的 CA 签，名字 `keeper-ops.idp.test`，一年，私钥 0600 属池的账号）。池清单里的 `keeper_ops` | 池的账号（看守本来就是它）；控制台只读 `keeper-ops.crt` 和 `ca.crt` |
 | Fabric 的状态口（ADR-0032 决策 10） | `site.env` 写 `FABRIC_OPS_PORT` 的 Fabric 池：`<池名>-fabric.service`（gateway-fabric）多听 `127.0.0.1:<端口>`，`GET /v1/ops/fabric-status`；用的服务端证书就是 gateway-fabric 的那一张（名字 `FABRIC_SERVER_NAME`）。池清单里的 `fabric_status`；有它的池控制台认作「Fabric 发布的」，不给回滚 | 池的账号 |
 | `$OPS_ROOT/etc/callers.json` | 调用方名单（调用方的名字；ADR-0032 决策 7），`ops.env` 写了 `CALLERS_FILE` 才给控制台加 `--callers-file`；由 root 用 `gk/onboard_client.py export-callers` 写，见下面「调用方名单」 | `0640 root:idp-ops-console` |
@@ -1417,6 +1469,16 @@ SWAP_CALLER_CHECK='<带令牌调一次、成功才退出 0 的命令>' ./swap-po
 **入口池也能有 Fabric 的状态口了。** 装了这一版之后，接了 Fabric 的入口池可以在 `site.env` 写 `FABRIC_OPS_PORT`（要先有 `OPS_CA_FILE`）：`layout`、`fabric`，换 `<POOL_NAME>-fabric.service` 的单元并重启它，再跑 `ops`、重启控制台。**在这之前不要写**：以前的 `mkops.py` 会停在这一步，以前的控制台读到这样的池清单起不来。所以要退回旧控制台，先把这一行去掉、重跑旧包的 `ops`。
 
 **入口池的看守和 Fabric 状态口（真机，同一天 12:52，所有者同意后做的，同一个包）。** 入口池的 `site.env` 加一行 `FABRIC_OPS_PORT`，用新包跑 `layout`、`fabric`；看守的单元没有变，`<POOL_NAME>-fabric.service` 只多了三项 `--ops-*`。依次重启看守、`gateway-fabric`、控制台，从重启到重新应答分别是 0.76、0.37、0.59 秒；没有跑 `start`，容器没有重启，在用的配置、发布历史和 Fabric 的状态文件都没有变，不带令牌的 24 次探测都是 401。没有跑 `ops`：用新包的 `mkops.py` 按三个池的 `site.env` 生成池清单，先证明不加这个端口时与在用的那份逐字节相同，加上之后只多 `fabric_status` 一项，再换上去。之后看守读出两个应用转给后端的请求头，状态口报 `myshop` 的发布已生效。两个出站池的看守没有换，它们没有「接入客户」页要读的东西。
+
+### 换上按要办的事分的这一版（ADR-0044）
+
+变的是 `gateway-console`、页面和 `gateway-alert`（多认一种「客户文档没有跟上」），另有两个缺省不装的脚本。`gateway-logd`、池、网关、看守都不用动。
+
+- **只要新的页面**：照「只换控制台」做。没有写新的几项，控制台的参数和单元一字不差。首页「发布接口」不会有 Fabric 和文档的链接，页上照实写。
+- **要链接、要文档自动更新**：照「客户文档站」的「自动更新」加 `ops.env` 的几项，跑 `ops`，换控制台的单元；接了企业微信的，`gateway-alert` 也重启一次。
+- **要在页面上建客户账号**：另问所有者，照「在页面上建客户账号」。
+
+验：登录后先到首页；四个入口各点一次；旧的地址（书签）照常。**退回**：换回旧的程序、页面和控制台的单元，重启一次；先停掉新加的 `.timer` 和 `.socket`。旧的控制台读到修改记录里「接入客户」的那几条，只会写「改了一项设置」，不出错。
 
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 

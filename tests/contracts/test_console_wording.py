@@ -93,17 +93,17 @@ class Wording(unittest.TestCase):
         enum = OPENAPI["components"]["schemas"]["ChangeEvent"]["properties"]["result"]["enum"]
         self.assertEqual(sorted(enum), sorted(table("console_result")))
 
-    # ---- what needs attention: the eighteen kinds ----
+    # ---- what needs attention: the nineteen kinds ----
     def test_attention_kinds(self):
         kinds = found("internal/opsconsole/application/attention.go", r'^\s*Kind\w+\s+Kind\s*=\s*"([a-z_]+)"')
-        self.assertEqual(len(kinds), 18)
+        self.assertEqual(len(kinds), 19)
         block = WORDING_TS.split("// BEGIN ATTENTION", 1)[1].split("// END ATTENTION", 1)[0]
         in_table = set(re.findall(r"^  ([a-z_]+): \(i\) =>", block, re.MULTILINE))
         missing = sorted({(k, src) for k, src in kinds if k not in in_table})
         self.assertEqual(missing, [], f"console/src/wording.ts ATTENTION has no sentence for these kinds (kind, found in): {missing}")
         self.assertEqual(in_table, {k for k, _ in kinds}, "ATTENTION has a kind the back end does not have")
         self.assertEqual(sorted(OPENAPI["components"]["schemas"]["AttentionItem"]["properties"]["kind"]["enum"]), sorted(in_table))
-        # the stub's 'all eighteen' scenario has exactly one item of each, with the facts the contract describes
+        # the stub's 'all nineteen' scenario has exactly one item of each, with the facts the contract describes
         items = FIXTURES["attention_all"]
         self.assertEqual(sorted(i["kind"] for i in items), sorted(in_table))
 

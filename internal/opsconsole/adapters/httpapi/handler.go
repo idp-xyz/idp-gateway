@@ -51,8 +51,22 @@ type Options struct {
 	PoolDetail *application.PoolDetail
 	// PoolRollback 是池回滚（poolrollback.go）；不给则 POST /v1/pools/rollback 是 404。
 	PoolRollback *application.PoolRollback
+	// Site 是页面要用的几个地址（ADR-0044），由 /v1/me 带给页面；一个也没给就不带。
+	Site Site
+	// Onboarding 是在页面上建客户账号（onboarding.go）；不给则那两个路径是 404。
+	Onboarding *application.Onboarding
 	// RollbackTimeout 是等看守做完一次回滚最多多久（写应答的期限据此延长）；0 用 DefaultRollbackTimeout。
 	RollbackTimeout time.Duration
+}
+
+// Site 是人要去的地方和对外的地址，都来自启动参数，都可空。它们是给人看的公开地址，不是凭证。
+type Site struct {
+	FabricURL string `json:"fabric_url,omitempty"`
+	DocsURL   string `json:"docs_url,omitempty"`
+	APIBase   string `json:"api_base,omitempty"`
+	TokenURL  string `json:"token_url,omitempty"`
+	// Onboarding：接上了代建程序，页面上能直接建客户账号。
+	Onboarding bool `json:"onboarding,omitempty"`
 }
 
 type handler struct {
@@ -91,9 +105,11 @@ func New(o Options) http.Handler {
 		"/v1/operation-bans":       {get: h.bans, write: h.ban},
 		"/v1/callers/names":        {get: h.callerNames},
 		"/v1/limits/usage":         {get: h.limitsUsage},
+		"/v1/docs":                 {get: h.docs},
 	}
 	h.addPoolDetailRoutes()
 	h.addPoolRollbackRoute()
+	h.addOnboardingRoutes()
 	return h
 }
 
@@ -205,12 +221,27 @@ func detail(err error) string {
 	return strings.TrimPrefix(strings.TrimPrefix(err.Error(), application.ErrBadRequest.Error()+": "), application.ErrUnknownPool.Error()+": ")
 }
 
-// me 的应答是 sub、role，另有启动时给了 --environment-label 才有的 environment。
+// me 的应答是 sub、role，另有启动时给了 --environment-label 才有的 environment，和给了几个地址才有的 site。
 func (h *handler) me(w http.ResponseWriter, _ *http.Request, p application.Principal) {
+	site := &h.Site
+	if h.Site == (Site{}) {
+		site = nil
+	}
 	writeJSON(w, http.StatusOK, struct {
 		application.Principal
 		Environment string `json:"environment,omitempty"`
-	}{p, h.EnvironmentLabel})
+		Site        *Site  `json:"site,omitempty"`
+	}{p, h.EnvironmentLabel, site})
+}
+
+// docs：客户文档页换到哪一次发布了（ADR-0044）。
+func (h *handler) docs(w http.ResponseWriter, r *http.Request, _ application.Principal) {
+	view, err := h.Service.DocsOf(r.URL.Query().Get("pool"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (h *handler) overview(w http.ResponseWriter, r *http.Request, _ application.Principal) {

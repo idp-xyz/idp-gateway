@@ -60,6 +60,7 @@ export const ATTENTION_HELP: Record<AttentionKind, string> = {
   certificates_unreadable: "certificates#unreadable",
   blocks_stale: "block-caller#unblock",
   backend_errors: "failed-request#s5xx",
+  docs_stale: "publish-change#docs",
 };
 
 // 读不到某一块时，按控制台后端答的状态码。

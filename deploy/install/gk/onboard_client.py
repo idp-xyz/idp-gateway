@@ -191,11 +191,12 @@ def audiences_of(adm, cid):
     return list((got or {}).get('audience') or [])
 
 
-def cmd_create(a, adm):
+def cmd_create(a, adm, hand_over=None):
+    """hand_over：凭证交给谁。缺省写进 --out 的文件；控制台的代建程序（install/onboard_helper.py）自己接着，一个文件也不写。"""
     auds = list(dict.fromkeys(a.audience))
     if PROBE_AUD in auds:
         raise Refused(f'{PROBE_AUD} 是验证用的探针受众，不能登记；什么也没改。')
-    check_out(a.out)
+    if hand_over is None: check_out(a.out)
     require_tenant(adm, a.tenant_id)
     if any(c.get('name') == a.name for c in list_clients(adm, a.tenant_id)):
         raise Refused(f'租户 {a.tenant_id} 下已有名为 {a.name!r} 的客户端；拒绝再建（用 list 看现有的）；什么也没创建。')
@@ -216,10 +217,13 @@ def cmd_create(a, adm):
         if not good:
             say('验证没有通过：'); [say(l) for l in lines]
             raise Failed('验证没有通过')
-        write_exclusive(a.out, {'tenant_id': a.tenant_id, 'client_id': cid, 'client_secret': secret, 'audiences': auds,
-                                'token_url': a.token_url, 'created_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')})
+        (hand_over or (lambda c: write_exclusive(a.out, c)))({
+            'tenant_id': a.tenant_id, 'client_id': cid, 'client_secret': secret, 'audiences': auds,
+            'token_url': a.token_url, 'created_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')})
     except Failed as e:
-        raise Failed(f'{e}。' + leftover.format(file='没有写（密钥没有留下，只能 revoke 后重建）'))
+        left = Failed(f'{e}。' + leftover.format(file='没有写（密钥没有留下，只能 revoke 后重建）'))
+        left.client_id = cid
+        raise left
     except OSError as e:
         raise Failed(f'写凭证文件失败：{e.strerror}。' + leftover.format(file='没有写（密钥没有留下，只能 revoke 后重建）'))
     say(f'已创建客户端 {cid}'); say(f'租户：{a.tenant_id}'); say(f'名字：{a.name}'); say(f'登记的受众：{", ".join(auds)}')

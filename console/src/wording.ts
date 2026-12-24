@@ -1,8 +1,8 @@
 // 对照表和写话的纯函数（ADR-0032 决策 2、5、12）。不依赖 React 与浏览器接口：单元测试（tests/wording.spec.ts）直接引用它。
-// 码到话的几张表在 wording.json，「需要处理」的十八种在下面的 ATTENTION；tests/contracts/test_console_wording.py 从 Go 源码里找出
+// 码到话的几张表在 wording.json，「需要处理」的十九种在下面的 ATTENTION；tests/contracts/test_console_wording.py 从 Go 源码里找出
 // 这些码，核对每一个在这里都有一句话。对照表里没有的码原样显示并带「未收录」标记（CodeText，见 ui.tsx），不悄悄吞掉。
 import table from "./wording.json" with { type: "json" };
-import type { AttentionItem, AttentionKind, ChangeEvent, Dimension, LimitRule, PoolOverview } from "./api";
+import type { AttentionItem, AttentionKind, ChangeEvent, Dimension, LimitRule, PoolOverview, DocsReason, DocsStatus } from "./api";
 import { fmtTime, span } from "./time";
 
 export type Section = "limiter_result" | "limiter_reason" | "authz_result" | "authz_reason" | "console_operation" | "console_result" | "keeper_condition" | "reconcile_outcome" | "console_error" | "request_mark" | "verdict_limiter" | "verdict_authz" | "release_state" | "release_command" | "fabric_state" | "route_field" | "path_match" | "stats_reason" | "caller_names_status" | "caller_kind" | "bodies_state" | "bodies_why" | "reveal_state";
@@ -66,7 +66,7 @@ export function whoText(rule: Pick<LimitRule, "key_dimensions" | "match">): stri
   return `${fixed.join("、")} 的${head}` + extra(each.slice(1));
 }
 
-// ---- 「需要处理」：十八种 ----
+// ---- 「需要处理」：十九种 ----
 
 export type AttentionText = { title: string; consequence?: string; detail?: string; list?: string[] };
 
@@ -245,6 +245,15 @@ export const ATTENTION: Record<AttentionKind, (i: AttentionItem) => AttentionTex
             : "它的运行记录读不了，权限不对或者文件坏了。",
     };
   },
+  docs_stale: (i) => {
+    const release = num(i.facts.release);
+    const why = str(i.facts.problem) === "stopped" ? "更新它的程序停了" : str(i.facts.problem) === "unreadable" ? "更新它的程序留下的结果读不了" : docsReason({ reason: str(i.facts.reason) as DocsReason | undefined, app: str(i.facts.app) });
+    return {
+      title: `${i.pool} 的客户文档没有跟上`,
+      consequence: "客户在文档里看到的接口可能和现在开放的不一样；接口照常能调。",
+      detail: `${why}。${release ? `网上还是发布 #${release} 的那一页。` : "网上还没有写过。"}`,
+    };
+  },
   backend_errors: (i) => {
     const bad = erringBackends(i);
     const minutes = Math.round((num(i.facts.window_seconds) ?? 900) / 60);
@@ -267,11 +276,12 @@ export const KNOWN_ATTENTION_KINDS = (): string[] => Object.keys(ATTENTION);
 
 // 一件事该去哪看：池页，或限流与封禁。
 // inbound：这一项的池是不是入口池（请求页按后端筛只对入口池有用：出站的行里写的是承运商，不是后端）。
-export function attentionLink(i: AttentionItem, inbound = false): { label: string; page: "pool" | "limits" | "requests"; params: Record<string, string> } {
+export function attentionLink(i: AttentionItem, inbound = false): { label: string; page: "pool" | "limits" | "requests" | "publish"; params: Record<string, string> } {
   if (i.kind === "backend_errors") {
     const bad = erringBackends(i);
     return { label: "看出错的请求", page: "requests", params: { pool: i.pool, class: "upstream_error", range: "15m", ...(inbound && bad.length === 1 ? { backend: bad[0].backend } : {}) } };
   }
+  if (i.kind === "docs_stale") return { label: "看客户文档", page: "publish", params: { pool: str(i.facts.pool) ?? "" } };
   if (i.kind === "blocks_stale") return { label: "看封禁", page: "limits", params: { pool: i.pool, tab: "blocks" } };
   if (i.kind === "limiter_limits_load_failed") return { label: "看额度规则", page: "limits", params: { pool: i.pool, tab: "rules" } };
   // 日志收集没在跑不属于哪一个池（pool 为空）：去它影响的第一个池。
@@ -383,6 +393,9 @@ export function eventObject(ev: ChangeEvent): EventObject | null {
       return of("operation", ev.target);
     case "pool.rollback":
       return of("release", ev.target);
+    case "client.create":
+      // 没建成时 target 是要建的名字，不是编号
+      return ev.result === "ok" ? of("caller", ev.target) : null;
     default:
       return null;
   }
@@ -443,6 +456,9 @@ export function describeEvent(ev: ChangeEvent, nameOf: (id: string) => string = 
       what = `${want("把池回滚到了", "想把池回滚到")}发布 #${target}${made ? `（发布历史里新的一条是 #${made}）` : ""}`;
       break;
     }
+    case "client.create":
+      what = done ? `给客户建了账号 ${nameOf(target)}` : `想给客户建账号「${target}」`;
+      break;
     case "request.body.reveal": {
       // target 是「req_id:req」或「req_id:resp」；读不是改动，没有「想」与「做成」之分：写成了才有这一行
       const m = /^(.*):(req|resp)$/.exec(target);
@@ -479,13 +495,14 @@ function resultNote(ev: ChangeEvent): EventText["note"] {
   }
 }
 
-// 修改记录的种类筛选：封禁、额度、出站停用、池回滚、看正文（展开整份正文，读不是改动，但要留痕）。other 只出现在「全部」里。
+// 修改记录的种类筛选：封禁、额度、出站停用、池回滚、接入客户、看正文（展开整份正文，读不是改动，但要留痕）。other 只出现在「全部」里。
 // 筛选的选项与地址里认的种类都从 CHANGE_KINDS 来（页面不再另写一份）。
 export const CHANGE_KINDS = [
   { id: "block", label: "封禁" },
   { id: "limit", label: "额度" },
   { id: "egress", label: "出站停用" },
   { id: "rollback", label: "池回滚" },
+  { id: "client", label: "接入客户" },
   { id: "reveal", label: "看正文" },
 ] as const;
 export type ChangeKind = (typeof CHANGE_KINDS)[number]["id"];
@@ -494,9 +511,30 @@ export function changeKind(op: string): ChangeKind | "other" {
   if (op.startsWith("limits.")) return "limit";
   if (op.startsWith("account.") || op.startsWith("operation.")) return "egress";
   if (op === "pool.rollback") return "rollback";
+  if (op === "client.create") return "client";
   if (op === "request.body.reveal") return "reveal";
   return "other";
 }
 
 // 长编号（UUID 样子的）写开头 8 位，完整的放在提示里；别的原样。
 export const shortId = (id: string): string => (/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(id) ? `${id.slice(0, 8)}…` : id);
+
+// ---- 客户文档页的自动更新（ADR-0044）----
+// 为什么没换成。码由 deploy/install/install/docs_site.py 写，tests/contracts/test_docs_site.py 核对一个不多、一个不少。
+const DOCS_REASON: Record<DocsReason, string> = {
+  source_unreadable: "读不到控制台写的那份接口清单",
+  openapi_unreadable: "读不到应用自己的接口说明，应用可能没在跑",
+  openapi_invalid: "应用给的接口说明读不懂",
+  nothing_matched: "应用给的接口说明和网关开放的一个也对不上",
+  inside_address: "接口说明里写着内部地址，不能发给客户，要应用先改掉",
+  write_failed: "写不进网站的目录",
+};
+export const docsReason = (s: Pick<DocsStatus, "reason" | "app">): string => `${s.app ? `应用 ${s.app}：` : ""}${(s.reason && DOCS_REASON[s.reason]) ?? "原因不明"}`;
+
+export function docsText(s: DocsStatus | null, current: number | null): { tone: "ok" | "warn" | "unknown"; state: string; text: string } {
+  if (!s) return { tone: "unknown", state: "还没写过", text: "自动更新刚接上，第一次一般在两分钟之内。" };
+  const page = s.release ? `网上还是发布 #${s.release} 的那一页。` : "网上还没有写过。";
+  if (s.state === "failed") return { tone: "warn", state: "没换成", text: `${docsReason(s)}。${page}` };
+  if (current !== null && s.release !== current) return { tone: "unknown", state: "正在换", text: `${page}一般两分钟之内换好。` };
+  return { tone: "ok", state: "已经换好", text: `写的是发布 #${s.release}，${s.operations ?? 0} 个接口。` };
+}

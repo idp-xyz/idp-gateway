@@ -1,0 +1,237 @@
+{
+ "v": 1,
+ "pool": "ingress",
+ "release": 23,
+ "apps": [
+  {
+   "app": "orders",
+   "hostname": "api.example",
+   "issuer": "https://gk.idp.test",
+   "audiences": [
+    "orders-api",
+    "it's"
+   ],
+   "json_errors": true,
+   "forwarded_headers": [
+    "accept",
+    "content-type",
+    "idempotency-key",
+    "x-request-id"
+   ]
+  },
+  {
+   "app": "billing",
+   "hostname": "api.example",
+   "issuer": "https://gk.idp.test",
+   "audiences": [
+    "billing-api"
+   ],
+   "json_errors": true
+  }
+ ],
+ "routes": [
+  {
+   "name": "orders-10-GET",
+   "method": "GET",
+   "path": "/v1/orders",
+   "path_match": "exact",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "orders-10-POST",
+   "method": "POST",
+   "path": "/v1/orders",
+   "path_match": "exact",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "orders-14-GET, HEAD",
+   "method": "GET, HEAD",
+   "path": "/v1/orders/{*}",
+   "path_match": "template",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "orders-14-DELETE",
+   "method": "DELETE",
+   "path": "/v1/orders/{*}",
+   "path_match": "template",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "orders-20-GET, POST",
+   "method": "GET, POST",
+   "path": "/v1/orders/{*}/lines",
+   "path_match": "template",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "orders-10-",
+   "method": "",
+   "path": "/v1/labels",
+   "path_match": "prefix",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "orders-9-GET",
+   "method": "GET",
+   "path": "/v1/rates",
+   "path_match": "exact",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "orders-9-POST",
+   "method": "POST",
+   "path": "/v1/rates",
+   "path_match": "exact",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "orders-17-GET",
+   "method": "GET",
+   "path": "/v1/rates/{*}/{*}",
+   "path_match": "template",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "orders-10-GET",
+   "method": "GET",
+   "path": "/v1/health",
+   "path_match": "exact",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "orders-8-GET",
+   "method": "GET",
+   "path": "/v1/Zeta",
+   "path_match": "exact",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "orders-13-GET",
+   "method": "GET",
+   "path": "/v1/alpha/{*}",
+   "path_match": "template",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "orders-13-PUT",
+   "method": "PUT",
+   "path": "/v1/alpha/{*}",
+   "path_match": "template",
+   "backend": "orders:80",
+   "timeout": "9s",
+   "app": "orders"
+  },
+  {
+   "name": "billing-12-POST",
+   "method": "POST",
+   "path": "/v1/invoices",
+   "path_match": "exact",
+   "backend": "billing:80",
+   "timeout": "9s",
+   "app": "billing"
+  },
+  {
+   "name": "billing-16-GET",
+   "method": "GET",
+   "path": "/v1/invoices/{*}",
+   "path_match": "template",
+   "backend": "billing:80",
+   "timeout": "9s",
+   "app": "billing"
+  },
+  {
+   "name": "billing-9-",
+   "method": "",
+   "path": "/v1/files",
+   "path_match": "prefix",
+   "backend": "billing:80",
+   "timeout": "9s",
+   "app": "billing"
+  }
+ ],
+ "rules": [
+  {
+   "id": "all",
+   "key_dimensions": [
+    "subject"
+   ],
+   "max_requests": 1200,
+   "window_seconds": 60
+  },
+  {
+   "id": "orders",
+   "key_dimensions": [
+    "subject",
+    "route"
+   ],
+   "max_requests": 50,
+   "window_seconds": 1,
+   "burst": 5000,
+   "match": {
+    "backend": "orders"
+   }
+  },
+  {
+   "id": "old",
+   "key_dimensions": [
+    "tenant"
+   ],
+   "max_requests": 10,
+   "window_seconds": 3600
+  },
+  {
+   "id": "new",
+   "key_dimensions": [
+    "tenant"
+   ],
+   "max_requests": 20,
+   "window_seconds": 7,
+   "replaces": [
+    "old"
+   ]
+  },
+  {
+   "id": "gone",
+   "key_dimensions": [],
+   "max_requests": 9,
+   "window_seconds": 60,
+   "match": {
+    "backend": "nowhere"
+   }
+  },
+  {
+   "id": "each",
+   "key_dimensions": [
+    "backend"
+   ],
+   "max_requests": 3,
+   "window_seconds": 60
+  }
+ ]
+}

@@ -321,6 +321,15 @@ func TestMeCarriesTheEnvironmentLabelOnlyWhenOneWasGiven(t *testing.T) {
 		body["sub"] != "viewer" || body["role"] != "viewer" || body["environment"] != "沙箱环境" || len(body) != 3 {
 		t.Fatalf("with a label: %d %s", rec.Code, rec.Body)
 	}
+	// 给了几个地址才有 site；一个也没给，应答与没有这个功能时一字不差（上面核对过只有三项）。
+	sited := httpapi.New(httpapi.Options{Service: f.service, PublicOrigin: origin, Site: httpapi.Site{APIBase: "https://api.example"}})
+	rec = httptest.NewRecorder()
+	r = httptest.NewRequest("GET", "/v1/me", nil)
+	r.Header.Set("Authorization", "Bearer "+f.token("viewer"))
+	sited.ServeHTTP(rec, r)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"site":{"api_base":"https://api.example"}`) {
+		t.Fatalf("with an address: %d %s", rec.Code, rec.Body)
+	}
 	// 不在名单上的 403 不带标识；带的是这个人自己的 sub（见 TestForbiddenForUnlistedSubjectCarriesTheirOwnSub）。
 	rec = httptest.NewRecorder()
 	r = httptest.NewRequest("GET", "/v1/me", nil)

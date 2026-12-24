@@ -57,6 +57,7 @@
     "operation.unban": "恢复操作",
     "other": "其他改动",
     "pool.rollback": "回滚池",
+    "client.create": "建客户账号",
     "request.body.reveal": "看正文"
   },
   "console_result": {
@@ -141,7 +142,15 @@
     "bad_expect_current": "确认时看到的在用发布编号不对",
     "bad_reason": "理由不合格",
     "bad_by": "操作者的标识不合格",
-    "reason_too_long": "理由太长，写不进发布历史的备注"
+    "reason_too_long": "理由太长，写不进发布历史的备注",
+    "tenant_not_allowed": "不能在这家公司下面建，它不在允许的公司里",
+    "tenant_exists": "Gatekeeper 里已经有一家同名的公司，不在允许的公司里",
+    "tenant_missing": "Gatekeeper 里已经没有这家公司",
+    "audience_not_allowed": "勾的应用里有不允许给客户的",
+    "name_taken": "这家公司下面已经有同名的客户系统",
+    "onboard_refused": "代建账号的程序没有照办，什么也没有建",
+    "not_created": "中途出了错，没有建成，也没有留下账号",
+    "maybe_created": "建到一半出了错，可能留下了一个用不了的账号"
   },
   "bodies_state": {
     "no_req_id": "这个请求没有请求头和正文的记录：它是这项记录上线之前记的。",

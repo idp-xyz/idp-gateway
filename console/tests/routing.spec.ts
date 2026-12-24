@@ -13,8 +13,40 @@ test("the navigation has the final order and the roles link sits with the user",
   await visit(s, "/overview");
   await waitContent(page, "overview");
   const nav = page.locator('nav[aria-label="页面"] a');
-  await expect(nav).toHaveText(["总览", "请求", "调用方", "接口", "限流与封禁", "池", "修改记录", "帮助"]);
+  await expect(nav).toHaveText(["首页", "总览", "请求", "调用方", "接口", "帮助", "限流与封禁", "池", "修改记录"]);
+  // 天天看的在上面；不常用的三页收在「高级」里
+  await expect(page.locator(".side-more a")).toHaveText(["限流与封禁", "池", "修改记录"]);
   await expect(page.locator(".side-user").getByRole("link", { name: "谁能用控制台" })).toHaveAttribute("href", "#/roles");
+});
+
+// 「高级」：缺省收着；打开了就记住；人在里面某一页时总是开着，离开之后回到自己选的样子。
+test("the advanced group is closed until someone opens it, stays as chosen, and is open while you are on one of its pages", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/home");
+  await settledHeading(page, "首页");
+  const pool = page.locator('nav[aria-label="页面"]').getByRole("link", { name: "池", exact: true });
+  const summary = page.locator(".side-more summary");
+  await expect(pool).toBeHidden();
+  await visit(s, "/pool?pool=ingress");
+  await settledHeading(page, "池的状态");
+  await expect(pool).toBeVisible();
+  await expect(pool).toHaveAttribute("aria-current", "page");
+  await visit(s, "/home");
+  await settledHeading(page, "首页");
+  await expect(pool).toBeHidden();
+  // 键盘打开，记住
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  await expect(pool).toBeVisible();
+  await page.reload();
+  await settledHeading(page, "首页");
+  await expect(pool).toBeVisible();
+  await summary.click();
+  await expect(pool).toBeHidden();
+  await page.reload();
+  await settledHeading(page, "首页");
+  await expect(pool).toBeHidden();
+  await expectClean(s);
 });
 
 // 每个视图（页、标签、规则表单页）的地址都到得了它的内容。
@@ -64,14 +96,14 @@ test("old bookmarks land on the right page and tab, and the address is rewritten
   }
 });
 
-test("an unknown or empty hash lands on the overview, not on a 404", async ({ page, context }) => {
+test("an unknown or empty hash lands on the home page, not on a 404", async ({ page, context }) => {
   const s = await start(page, context, "normal");
   for (const hash of ["#/nope", "#/", "#"]) {
     await visit(s, hash);
-    await settledHeading(page, "总览");
+    await settledHeading(page, "首页");
   }
   await page.goto("/ops/");
-  await settledHeading(page, "总览");
+  await settledHeading(page, "首页");
 });
 
 test("the pool choice follows you from page to page and is in the address", async ({ page, context }) => {
@@ -81,6 +113,7 @@ test("the pool choice follows you from page to page and is in the address", asyn
   await expect(page).toHaveURL(/#\/requests\?pool=wanbexpress/);
   await page.getByLabel("池", { exact: true }).selectOption("sfintl");
   const nav = page.locator('nav[aria-label="页面"]');
+  await nav.getByText("高级", { exact: true }).click();
   // 选了之后，导航链接带着它
   await expect(nav.getByRole("link", { name: "池", exact: true })).toHaveAttribute("href", "#/pool?pool=sfintl");
   await expect(nav.getByRole("link", { name: "限流与封禁" })).toHaveAttribute("href", "#/limits?pool=sfintl&tab=blocks");

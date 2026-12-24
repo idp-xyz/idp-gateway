@@ -10,7 +10,10 @@ const BASE = import.meta.env.BASE_URL;
 
 export type Role = "viewer" | "operator";
 // environment 是 gateway-console 的 --environment-label；没给就没有这个字段，页面不显示标识。
-export type Me = { sub: string; role: Role; environment?: string };
+// site 是这台机器上几个地址（--fabric-url、--docs-url、--api-base、--token-url，ADR-0044）：给了才有，页面没有就不给那个链接、不预填。
+// onboarding 为真：控制台接上了代建客户账号的程序，「接入客户」页可以当场建。
+export type Site = { fabric_url?: string; docs_url?: string; api_base?: string; token_url?: string; onboarding?: boolean };
+export type Me = { sub: string; role: Role; environment?: string; site?: Site };
 
 export type Health = "healthy" | "unhealthy" | "unknown" | "stale" | "unreachable";
 export type Release = { id: string; snapshot: string; activated_at: string };
@@ -66,7 +69,8 @@ export type AttentionKind =
   | "limiter_limits_load_failed"
   | "blocks_stale"
   | "log_collection_down"
-  | "backend_errors";
+  | "backend_errors"
+  | "docs_stale";
 // action：要处理；watch：要留意。
 export type Severity = "action" | "watch";
 export type AttentionItem = {
@@ -356,6 +360,7 @@ export type ChangeOperation =
   | "operation.ban"
   | "operation.unban"
   | "pool.rollback"
+  | "client.create"
   | "request.body.reveal"
   | "other";
 export type ChangeResult = "ok" | "refused" | "failed" | "forbidden" | "unknown";
@@ -690,5 +695,20 @@ export type PoolRollbackRefusal = {
   release?: number;
   restart?: string[];
 };
+// 客户文档页的自动更新（GET /v1/docs，ADR-0044；没有接上的池是 PortNotConfigured）：写网页的那个小程序每次做完留下的一份记录。status 是 null：它还没有做过一次。
+// release、operations、written_at 说的是现在网上的那一页；state 为 failed 时那一页是旧的，reason 是为什么没换成。
+export type DocsReason = "source_unreadable" | "openapi_unreadable" | "openapi_invalid" | "nothing_matched" | "inside_address" | "write_failed";
+export type DocsStatus = { state: "ok" | "failed"; checked_at: string; written_at?: string; release?: number; operations?: number; reason?: DocsReason; app?: string };
+export type Docs = { configured: true; pool: string; status: DocsStatus | null };
+export const getDocs = (pool: string) => call<Docs | PortNotConfigured>("GET", "docs", { query: { pool } });
+
 export type PoolRollbackRequest = { pool: string; to: number; expect_current: number; reason: string };
+// ---- 在页面上建客户账号（ADR-0044）：site.onboarding 为真才有这两个口，只给操作员 ----
+export type OnboardChoices = { tenants: { id: string; name: string }[]; new_tenants: boolean };
+export type NewClient = { pool: string; tenant?: string; new_tenant?: string; name: string; apps: string[]; reason: string };
+// client_secret 只有这一次。listed 为假：名单里还没有它的名字；audit_written 为假：控制台的修改记录没有写成。
+export type MadeClient = { client_id: string; client_secret: string; tenant_id: string; tenant_name: string; audiences: string[]; listed: boolean; audit_written?: boolean };
+export const getOnboarding = () => call<OnboardChoices>("GET", "onboarding");
+export const createClient = (body: NewClient) => call<MadeClient>("POST", "onboarding/clients", { body });
+
 export const rollbackPool = (body: PoolRollbackRequest) => call<PoolRollbackDone>("POST", "pools/rollback", { body });

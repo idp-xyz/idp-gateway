@@ -4,11 +4,15 @@ import { randomUUID } from "node:crypto";
 import { expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
 export type Scenario =
-  | "normal" | "viewer" | "empty" | "quiet" | "lull" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "backendErrors" | "keeperStale" | "scanLimit" | "missingDay" | "noLogs" | "requestsDown" | "statsGap" | "statsDown" | "statsNone" | "historyDown" | "fabricIdle" | "fabricDown" | "historyMismatch" | "noHistoryPort" | "keeperOld" | "callersNone" | "callersStale" | "callersUnreadable" | "callersOld" | "usageDown" | "usageIdle" | "rollbackOff" | "losesRecords" | "revealAuditDown" | "poolBodiesOff" | "many" | "routesPartial" | "fabricIngress";
+  | "normal" | "viewer" | "empty" | "quiet" | "lull" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "backendErrors" | "keeperStale" | "scanLimit" | "missingDay" | "noLogs" | "requestsDown" | "statsGap" | "statsDown" | "statsNone" | "historyDown" | "fabricIdle" | "fabricDown" | "historyMismatch" | "noHistoryPort" | "keeperOld" | "callersNone" | "callersStale" | "callersUnreadable" | "callersOld" | "usageDown" | "usageIdle" | "rollbackOff" | "losesRecords" | "revealAuditDown" | "poolBodiesOff" | "many" | "routesPartial" | "fabricIngress" | "onboardOn" | "onboardDown" | "docsFailed" | "docsBehind" | "docsNever";
 
 // 每一页、每个标签、规则表单页都是一个「视图」：通用的断言（pages.spec、tables.spec、viewer.spec）对每个视图跑一遍。
 // nav 是导航里应该是当前页的那一项；user 为真表示它在用户那一块里（谁能用控制台），不在 nav 里。
 export const PAGES = [
+  { id: "home", hash: "/home", title: "首页", nav: "首页" },
+  { id: "trouble", hash: "/trouble?pool=ingress&who=load-test-client", title: "客户说调不通", nav: "首页" },
+  { id: "stop", hash: "/stop?pool=ingress&who=load-test-client", title: "停掉一个客户", nav: "首页" },
+  { id: "publish", hash: "/publish?pool=ingress", title: "发布接口", nav: "首页" },
   { id: "overview", hash: "/overview", title: "总览", nav: "总览" },
   { id: "requests", hash: "/requests", title: "请求", nav: "请求" },
   { id: "callers", hash: "/callers?pool=ingress", title: "调用方", nav: "调用方" },

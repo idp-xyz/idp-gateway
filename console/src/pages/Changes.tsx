@@ -163,6 +163,8 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
     setQ("");
   };
   const byDay = state.sort.by === "at";
+  // 没有打开「在页面上建客户账号」的控制台不会有这一种，就不摆一个永远是 0 的
+  const kinds = KIND_OPTIONS.filter((o) => o.id !== "client" || kind === "client" || ctx.site.onboarding || matching.some((e) => inKind(e, "client")));
   return (
     <div className="stack">
       <Filters label="修改记录筛选" below={time.row}>
@@ -192,7 +194,7 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
           })}
         />
       </Filters>
-      <Chips label="种类" id="change-kind" value={kind} onChange={setKind} options={KIND_OPTIONS.map((o) => ({ ...o, count: read ? matching.filter((e) => inKind(e, o.id)).length : undefined }))} />
+      <Chips label="种类" id="change-kind" value={kind} onChange={setKind} options={kinds.map((o) => ({ ...o, count: read ? matching.filter((e) => inKind(e, o.id)).length : undefined }))} />
       <LoadError what={read ? "更早的修改记录" : "修改记录"} error={error} onRetry={retry} />
       {!read && !error ? <Loading label="正在读取修改记录" lines={4} /> : null}
       {read && read.unavailable.length > 0 ? <Notice>池 {read.unavailable.join("、")} 的限流服务没有应答：不经控制台改的和改前改后的值，这一页里没有它们的，其余是完整的。</Notice> : null}

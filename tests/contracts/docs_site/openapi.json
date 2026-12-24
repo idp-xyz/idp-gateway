@@ -1,0 +1,506 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": " 订单 & <接口> ",
+  "version": "2.3"
+ },
+ "servers": [
+  {
+   "url": "http://localhost:8000/orders/"
+  }
+ ],
+ "paths": {
+  "/v1/orders": {
+   "summary": "路径上的说明",
+   "get": {
+    "tags": [
+     "订单"
+    ],
+    "summary": "列出订单",
+    "responses": {
+     "default": {
+      "description": "出错"
+     },
+     "422": {
+      "description": "参数不对"
+     },
+     "200": {
+      "description": "一页订单",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Order"
+         }
+        }
+       }
+      }
+     }
+    },
+    "description": "一页一页地读。\n\n空的一页就是到头了。\n例子见 http://localhost:8000/v1/orders?page=2",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/Page"
+     },
+     {
+      "name": "Authorization",
+      "in": "header",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "X-Trace",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "session",
+      "in": "cookie",
+      "schema": {
+       "type": "string"
+      }
+     },
+     null
+    ]
+   },
+   "post": {
+    "tags": [
+     "订单"
+    ],
+    "summary": "建一个订单",
+    "responses": {
+     "201": {
+      "description": "建好了",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Order"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": ""
+     }
+    },
+    "description": "建一个订单",
+    "parameters": [
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "maxLength": 64
+      }
+     },
+     {
+      "name": "X-Request-Id",
+      "in": "header",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "text/plain": {
+       "schema": {
+        "type": "string"
+       }
+      },
+      "application/json": {
+       "example": {
+        "sku": "it's",
+        "10": 1,
+        "2": [],
+        "qty": 1.0,
+        "rate": 1e-06,
+        "tiny": 1.5e-07,
+        "big": 1e+21,
+        "on": true,
+        "none": null,
+        "空": {}
+       },
+       "schema": {
+        "allOf": [
+         {
+          "$ref": "#/components/schemas/Order"
+         },
+         {
+          "type": "object",
+          "required": [
+           "sku"
+          ],
+          "properties": {
+           "sku": {
+            "type": "string",
+            "description": "<img src=x onerror=alert(1)>。"
+           }
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/orders/{orderId}": {
+   "parameters": [
+    {
+     "name": "orderId",
+     "in": "path",
+     "required": true,
+     "schema": {
+      "type": "string",
+      "format": "uuid"
+     }
+    }
+   ],
+   "get": {
+    "tags": [
+     "订单"
+    ],
+    "summary": "看一个订单",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "oneOf": [
+          {
+           "$ref": "#/components/schemas/Order"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "订单"
+    ],
+    "summary": "删掉订单",
+    "responses": {}
+   },
+   "head": {
+    "tags": [
+     "订单"
+    ],
+    "summary": "",
+    "responses": {}
+   }
+  },
+  "/v1/orders/{orderId}/lines": {
+   "get": {
+    "tags": [
+     "订单行"
+    ],
+    "summary": "订单的行",
+    "responses": {},
+    "parameters": [
+     {
+      "name": "by[]",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "array",
+       "items": {
+        "enum": [
+         "a",
+         "b"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "post": {
+    "tags": [
+     "订单行"
+    ],
+    "summary": "加一行",
+    "responses": {},
+    "requestBody": {
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "file": {
+          "type": "string",
+          "format": "binary"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/labels": {
+   "get": {
+    "tags": [
+     "面单"
+    ],
+    "summary": "面单",
+    "responses": {}
+   },
+   "put": {
+    "tags": [
+     "面单"
+    ],
+    "summary": "换面单",
+    "responses": {},
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Tree"
+       },
+       "examples": {
+        "一": {
+         "$ref": "#/components/examples/tree"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/labels/{id}": {
+   "get": {
+    "tags": [
+     "面单"
+    ],
+    "summary": "看面单",
+    "responses": {}
+   },
+   "patch": {
+    "tags": [
+     "面单"
+    ],
+    "summary": "改面单",
+    "responses": {},
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "example": "原样"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/rates": {
+   "get": {
+    "summary": "费率",
+    "responses": {}
+   },
+   "post": {
+    "summary": "算费率",
+    "responses": {},
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Rate"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/rates/{zone}/{*}": {
+   "get": {
+    "summary": "分区的费率",
+    "responses": {}
+   }
+  },
+  "/v1/health": {
+   "get": {
+    "tags": [
+     "别的"
+    ],
+    "summary": "在不在",
+    "responses": {}
+   }
+  },
+  "/internal/reset": {
+   "post": {
+    "summary": "内部的，网关没有开放 10.1.2.3",
+    "responses": {}
+   }
+  }
+ },
+ "components": {
+  "parameters": {
+   "Page": {
+    "name": "page",
+    "in": "query",
+    "required": true,
+    "description": "第几页",
+    "schema": {
+     "type": "integer"
+    }
+   }
+  },
+  "examples": {
+   "tree": {
+    "value": {
+     "name": "根",
+     "children": [
+      {
+       "name": "枝",
+       "children": []
+      }
+     ]
+    }
+   }
+  },
+  "schemas": {
+   "Order": {
+    "type": "object",
+    "required": [
+     "id"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "state": {
+      "enum": [
+       "new",
+       "paid",
+       3,
+       1.5,
+       true,
+       null
+      ],
+      "description": "到哪一步。"
+     },
+     "lines": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "qty": {
+         "type": "integer"
+        },
+        "7": {
+         "type": "number"
+        }
+       }
+      }
+     },
+     "parent": {
+      "$ref": "#/components/schemas/Order"
+     },
+     "note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "备注"
+     }
+    }
+   },
+   "Tree": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "children": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Tree"
+      }
+     }
+    }
+   },
+   "Rate": {
+    "properties": {
+     "zone": {
+      "type": "string",
+      "enum": [
+       "Z0",
+       "Z1",
+       "Z2",
+       "Z3",
+       "Z4",
+       "Z5",
+       "Z6",
+       "Z7",
+       "Z8",
+       "Z9",
+       "Z10",
+       "Z11",
+       "Z12",
+       "Z13",
+       "Z14",
+       "Z15",
+       "Z16",
+       "Z17",
+       "Z18",
+       "Z19",
+       "Z20",
+       "Z21",
+       "Z22",
+       "Z23",
+       "Z24"
+      ]
+     },
+     "deep": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "object",
+        "properties": {
+         "b": {
+          "type": "object",
+          "properties": {
+           "c": {
+            "type": "object",
+            "properties": {
+             "d": {
+              "type": "string"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "any": {},
+     "list": {
+      "type": "array"
+     }
+    }
+   }
+  }
+ }
+}

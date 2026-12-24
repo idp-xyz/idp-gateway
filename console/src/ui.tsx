@@ -4,11 +4,11 @@ import { lookup, shortId, type Section } from "./wording";
 import { readErrorHelp } from "./helpmap";
 import { HowTo } from "./helpui";
 import { usePeople } from "./names";
-import type { Failure, PoolOverview } from "./api";
+import type { Failure, PoolOverview, Site } from "./api";
 import { download, toCsv, type Cell } from "./csv";
 import { getSharedPool, setSharedPool, updateParams, type Page } from "./router";
 
-export type Ctx = { canWrite: boolean; sub: string; pools: PoolOverview[] | null; poolsError: string };
+export type Ctx = { canWrite: boolean; sub: string; site: Site; pools: PoolOverview[] | null; poolsError: string };
 
 // ---- 时间（纯函数在 time.ts，这里转出去，页面都从 ui 引） ----
 export { ago, fmtTime, fmtShort, fmtDate, fmtClock, fmtSecond, fromLocalInput, toLocalInput, until, span } from "./time";

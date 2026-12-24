@@ -18,6 +18,9 @@ test("the navigation, the user and the sign-out link are all reachable by keyboa
   const s = await start(page, context, "normal");
   await visit(s, "/overview");
   await waitContent(page, "overview");
+  await tabTo(page, page.locator(".side-more summary"));
+  expect(await focusIsVisible(page)).toBe(true);
+  await page.keyboard.press("Enter");
   await tabTo(page, page.getByRole("link", { name: "修改记录", exact: true }));
   expect(await focusIsVisible(page)).toBe(true);
   await tabTo(page, page.getByRole("link", { name: "退出登录" }));

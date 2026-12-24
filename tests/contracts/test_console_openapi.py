@@ -48,7 +48,10 @@ class ConsoleOpenAPI(unittest.TestCase):
                 "/v1/pools/release-diff",
                 "/v1/pools/fabric",
                 "/v1/callers/names",
+                "/v1/docs",
                 "/v1/limits/usage",
+                "/v1/onboarding",
+                "/v1/onboarding/clients",
                 "/v1/pools/rollback",
             },
         )

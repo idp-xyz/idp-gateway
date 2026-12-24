@@ -52,6 +52,8 @@ const (
 	// KindBackendErrors：最近一段时间里，放行并转给后端（出站是承运商）的请求有相当一部分出错或超时。看守看不见它：池是好的，
 	// 坏的是池后面的东西。数取自 gateway-logd 的计数，与 GET /v1/stats 同源。
 	KindBackendErrors Kind = "backend_errors"
+	// KindDocsStale：给客户看的文档页没有跟上（ADR-0044）：一直没换成，或者写它的程序停了。转发不受影响。
+	KindDocsStale Kind = "docs_stale"
 )
 
 // AllKinds 是全部种类；契约里的枚举与它相同。
@@ -59,7 +61,7 @@ var AllKinds = []Kind{
 	KindKeeperDown, KindKeeperStalled, KindKeeperLookFailing, KindPoolNotWhole, KindPoolNotConfirmed, KindPoolRestartPend,
 	KindPoolBroughtBack, KindPoolSnapshotBack, KindKeeperStale, KindUpstreamUnfollow, KindTendedDown, KindCertExpiring,
 	KindCertsUnreadable, KindLimiterDown, KindLimiterLoadFailed, KindBlocksStale, KindLogCollectionDown,
-	KindBackendErrors,
+	KindBackendErrors, KindDocsStale,
 }
 
 // 规则里的阈值。
@@ -106,6 +108,7 @@ func (s *Service) Attention(ctx context.Context, pools []PoolOverview, now time.
 		out = append(out, s.attentionOf(p, now)...)
 	}
 	out = append(out, s.logCollectionItems(pools, now)...)
+	out = append(out, s.docsItems(now)...)
 	out = append(out, s.backendErrorItems(ctx, pools, now)...)
 	sortAttention(out)
 	return out

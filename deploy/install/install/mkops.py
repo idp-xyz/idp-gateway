@@ -17,6 +17,11 @@ gateway-authz 的是同一张。
 三项一起给才生成（还要 --callers-file），不给就只有四个单元，输出与没有这个功能时一字不差。租户用分号隔开：`ID=名字:internal|external;ID=名字:external`（名字里不能有分号）。
 --alert-user/-group [--alert-daily-at 09:00] [--alert-repeat 4h]：告警发到企业微信（ADR-0037）：多一个单元 idp-gateway-ops-alert.service，
 控制台的单元多 --attention-file 和它能写的那个目录；不给就没有这个单元，别的单元与没有这个功能时一字不差。
+--fabric-url、--docs-url、--api-base、--token-url：页面上给人用的几个地址（ADR-0044），写了才加到控制台的单元里。
+--docs-pool/-user/-group/-dir [--docs-openapi 应用=http://127.0.0.1:端口/路径 …]：客户文档页的自动更新（ADR-0044）：多 idp-gateway-ops-docs.service 与 .timer，
+控制台的单元多 --docs-*；要有 --api-base 与 --token-url。
+--onboard-audience 受众 … --onboard-admin-url/-key-file [--onboard-tenants 'ID=名字;…'] [--onboard-new-tenants]：在页面上建客户账号（ADR-0044）：
+多 idp-gateway-ops-onboard.socket 与 idp-gateway-ops-onboard@.service，控制台的单元多 --onboard-socket。三样都是不给就没有，别的单元一字不差。
 --callers-file：控制台的 --callers-file（onboard_client.py export-callers 写的名单，ADR-0032 决策 7）；不给就不加这一项，单元与没有它时一字不差。
 
 池清单按控制台 domain.ParsePools 的形状写；证书和 CA 指向池自己的 <ROOT>/pki（目录 0755、*.crt 0644，私钥 0600 属池的账号，控制台只读公开的那几个）。
@@ -225,6 +230,9 @@ WantedBy=multi-user.target
         files['idp-gateway-ops-alert.service'] = alert_unit(a, root)
     else:
         assert not (a.alert_group or a.alert_daily_at or a.alert_repeat), '--alert-group、--alert-daily-at、--alert-repeat 要和 --alert-user 一起给'
+    site, site_rw, families = site_args(a, root)
+    if a.docs_pool: files.update(docs_units(a, root))
+    if a.onboard_audience: files.update(onboard_units(a, root))
     client = f' \\\n    --client-cert {root}/console/client.crt --client-key {root}/console/client.key'
     files['idp-gateway-ops-console.service'] = f'''# 运维控制台的后端（gateway-console，ADR-0031）：只听回环 {a.console_listen}，登录代理（idp-gateway-ops-login）转给它。
 # 账号 {a.console_user} 不在 docker 组，不读任何池的私钥：它有的是自己目录里的操作员客户端证书（{root}/console，0700；运维控制台客户端 CA 签的，限流服务管理口与 gateway-authz 操作员口都认它）、
@@ -246,11 +254,11 @@ ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do [ -s {jwks_file} ] && exit 0; 
 ExecStart={root}/bin/gateway-console --listen {a.console_listen} --base-path /ops --ui {root}/ui \\
     --public-origin {a.public_origin} --issuer {a.issuer} --audience {a.audience} \\
     --jwks-file {jwks_file} --roles-file {root}/etc/roles.json --pools-file {root}/etc/pools.json \\
-    --console-audit {root}/console/console-audit.jsonl{callers}{attention}{client}
+    --console-audit {root}/console/console-audit.jsonl{callers}{attention}{site}{client}
 Restart=on-failure
 RestartSec=2
-ReadWritePaths={root}/console{attention_rw}
-RestrictAddressFamilies=AF_INET AF_INET6
+ReadWritePaths={root}/console{attention_rw}{site_rw}
+RestrictAddressFamilies=AF_INET AF_INET6{families}
 {HARDEN}
 [Install]
 WantedBy=multi-user.target
@@ -347,6 +355,179 @@ WantedBy=multi-user.target
 #   - ProtectHome=tmpfs 把 /root 与 /home 清空，再只把密钥文件那一个文件以只读绑进来。
 CALLERS_EXPORT_UNIT = 'idp-gateway-ops-callers-export'
 DEFAULT_ONCALENDAR = '*-*-* 04:20:00'
+DOCS_UNIT = 'idp-gateway-ops-docs'
+ONBOARD_UNIT = 'idp-gateway-ops-onboard'
+ONBOARD_SOCKET = '/run/idp-gateway-ops-onboard/socket'
+
+
+HTTPS = re.compile(r'^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$')
+APP_SPEC = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}=http://127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{1,5}/[A-Za-z0-9._~/-]*$')
+AUDIENCE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$')
+PLAIN_PATH = re.compile(r'^(/[A-Za-z0-9._-]+)+$')
+
+
+def is_loopback(host):
+    return host == 'localhost' or host.startswith('127.')
+
+
+def under(path, base):
+    return path == base or path.startswith(base.rstrip('/') + '/')
+
+
+def site_args(a, root):
+    """控制台单元为 ADR-0044 多出来的参数、能写的目录、地址族。都没有写就是三个空串。"""
+    out, rw, families = '', '', ''
+    for k in ('fabric_url', 'docs_url', 'api_base', 'token_url'):
+        v = getattr(a, k)
+        if v:
+            assert HTTPS.match(v), f'{k.upper()} 写成 https://主机/路径，不带 ? 和 #，得到 {v!r}'
+            out += f' \\\n    --{k.replace("_", "-")} {v}'
+    if a.docs_pool:
+        out += f' \\\n    --docs-pool {a.docs_pool} --docs-source {root}/docs/source/source.json --docs-status {root}/docs/status/status.json'
+        rw = f' -{root}/docs/source'
+    else:
+        assert not (a.docs_user or a.docs_group or a.docs_dir or a.docs_openapi), '--docs-user、--docs-group、--docs-dir、--docs-openapi 要和 --docs-pool 一起给'
+    if a.onboard_audience:
+        out += f' \\\n    --onboard-socket {ONBOARD_SOCKET}'
+        families = ' AF_UNIX'
+    else:
+        assert not (a.onboard_admin_url or a.onboard_key_file or a.onboard_tenants or a.onboard_new_tenants or a.onboard_key_owner), 'ONBOARD_ 开头的几项要和 ONBOARD_AUDIENCES 一起写'
+    return out, rw, families
+
+
+# 客户文档页的自动更新（ADR-0044）。它写的东西在公网上看得见，所以单独一个账号，手里什么凭证也没有：看得见的只有控制台写的接口清单，
+# 出得去的只有回环（应用自己的接口说明），写得了的只有网页那个目录和自己的状态目录。
+def docs_units(a, root):
+    assert a.docs_pool in a.pools.split(','), f'DOCS_POOL {a.docs_pool!r} 不是这台机器上的池'
+    assert ACCOUNT.match(a.docs_user) and ACCOUNT.match(a.docs_group), '--docs-user 与 --docs-group 要一起给，写账号名和组名'
+    assert a.docs_user not in (a.console_user, a.logd_user, a.jwks_user, a.alert_user), '文档页的更新程序要用自己的账号'
+    assert a.api_base and a.token_url, '文档页的自动更新要有 API_BASE 和 TOKEN_URL：它们写在页面上'
+    parent = os.path.dirname(root)
+    assert PLAIN_PATH.match(a.docs_dir) and '..' not in a.docs_dir and a.docs_dir.count('/') >= 2 and not under(a.docs_dir, parent) and not under(parent, a.docs_dir), \
+        f'DOCS_DIR 写网页所在的目录（绝对路径，不在 {parent} 里），得到 {a.docs_dir!r}'
+    specs = ''
+    for one in a.docs_openapi:
+        assert APP_SPEC.match(one), f'DOCS_OPENAPI 写成 应用=http://127.0.0.1:端口/路径，得到 {one!r}'
+        specs += f' \\\n    --openapi {one}'
+    assert len({o.partition('=')[0] for o in a.docs_openapi}) == len(a.docs_openapi), 'DOCS_OPENAPI：同一个应用写了两次'
+    hide = ''
+    if parent.count('/') >= 2:
+        hide = f'TemporaryFileSystem={parent}:ro\nBindReadOnlyPaths={root}/bin {root}/docs/source\nBindPaths={root}/docs/status\n'
+    harden = HARDEN + ('RestrictSUIDSGID=yes\nProtectProc=invisible\nProcSubset=pid\nProtectHostname=yes\nProtectKernelLogs=yes\nSocketBindDeny=any\n'
+                       'SystemCallFilter=@system-service\nSystemCallFilter=~@privileged @resources\n')
+    service = f'''# 客户文档页的自动更新（docs_site.py，ADR-0044）：照控制台写的接口清单和应用自己的接口说明写 {a.docs_dir}/index.html，由 {DOCS_UNIT}.timer 每两分钟起一次。
+# 账号 {a.docs_user} 没有网关的任何凭证，只连得到本机的回环。不成时网上那一页原样在，原因在控制台「发布接口」页上看得见。
+# 它停了网关和控制台照常，只是文档页停在上一版。
+
+[Unit]
+Description=IDP Gateway operations console: keep the customer documentation page up to date
+After=network.target
+
+[Service]
+Type=oneshot
+User={a.docs_user}
+Group={a.docs_group}
+UMask=0077
+ExecStart=/usr/bin/python3 -I {root}/bin/docs_site.py --source {root}/docs/source/source.json --status-dir {root}/docs/status --out {a.docs_dir}/index.html \\
+    --api-base {a.api_base} --token-url {a.token_url}{specs}
+TimeoutStartSec=90
+ReadWritePaths={a.docs_dir} {root}/docs/status
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+{hide}{harden}'''
+    timer = f'''# 每两分钟看一次接口变了没有；没变就只记一笔「看过了」。关掉：systemctl disable --now {DOCS_UNIT}.timer。
+
+[Unit]
+Description=IDP Gateway operations console: look for changes to the customer documentation page
+
+[Timer]
+OnCalendar=*:0/2
+AccuracySec=15s
+Unit={DOCS_UNIT}.service
+
+[Install]
+WantedBy=timers.target
+'''
+    return {f'{DOCS_UNIT}.service': service, f'{DOCS_UNIT}.timer': timer}
+
+
+# 在页面上建客户账号（ADR-0044）。Gatekeeper 的管理密钥只有这里读得到；控制台连一次、起一个进程、办一件事、退出。能登记哪些受众、能在哪些公司下建，
+# 写死在单元里（root 的文件），控制台被攻破也越不过去。
+def onboard_units(a, root):
+    assert a.onboard_admin_url and a.onboard_key_file, 'ONBOARD_ADMIN_URL 和 ONBOARD_KEY_FILE（或 CALLERS_EXPORT_ 的那两项）要写'
+    assert a.onboard_tenants or a.onboard_new_tenants, 'ONBOARD_TENANTS 和 ONBOARD_NEW_TENANTS=1 至少写一样：否则没有公司可以建在下面'
+    assert a.token_url, '在页面上建客户账号要有 TOKEN_URL：建完要真的取一次令牌'
+    m = re.match(r'^https?://([^/:@\s]+)(:\d+)?/?$', a.onboard_admin_url)
+    assert m, f'ONBOARD_ADMIN_URL 写成 http(s)://主机[:端口]（login-consent 的根，不带 /admin/api），得到 {a.onboard_admin_url!r}'
+    assert os.path.isabs(a.onboard_key_file) and not re.search(r'[\s"%$\\]', a.onboard_key_file), 'ONBOARD_KEY_FILE 要是绝对路径，不含空白、引号、% 、$ 与反斜杠'
+    words = ['--key-file', a.onboard_key_file, '--admin-url', a.onboard_admin_url, '--token-url', a.token_url,
+             '--made-file', f'{root}/onboard/made.json', '--peer-user', a.console_user]
+    for audience in a.onboard_audience:
+        assert AUDIENCE.match(audience), f'ONBOARD_AUDIENCES：{audience!r} 不合格'
+        words += ['--audience', audience]
+    for tid, name, _ in export_tenants(';'.join(p + ':external' for p in a.onboard_tenants.split(';'))) if a.onboard_tenants else []:
+        words += ['--tenant', f'{tid}={name}']
+    if a.onboard_new_tenants: words.append('--new-tenants')
+    if a.callers_file: words += ['--callers-file', a.callers_file]
+    exec_start = f'/usr/bin/python3 -I {root}/bin/onboard_helper.py \\\n    ' + ' \\\n    '.join(unit_word(w) for w in words)
+    harden = HARDEN.replace('ProtectHome=yes\n', 'ProtectHome=tmpfs\nBindReadOnlyPaths=' + a.onboard_key_file + '\n')
+    harden += ('RestrictSUIDSGID=yes\nProtectProc=invisible\nProcSubset=pid\nProtectHostname=yes\nProtectKernelLogs=yes\nSocketBindDeny=any\n'
+               'SystemCallFilter=@system-service\nSystemCallFilter=~@privileged @resources\nSystemCallFilter=~open_by_handle_at name_to_handle_at\n')
+    cap_note = ''
+    if a.onboard_key_owner:
+        harden = harden.replace('CapabilityBoundingSet=\n', 'CapabilityBoundingSet=CAP_DAC_READ_SEARCH\n')
+        cap_note = f'# 密钥文件 root 不能以属主身份读（{a.onboard_key_owner}）：所以给了 CAP_DAC_READ_SEARCH 这一项 capability，别的没有。它换了属主或权限之后再跑一遍 ops。\n'
+    parent = os.path.dirname(root)
+    hide = ''
+    if parent.count('/') >= 2 and not under(a.onboard_key_file, parent):
+        etc = f' {root}/etc' if a.callers_file else ''
+        hide = f'TemporaryFileSystem={parent}:ro\nBindReadOnlyPaths={root}/bin\nBindPaths={root}/onboard{etc}\n'
+    for d in ('/var', '/srv', '/mnt', '/media', '/boot'):
+        if not under(root, d) and not under(a.onboard_key_file, d) and not under(parent, d):
+            hide += f'TemporaryFileSystem={d}:ro\n'
+    hide += 'InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow- -/etc/ssh -/etc/ssl/private -/etc/sudoers -/etc/sudoers.d\n'
+    etc = f' {root}/etc' if a.callers_file else ''
+    socket = f'''# 在页面上建客户账号（ADR-0044）：控制台连这个套接字，每连一次起一个 {ONBOARD_UNIT}@ 的进程。只有控制台的组连得上，程序另外核对来的是 {a.console_user}。
+# 关掉这个功能：systemctl disable --now {ONBOARD_UNIT}.socket（页面上那个按钮会说连不上）；彻底去掉：ops.env 删掉 ONBOARD_ 的几项，再跑一遍 ops。
+
+[Unit]
+Description=IDP Gateway operations console: create customer accounts from the page (socket)
+
+[Socket]
+ListenStream={ONBOARD_SOCKET}
+SocketUser=root
+SocketGroup={a.console_group}
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+'''
+    service = f'''# 替控制台建一个客户账号（onboard_helper.py，ADR-0044）：一个连接一个进程，办完就退出。它会写 Gatekeeper。
+# 管理密钥只从 {a.onboard_key_file} 里取 ADMIN_API_KEY 那一行，不给控制台，不进日志；客户的密钥只在给控制台的那一行应答里。
+{cap_note}
+[Unit]
+Description=IDP Gateway operations console: create one customer account
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+User=root
+Group={a.console_group}
+UMask=0077
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+ExecStart={exec_start}
+RuntimeMaxSec=80
+ReadWritePaths={root}/onboard{etc}
+RestrictAddressFamilies=AF_INET AF_INET6
+{hide}{harden}'''
+    return {f'{ONBOARD_UNIT}.socket': socket, f'{ONBOARD_UNIT}@.service': service}
 
 
 def callers_export_units(a, root):
@@ -360,10 +541,13 @@ def callers_export_units(a, root):
     oncal = a.callers_export_oncalendar or DEFAULT_ONCALENDAR
     assert oncal.isprintable() and '\n' not in oncal, 'CALLERS_EXPORT_ONCALENDAR 不合格'
     tenants = export_tenants(a.callers_export_tenants)
-    loopback = m.group(1) == 'localhost' or m.group(1).startswith('127.')
+    loopback = is_loopback(m.group(1))
     words = [f'{root}/bin/callers_export.py', '--key-file', a.callers_export_key_file, '--admin-url', a.callers_export_admin_url, '--out', a.callers_file]
     for tid, name, kind in tenants:
         words += ['--tenant', f'{tid}={name}:{kind}']
+    if a.onboard_audience:
+        # 在页面上新建的公司也要在名单里（只读它的编号和名字）
+        words += ['--made-file', f'{root}/onboard/made.json']
     # 第一个词（脚本）不用引号括，免得看着像参数；别的词一律括。
     exec_start = '/usr/bin/python3 -I ' + words[0] + ' \\\n    ' + ' \\\n    '.join(unit_word(w) for w in words[1:])
     # Gatekeeper 在本机（回环）时只放行回环：这个单元读到的只有那一个地址。
@@ -380,10 +564,10 @@ def callers_export_units(a, root):
         harden += 'SystemCallFilter=~open_by_handle_at name_to_handle_at\n'
         hide = []
         parent = os.path.dirname(root)
-        under = lambda path, base: path == base or path.startswith(base.rstrip('/') + '/')
         # 其它池的私钥、各池的 secrets 在 OPS_ROOT 的上一级目录（缺省 /opt/idp-gateway）里：整个换成空的，只把要用的两个子目录绑回来。
         if parent.count('/') >= 2 and not under(a.callers_export_key_file, parent):
-            hide.append(f'TemporaryFileSystem={parent}:ro\nBindReadOnlyPaths={root}/bin\nBindPaths={root}/etc\n')
+            more = f' {root}/onboard' if a.onboard_audience else ''
+            hide.append(f'TemporaryFileSystem={parent}:ro\nBindReadOnlyPaths={root}/bin{more}\nBindPaths={root}/etc\n')
         for d in ('/var', '/srv', '/mnt', '/media', '/boot'):
             if not under(root, d) and not under(a.callers_export_key_file, d) and not under(parent, d):
                 hide.append(f'TemporaryFileSystem={d}:ro\n')
@@ -445,6 +629,12 @@ def main():
         u.add_argument('--callers-export-' + k, default='')
     for k in ('user', 'group', 'daily-at', 'repeat'):
         u.add_argument('--alert-' + k, default='')
+    for k in ('fabric-url', 'docs-url', 'api-base', 'token-url', 'docs-pool', 'docs-user', 'docs-group', 'docs-dir',
+              'onboard-admin-url', 'onboard-key-file', 'onboard-key-owner', 'onboard-tenants'):
+        u.add_argument('--' + k, default='')
+    u.add_argument('--docs-openapi', action='append', default=[])
+    u.add_argument('--onboard-audience', action='append', default=[])
+    u.add_argument('--onboard-new-tenants', action='store_true')
     u.add_argument('--otlp-listen', default='')
     u.add_argument('--otlp-tokens-file', default='')
     u.add_argument('--jwks-user', default='idp-ops-jwks')

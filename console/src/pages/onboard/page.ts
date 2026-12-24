@@ -2,7 +2,7 @@
 // 接口从在用的发布里来；应用给了接口文档（openapi.ts）的，再写上参数、正文和应答。纯函数，tests/onboardpage.spec.ts 直接测。
 import type { LimitRule, SnapshotRoute } from "../../api";
 import { matchRoutes, type ApiDoc, type FieldRow, type Operation } from "./openapi";
-import { NOTES, facts, publicPath, shellQuote, type Draft } from "./text";
+import { NOTES, byText, facts, publicPath, shellQuote, type Draft } from "./text";
 
 const MARKS: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 export const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => MARKS[c]);
@@ -128,7 +128,7 @@ export function handoutPage(d: Draft, routes: SnapshotRoute[], rules: LimitRule[
       const rows = bare
         .map((r) => [r.method || "任何方法", publicPath(r)])
         .filter((r) => !seen.has(r.join(" ")) && seen.add(r.join(" ")))
-        .sort((x, y) => x[1].localeCompare(y[1], "en") || x[0].localeCompare(y[0], "en"));
+        .sort((x, y) => byText(x[1], y[1]) || byText(x[0], y[0]));
       if (shown.length) body.push(`<h4>还可以调的</h4>`);
       body.push(grid(["方法", "路径"], rows, `${a.app} 的接口`, [0, 1]));
       if (rows.some((r) => r[1].includes("{…}"))) body.push(para("{…} 换成实际的编号。", "dim"));

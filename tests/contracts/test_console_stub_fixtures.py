@@ -23,7 +23,7 @@ POOL_DETAIL_PATHS = {"/v1/pools/releases", "/v1/pools/release-routes", "/v1/pool
 
 
 # Paths whose fixed answers sit under their own top-level keys (added after the "get" table, ADR-0032 work package 4).
-EXTRA_GET_FIXTURES = {"/v1/callers/names": "callers_names", "/v1/limits/usage": "limits_usage", "/v1/requests/detail": "request_bodies", "/v1/requests/body": "request_body_part"}
+EXTRA_GET_FIXTURES = {"/v1/callers/names": "callers_names", "/v1/limits/usage": "limits_usage", "/v1/requests/detail": "request_bodies", "/v1/requests/body": "request_body_part", "/v1/docs": "docs", "/v1/onboarding": "onboarding"}
 
 
 def resolve(schema):
@@ -109,6 +109,13 @@ class ConsoleStubFixtures(unittest.TestCase):
                 self.assertNotIn("trace_id", row["gateway"])
                 # nor a backend: only the limiter's rows have it (found by console/tests/real, 2026-12-09)
                 self.assertNotIn("backend", row["gateway"])
+
+    def test_docs_and_onboarding_fixtures_have_the_contract_shape(self):
+        schemas = DOC["components"]["schemas"]
+        for body, schema in ((FIXTURES["docs"], schemas["Docs"]), (FIXTURES["docs"]["status"], schemas["DocsStatus"]), (FIXTURES["onboarding"], schemas["OnboardChoices"]),
+                             *((t, schemas["OnboardChoices"]["properties"]["tenants"]["items"]) for t in FIXTURES["onboarding"]["tenants"])):
+            self.assertEqual(set(body) - set(schema["properties"]), set())
+            self.assertEqual(set(schema.get("required", [])) - set(body), set())
 
     def test_request_bodies_fixture_has_the_contract_shape(self):
         schemas = DOC["components"]["schemas"]

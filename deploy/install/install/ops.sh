@@ -70,6 +70,36 @@ if [ -n "$ALERT_WEBHOOK_FILE$ALERT_USER$ALERT_DAILY_AT$ALERT_REPEAT" ]; then
   fi
   ALERT=1
 fi
+# 可空：页面上给人用的四个地址（ADR-0044）：Fabric、客户文档页、对外的地址、客户取令牌的地址。写了哪个，页面上就有哪个链接、接入客户时就不用填哪个。
+FABRIC_URL="${FABRIC_URL:-}"; DOCS_URL="${DOCS_URL:-}"; API_BASE="${API_BASE:-}"; TOKEN_URL="${TOKEN_URL:-}"
+for v in FABRIC_URL DOCS_URL API_BASE TOKEN_URL; do
+  [ -z "${!v}" ] || [[ "${!v}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] || { echo "ops.env：$v 写成 https://主机/路径，不带 ? 和 #" >&2; exit 2; }
+done
+# 可空：客户文档页的自动更新（ADR-0044）。写了 DOCS_POOL 才有：多一个账号、三个目录、一个脚本和两个单元（idp-gateway-ops-docs.service、.timer），控制台的单元多三项。
+DOCS_POOL="${DOCS_POOL:-}"; DOCS_DIR="${DOCS_DIR:-}"; DOCS_OPENAPI="${DOCS_OPENAPI:-}"; DOCS_USER="${DOCS_USER:-}"
+if [ -n "$DOCS_POOL$DOCS_DIR$DOCS_OPENAPI$DOCS_USER" ]; then
+  for v in DOCS_POOL DOCS_DIR API_BASE TOKEN_URL; do [ -n "${!v}" ] || { echo "ops.env：文档页的自动更新，$v 也要写（DOCS_POOL、DOCS_DIR、API_BASE、TOKEN_URL 一起写）" >&2; exit 2; }; done
+  [[ "$DOCS_DIR" =~ ^(/[A-Za-z0-9._-]+){2,}$ ]] && [[ "$DOCS_DIR/" != *"/../"* ]] || { echo "ops.env：DOCS_DIR 写网页所在的目录，绝对路径" >&2; exit 2; }
+  case "$DOCS_DIR/" in "$(dirname "${OPS_ROOT%/}")"/*) echo "ops.env：DOCS_DIR 不能在 $(dirname "${OPS_ROOT%/}") 里：nginx 要给人看它，那里面有各池的私钥" >&2; exit 2;; esac
+  DOCS_USER="${DOCS_USER:-idp-ops-docs}"
+  [[ "$DOCS_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "ops.env：账号名 $DOCS_USER 不合格" >&2; exit 2; }
+  for u in "$CONSOLE_USER" "$LOGD_USER" "${JWKS_USER:-idp-ops-jwks}" ${ALERT:+"$ALERT_USER"}; do
+    [ "$DOCS_USER" != "$u" ] || { echo "ops.env：DOCS_USER 要是单独的账号，不能是 $u：它写的东西公网上看得见" >&2; exit 2; }
+  done
+fi
+# 可空：在页面上建客户账号（ADR-0044）。写了 ONBOARD_AUDIENCES 才有。它让控制台的操作员不登录服务器就能在 Gatekeeper 里建账号，开不开由所有者定。
+# 管理地址和密钥文件不写就用 CALLERS_EXPORT_ 的那两项。
+ONBOARD_AUDIENCES="${ONBOARD_AUDIENCES:-}"; ONBOARD_TENANTS="${ONBOARD_TENANTS:-}"; ONBOARD_NEW_TENANTS="${ONBOARD_NEW_TENANTS:-}"
+ONBOARD_ADMIN_URL="${ONBOARD_ADMIN_URL:-}"; ONBOARD_KEY_FILE="${ONBOARD_KEY_FILE:-}"
+if [ -n "$ONBOARD_AUDIENCES" ]; then
+  ONBOARD_ADMIN_URL="${ONBOARD_ADMIN_URL:-$CALLERS_EXPORT_ADMIN_URL}"; ONBOARD_KEY_FILE="${ONBOARD_KEY_FILE:-$CALLERS_EXPORT_KEY_FILE}"
+  for v in ONBOARD_ADMIN_URL ONBOARD_KEY_FILE TOKEN_URL; do [ -n "${!v}" ] || { echo "ops.env：在页面上建客户账号，$v 也要写" >&2; exit 2; }; done
+  [ "${ONBOARD_NEW_TENANTS:-0}" = 0 ] || [ "$ONBOARD_NEW_TENANTS" = 1 ] || { echo "ops.env：ONBOARD_NEW_TENANTS 只能写 0 或 1" >&2; exit 2; }
+  [ "$ONBOARD_NEW_TENANTS" = 1 ] || ONBOARD_NEW_TENANTS=
+  [ -n "$ONBOARD_TENANTS$ONBOARD_NEW_TENANTS" ] || { echo "ops.env：ONBOARD_TENANTS（ID=名字;ID=名字）和 ONBOARD_NEW_TENANTS=1 至少写一样" >&2; exit 2; }
+elif [ -n "$ONBOARD_TENANTS$ONBOARD_NEW_TENANTS$ONBOARD_ADMIN_URL$ONBOARD_KEY_FILE" ]; then
+  echo "ops.env：写了 ONBOARD_ 开头的项，ONBOARD_AUDIENCES 也要写（客户能登记的受众，空格隔开）" >&2; exit 2
+fi
 [[ "$LOG_RETENTION_DAYS" =~ ^[0-9]{1,3}$ ]] || { echo "ops.env：LOG_RETENTION_DAYS 写天数" >&2; exit 2; }
 # 可空：头与正文文件自己的保留天数（ADR-0033），不能比 LOG_RETENTION_DAYS 长；不写就与请求日志一样。
 LOG_BODIES_RETENTION_DAYS="${LOG_BODIES_RETENTION_DAYS:-}"
@@ -172,7 +202,7 @@ ops)
 
   # 账号：系统账号，没有家目录、没有登录壳，不加进任何组。已有的不动。
   if [ -n "$IS_ROOT" ]; then
-    for u in "$CONSOLE_USER" "$LOGD_USER" "$JWKS_USER" ${ALERT:+"$ALERT_USER"}; do
+    for u in "$CONSOLE_USER" "$LOGD_USER" "$JWKS_USER" ${ALERT:+"$ALERT_USER"} ${DOCS_POOL:+"$DOCS_USER"}; do
       id "$u" >/dev/null 2>&1 || { useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$u"; echo "ops: 建了账号 $u"; }
       if id -nG "$u" | tr ' ' '\n' | grep -qx docker; then echo "ops: $u 在 docker 组里，拒绝：它等于 root" >&2; exit 2; fi
     done
@@ -200,6 +230,34 @@ ops)
     mv -fT "$R/.alert-webhook.new" "$R/alert/webhook"
     install -m 0755 "$HERE/ops/bin/gateway-alert" "$R/bin/"
     ALERT_ARGS=(--alert-user "$ALERT_USER" --alert-group "$ALERT_GROUP" ${ALERT_DAILY_AT:+--alert-daily-at "$ALERT_DAILY_AT"} ${ALERT_REPEAT:+--alert-repeat "$ALERT_REPEAT"})
+  fi
+
+  # 文档页的自动更新：source 由控制台写、文档的账号组读；status 反过来。网页那个目录归文档的账号：它换文件是先写临时文件再改名。
+  SITE_ARGS=(${FABRIC_URL:+--fabric-url "$FABRIC_URL"} ${DOCS_URL:+--docs-url "$DOCS_URL"} ${API_BASE:+--api-base "$API_BASE"} ${TOKEN_URL:+--token-url "$TOKEN_URL"})
+  if [ -n "$DOCS_POOL" ]; then
+    case " ${LOGPOOLS[*]} " in *" $DOCS_POOL "*) ;; *) echo "ops.env：DOCS_POOL $DOCS_POOL 不是这台机器上的池（${LOGPOOLS[*]}）" >&2; exit 2;; esac
+    [ ! -L "$DOCS_DIR" ] || { echo "ops.env：DOCS_DIR $DOCS_DIR 是符号链接，写真的目录" >&2; exit 2; }
+    DOCS_GROUP="$(id -gn "$DOCS_USER")"
+    install -d -m 0755 "$R/docs"
+    install -d -m 2750 "$R/docs/source"; own "$CONSOLE_USER:$DOCS_GROUP" "$R/docs/source"; chmod 2750 "$R/docs/source"
+    install -d -m 2750 "$R/docs/status"; own "$DOCS_USER:$CONSOLE_GROUP" "$R/docs/status"; chmod 2750 "$R/docs/status"
+    install -d -m 0755 "$DOCS_DIR"; own "$DOCS_USER:$DOCS_GROUP" "$DOCS_DIR"
+    install -m 0755 "$HERE/install/docs_site.py" "$R/bin/"
+    SITE_ARGS+=(--docs-pool "$DOCS_POOL" --docs-user "$DOCS_USER" --docs-group "$DOCS_GROUP" --docs-dir "$DOCS_DIR")
+    for one in $DOCS_OPENAPI; do SITE_ARGS+=(--docs-openapi "$one"); done
+  fi
+  # 在页面上建客户账号：四个脚本和一个只有 root 进得去的目录（记着自己建过哪几个公司）。密钥文件不拷，也不在这里读。
+  if [ -n "$ONBOARD_AUDIENCES" ]; then
+    install -d -m 0700 "$R/onboard"; own root:root "$R/onboard"
+    install -m 0755 "$HERE/install/onboard_helper.py" "$HERE/install/callers_export.py" "$HERE/gk/onboard_client.py" "$R/bin/"
+    SITE_ARGS+=(--onboard-admin-url "$ONBOARD_ADMIN_URL" --onboard-key-file "$ONBOARD_KEY_FILE" ${ONBOARD_TENANTS:+--onboard-tenants "$ONBOARD_TENANTS"} ${ONBOARD_NEW_TENANTS:+--onboard-new-tenants})
+    for one in $ONBOARD_AUDIENCES; do SITE_ARGS+=(--onboard-audience "$one"); done
+    if [ -e "$ONBOARD_KEY_FILE" ]; then
+      read -r kuid kmode < <(stat -c '%u %a' "$ONBOARD_KEY_FILE")
+      [ "$kuid" = 0 ] && [ $(( 8#$kmode & 8#400 )) != 0 ] || SITE_ARGS+=(--onboard-key-owner "uid $kuid, mode $kmode")
+    else
+      echo "ops: $ONBOARD_KEY_FILE 在这台机器上还没有：文件放好之后再跑一遍 ops" >&2
+    fi
   fi
 
   # 二进制和页面。页面整个换：旧的带哈希的资源文件不留。
@@ -322,8 +380,10 @@ ENV
     --console-user "$CONSOLE_USER" --console-group "$CONSOLE_GROUP" --logd-user "$LOGD_USER" --logd-group "$LOGD_GROUP" \
     --public-origin "$PUBLIC_ORIGIN" --issuer "$ISSUER" --audience "$AUDIENCE" --jwks-url "$JWKS_URL" --jwks-file "$JWKS_FILE" --jwks-user "$JWKS_USER" \
     --console-listen "$CONSOLE_LISTEN" --logd-listen "$LOGD_LISTEN" --pools "$(IFS=,; echo "${LOGPOOLS[*]}")" \
-    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${LOG_BODIES_RETENTION_DAYS:+--bodies-retention-days "$LOG_BODIES_RETENTION_DAYS"} ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"} ${CALLERS_EXPORT:+--callers-export-admin-url "$CALLERS_EXPORT_ADMIN_URL" --callers-export-key-file "$CALLERS_EXPORT_KEY_FILE" --callers-export-tenants "$CALLERS_EXPORT_TENANTS" ${CALLERS_EXPORT_KEY_OWNER:+--callers-export-key-owner "$CALLERS_EXPORT_KEY_OWNER"} ${CALLERS_EXPORT_ONCALENDAR:+--callers-export-oncalendar "$CALLERS_EXPORT_ONCALENDAR"}} ${OTLP_ARGS[@]+"${OTLP_ARGS[@]}"} ${ALERT_ARGS[@]+"${ALERT_ARGS[@]}"}
+    --retention-days "$LOG_RETENTION_DAYS" --max-size "$LOG_MAX_SIZE" ${LOG_BODIES_RETENTION_DAYS:+--bodies-retention-days "$LOG_BODIES_RETENTION_DAYS"} ${CALLERS_FILE:+--callers-file "$CALLERS_FILE"} ${CALLERS_EXPORT:+--callers-export-admin-url "$CALLERS_EXPORT_ADMIN_URL" --callers-export-key-file "$CALLERS_EXPORT_KEY_FILE" --callers-export-tenants "$CALLERS_EXPORT_TENANTS" ${CALLERS_EXPORT_KEY_OWNER:+--callers-export-key-owner "$CALLERS_EXPORT_KEY_OWNER"} ${CALLERS_EXPORT_ONCALENDAR:+--callers-export-oncalendar "$CALLERS_EXPORT_ONCALENDAR"}} ${OTLP_ARGS[@]+"${OTLP_ARGS[@]}"} ${ALERT_ARGS[@]+"${ALERT_ARGS[@]}"} ${SITE_ARGS[@]+"${SITE_ARGS[@]}"}
   chmod 0644 "$R"/units/*.service
+  [ -z "$DOCS_POOL" ] || chmod 0644 "$R"/units/idp-gateway-ops-docs.timer
+  [ -z "$ONBOARD_AUDIENCES" ] || chmod 0644 "$R"/units/idp-gateway-ops-onboard.socket
   [ -z "$CALLERS_EXPORT" ] || chmod 0644 "$R"/units/idp-gateway-ops-callers-export.timer
   if [ -n "$CALLERS_EXPORT" ]; then
     echo "ops: 调用方名单的定时导出：$R/units/idp-gateway-ops-callers-export.{service,timer} 已生成（没有装、没有启用）；它每天读一次生产 Gatekeeper 的管理接口（README「调用方名单」的定时导出）" >&2
@@ -331,6 +391,12 @@ ENV
   if [ -n "$ALERT" ]; then
     echo "ops: 告警：$R/units/idp-gateway-ops-alert.service 已生成（没有装、没有启用），控制台的单元也多了一项。先试一条（README「告警发到企业微信」）：" >&2
     echo "ops:   runuser -u $ALERT_USER -- $R/bin/gateway-alert --webhook-file $R/alert/webhook --test" >&2
+  fi
+  if [ -n "$DOCS_POOL" ]; then
+    echo "ops: 文档页的自动更新：$R/units/idp-gateway-ops-docs.{service,timer} 已生成（没有装、没有启用），控制台的单元也多了三项（README「客户文档站」）" >&2
+  fi
+  if [ -n "$ONBOARD_AUDIENCES" ]; then
+    echo "ops: 在页面上建客户账号：$R/units/idp-gateway-ops-onboard.socket 与 idp-gateway-ops-onboard@.service 已生成（没有装、没有启用）。启用之后操作员点一下就会写 Gatekeeper，要所有者点头（README「在页面上建客户账号」）" >&2
   fi
   [ "$NEGRESS_PLAIN" = 0 ] || echo "ops: $NEGRESS_PLAIN 个出站池的 site.env 没有 OPS_AUTHZ_PORT：它们在控制台里能看，出站页的撤销与封禁答 revoker_not_configured" >&2
   cat <<MSG
@@ -349,6 +415,8 @@ ops-status)
   read_pools
   [ -z "$CALLERS_EXPORT" ] || { printf '%-28s %s\n' idp-gateway-ops-callers-export.timer "$(systemctl is-active idp-gateway-ops-callers-export.timer 2>&1 || true)"; systemctl list-timers idp-gateway-ops-callers-export.timer --no-pager 2>/dev/null | sed -n 1,2p || true; }
   [ -z "$ALERT" ] || printf '%-28s %s\n' idp-gateway-ops-alert "$(systemctl is-active idp-gateway-ops-alert.service 2>&1 || true)"
+  [ -z "$DOCS_POOL" ] || printf '%-28s %s\n' idp-gateway-ops-docs.timer "$(systemctl is-active idp-gateway-ops-docs.timer 2>&1 || true)"
+  [ -z "$ONBOARD_AUDIENCES" ] || printf '%-28s %s\n' idp-gateway-ops-onboard.socket "$(systemctl is-active idp-gateway-ops-onboard.socket 2>&1 || true)"
   for u in logd jwks console login; do printf '%-28s %s\n' "idp-gateway-ops-$u" "$(systemctl is-active "idp-gateway-ops-$u.service" 2>&1 || true)"; done
   for spec in "console $CONSOLE_LISTEN" "login $LOGIN_LISTEN"; do
     n="${spec%% *}"; a="${spec#* }"; printf '%-28s %s\n' "$n 监听 $a" "$(curl -s --noproxy '*' -m 2 -o /dev/null -w '%{http_code}' "http://$a/ops/" || echo 无)"

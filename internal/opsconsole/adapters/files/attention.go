@@ -2,8 +2,6 @@ package files
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"time"
 
 	"go.idp.xyz/idp-gateway/internal/opsconsole/application"
@@ -26,8 +24,7 @@ type attentionReport struct {
 	Attention []application.AttentionItem `json:"attention"`
 }
 
-// Write 换掉整个文件：先写临时文件再改名，读的人看到的总是完整的一份。权限 0640：组是告警程序的账号
-// （目录是 setgid 的，新文件继承它的组），单元里的 UMask=0077 管不到显式的 Chmod。
+// Write 换掉整个文件（replaceFile），0640：组是告警程序的账号（目录是 setgid 的，新文件继承它的组）。
 func (f *AttentionFile) Write(report application.OverviewReport, now time.Time) error {
 	doc := attentionReport{V: AttentionVersion, WrittenAt: now.UTC().Format(time.RFC3339), Pools: []string{}, Attention: report.Attention}
 	for _, p := range report.Pools {
@@ -40,20 +37,5 @@ func (f *AttentionFile) Write(report application.OverviewReport, now time.Time) 
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(f.path), ".attention-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(append(raw, '\n'))
-	if err == nil {
-		err = tmp.Chmod(0o640)
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), f.path)
+	return replaceFile(f.path, raw)
 }

@@ -122,6 +122,7 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
       ) : null}
 
       <div className="row req-actions">
+        {kind === "ingress" ? <a className="btn btn-sm" href={hrefOf("trouble", { pool, who: row.id })}>查它为什么调不通</a> : null}
         <a className="btn btn-sm" href={hrefOf("requests", { pool, q: row.id, ...range })}>看它的请求</a>
         <a className="btn btn-sm" href={hrefOf("overview", { sel: `caller:${pool}:${row.id}` })}>在图上看</a>
         {canWrite && kind === "ingress" ? (

@@ -1162,8 +1162,12 @@ class Proxies(unittest.TestCase):
         self.assertNotIn('add_header', body)
         self.assertIn('proxy_pass http://127.0.0.1:4180;', body)
         self.assertEqual(re.findall(r'proxy_read_timeout (\d+)s', body), ['130'])
-        self.assertEqual(re.findall(r'proxy_read_timeout (\d+)s', conf.replace(m.group(0), '')), ['15'])
-        self.assertEqual(conf.count('location = '), 3)   # 另外两个是首页和 /ops 到 /ops/ 的跳转
+        # 建客户账号的那一段（ADR-0044）是同一个写法，只有路径不同
+        other = re.search(r'h\.routes\["(/v1/onboarding/clients)"\]', text('internal/opsconsole/adapters/httpapi/onboarding.go')).group(1)
+        twin = m.group(0).replace(base + route, base + other)
+        self.assertEqual(conf.count(twin), 1)
+        self.assertEqual(re.findall(r'proxy_read_timeout (\d+)s', conf.replace(m.group(0), '').replace(twin, '')), ['15'])
+        self.assertEqual(conf.count('location = '), 4)   # 另外两个是首页和 /ops 到 /ops/ 的跳转
 
     def test_the_bare_domain_and_ops_without_a_slash_lead_to_the_console(self):
         conf = text('deploy/install/nginx-ops-location.example.conf')
@@ -1181,6 +1185,14 @@ class Proxies(unittest.TestCase):
         self.assertLess(console, proxy)
         self.assertLess(proxy, nginx)
         self.assertEqual(yaml.safe_load(text('deploy/install/compose/oauth2-proxy.yaml').replace('${', '').replace('}', ''))['upstreamConfig']['upstreams'][0]['timeout'], f'{proxy}s')
+
+
+    def test_creating_a_customer_gives_up_from_the_inside_out(self):
+        console = int(re.search(r'onboardTimeout = (\d+) \* time.Second', text('cmd/gateway-console/main.go')).group(1))
+        write = int(re.search(r'onboardingTimeout = (\d+) \* time.Second', text('internal/opsconsole/adapters/httpapi/onboarding.go')).group(1))
+        proxy = int(re.search(r'^      timeout: (\d+)s$', text('deploy/install/compose/oauth2-proxy.yaml'), re.M).group(1))
+        nginx = int(re.search(r'location = /ops/v1/onboarding/clients \{\n\s+proxy_read_timeout (\d+)s', text('deploy/install/nginx-ops-location.example.conf')).group(1))
+        self.assertEqual(sorted({console, write, proxy, nginx}), [console, write, proxy, nginx])
 
 
 class BodiesUpgrade(unittest.TestCase):

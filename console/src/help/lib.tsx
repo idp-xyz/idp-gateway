@@ -13,7 +13,7 @@ const ORDER = [
   "onboard-client", "block-caller", "set-limit", "who-uses",
   "new-app", "publish-change", "rollback",
   "alerts", "certificates", "request-body", "export",
-  "page-overview", "page-requests", "page-callers", "page-onboard", "page-routes", "page-limits", "page-pool", "page-changes", "page-roles",
+  "page-home", "page-trouble", "page-stop", "page-publish", "page-overview", "page-requests", "page-callers", "page-onboard", "page-routes", "page-limits", "page-pool", "page-changes", "page-roles",
   "glossary", "shortcuts",
 ];
 

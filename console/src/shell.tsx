@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { loginUrl, signOutUrl, type Failure, type Me } from "./api";
 import { PageHelpButton } from "./helpui";
 import { usePeople } from "./names";
@@ -6,6 +6,10 @@ import { hrefOf, type Page } from "./router";
 import { CopyButton, ScopeSlot, TechDetails } from "./ui";
 
 export const TITLES: Record<Page, string> = {
+  home: "首页",
+  trouble: "客户说调不通",
+  stop: "停掉一个客户",
+  publish: "发布接口",
   overview: "总览",
   requests: "请求",
   callers: "调用方",
@@ -21,14 +25,17 @@ export const TITLES: Record<Page, string> = {
 // 页面的标题（h1 与浏览器标签）：添加与修改规则是同一个页面，按地址里有没有 id 区分。池页旁边就是选哪个池的「池」，标题不能也只写一个「池」。
 export const titleOf = (page: Page, params: URLSearchParams) => (page === "rule" ? (params.get("id") ? "修改额度规则" : "添加额度规则") : page === "pool" ? "池的状态" : TITLES[page]);
 
-// 左侧导航：次序固定。「谁能用控制台」在用户那一块里，添加与修改规则算在限流与封禁下面，接入客户算在调用方下面。
-const UNDER: Partial<Record<Page, Page>> = { rule: "limits", onboard: "callers" };
-const NAV: Page[] = ["overview", "requests", "callers", "routes", "limits", "pool", "changes", "help"];
+// 左侧导航：次序固定（ADR-0044）。天天要看的在上面，不常用的收在「高级」里。「谁能用控制台」在用户那一块里，
+// 添加与修改规则算在限流与封禁下面，接入客户算在调用方下面，首页带着走的几件事算在首页下面。
+const UNDER: Partial<Record<Page, Page>> = { rule: "limits", onboard: "callers", trouble: "home", stop: "home", publish: "home" };
+const NAV: Page[] = ["home", "overview", "requests", "callers", "routes", "help"];
+const MORE: Page[] = ["limits", "pool", "changes"];
 // 修改记录也不带：带着就悄悄只剩一个池的，人会以为别的池没有人动过。
-const NO_POOL: Page[] = ["overview", "changes", "roles", "help"];
+const NO_POOL: Page[] = ["home", "overview", "changes", "roles", "help"];
 
 // 导航的图标：16 格的线条，只作辨认，旁边总有字。
 const ICON: Partial<Record<Page, string>> = {
+  home: "M2 7.5 8 2.5l6 5M3.5 6.5v7h9v-7M6.5 13.5v-4h3v4",
   overview: "M1.5 4h4M1.5 12h4M10.5 4h4M10.5 12h4M5.5 4c3 0 2 8 5 8M5.5 12c3 0 2-8 5-8",
   requests: "M2 3.5h12M2 8h12M2 12.5h7",
   callers: "M8 8a2.75 2.75 0 1 0 0-5.5A2.75 2.75 0 0 0 8 8ZM2.75 14c.5-2.75 2.5-4 5.25-4s4.75 1.25 5.25 4",
@@ -63,28 +70,46 @@ function Brand({ env }: { env?: string }) {
   );
 }
 
+const MORE_KEPT = "idp-ops-nav-more";
+
+function NavList({ pages, at, pool }: { pages: Page[]; at: Page; pool: string }) {
+  return (
+    <ul>
+      {pages.map((p) => (
+        <li key={p}>
+          {/* 池的选择跟着走：换页时地址里带着最近选的池；限流与封禁默认打开封禁标签 */}
+          <a href={hrefOf(p, NO_POOL.includes(p) ? {} : { pool, tab: p === "limits" ? "blocks" : undefined })} aria-current={at === p ? "page" : undefined}>
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={ICON[p]} /></svg>
+            {TITLES[p]}
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 // 左侧固定导航（窄屏时叠到上面）：品牌、环境标识（启动参数给了才有）、页面、当前用户与退出登录。
 export function Shell({ me, page, pool, children }: { me: Me; page: Page; pool: string; children: ReactNode }) {
   const { whoIs, settled } = usePeople();
+  const at = UNDER[page] ?? page;
+  // 「高级」：开着还是收着记在这个浏览器里；换到里面某一页时总是打开，不然看不到自己在哪
+  const inside = MORE.includes(at);
+  const [open, setOpen] = useState(() => inside || localStorage.getItem(MORE_KEPT) === "1");
+  useEffect(() => setOpen(inside || localStorage.getItem(MORE_KEPT) === "1"), [inside]);
+  const flip = (next: boolean) => {
+    setOpen(next);
+    localStorage.setItem(MORE_KEPT, next ? "1" : "");
+  };
   return (
     <div className="app">
       <aside className="side">
         <Brand env={me.environment} />
         <nav className="side-nav" aria-label="页面">
-          <ul>
-            {NAV.map((p) => (
-              <li key={p}>
-                {/* 池的选择跟着走：换页时地址里带着最近选的池；限流与封禁默认打开封禁标签 */}
-                <a
-                  href={hrefOf(p, NO_POOL.includes(p) ? {} : { pool, tab: p === "limits" ? "blocks" : undefined })}
-                  aria-current={(UNDER[page] ?? page) === p ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={ICON[p]} /></svg>
-                  {TITLES[p]}
-                </a>
-              </li>
-            ))}
-          </ul>
+          <NavList pages={NAV} at={at} pool={pool} />
+          <details className="side-more" open={open}>
+            <summary onClick={(e) => { e.preventDefault(); flip(!open); }}>高级</summary>
+            <NavList pages={MORE} at={at} pool={pool} />
+          </details>
         </nav>
         <div className="side-user">
           {/* 名单读到之前不先写编号再换成名字；空格占住这一行 */}
