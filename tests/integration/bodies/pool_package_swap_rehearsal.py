@@ -449,6 +449,10 @@ class Rehearsal:
         env = json.loads(docker('inspect', '-f', '{{json .Config.Env}}', f'{p.pool_name}-agentgateway-1').stdout)
         return next((int(v.split('=', 1)[1].rstrip('s')) for v in env if v.startswith('CONNECTION_TERMINATION_DEADLINE=')), 5)
 
+    @staticmethod
+    def other_authz(p) -> bool:
+        return sha((p.old / 'bin/gateway-authz').read_bytes()) != sha((p.new / 'bin/gateway-authz').read_bytes())
+
     # -------------------------------------------------------------- what a pool is made of
     def containers(self, p) -> dict:
         return cu.snap(p)
@@ -586,7 +590,7 @@ class Rehearsal:
     def check_only(self, p):
         temps = lambda: {str(f) for g in ('swap-pool.*', 'swap-compose.*') for f in Path('/var/tmp').glob(g)}
         before, held = self.everything_of(p), temps()
-        restart = 'no' if p.kind_name == 'ingress' else 'yes'
+        restart = 'yes' if p.kind_name != 'ingress' and self.other_authz(p) else 'no'
         out = self.measured(p, p.new, 'check only', slow=0, args=['--check-only'],
                             says=['CHECK ONLY: every check passed', 'then cuts them', f'agentgateway recreated: yes; gateway-authz restarted: {restart}; no other'])
         after = self.everything_of(p)
@@ -603,8 +607,11 @@ class Rehearsal:
     # -------------------------------------------------------------- the caller check finds what the script's own checks cannot
     def caller_check_cases(self, p):
         if p.kind_name != 'ingress':    # the pool without gateway-authz has no such name to lose here
-            self.measured(p, p.old, 'back, with SH-15 made on purpose', slow=0, call='sh15', one_gap=False,
-                          says=['the call with a token did NOT go through: restarting the gateway once', 'goes through after the restart of the gateway'])
+            # the check that makes SH-15 restarts gateway-authz; where both packages have the same one the script did not, and says so (exit 6)
+            other = self.other_authz(p)
+            self.measured(p, p.old, 'back, with SH-15 made on purpose', slow=0, expect=0 if other else 6, call='sh15', one_gap=False,
+                          says=['the call with a token did NOT go through: restarting the gateway once', 'goes through after the restart of the gateway',
+                                'DONE. Way back' if other else 'containers: agentgateway:recreated gateway-authz:restarted'])
             self.after_swap(p, p.old, 0)
             self.measured(p, p.new, 'forward, with a caller check that always fails', slow=0, expect=6, call='fails', one_gap=False,
                           says=['the call with a token still does NOT go through', 'FAIL  a call with a token goes through', 'SWAPPED AND SERVING'])
