@@ -519,7 +519,7 @@ func TestRestartIsRecordedWithBothApplyingSteps(t *testing.T) {
 	_, detail := h.release(1)
 	d := detail.Release
 	if stepNames(d) != "STAGED APPLYING(replace-file) APPLYING(restart-gateway) OBSERVING ACTIVE" || d.Command != "restart" || !d.Replaced || !d.Restarted ||
-		len(d.Restart) != 1 || d.Restart[0] != "terminationMaxDeadline" {
+		len(d.Restart) != 1 || d.Restart[0] != "terminationMinDeadline" {
 		t.Fatalf("%s %+v", stepNames(d), d)
 	}
 	// 重启那一行写不进去：不重启，把上一份放回去。
@@ -555,7 +555,7 @@ func TestRollbackGoesBackThroughTheFullPublishPath(t *testing.T) {
 }
 
 func three() string {
-	return `{"config":{"terminationMaxDeadline":"45s"},"routes":["one","two","three"]}`
+	return `{"config":{"terminationMinDeadline":"45s"},"routes":["one","two","three"]}`
 }
 
 func TestRollbackRefusesWhatCannotBeRolledBackTo(t *testing.T) {

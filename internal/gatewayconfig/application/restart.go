@@ -171,7 +171,7 @@ func (p *Publisher) restart(ctx context.Context, given *domain.Snapshot, opts re
 		}
 		why = reason
 		if confirmed {
-			if why = p.record(steady, snapshot, *observed); why == "" {
+			if why = p.record(steady, snapshot, *observed, seen.staged.Settings); why == "" {
 				result.Outcome = OutcomeActive
 				led.finish(steady, &result)
 				return result, nil

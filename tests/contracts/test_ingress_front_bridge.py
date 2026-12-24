@@ -21,6 +21,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
 from jsonschema import Draft202012Validator
 
 R = Path(__file__).resolve().parents[2]
@@ -294,6 +295,44 @@ class BridgeStopGrace(unittest.TestCase):
         self.assertEqual(self.grace((9, 300, 1, 7)), ['60s'])
         compose = (R / 'deploy/compose/compose.yml').read_text(encoding='utf-8')
         self.assertEqual(re.findall(r'^    stop_grace_period: (\d\d)s', compose, re.M), [str(mkbridge.STOP_GRACE_CAP)] * 2)
+
+
+class GatewayDrain(unittest.TestCase):
+    """How long a gateway that stops waits for the requests in flight: longer than any of them may last, and shorter than docker's
+    limit for the container by more than the 5 s it may first spend on closing its log exporter."""
+
+    def drain(self, timeouts):
+        spec = specs()['several']
+        for entry, seconds in zip(spec['backends'], timeouts):
+            entry['route_timeout'] = f'{seconds}s'
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run([sys.executable, str(INSTALL / 'ingresscheck.py'), '--drain', str(write(Path(tmp) / 's.json', spec))],
+                                  capture_output=True, text=True, check=True)
+        return done.stdout
+
+    def test_the_default_of_the_compose_file(self):
+        import ingresscheck
+        gateway = yaml.safe_load((R / 'deploy/compose/compose.yml').read_text(encoding='utf-8'))['services']['agentgateway']
+        self.assertEqual(gateway['environment'], {'CONNECTION_TERMINATION_DEADLINE': '${GATEWAY_DRAIN:-%ds}' % ingresscheck.DRAIN_DEFAULT})
+        self.assertGreaterEqual(int(gateway['stop_grace_period'].rstrip('s')), ingresscheck.DRAIN_CAP + 10)
+        front = (R / 'deploy/compose/front.nginx.conf').read_text(encoding='utf-8')
+        self.assertEqual(re.findall(r'proxy_read_timeout (\d+)s;', front), ['10'])     # an egress pool: front gives up at 10 s
+        self.assertGreater(ingresscheck.DRAIN_DEFAULT, 10)
+
+    def test_nothing_to_write_while_the_default_is_enough(self):
+        self.assertEqual(self.drain((9, 5, 1, 7)), '')
+
+    def test_the_longest_route_timeout_and_a_margin(self):
+        self.assertEqual(self.drain((10, 5, 1, 7)), '16s\n')
+        # the fourth backend of this spec does not go through the bridge: its requests are in flight in the gateway all the same
+        self.assertEqual(self.drain((9, 5, 1, 30)), '36s\n')
+        self.assertEqual(self.drain((44, 5, 1, 7)), '50s\n')
+        self.assertEqual(self.drain((9, 300, 1, 7)), '50s\n')
+
+    def test_install_writes_it_into_the_env_file_only_when_there_is_one(self):
+        source = (INSTALL / 'install.sh').read_text(encoding='utf-8')
+        self.assertIn('ingresscheck.py" --drain "$ROOT/control/ingress-spec.json"', source)
+        self.assertIn("""[ -z "$DRAIN" ] || printf 'GATEWAY_DRAIN=%s\\n' "$DRAIN\"""", source)
 
 
 class IngressCheck(unittest.TestCase):

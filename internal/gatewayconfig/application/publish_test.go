@@ -29,14 +29,14 @@ func snap(t *testing.T, content string) domain.Snapshot {
 // loaded 是一个网关加载某份配置之后报告的样子。
 func loaded(digest string) domain.Observation {
 	return domain.Observation{Digest: digest, Synchronized: true, StorageMode: domain.StorageReadOnly,
-		Version: version, Revision: revision, Settings: domain.Settings{"terminationMaxDeadline": `"45s"`, "dns": `"here"`}}
+		Version: version, Revision: revision, Settings: domain.Settings{"terminationMinDeadline": `"45s"`, "dns": `"here"`}}
 }
 
 // startedWith 是一个网关从某份内容启动之后报告的样子：内容里写着 deadline=46 的，启动设置里那一项是 46 秒。
 func startedWith(content, digest string) domain.Observation {
 	observation := loaded(digest)
 	if strings.Contains(content, "deadline=46") {
-		observation.Settings["terminationMaxDeadline"] = `"46s"`
+		observation.Settings["terminationMinDeadline"] = `"46s"`
 	}
 	return observation
 }
@@ -108,7 +108,7 @@ func newPool(t *testing.T, current string, loads map[string]string) *pool {
 // confirmed 让这个池带着一条记录：content 是在这个池上得到确认的，当时网关报告的是它加载出来的样子。
 func (p *pool) confirmed(content string) *pool {
 	p.t.Helper()
-	confirmation, err := domain.ConfirmedBy(snap(p.t, content), startedWith(content, p.loads[content]))
+	confirmation, err := domain.ConfirmedBy(snap(p.t, content), startedWith(content, p.loads[content]), nil)
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -404,7 +404,7 @@ func TestChangesThatNeedARestartAreNotPublished(t *testing.T) {
 	// 启动设置不同。离线加载那边的 dns 也不同，但那是随环境变的，不算。
 	p := newPool(t, "one", map[string]string{"one": "digest-one", "one deadline=46": "digest-one"})
 	result := publish(t, p, "one deadline=46")
-	if result.Outcome != OutcomeRestartRequired || !reflect.DeepEqual(result.Restart, []string{"terminationMaxDeadline"}) || len(p.puts) != 0 {
+	if result.Outcome != OutcomeRestartRequired || !reflect.DeepEqual(result.Restart, []string{"terminationMinDeadline"}) || len(p.puts) != 0 {
 		t.Fatalf("%+v，写了 %v", result, p.puts)
 	}
 
@@ -697,7 +697,7 @@ func TestWhatIsInPlaceMustBeTheConfirmedSnapshot(t *testing.T) {
 
 	// 放在那里的正是要发布的这一份，但它要重启才到位：这不是一次发布补得完的，先对账。
 	p = newPool(t, "one deadline=46", offRecordSnapshots).confirmed("one")
-	p.running.Settings["terminationMaxDeadline"] = `"45s"` // 网关没有重启过
+	p.running.Settings["terminationMinDeadline"] = `"45s"` // 网关没有重启过
 	result = publish(t, p, "one deadline=46")
 	if result.Outcome != OutcomePoolNotReady || len(result.Restart) != 0 || len(p.events) != 0 {
 		t.Fatalf("%+v，做过的事是 %v", result, p.events)
@@ -797,7 +797,7 @@ func TestPublishingWhatIsAlreadyActiveRecordsItOnce(t *testing.T) {
 		t.Fatalf("%+v，做过的事是 %v", result, p.events)
 	}
 	// 记录里的启动设置不是网关现在的这一套（确认之后网关带着同样的设置重启过，只是记录旧了）：重新记一次。
-	p.record.Startup["terminationMaxDeadline"] = "another fingerprint"
+	p.record.Startup["terminationMinDeadline"] = "another fingerprint"
 	if result := publish(t, p, "one"); result.Outcome != OutcomeActive || len(p.events) != 3 || len(p.record.PendingRestart(p.running)) != 0 {
 		t.Fatalf("%+v，做过的事是 %v", result, p.events)
 	}

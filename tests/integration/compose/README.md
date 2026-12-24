@@ -173,7 +173,7 @@ python3 tests/integration/compose/units.py            # 一分钟左右；两个
 
 网关收到终止信号就不再接新连接，等在途的请求做完才退出；在途的请求都做完了，没有被切断。所以新请求被拒绝的时间，差不多就是在途的请求里最长的那个还要多久；没有在途的请求时是 0.15 秒左右（更忙的那一轮是 0.4 秒）。
 
-它最多等多久由 `connectionTerminationDeadline` 定，这里设的是 45 到 49 秒（用例拿这一项当那种只在启动时生效的设置来改）；等得最久的一次是 13 秒左右（`SH-11`，第 10 点）。45 这个数是从 Kubernetes 套件沿用的，没有对着真实的请求时长调过。在单机上它有两头：定得长，重启时新请求可能被拒绝得久；定得短，在途的请求会被切断。
+它最多等多久由部署文件给网关容器的环境变量定，15 秒（[ADR-0010](../../../docs/adr/ADR-0010.md) 文末补记），快照里没有写；等得最久的一次是 13 秒左右（`SH-11`，第 10 点）。在单机上它有两头：定得长，重启时新请求可能被拒绝得久；定得短，在途的请求会被切断。2026-12-24 以前这个套件自己的快照里写着 45 秒，所以没有发现真的池只等 5 秒；现在 `SH-07` 用的请求在重启时还剩 6 秒多，时限退回 5 秒它就不通过。上表是以前量的，那时最长的在途请求还剩 3 秒。
 
 ### 6. 期望摘要可以在另一个容器里算出来
 
@@ -327,7 +327,7 @@ python3 tests/integration/compose/units.py            # 一分钟左右；两个
 要知道的：
 
 - **离线加载和换文件都通过，仍不等于重启之后起得来。** 启动设置只在启动时生效，离线加载的容器又不是池的环境。兜底的是重启之后的回读和放回去再重启，代价是多中断一阵。
-- **中断多久取决于在途的请求**（第 5 点），最长到网关的 `connectionTerminationDeadline` 和容器的停止时限里短的那个。容器的停止时限更短时，到时 docker 直接杀掉网关，在途的请求被切断；这种情况没有测。`--stop-timeout` 可以另给一个停止时限，只有单元测试。
+- **中断多久取决于在途的请求**（第 5 点），最长到网关的终止时限（15 秒，第 5 点）和容器的停止时限里短的那个。容器的停止时限更短时，到时 docker 直接杀掉网关，在途的请求被切断；这种情况没有测。`--stop-timeout` 可以另给一个停止时限，只有单元测试。
 - **docker 的两样行为只在 29.8.1 上看过**：不给时限时用容器自己设的停止时限；命令行中途被杀掉，守护进程照样把重启做完。
 - **容器没有重启策略。** 有重启策略时，网关起不来 docker 会自己反复去起它，发布器这时的表现没有测。
 
@@ -470,7 +470,7 @@ python3 tests/integration/compose/units.py            # 一分钟左右；两个
 - **正常的发布它不碰**。看守在跑时用发布器发布一份新快照：`ACTIVE`。之后 12 秒看守又对了两次账还多，这一份还在生效，记录是它。
 - **带重启的发布它不插手**。看守在跑时做一次 `restart`：`ACTIVE`，docker 对网关容器只做了这一次重启。这期间看守写了两行：一行 `whole`、`busy`（轮到它对账时池正被发布器占着），一行 `IN_SYNC`。
 - **带重启的发布让网关停了 5 秒多**（一份网关拿它起不来的快照，第 10 点）。发布器用了 8.41 到 8.45 秒，结局 `RESTORED`；docker 的事件是两次重启，中间网关自己退出了一次。看守这期间看到网关没在跑：写的是 `down`、`busy`，依据 `the gateway is not running (exited (1))`，没有动手，`place` 和 `confirm` 没有跑。发布器做完之后它的对账是 `IN_SYNC`。看守要是在这时去跑启动命令，就是和发布器抢着起网关：对照见下。
-- **带重启的发布做到一半，发布器被 SIGKILL**，网关已经带着新设置起来了。看守在下一次对账时把记录的那一份放回去，报告 `RESTART_PENDING`，指出是 `terminationMaxDeadline` 这一项。它自己不重启网关：又过了 7 秒，网关还是那个进程，启动设置还是新的那一套。脚本跑了不给快照的 `restart`（`ACTIVE`），看守的下一次对账是 `IN_SYNC`。
+- **带重启的发布做到一半，发布器被 SIGKILL**，网关已经带着新设置起来了。看守在下一次对账时把记录的那一份放回去，报告 `RESTART_PENDING`，指出是 `backend` 这一项（用例改的是其中的 `poolIdleTimeout`）。它自己不重启网关：又过了 7 秒，网关还是那个进程，启动设置还是新的那一套。脚本跑了不给快照的 `restart`（`ACTIVE`），看守的下一次对账是 `IN_SYNC`。
 
   这一条原来是一看到网关重启就杀发布器，偶发不通过：单独循环跑这一段，40 遍里 2 遍（完整套件里 1 次），看守先写一行 `UNKNOWN`（原因里先是回读口 `connection reset by peer`，然后是放回去的那一份没有得到确认，等了 10 秒），下一次对账把同一份再放一遍，才是 `RESTART_PENDING`，这时那一行的 `previous` 已经是记录的那一份，检查对不上。原因见第 1 点：杀的时刻正落在网关刚启动、看不到换上去的文件的那几毫秒附近，看守又正好在对账。现在脚本等到网关在回读口上答得上话（看到重启之后 0.02 到 0.05 秒，中位 0.03 秒）才杀发布器，同一段循环跑 80 遍，看守的第一行都是 `RESTART_PENDING`，没有一遍 `UNKNOWN`。发布器重启网关之后至少要过 1 秒才认读到的结果，所以这时杀仍然是做到一半。改的是脚本杀发布器的时刻；检查的条件没有放宽，看守的代码没有改。
 
@@ -602,7 +602,7 @@ Prometheus 容器的 `/prometheus` 是 tmpfs。进程不是 root 时，这个 tm
 - **带着历史发布。** `publish --history-dir … --note` 得 `ACTIVE`，输出里 `release` 是 1。日志里这一条是 `STAGED`、`APPLYING`（`replace-file`）、`OBSERVING`、`ACTIVE`，第一行到最后一行相隔 1.1 秒左右（离线加载之后，换文件、等网关）。快照文件存在，内容与发布的一字不差，动手之前放着的那一份也一并存下了；权限与 ADR 一致。`release --id 1` 里发起人的身份是 `spiffe://idp.test/gateway-control/publisher`（证书上的那个 URI），账号是 `tops (uid 1000)`，两样都带着"进程自己报的，没有人核实"；备注原样在，也标着未经核实。再发布一份：第 1 条读出来是 `SUPERSEDED`，日志里它的最后一行仍是 `ACTIVE`。带重启的发布的日志：`STAGED`、`APPLYING`（`replace-file`）、`APPLYING`（`restart-gateway`）、`OBSERVING`、`ACTIVE`。
 - **先写后做。** 历史写不进去时 `publish`：退出码 1，标准错误是 `the release history could not be written, so nothing was done to the pool: history: open …/snapshots/.<sha>.tmp: permission denied`。配置文件、池的记录、网关进程、回读摘要、日志、`snapshots/` 的名单都没有变，没有留下临时文件。改回来之后同一条命令成功，编号接着上一条（失败的那次没有占编号）。
 - **发布器死在半路。** 带历史的发布器刚把文件换上去就被 `SIGKILL`：历史停在 `STAGED`、`APPLYING`（`replace-file`），没有 `OBSERVING`，没有结局。不带历史的对账把记录的那一份放回去，日志一个字节没动。再杀一次；带着 `--history-dir` 的看守第一次对账就放回去（`RESTORED`），那一行的 `reconcile.history_settled` 是 `[6, 7]`：第 7 条（最新的）补成 `FAILED`，原因写着池的记录确认的是哪一份、这一份没有生效；第 6 条补成 `OVERTAKEN`，原因说后一条（7）开始时它没有结局，是否生效不知道。步骤名都是 `reconcile`。
-- **带重启的发布做到一半被杀**（docker 刚把网关重新起来，发布器就被杀）：历史停在 `STAGED`、`APPLYING`（`replace-file`）、`APPLYING`（`restart-gateway`）、`OBSERVING`。看守的对账是 `RESTART_PENDING`（记录的那一份放回去了，启动设置还差一次重启），这一条补成 `FAILED`，原因里除了"池的记录确认的是别的快照，它没有生效"，还带着对账说的那一段（启动设置不同，`terminationMaxDeadline`）。网关这时已经带着新的启动设置在跑：`FAILED` 说的是"这份快照没有成为池的记录"，不是"池没有被动过"。不给快照的 `restart` 把启动设置带回来（`ACTIVE`，不再换文件，历史是 `STAGED`、`APPLYING`（`restart-gateway`）、`OBSERVING`、`ACTIVE`）。
+- **带重启的发布做到一半被杀**（docker 刚把网关重新起来，发布器就被杀）：历史停在 `STAGED`、`APPLYING`（`replace-file`）、`APPLYING`（`restart-gateway`）、`OBSERVING`。看守的对账是 `RESTART_PENDING`（记录的那一份放回去了，启动设置还差一次重启），这一条补成 `FAILED`，原因里除了"池的记录确认的是别的快照，它没有生效"，还带着对账说的那一段（启动设置不同，`backend`）。网关这时已经带着新的启动设置在跑：`FAILED` 说的是"这份快照没有成为池的记录"，不是"池没有被动过"。不给快照的 `restart` 把启动设置带回来（`ACTIVE`，不再换文件，历史是 `STAGED`、`APPLYING`（`restart-gateway`）、`OBSERVING`、`ACTIVE`）。
 - **收尾那一行没有写上。** 去掉最后一行之后这一条停在 `OBSERVING`，`releases` 指出对不上（池的记录是这一份，历史里最后一条 `ACTIVE` 是更早的），退出码仍是 0，标准错误上有一句。看守第一次对账（`IN_SYNC`）把它补成 `ACTIVE`，步骤名 `reconcile`，原因是"池的记录确认的是这份快照，确认在这一条开始之后；结局是事后补上的"，比对重新对得上。不等看守、再跑同样的 `publish`：`ACTIVE`，`replaced` 为假，`release` 还是原来的编号，`history_settled` 是 `[编号]`，补上的那一行步骤名是 `publish-again`，没有另开一条。
 - **回滚。** `rollback --to 1`：`ACTIVE`，换了文件，新的一条，`rolled_back_to` 是 1，`supersedes` 是回滚之前最后一条 `ACTIVE`；回读摘要等于第 1 条当时确认的摘要，也等于这次的期望值；日志的前面一整段就是回滚之前的日志，多出来的四行都是新的那一条的。再 `rollback --to 1`：`REFUSED`，退出码 3，原因 `this is the snapshot in place now: there is nothing to roll back to`，日志和池一个字节没变。回到 `FAILED` 的、`OVERTAKEN` 的：`REFUSED`，原因 `never reached ACTIVE (it ended FAILED)`、`… (it ended OVERTAKEN)`；没有的编号：`REFUSED`，`there is no release 999 in the history of this pool`。快照文件改掉一个字节：退出码 1，没有 JSON，`a stored snapshot does not have the SHA-256 it is stored under`，`nothing was done to the pool`，池没有动。
 - **漏给 `--history-dir`。** 不带历史发布一份，`releases` 的比对是 `mismatch`，退出码仍是 0，`detail` 里写着池的记录确认的是哪一份、历史里最后一条 `ACTIVE` 是第几条，标准错误上有一句；带着历史再发布一次，比对又是 `match`。

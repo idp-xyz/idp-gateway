@@ -102,6 +102,7 @@
 **超时（`route_timeout`）。** 超时只在规格里写一处，就是后端的 `route_timeout`（1 秒到 300 秒，编译器、schema、`mkfront.py` 取同一批值），由网关执行。池里网关之外的每一跳都等得比它久，调用方看到的才是网关自己答的 `504`（正文 `request timeout`，是文字）和网关完整的记录：`mkfront.py` 给每个后端写 `proxy_read_timeout`、`proxy_send_timeout` 为 `max(10 秒, route_timeout + 1 秒)`，`mkbridge.py` 给桥的每个后端写 `max(15 秒, route_timeout + 6 秒)`（桥从规格取，规格里指向它的后端——`upstream_host` 是桥的名字、`upstream_sni` 是它的 `server_name`——有几个就取最大的；`bridge.json` 没有这一项，同一个数字不写两处；`install.sh` 把 `control/ingress-spec.json` 作为第三个参数给 `mkbridge.py`）。10 秒和 15 秒是以前写死的值：`route_timeout` 不超过 9 秒的规格，生成的 front 和桥的文件与以前一个字节不差（测试守着，`tests/contracts/test_ingress_front_bridge.py`），在跑的容器不会因此被重建；超过的才在那个后端自己的 `location`（front）或 `server`（桥）里是另一个值。停桥时（`docker stop`、`compose restart`）桥把在途的请求做完才退出，`mkbridge.py` 给叠加文件写的 `stop_grace_period` 是各后端里最长的那个等待时间，封顶 60 秒（front 和网关的停止时限）：`route_timeout` 都不超过 9 秒时是 15 秒。停止时限写在容器上，`restart` 不换它；叠加文件里它变了（原来固定 5 秒），下一次 `compose up -d`（`start`）会重建桥的容器，重建可能换地址，要照看守的做法核对（见「为什么桥写 `--tend-pinned`」）。
 
 - **宿主机 nginx 站点的 `proxy_read_timeout` 和 `proxy_send_timeout` 要大于 front 等得最久的那个值。** `ingresscheck.py` 看不到站点文件，只在 `layout` 和 `config` 通过时把这个值（所有后端里最大的 `max(10, route_timeout + 1)` 秒）和它的后端打印出来；站点短于它，调用方得到的是站点自己的 `504`，不是网关的。`nginx-site.ingress.example.https` 里的 15s 只是例子，够 `route_timeout` 不超过 14 秒的规格。
+- **网关停下时等在途请求的时限跟着它走**：`layout` 按最长的 `route_timeout` 加 6 秒算，超过默认的 15 秒才在 `.env` 里写 `GATEWAY_DRAIN`，封顶 50 秒。这一项变了，`start` 会重建网关容器。
 - `route_timeout` 超过 300 秒、不写、写成别的单位，`ingresscheck.py`、`mkfront.py`、`mkbridge.py` 和编译器都拒绝。
 
 **应答里的 `Location` 和 `Set-Cookie`（ADR-0034 决定 2、3）。** `Set-Cookie` 永远去掉，不能配置：公网只有一个域名，各应用都在 `/<key>/…` 下，一个应用设的 cookie 会被送给别的应用。`Location` 按后端选，规格里 `response_location`：不写或 `STRIP`（默认）是网关去掉它，编译结果与以前一个字节不差；`PREFIX_PATH` 是网关放行、front 校验：只收以单个 `/` 开头、其后全是可打印 ASCII（没有空格和反斜杠）、不超过 4096 字节的值，加上 `/<key>` 交给调用方（应用答 `/orders/7`，调用方得到 `/<key>/orders/7`）；绝对地址（含应用自己的名字）、`//主机`、`/\主机`、相对写法、非 ASCII、控制字符、空值和过长的值都丢掉，调用方得到没有 `Location` 的同一个应答。应用送几个 `Location` 头，只看第一个，别的到不了调用方。选了 `PREFIX_PATH` 的后端，front 的那个 `location` 里多出 `proxy_hide_header Location`、`add_header Location $ig_location always` 和更大的应答头缓冲（16k）；没选的后端，front 的文件一行都不多。应用的应答头总共超过 16k 时 front 答 502（nginx 的限制，量到的）。
@@ -1204,13 +1205,25 @@ SWAP_CALLER_CHECK='<带令牌调一次、成功才退出 0 的命令>' ./swap-po
 
 **调用方看到什么。** 换网关时答 502。没有在途请求时：出站池 1.1 到 1.8 秒，入口池 0.2 到 0.3 秒。有在途请求时更长，量到最长 6.2 秒。
 
-**在途请求等不到 60 秒。** 这三个池的网关配置没有写 `connectionTerminationDeadline`，网关停止收新连接之后只再等 5 秒，还没做完的请求被切断，调用方得到 502（[ADR-0010](../../docs/adr/ADR-0010.md)，决定第 4 条里这两个时限）。网关收到停止信号后有时立刻不收新连接，有时还收约 5 秒（这时在途请求也跟着多出约 5 秒）。为什么两样：照锁定版本（agentgateway 1.7.0）的源码，它先关访问日志的 OTLP 导出、再停止收新连接，导出关得慢时就晚几秒。这是读源码得出的，没有另做实验证实。所以挑没有长请求的时候换。
+**在途请求等多久。** 停下来的那个网关说了算。`487b1d8` 和更早的包没有设时限，网关停止收新连接之后只再等 5 秒，还没做完的请求被切断，调用方得到 502；之后的包等 15 秒（见下一节）。网关收到停止信号后有时立刻不收新连接，有时还收约 5 秒（这时在途请求也跟着多出约 5 秒）。为什么两样：照锁定版本（agentgateway 1.7.0）的源码，它先关访问日志的 OTLP 导出、再停止收新连接，导出关得慢时就晚几秒。这是读源码得出的，没有另做实验证实。
 
 **退回。** 同一条命令，`<新包>` 换成旧包（`ca06ce4` 或 `40b2e5f`），调用方看到的一样。
 
 数字是开发机上三个池一起量的（`tests/integration/bodies/pool_package_swap_rehearsal.py`，2026-12-23 连跑三轮，脚本照宿主机改过之后又跑一轮，每 0.1 秒一个请求，compose 2.40.3），**不是验收**。
 
 **真机上（2026-12-24 03:03，所有者同意后做的，包 `487b1d8`，池用到的文件与 `82c239a` 逐字节相同）。** 先 `--check-only`，它在宿主机上查出三处演练碰不到的（演练用的是自己的账号）：池的账号没有可写的主目录，`up --dry-run` 要在那里建 `.docker`，失败；机器的语言设置让 `sort` 与 `comm` 的次序对不上；顺丰池的 `pki/gateway-fabric.*` 是 `fabric` 那一步以 root 签的，`layout` 会把它交给池的账号，内容不变。前两处改了脚本，第三处改成只提一句、不拒绝。然后一个池一个池换，每 0.2 秒一个探测：万邦最多断 1.8 秒，顺丰 1.6 秒，入口 1.0 秒，答的都是 502；换一个池时另外两个不受影响。换完带真令牌各调一次，都通。重建的只有三个 `agentgateway`，重启的只有两个 `gateway-authz`；地址、网关配置、发布历史、Fabric 的代次都没有变，文件数上限是 65536。用旧包 `--check-only` 也都过，退回本身没有在真机上做。
+
+### 升级到重启不切断慢请求的包（三个池）
+
+**变了什么。** 网关停下时，在途的请求最多再等 15 秒，以前是 5 秒：`compose.yml` 给网关容器写了 `CONNECTION_TERMINATION_DEADLINE`（[ADR-0010](../../docs/adr/ADR-0010.md) 文末补记）。15 秒够所有请求做完：出站池的 front 最多等 10 秒，入口池现在的 `route_timeout` 是 9 秒。`gateway-control`、`gateway-fabric` 比较启动设置时不再看这一项，所以换完之后 Fabric 的发布和手工发布都照常，不会要求重启。网关配置、单元、`.env` 都没有变。
+
+**怎么换。** 与上一节相同：`swap-pool.sh`，一次一个池。脚本先说在跑的那个网关等多久，换完核对新的等多久。**换的这一次，停下来的还是旧网关，它仍只等 5 秒**；从下一次重启起才是 15 秒。
+
+**代价。** 重启时有一个慢请求在途，新来的请求就要等它做完才有人接，最长 15 秒（再加起来的一秒多）。没有在途请求时与以前一样。
+
+**入口池的 `route_timeout` 改到 10 秒以上时**，`layout` 会在 `.env` 里写 `GATEWAY_DRAIN`（最长的那个加 6 秒，封顶 50 秒），接着的 `start` 因此重建一次网关容器，断一两秒；只改路由的 `start` 不会。超过 44 秒的请求在重启时仍可能被切断。
+
+**退回。** 同一条命令，换成旧包。
 
 ### 告警发到企业微信（ADR-0037）
 

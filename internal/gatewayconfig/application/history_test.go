@@ -656,7 +656,7 @@ func TestReconcileThatCannotSayWhatTheGatewayRunsDoesNotSettleAnything(t *testin
 func TestReconcileRestartPendingStillSettlesTheRelease(t *testing.T) {
 	// 带重启的发布做到一半：文件和运行配置都是它的，启动设置要重启才到位。记录确认的是它：ACTIVE。
 	p := newPool(t, "one", threeSnapshots).confirmed("one")
-	p.running.Settings["terminationMaxDeadline"] = `"46s"`
+	p.running.Settings["terminationMinDeadline"] = `"46s"`
 	h := newHistory(p)
 	h.seed(t, "one", domain.StateStaged, domain.StateApplying)
 	p.record.At = p.now.Add(time.Minute)

@@ -440,7 +440,7 @@ compose 合并时 `command` 整份换掉，不会在末尾加参数。这个文�
 `docker compose stop` 的先后（测试里量到的）：
 
 1. `front` 收到 SIGQUIT：不再接新连接，把在途的请求做完才退出。最多等 60 秒。
-2. 然后网关收到 SIGTERM：把在途的请求做完才退出。最多等到快照里的 `connectionTerminationDeadline`；容器的停止时限是 60 秒，前者要比它短。
+2. 然后网关收到 SIGTERM：把在途的请求做完才退出，最多等 15 秒（`.env` 的 `GATEWAY_DRAIN`，部署文件把它作为环境变量 `CONNECTION_TERMINATION_DEADLINE` 给网关），到时还没做完的被切断。它要比这个池最长的路由超时长几秒，不超过 50 秒：容器的停止时限是 60 秒。它不在快照里，压过快照里写的 `connectionTerminationDeadline`；改它要重建网关容器，不用重新发布。
 3. 最后是 `netns`。
 
 测试里停的时候有一个还要 3 秒左右才做完的请求，它做完了，得到 200。

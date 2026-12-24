@@ -251,14 +251,14 @@ func TestNewRefusesWhatIsNotADirectoryAndAPlainName(t *testing.T) {
 func observed(digest string) domain.Observation {
 	return domain.Observation{
 		Digest: digest, Synchronized: true, StorageMode: domain.StorageReadOnly, Version: "1.7.0", Revision: "26f5aebe",
-		Settings: domain.Settings{"terminationMaxDeadline": `"45s"`, "sessionEncoder": `{"key":"not-to-be-copied"}`, "dns": `{"servers":["10.0.0.1"]}`},
+		Settings: domain.Settings{"terminationMinDeadline": `"45s"`, "sessionEncoder": `{"key":"not-to-be-copied"}`, "dns": `{"servers":["10.0.0.1"]}`},
 	}
 }
 
 // confirmation 是一条记录：这份内容得到了确认，当时网关报告的是这些。
 func confirmation(t *testing.T, content, digest string) domain.Confirmation {
 	t.Helper()
-	confirmed, err := domain.ConfirmedBy(snap(t, content), observed(digest))
+	confirmed, err := domain.ConfirmedBy(snap(t, content), observed(digest), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,8 +293,8 @@ func TestConfirmThenConfirmed(t *testing.T) {
 		}
 		// 启动设置变了一项，读出来的记录看得出是哪一项。
 		restarted := observed(wanted.Digest)
-		restarted.Settings["terminationMaxDeadline"] = `"46s"`
-		if pending := got.PendingRestart(restarted); len(pending) != 1 || pending[0] != "terminationMaxDeadline" {
+		restarted.Settings["terminationMinDeadline"] = `"46s"`
+		if pending := got.PendingRestart(restarted); len(pending) != 1 || pending[0] != "terminationMinDeadline" {
 			t.Fatalf("PendingRestart=%v", pending)
 		}
 		// 文件里有启动设置的名字，没有它们的值。
@@ -336,7 +336,7 @@ func TestConfirmThenConfirmed(t *testing.T) {
 		t.Fatalf("记录文件是\n%s（err=%v）", raw, err)
 	}
 	// 交进来的那一条说是接手来的、却带着启动设置：不照抄，文件里仍然没有。
-	found.Startup = map[string]string{"terminationMaxDeadline": "0123456789abcdef"}
+	found.Startup = map[string]string{"terminationMinDeadline": "0123456789abcdef"}
 	if err := directory.Confirm(ctx, found); err != nil {
 		t.Fatal(err)
 	}

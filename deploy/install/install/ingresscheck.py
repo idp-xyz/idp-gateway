@@ -3,6 +3,7 @@
 
     ingresscheck.py <入口编译规格.json> [<bridge.json>]     核对；不对就把每一条写到标准错误，退出码 2
     ingresscheck.py --bridge-names <bridge.json>            把桥所有的 server_name 用逗号连起来写到标准输出（给 mkpki.sh --server-leaf）
+    ingresscheck.py --drain <入口编译规格.json>              网关停下时在途的请求最多再等多久（.env 的 GATEWAY_DRAIN）；compose.yml 的默认值够用时什么都不写
 
 每个后端要有 max_request_body（写法与上限归 mkfront.py）；核对通过时把其中最大的一个写到标准输出：宿主机 nginx 站点的
 client_max_body_size 要不小于它，否则那个后端的大请求先在站点那一层被拒（站点文件不在这里，这里看不见它，README「入口池」）。
@@ -24,6 +25,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mkbridge  # noqa: E402
 import mkfront  # noqa: E402
+
+# compose.yml 里 GATEWAY_DRAIN 的默认值，和它的上限（gateway_drain）。
+DRAIN_DEFAULT = 15
+DRAIN_CAP = 50
 
 # 这几个值来自别处，不是这里定的：
 #   8081、8443  deploy/compose/compose.yml（pin-egress 放行的回环端口、netns 映射的回读口）和 front 的 proxy_pass；
@@ -119,7 +124,18 @@ def longest_wait(spec):
     return max(((mkfront.front_wait(mkfront.timeout_seconds(item['route_timeout'])), item['key']) for item in spec['backends']))
 
 
+def gateway_drain(spec):
+    """网关停下时在途请求的时限（秒）：各后端里最长的 route_timeout 加 6 秒，不足 15 秒按 15 秒，与桥的等待时间同一个算法；
+    封顶 50 秒：容器的停止时限是 60 秒，网关关请求记录的导出最多另用 5 秒。超过 44 秒的请求在重启时仍可能被切断。"""
+    return min(DRAIN_CAP, max(mkbridge.bridge_wait(mkfront.timeout_seconds(item['route_timeout'])) for item in spec['backends']))
+
+
 def main(argv):
+    if len(argv) == 3 and argv[1] == '--drain':
+        seconds = gateway_drain(load_json(argv[2]))
+        if seconds > DRAIN_DEFAULT:
+            print(f'{seconds}s')
+        return 0
     if len(argv) == 3 and argv[1] == '--bridge-names':
         print(','.join(item['server_name'] for item in bridge_doc(argv[2])['backends']))
         return 0

@@ -17,7 +17,7 @@ var restartSnapshots = map[string]string{
 	"one deadline=46": "digest-one", "two deadline=46": "digest-two",
 }
 
-const setting = "terminationMaxDeadline"
+const setting = "terminationMinDeadline"
 
 func restart(t *testing.T, p *pool, content string) Result {
 	t.Helper()

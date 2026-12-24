@@ -117,8 +117,12 @@ services:
     # 配置就用完，网关既不接新的连接，也连不上后端，调用方得到 503（ADR-0035 的补记）。
     ulimits:
       nofile: {soft: 65536, hard: 65536}
-    # 收到终止信号之后，网关等在途的请求做完才退出，最多等到配置里的 connectionTerminationDeadline。
-    # 这里要比它长，不然到时 docker 直接杀掉网关。
+    # 收到终止信号之后，网关不再接新请求，等在途的做完才退出，最多等这么久（不写的话它只等 5 秒就切断，调用方得到 502）。
+    # 比路由的超时长就够：front 最多等 10 秒，入口池里 route_timeout 更长的由 install.sh 在 .env 里写大。再长没有好处：
+    # 等着的这段时间里新来的请求都被拒绝。停止时限要比它长 10 秒以上：网关先关请求记录的导出，那一步最多另用 5 秒。
+    # 它压过配置里的 connectionTerminationDeadline，所以不写进快照，改它也不用重新发布（docs/adr/ADR-0010.md 第 4 条）。
+    environment:
+      CONNECTION_TERMINATION_DEADLINE: "${GATEWAY_DRAIN:-15s}"
     stop_grace_period: 60s
 
   confirm:

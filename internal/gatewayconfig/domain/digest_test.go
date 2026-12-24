@@ -226,29 +226,30 @@ func TestStartupSettingsOfARealDump(t *testing.T) {
 		t.Fatalf("和自己比出了不同：%v", differing)
 	}
 
-	// 只差随环境变的两项：同一份快照在另一个地方加载就是这样。
+	// 只差随环境变的几项：同一份快照在另一个地方加载就是这样。
 	elsewhere := replaced(t, raw, `"numWorkerThreads": 20`, `"numWorkerThreads": 4`, 1)
 	elsewhere = replaced(t, elsewhere, `"ip": "10.255.255.254"`, `"ip": "127.0.0.11"`, 1)
+	elsewhere = replaced(t, elsewhere, `"terminationMaxDeadline": "45s"`, `"terminationMaxDeadline": "5s"`, 1)
 	other, err := StartupSettings(elsewhere)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings["dns"] == other["dns"] || settings["numWorkerThreads"] == other["numWorkerThreads"] {
-		t.Fatal("这两项没有改到，下面的断言什么也没测")
+	if settings["dns"] == other["dns"] || settings["numWorkerThreads"] == other["numWorkerThreads"] || settings[drainDeadline] == other[drainDeadline] {
+		t.Fatal("这几项没有改到，下面的断言什么也没测")
 	}
 	if differing := settings.Differing(other); len(differing) != 0 {
 		t.Errorf("随环境变的项被算成了不同：%v", differing)
 	}
 
-	// 快照改了启动设置：SH-06 里改的就是这一项。
-	tuned, err := StartupSettings(replaced(t, elsewhere, `"terminationMaxDeadline": "45s"`, `"terminationMaxDeadline": "46s"`, 1))
+	// 快照改了启动设置。
+	tuned, err := StartupSettings(replaced(t, elsewhere, `"terminationMinDeadline": "0s"`, `"terminationMinDeadline": "1s"`, 1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if differing := settings.Differing(tuned); !reflect.DeepEqual(differing, []string{"terminationMaxDeadline"}) {
+	if differing := settings.Differing(tuned); !reflect.DeepEqual(differing, []string{"terminationMinDeadline"}) {
 		t.Errorf("得到 %v", differing)
 	}
-	if differing := tuned.Differing(settings); !reflect.DeepEqual(differing, []string{"terminationMaxDeadline"}) {
+	if differing := tuned.Differing(settings); !reflect.DeepEqual(differing, []string{"terminationMinDeadline"}) {
 		t.Errorf("反过来比得到 %v", differing)
 	}
 }

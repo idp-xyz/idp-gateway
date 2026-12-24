@@ -19,7 +19,9 @@ type Confirmation struct {
 	Version  string
 	Revision string
 	// Startup 是确认时网关的启动设置，每一项只留值的指纹。对账只要知道它们变没变；而这些值
-	// 有一部分取自网关进程的环境，不只取自快照，不该再抄一份到别处。随运行环境变的项不在里面。
+	// 有一部分取自网关进程的环境，不只取自快照，不该再抄一份到别处。随运行环境变的项不在里面；
+	// 只有 drainDeadline 例外：写的是离线加载时的值，也就是快照自己给的那一个。这里不看它，但以前的版本把它
+	// 当启动设置比：退回旧包（那里的容器没有那个环境变量）之后，记录还对得上。
 	// Adopted 为真时没有这一项。
 	Startup map[string]string
 	// Adopted 为真表示这份快照不是发布器发布的，是它第一次动这个池时已经放在那里的。
@@ -30,14 +32,17 @@ type Confirmation struct {
 	At time.Time
 }
 
-// ConfirmedBy 由一次观察得出一条确认：observed 说明 snapshot 正在这个网关上生效。
-// 观察说明不了这一点时返回错误。
-func ConfirmedBy(snapshot Snapshot, observed Observation) (Confirmation, error) {
+// ConfirmedBy 由一次观察得出一条确认：observed 说明 snapshot 正在这个网关上生效。staged 是同一份快照离线加载时的
+// 启动设置，只用来记 drainDeadline。观察说明不了这一点时返回错误。
+func ConfirmedBy(snapshot Snapshot, observed Observation, staged Settings) (Confirmation, error) {
 	confirmation, err := newConfirmation(snapshot, observed)
 	if err != nil {
 		return Confirmation{}, err
 	}
 	confirmation.Startup = observed.Settings.fingerprints()
+	if value, ok := staged[drainDeadline]; ok {
+		confirmation.Startup[drainDeadline] = fingerprint(value)
+	}
 	return confirmation, nil
 }
 
@@ -69,11 +74,15 @@ func (s Settings) fingerprints() map[string]string {
 	prints := make(map[string]string, len(s))
 	for name, value := range s {
 		if !environmentDependent[name] {
-			sum := sha256.Sum256([]byte(value))
-			prints[name] = hex.EncodeToString(sum[:])
+			prints[name] = fingerprint(value)
 		}
 	}
 	return prints
+}
+
+func fingerprint(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
 }
 
 // IsZero 报告这是不是一条空的记录。
@@ -102,6 +111,9 @@ func (c Confirmation) PendingRestart(now Observation) []string {
 	current := now.Settings.fingerprints()
 	var names []string
 	for name, print := range c.Startup {
+		if environmentDependent[name] {
+			continue
+		}
 		if theirs, ok := current[name]; !ok || theirs != print {
 			names = append(names, name)
 		}

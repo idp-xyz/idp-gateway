@@ -4,19 +4,20 @@
 The pools, set up as the host has them, by the real install.sh of the OLD package of each, docker compose, the real keeper:
   wanbexpress  egress, published through gateway-fabric by a stand-in Fabric (old package: --old)
   sfintl       egress with provider-signer, published through gateway-fabric by a stand-in Fabric (old package: --old)
-  ingress      two backends behind the bridge, gateway-limiter, caller_errors JSON, published by hand (old package: --old-ingress)
+  ingress      two backends behind the bridge, gateway-limiter, caller_errors JSON, published by hand (old package: --old-ingress, else --old)
 Units are systemd on the host; here a small `systemctl` on PATH (this file, run as `systemctl`) starts and stops the processes from the
 ExecStart of the generated units, so the script runs unchanged. Carriers, the applications behind the bridge, the PDP and the sign-in keys
 are stand-ins.
 
 For every pool, with a caller every 0.1 s on EVERY pool (open loop: a request is sent on time whether or not the previous one has answered):
-  --check-only (and that it changes nothing), forward and back with one request that takes 5 s in flight, a publication / `install.sh start`
-  after each swap, the refusals (an open Fabric publication; a file changed by hand), new packages that do not come up (the script has to put
-  the old one back by itself), forward with a 7 s request, back and forward with nothing in flight, and on the egress pools the caller check
+  --check-only (and that it changes nothing), forward with one request that takes 5 s in flight and back with one of 7 s (the gateway of a
+  package with GATEWAY_DRAIN has to answer it), a publication / `install.sh start` after each swap, the refusals (an open Fabric publication;
+  a file changed by hand), new packages that do not come up (the script has to put the old one back by itself), forward with a 7 s request,
+  back and forward with nothing in flight, and on the egress pools the caller check
   (SWAP_CALLER_CHECK): with ADR-0010 SH-15 made on purpose, and with a check that always fails. Every other swap runs with a passing one.
 
-  flock /tmp/idp-up/docker.lock python3 pool_package_swap_rehearsal.py --old <bundle ca06ce4> \\
-      --old-ingress <bundle 40b2e5f> --new <bundle 82c239a> --work <dir> [--kind all] [--compose-plugin <docker-compose 2.40.3>]
+  flock /tmp/idp-up/docker.lock python3 pool_package_swap_rehearsal.py --old <bundle the pools run> \\
+      --new <new bundle> --work <dir> [--old-ingress <bundle>] [--kind all] [--compose-plugin <docker-compose 2.40.3>]
 
 --work is deleted and made anew. Docker names start with idp-gateway-up-swap. Exit code 0 only if every check held.
 The syslog address is 127.0.0.1 as on the host and logd listens there; this machine drops datagrams over 1472 bytes on it (ADR-0033 fact
@@ -133,8 +134,9 @@ from upgrade_rehearsal import sh, docker  # noqa: E402
 PREFIX = 'idp-gateway-up-swap'
 SF_HOST, SF_TARGET = 'sf.rehearsal.example', 'fabric-target:rehearsal-sfintl'
 SF_APP = {'app_key': 'APPKEY-R', 'app_secret': 'APPSECRET-R-0123456789', 'encoding_aes_key': 'A' * 43, 'api_username': 'user1'}
-SLOW_SECONDS = 5      # a slow request that is still answered: under the 5 s the pools' gateways wait for requests in flight (they set no
-LONG_SECONDS = 7      # connectionTerminationDeadline). 7 s is answered only if the old gateway went on accepting first, else cut. (SF signer: 8 s at most.)
+SLOW_SECONDS = 5      # a slow request, sent while `layout` runs: answered whatever package the pool runs
+LONG_SECONDS = 7      # one sent as the gateway is told to stop (the SF signer gives a carrier 8 s at most). A gateway of a package before GATEWAY_DRAIN
+                      # waits 5 s and cuts it, unless it goes on accepting for a while first; one that waits longer than this has to answer it.
 INTERVAL = 0.1
 ONE_SHOT = ('place', 'egress', 'confirm', 'signer-egress')
 FAILED: list[str] = []
@@ -442,6 +444,11 @@ class Rehearsal:
         what, why = self.one(p.ports['callers'], method, path, headers, body, right)
         return t, round(time.time() - t, 2), what, why
 
+    def waits(self, p) -> int:
+        """How long the gateway that runs now waits for requests in flight when it is stopped: what its container says, else its default."""
+        env = json.loads(docker('inspect', '-f', '{{json .Config.Env}}', f'{p.pool_name}-agentgateway-1').stdout)
+        return next((int(v.split('=', 1)[1].rstrip('s')) for v in env if v.startswith('CONNECTION_TERMINATION_DEADLINE=')), 5)
+
     # -------------------------------------------------------------- what a pool is made of
     def containers(self, p) -> dict:
         return cu.snap(p)
@@ -482,7 +489,8 @@ class Rehearsal:
 
     def measured(self, p, bundle: Path, label: str, slow=SLOW_SECONDS, expect=0, on_line=None, args=(), call='call', one_gap=True, says=()) -> dict:
         log(f'---------------- {p.kind_name}: {label}')
-        stop, rows, slowly = threading.Event(), {}, []
+        stop, rows, slowly, waits = threading.Event(), {}, [], self.waits(p)
+        moment = 'layout with the new bundle' if slow <= SLOW_SECONDS else 'agentgateway (new requests may still be served'
         prober = threading.Thread(target=self.probe, args=(stop, rows))
         prober.start()
         time.sleep(2)
@@ -490,7 +498,7 @@ class Rehearsal:
         workers = []
 
         def watch(line, proc):
-            if slow and not workers and 'layout with the new bundle' in line:
+            if slow and not workers and moment in line:
                 workers.append(threading.Thread(target=lambda: slowly.append(self.slow_request(p, slow))))
                 workers[0].start()
             if on_line:
@@ -510,9 +518,10 @@ class Rehearsal:
             out['slow request'] = {'takes (s)': slow, 'sent at': round(t - t0, 2), 'answered after (s)': took, 'saw': what if what == 'right' else f'{what} {why}'}
         check(f'{p.kind_name} {label}: the script exits {expect}', rc == expect, [l for _, l in lines][-8:])
         if slow and expect == 0:
-            if slow <= SLOW_SECONDS:
-                check(f'{p.kind_name} {label}: the request in flight got its answer', slowly and slowly[0][2] == 'right', out.get('slow request'))
-            else:   # which of the two the old gateway does is not ours to choose; both are recorded in the report
+            out['the gateway that was stopped waits (s)'] = waits
+            if slow < max(waits, SLOW_SECONDS + 1):
+                check(f'{p.kind_name} {label}: the request in flight got its answer (the gateway that was stopped waits {waits} s)', slowly and slowly[0][2] == 'right', out.get('slow request'))
+            else:   # which of the two such a gateway does is not ours to choose; both are recorded in the report
                 check(f'{p.kind_name} {label}: the request in flight got its answer, or was cut with 502 no sooner than 5 s after it was sent',
                       slowly and (slowly[0][2] == 'right' or (slowly[0][2] == '502' and slowly[0][1] >= 5)), out.get('slow request'))
         own = {n: r for n, r in out['callers'].items() if n.split()[0] == p.kind_name}
@@ -707,7 +716,7 @@ class Rehearsal:
                 self.measured(p, p.new, 'forward, 5 s request in flight')
                 self.after_swap(p, p.new, 0)
                 self.same_inputs(p)
-                self.measured(p, p.old, 'back, 5 s request in flight')
+                self.measured(p, p.old, 'back, 7 s request in flight', slow=LONG_SECONDS)
                 self.after_swap(p, p.old, 1)
                 self.refusals(p)
                 if not self.a.only_swaps:
@@ -731,8 +740,8 @@ class Rehearsal:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--script', type=Path, default=HERE.parents[2] / 'deploy/install/swap-pool.sh', help='what is run on the host; default: deploy/install/swap-pool.sh')
-    ap.add_argument('--old', required=True, type=Path, help='the package the egress pools run (ca06ce4)')
-    ap.add_argument('--old-ingress', type=Path, help='the package the ingress pool runs (40b2e5f); default: --old')
+    ap.add_argument('--old', required=True, type=Path, help='the package the pools run')
+    ap.add_argument('--old-ingress', type=Path, help='the package the ingress pool runs, if another; default: --old')
     ap.add_argument('--new', required=True, type=Path)
     ap.add_argument('--work', required=True, type=Path)
     ap.add_argument('--kind', choices=('wanbexpress', 'sfintl', 'ingress', 'all'), default='all')

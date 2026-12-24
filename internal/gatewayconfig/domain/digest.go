@@ -96,10 +96,15 @@ func StartupSettings(dump []byte) (Settings, error) {
 // 这几项可以不同：
 //
 //   - dns：解析器的配置取自容器的环境（compose 套件的 SH-01 和 Kubernetes 套件的 K8-01 都见到了）；
-//   - numWorkerThreads：随 CPU 个数和限额变（Kubernetes 套件的上一版见到过）。
+//   - numWorkerThreads：随 CPU 个数和限额变（Kubernetes 套件的上一版见到过）；
+//   - drainDeadline：单机的池由容器定，见那里。
 //
-// 快照自己改了这两项时，这里看不出来。
-var environmentDependent = map[string]bool{"dns": true, "numWorkerThreads": true}
+// 快照自己改了这几项时，这里看不出来。
+var environmentDependent = map[string]bool{"dns": true, "numWorkerThreads": true, drainDeadline: true}
+
+// drainDeadline 是停下时在途的请求最多再等多久。单机的池写在容器的环境变量里（deploy/compose/compose.yml 的
+// CONNECTION_TERMINATION_DEADLINE），和容器的停止时限放在一起，它压过快照里写的；离线加载的那一个没有这个变量。
+const drainDeadline = "terminationMaxDeadline"
 
 // Differing 返回两份启动设置里不同的项，按名字排序；随运行环境变的项不算。
 // 只在一边出现的项也算不同。

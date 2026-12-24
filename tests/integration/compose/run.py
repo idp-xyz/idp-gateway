@@ -186,10 +186,10 @@ def compose(*argv: str, timeout: float = 300) -> subprocess.CompletedProcess:
 
 
 # ---- 一份快照：发布器要下发的那个文件 ---------------------------------------------------------------
-def gateway_config(routes: list[str], unloadable: str | None = None, deadline: int = 45,
+def gateway_config(routes: list[str], unloadable: str | None = None, idle: int = 45,
                    root: str = 'tls/ca.crt', names: dict | None = None, stats: int | None = None) -> str:
     """网关的配置文件。unloadable 指的那条路由带一个不存在的字段：整份文件网关加载不了。
-    deadline 是 config 段里的一项设置（收到终止信号后，在途的请求最多再做多少秒）。
+    idle 是 config 段里的一项设置（到后端的连接闲置多少秒就关）：只在启动时生效，用例拿它当要重启才生效的那种改动。
     root 是那条形状与真实的池相同的路由验证 PDP 用的 CA 文件；names 给个别路由另起名字（默认是 route-<路由>）。
     stats 另指指标端口（也在 config 段里，也只绑回环）。"""
     def route(name: str) -> dict:
@@ -215,9 +215,8 @@ def gateway_config(routes: list[str], unloadable: str | None = None, deadline: i
             'adminAddr': f"127.0.0.1:{PORT['admin']}", 'statsAddr': f"127.0.0.1:{stats or PORT['stats']}",
             'readinessAddr': f"127.0.0.1:{PORT['readiness']}",
             'storage': {'mode': 'readOnly'},
-            # 只设"在途的请求最多再做多久"。Kubernetes 上还设了"收到终止信号后再照常接多久"，那是在等
-            # 端点被摘除；单机上只有这一个实例，多接几秒只是把重启推后几秒。
-            'connectionTerminationDeadline': f'{deadline}s'},
+            # 停下时在途的请求最多再等多久，这里不写：编译器也不写，它由容器定（compose.yml 的 CONNECTION_TERMINATION_DEADLINE，SH-07）。
+            'backend': {'poolIdleTimeout': f'{idle}s'}},
         'frontendPolicies': {'networkAuthorization': {'rules': [
             {'allow': f"destination.port == {PORT['callers']}"},
             {'allow': f"destination.port == {PORT['readback']} && source.spiffeId == \"{pki.ID['publisher']}\""}]}},
@@ -234,11 +233,16 @@ def gateway_config(routes: list[str], unloadable: str | None = None, deadline: i
     return yaml.safe_dump(document, sort_keys=False)
 
 
+def idle_of(config: dict | None) -> str | None:
+    """一份 /config_dump 的 config 段里，gateway_config 的 idle 那一项现在的值。"""
+    return ((config or {}).get('backend') or {}).get('poolIdleTimeout')
+
+
 class Snapshot:
     """一份配置文件，连同它的名字。名字带内容的摘要：内容不同，名字就不同。"""
 
-    def __init__(self, routes: list[str], unloadable: str | None = None, deadline: int = 45, **other):
-        self.routes, self.text = routes, gateway_config(routes, unloadable, deadline, **other)
+    def __init__(self, routes: list[str], unloadable: str | None = None, idle: int = 45, **other):
+        self.routes, self.text = routes, gateway_config(routes, unloadable, idle, **other)
         self.sha256 = hashlib.sha256(self.text.encode()).hexdigest()
         self.id = self.sha256[:12]
         self.expected = None   # 离线加载之后才有：期望的运行配置摘要
@@ -1528,7 +1532,7 @@ def run() -> int:
 def cases(r: Results):
     """全部用例，一个接一个：后面的用例接着用前面的留下的池。"""
     one, two, bad = Snapshot(['a']), Snapshot(['a', 'b']), Snapshot(['a', 'b', 'c'], unloadable='c')
-    tuned = Snapshot(['a', 'b'], deadline=46)   # 与 two 只差 config 段里的一项
+    tuned = Snapshot(['a', 'b'], idle=46)   # 与 two 只差 config 段里的一项
 
     r.case('SH-01', '用部署文件启动一个池：网关在容器里，从挂载进去的目录启动；还没有确认过的发布时，front 不开')
     staged = stage(one)
@@ -1686,10 +1690,10 @@ def cases(r: Results):
     docker('rm', '-f', SCRATCH)
 
     r.case('SH-06', 'config 段的改动，换文件不生效，要重启网关；单机上重启一次是什么样')
-    key = 'terminationMaxDeadline'   # /config_dump 的 config 段里，connectionTerminationDeadline 叫这个名字
+    key = 'backend'   # /config_dump 的 config 段里，poolIdleTimeout 在这一项下面
     staged = stage(tuned)
     tuned.expected = staged.get('digest')
-    running, wanted = observe()['config'].get(key), (staged.get('config') or {}).get(key)
+    running, wanted = idle_of(observe()['config']), idle_of(staged.get('config'))
     r.note(f'config 段的 {key}：池里的网关在跑的 / 这份快照离线加载时的', f'{running} / {wanted}')
     r.check('这份快照与前面那份只差 config 段里的一项：两份的期望摘要相同（摘要不含 config 段）',
             staged.get('loaded') and tuned.expected == two.expected and wanted not in (None, running))
@@ -1698,13 +1702,13 @@ def cases(r: Results):
     took = wait_for(lambda: observe()['digest'] == tuned.expected, 10)
     seen = observe()
     r.check('换上这份文件：路由部分生效了，网关报告加载成功', took is not None and seen['reload'] == LOADED and routes_seen(['a', 'b']) == {'a': 200, 'b': 200})
-    r.check('config 段没有跟着变：网关报告的仍是启动时的值', seen['config'].get(key) == running and same_process(before, container('agentgateway')))
+    r.check('config 段没有跟着变：网关报告的仍是启动时的值', idle_of(seen['config']) == running and same_process(before, container('agentgateway')))
     restart = restart_under(Load())   # 重启时两个 2 秒的请求各还剩 1 秒左右
     seen, after = observe(), container('agentgateway')
     r.check('重启网关容器：换了一个进程，front 没有动',
             restart['restarted'] and bool(after.get('running')) and after.get('id') == before.get('id')
             and after.get('pid') != before.get('pid') and same_process(front_before, container('front')))
-    r.check('重启之后 config 段是这份快照的值，摘要仍等于期望值', seen['config'].get(key) == wanted and seen['digest'] == tuned.expected)
+    r.check('重启之后 config 段是这份快照的值，摘要仍等于期望值', idle_of(seen['config']) == wanted and seen['digest'] == tuned.expected)
     r.check('重启之后请求照常', seen['reload'] == LOADED and routes_seen(['a', 'b']) == {'a': 200, 'b': 200})
     r.check('重启时在途的慢请求都做完了，没有被切断',
             len(restart['in_flight']) == 2 and all(q['outcome'] == '200' for q in restart['in_flight']))
@@ -1718,20 +1722,23 @@ def cases(r: Results):
             idle['restarted'] and bool(middle.get('running')) and middle.get('pid') != before.get('pid')
             and observe()['reload'] == LOADED and routes_seen(['a']) == {'a': 200})
     note_restart(r, '没有在途的请求', idle)
-    busy = restart_under(Load(slow_seconds=6.0))   # 重启时两个 6 秒的请求各还剩 3 秒左右
+    # front 最多等网关 10 秒，经它来的请求长不过这个数：用 9.5 秒的。重启时各还剩 6 秒多，超过网关自己默认只等的 5 秒。
+    busy = restart_under(Load(slow_seconds=9.5))
     after = container('agentgateway')
     r.check('有在途的请求时重启：换了一个进程，之后请求照常',
             busy['restarted'] and bool(after.get('running')) and after.get('pid') != middle.get('pid')
             and observe()['reload'] == LOADED and routes_seen(['a']) == {'a': 200})
-    r.check('重启时在途的请求（各还剩 3 秒左右）都做完了，没有被切断',
-            len(busy['in_flight']) == 2 and all(q['outcome'] == '200' for q in busy['in_flight']))
+    r.check('重启时在途的请求（各还剩 6 秒多）都做完了，没有被切断',
+            len(busy['in_flight']) == 2 and all(q['outcome'] == '200' and q['done'] - busy['began'] > 5.5 for q in busy['in_flight']))
+    offline, running = (stage(tuned).get('config') or {}).get('terminationMaxDeadline'), observe()['config'].get('terminationMaxDeadline')
+    r.check('这个时限是部署文件给网关容器的（15 秒）：快照里没有写，离线加载时是网关自己的默认值 5 秒', (offline, running) == ('5s', '15s'))
     # 网关等在途的请求做完才退出，这期间它已经不接新连接：从第一个被拒绝的快请求起，到在途的请求做完之前。
     first, drained = (busy['refused'] or [{}])[0].get('at'), min((q['done'] for q in busy['in_flight']), default=None)
     waiting = [q for q in busy['quick'] if first is not None and drained is not None and first <= q['at'] <= drained - 0.3]
     r.check('在途的请求做完之前，新来的快请求全部被拒绝（不少于 30 个）', len(waiting) >= 30 and all(q['outcome'] != '200' for q in waiting))
     r.check('被拒绝的时间比没有在途请求的那次长 2 秒以上',
             len(busy['refused']) - len(idle['refused']) >= 40)   # 每秒 20 个
-    note_restart(r, '在途的请求各还剩 3 秒左右', busy)
+    note_restart(r, '在途的请求各还剩 6 秒多', busy)
 
     r.case('SH-08', '网关解析配置文件之前，先拿环境变量替换正文里的 $名字')
     session_key = secrets.token_hex(32)
@@ -1765,7 +1772,7 @@ def cases(r: Results):
 
     r.case('SH-09', '真的发布器（cmd/gateway-control）：发布，拒绝，没生效就把上一份放回去')
     config_file = POOL / 'config' / 'config.yaml'
-    three = Snapshot(['a', 'b', 'd'], deadline=46)   # 池里的网关是带着 46 秒那一项重启的（SH-06）
+    three = Snapshot(['a', 'b', 'd'], idle=46)   # 池里的网关是带着 46 秒那一项重启的（SH-06）
     before, traffic = container('agentgateway'), Load()
     done = control(three)
     time.sleep(3)
@@ -1791,23 +1798,23 @@ def cases(r: Results):
     again = control(three)
     r.check('再发布同一份：退出码 0，ACTIVE，没有再写文件',
             outcome(again) == (0, 'ACTIVE') and again['report'].get('replaced') is False and untouched())
-    refused = control(Snapshot(['a', 'b', 'c'], unloadable='c', deadline=46))
+    refused = control(Snapshot(['a', 'b', 'c'], unloadable='c', idle=46))
     r.note('网关加载不了的快照：发布器给出的原因', refused['report'].get('reason'))
     r.check('网关加载不了的快照：退出码 3，结局 REFUSED，原因是网关自己说的；池没有被碰过',
             outcome(refused) == (3, 'REFUSED') and 'notAFieldOfARoute' in str(refused['report'].get('reason'))
             and refused['report'].get('replaced') is False and untouched())
-    referring = control(Snapshot(['a', 'b', 'x'], deadline=46, names={'x': 'x-$HOSTNAME'}))
+    referring = control(Snapshot(['a', 'b', 'x'], idle=46, names={'x': 'x-$HOSTNAME'}))
     r.note('带环境变量的快照：发布器给出的原因', referring['report'].get('reason'))
     r.check('带环境变量的快照（见 SH-08）：退出码 3，结局 REFUSED；池没有被碰过',
             outcome(referring) == (3, 'REFUSED') and '$HOSTNAME' in str(referring['report'].get('reason'))
             and referring['report'].get('replaced') is False and untouched())
-    restart = control(Snapshot(['a', 'b', 'd', 'h'], deadline=45))
+    restart = control(Snapshot(['a', 'b', 'd', 'h'], idle=45))
     r.note('要重启才能全部生效的快照：发布器给出的原因', restart['report'].get('reason'))
     r.check('config 段与网关启动时不同的快照（见 SH-06）：退出码 3，结局 RESTART_REQUIRED，指出了不同的那一项；池没有被碰过',
-            outcome(restart) == (3, 'RESTART_REQUIRED') and restart['report'].get('restart') == ['terminationMaxDeadline']
+            outcome(restart) == (3, 'RESTART_REQUIRED') and restart['report'].get('restart') == ['backend']
             and restart['report'].get('replaced') is False and untouched())
 
-    lacking = Snapshot(['a', 'b', 'd', 'e'], deadline=46, root=f'tls/{ONLY_IN_STAGING}')
+    lacking = Snapshot(['a', 'b', 'd', 'e'], idle=46, root=f'tls/{ONLY_IN_STAGING}')
     before, traffic = container('agentgateway'), Load()
     done = control(lacking)
     time.sleep(3)
@@ -1824,7 +1831,7 @@ def cases(r: Results):
     r.check('网关没有重启', same_process(before, container('agentgateway')))
     no_failures(r, result, '从发布器换上去到它放回去')
 
-    stopped = control_interrupted(Snapshot(['a', 'b', 'd', 'i'], deadline=46))   # 一份没有毛病的快照
+    stopped = control_interrupted(Snapshot(['a', 'b', 'd', 'i'], idle=46))   # 一份没有毛病的快照
     seen, report = observe(), stopped['report']
     r.note('刚换上文件就收到 SIGTERM：发布器的退出码、结局和原因', [stopped['exit'], report.get('outcome'), report.get('reason')])
     r.note('刚换上文件就收到 SIGTERM：发布器从开始到退出用了多少秒', stopped['seconds'])
@@ -1834,8 +1841,8 @@ def cases(r: Results):
             and (report.get('observed') or {}).get('digest') == active
             and routes_seen(['a', 'b', 'd', 'i']) == {'a': 200, 'b': 200, 'd': 200, 'i': 404})
 
-    broken = Snapshot(['a', 'b', 'c'], unloadable='c', deadline=46)
-    four, five = Snapshot(['a', 'b', 'd', 'f'], deadline=46), Snapshot(['a', 'b', 'd', 'g'], deadline=46)
+    broken = Snapshot(['a', 'b', 'c'], unloadable='c', idle=46)
+    four, five = Snapshot(['a', 'b', 'd', 'f'], idle=46), Snapshot(['a', 'b', 'd', 'g'], idle=46)
     publish(broken)   # 绕过发布器，往目录里放一份网关加载不了的文件
     spoiled = wait_for(lambda: (observe()['reload'] or {}).get('synchronized') is False, 10)
     unready = control(four)
@@ -1876,7 +1883,7 @@ def cases(r: Results):
             and all(isinstance(v, str) and len(v) == 64 and not v.strip('0123456789abcdef') for v in startup.values())
             and SESSION_KEY not in json.dumps(kept))
 
-    six, seven = Snapshot(['a', 'b', 'd', 'j'], deadline=46), Snapshot(['a', 'b', 'd', 'k'], deadline=46)
+    six, seven = Snapshot(['a', 'b', 'd', 'j'], idle=46), Snapshot(['a', 'b', 'd', 'k'], idle=46)
     killed = control_killed(six)
     loaded = wait_for(lambda: routes_seen(['j']) == {'j': 200}, 10)
     r.check('发布器刚把一份没有毛病的快照换上去就被强行杀掉（SIGKILL）：文件留在了那里，网关加载了它，记录里仍是上一份',
@@ -1927,7 +1934,7 @@ def cases(r: Results):
             and found['report'].get('previous') == '' and on_disk() == six.text and seen['reload'] == LOADED
             and seen['digest'] == found['report'].get('expected_digest') and same_process(gateway, container('agentgateway')))
 
-    eight = Snapshot(['a', 'b', 'd', 'l'], deadline=46)
+    eight = Snapshot(['a', 'b', 'd', 'l'], idle=46)
     killed = control_killed(eight, during='staging')
     left = leftovers()
     r.note('发布器在离线加载时被强行杀掉之后留下的', left)
@@ -1964,9 +1971,9 @@ def cases(r: Results):
             and same_process(front_before, container('front')) and routes_seen(['a', 'l']) == {'a': 200, 'l': 200})
 
     r.case('SH-11', '带重启的发布（gateway-control restart）：先换文件，网关加载得了再重启；没有到位就放回上一份再重启一次')
-    key = 'terminationMaxDeadline'
+    key = 'backend'
     name, front_name, echo_name = (container(service).get('name') for service in ('agentgateway', 'front', 'echo'))
-    nine = Snapshot(['a', 'b', 'd', 'm'], deadline=47)
+    nine = Snapshot(['a', 'b', 'd', 'm'], idle=47)
     staged = stage(nine)   # 本脚本自己离线加载一遍，拿它的 config 段和摘要来对
     before, front_before, traffic = container('agentgateway'), container('front'), Load()
     done = control_restart(nine, name)
@@ -1982,7 +1989,7 @@ def cases(r: Results):
             bool(after.get('running')) and after.get('id') == before.get('id') and after.get('pid') != before.get('pid')
             and same_process(front_before, container('front')))
     r.check('重启之后 config 段是这份快照的值，摘要等于期望值，新路由生效；记录跟上了，对账是 IN_SYNC',
-            seen['config'].get(key) == (staged.get('config') or {}).get(key) == '47s' and seen['reload'] == LOADED
+            idle_of(seen['config']) == idle_of(staged.get('config')) == '47s' and seen['reload'] == LOADED
             and seen['digest'] == report.get('expected_digest') == staged.get('digest') and on_disk() == nine.text
             and routes_seen(['a', 'm']) == {'a': 200, 'm': 200}
             and record().get('snapshot') == nine.sha256 and outcome(control_reconcile()) == (0, 'IN_SYNC'))
@@ -1992,7 +1999,7 @@ def cases(r: Results):
     note_outage(r, '带重启的发布', cut, result)
 
     # 重启途中在终端里按 Ctrl-C；这时有一个请求还要 13 秒左右才做完。
-    ten, held = Snapshot(['a', 'b', 'd', 'n'], deadline=48), {}
+    ten, held = Snapshot(['a', 'b', 'd', 'n'], idle=48), {}
     pending = threading.Thread(target=lambda: held.update(long_request(front_name, 'a', 14)), daemon=True)
     before, since = container('agentgateway'), time.time()
     stopped = restart_interrupted(ten, name, 4, pending.start)
@@ -2006,34 +2013,34 @@ def cases(r: Results):
             stopped['signalled'] and stopped['group'] == ['gateway-control'] and stopped['elsewhere'] == ['docker restart'])
     r.check('重启已经开始之后收到 SIGINT：发布器做完才退出，退出码 0，结局 ACTIVE；网关只重启了一次',
             outcome(stopped) == (0, 'ACTIVE') and report.get('restarted') is True and events.count('restart') == 1
-            and seen['config'].get(key) == '48s' and after.get('pid') != before.get('pid') and on_disk() == ten.text
+            and idle_of(seen['config']) == '48s' and after.get('pid') != before.get('pid') and on_disk() == ten.text
             and record().get('snapshot') == ten.sha256)
     r.check('重启时还要 13 秒左右才做完的那个请求做完了：docker 等的是容器自己设的停止时限（60 秒），不是它默认的 10 秒，没有去强杀',
             held.get('status') == '200' and held.get('seconds', 0) >= 14 and stopped['seconds'] >= 14 and 'kill 9' not in events)
 
     before = container('agentgateway')
-    needless = control_restart(Snapshot(['a', 'b', 'd', 'o'], deadline=48), name)
+    needless = control_restart(Snapshot(['a', 'b', 'd', 'o'], idle=48), name)
     r.note('用不着重启的快照：发布器给出的原因', needless['report'].get('reason'))
     r.check('config 段与网关启动时相同的快照：退出码 3，结局 REFUSED，让改用 publish；池没有被碰过',
             outcome(needless) == (3, 'REFUSED') and 'publish it instead' in str(needless['report'].get('reason'))
             and needless['report'].get('replaced') is False and needless['report'].get('restarted') is False and on_disk() == ten.text)
-    lacking = control_restart(Snapshot(['a', 'b', 'd', 'p'], deadline=49, root=f'tls/{ONLY_IN_STAGING}'), name)
+    lacking = control_restart(Snapshot(['a', 'b', 'd', 'p'], idle=49, root=f'tls/{ONLY_IN_STAGING}'), name)
     seen = observe()
     r.check('要重启、池里的网关却加载不了的快照：重启之前就发现了，上一份放回去，退出码 4，结局 RESTORED',
             outcome(lacking) == (4, 'RESTORED') and lacking['report'].get('replaced') is True and lacking['report'].get('restarted') is False
             and ONLY_IN_STAGING in str(lacking['report'].get('reason')) and on_disk() == ten.text and seen['reload'] == LOADED
             and seen['digest'] == (lacking['report'].get('observed') or {}).get('digest'))
     echo_before = container('echo')
-    wrong = control_restart(Snapshot(['a', 'b', 'd', 'q'], deadline=49), echo_name)
+    wrong = control_restart(Snapshot(['a', 'b', 'd', 'q'], idle=49), echo_name)
     r.note('让它重启别的容器：它说了什么', wrong['stderr'])
     r.check('--container 指的不是这个池的网关（这里指的是 echo）：退出码 1，什么都没做',
             wrong['exit'] == 1 and not wrong['report'] and 'not the gateway of this pool' in wrong['stderr'] and on_disk() == ten.text
             and same_process(echo_before, container('echo')))
     r.check('上面三次网关都没有重启', same_process(before, container('agentgateway')))
 
-    thirteen = Snapshot(['a', 'b', 'd', 'r'], deadline=49)
+    thirteen = Snapshot(['a', 'b', 'd', 'r'], idle=49)
     killed = restart_killed(thirteen, name)
-    settled = wait_for(lambda: observe()['config'].get(key) == '49s', 20)
+    settled = wait_for(lambda: idle_of(observe()['config']) == '49s', 20)
     r.check('docker 刚把网关重新起来，发布器就被强行杀掉：文件是新的，网关已经带着新设置起来，记录里仍是上一份',
             killed['killed'] and settled is not None and on_disk() == thirteen.text and record().get('snapshot') == ten.sha256)
     half = control_reconcile()
@@ -2042,16 +2049,16 @@ def cases(r: Results):
     r.check('对账：记录的那一份放回去了，路由回到了那一份；启动设置还差一次重启，退出码 6，结局 RESTART_PENDING，指出了那一项',
             outcome(half) == (6, 'RESTART_PENDING') and half['report'].get('replaced') is True and half['report'].get('restarted') is False
             and half['report'].get('restart') == [key] and on_disk() == ten.text and seen['digest'] == half['report'].get('expected_digest')
-            and seen['config'].get(key) == '49s' and routes_seen(['n', 'r']) == {'n': 200, 'r': 404})
+            and idle_of(seen['config']) == '49s' and routes_seen(['n', 'r']) == {'n': 200, 'r': 404})
     again = control_restart(None, name)
     seen = observe()
     r.check('restart 不给快照：用记录里的那一份重启，文件不用再换；退出码 0，结局 ACTIVE，启动设置回来了，之后对账是 IN_SYNC',
             outcome(again) == (0, 'ACTIVE') and again['report'].get('replaced') is False and again['report'].get('restarted') is True
-            and again['report'].get('snapshot') == ten.sha256 and seen['config'].get(key) == '48s' and on_disk() == ten.text
+            and again['report'].get('snapshot') == ten.sha256 and idle_of(seen['config']) == '48s' and on_disk() == ten.text
             and outcome(control_reconcile()) == (0, 'IN_SYNC'))
 
     # 指标端口撞上 front 的端口：离线加载的那个容器里没有 front，加载得了；池里的网关拿它启动却起不来。
-    clash = Snapshot(['a', 'b', 'd', 's'], deadline=48, stats=PORT['front'])
+    clash = Snapshot(['a', 'b', 'd', 's'], idle=48, stats=PORT['front'])
     before, stats, since = container('agentgateway'), observe()['config'].get('statsAddr'), time.time()
     rolled = control_restart(clash, name, '--timeout', '5s')
     seen, after, events = observe(), container('agentgateway'), docker_events(name, since)
@@ -2064,7 +2071,7 @@ def cases(r: Results):
             and rolled['report'].get('restart') == ['statsAddr'] and events.count('restart') == 2)
     r.check('网关回来了：在跑的是上一份，启动设置也是上一份的；对账是 IN_SYNC，请求照常',
             bool(after.get('running')) and after.get('pid') != before.get('pid') and on_disk() == ten.text and seen['reload'] == LOADED
-            and seen['digest'] == (rolled['report'].get('observed') or {}).get('digest') and seen['config'].get(key) == '48s'
+            and seen['digest'] == (rolled['report'].get('observed') or {}).get('digest') and idle_of(seen['config']) == '48s'
             and stats is not None and seen['config'].get('statsAddr') == stats
             and routes_seen(['n', 's']) == {'n': 200, 's': 404} and outcome(control_reconcile()) == (0, 'IN_SYNC'))
     left = leftovers()
@@ -2103,10 +2110,10 @@ def cases(r: Results):
     r.check('先后是：place 跑完，网关才启动；网关启动了，confirm 才跑；confirm 跑完，front 才启动', in_order(seen))
     r.check('confirm 跑完之前，发往业务端口的请求没有一个得到应答（这期间发了不少于 10 个）；之后请求照常', gated(seen, 'n'))
     r.check('网关在跑的是记录的那一份，启动设置也是那一份的；本机上的发布器来对账是 IN_SYNC',
-            now['reload'] == LOADED and now['digest'] == kept.get('digest') and now['config'].get(key) == '48s' and on_disk() == ten.text
+            now['reload'] == LOADED and now['digest'] == kept.get('digest') and idle_of(now['config']) == '48s' and on_disk() == ten.text
             and outcome(control_reconcile()) == (0, 'IN_SYNC') and routes_seen(['a', 'n']) == {'a': 200, 'n': 200})
 
-    unconfirmed = Snapshot(['a', 'b', 'd', 'n', 't'], deadline=48)   # 一份没有毛病的快照，只是没有人确认过
+    unconfirmed = Snapshot(['a', 'b', 'd', 'n', 't'], idle=48)   # 一份没有毛病的快照，只是没有人确认过
 
     def left_by_a_killed_publisher() -> bool:
         return control_killed(unconfirmed)['killed'] and wait_for(lambda: routes_seen(['t']) == {'t': 200}, 10) is not None
@@ -2234,7 +2241,7 @@ def cases(r: Results):
             stopped.returncode == 0 and seen['exit'] == 0 and outcome(seen['confirm']) == (0, 'IN_SYNC') and in_order(seen) and gated(seen, 'n'))
 
     r.case('SH-14', '部署文件的其余部分：在跑着的池上跑启动命令就是对一次账；单独重启 front；停；头一次安装')
-    stray = Snapshot(['a', 'b', 'd', 'n', 'u'], deadline=48)
+    stray = Snapshot(['a', 'b', 'd', 'n', 'u'], idle=48)
     killed = control_killed(stray)
     loaded = wait_for(lambda: routes_seen(['u']) == {'u': 200}, 10)
     before = {service: container(service) for service in LONG_RUNNING}
@@ -2635,7 +2642,7 @@ def keeper_cases(r: Results, confirmed: Snapshot):
     r.check('这几次之后叫停看守：以 0 退出', stopped['exit'] == 0 and not stopped['stderr'])
 
     r.case('SH-17', '看守定时对账：发布器死在半路留下的文件、有人绕过发布器写的文件，它在下一次对账时收回去；正常的发布它不碰，网关它不重启')
-    key = 'terminationMaxDeadline'
+    key = 'backend'
     keeper = Keeper('--interval', '1s', '--reconcile-interval', '5s')
     keeper.next(whole, 15)
     before = running()
@@ -2692,7 +2699,7 @@ def keeper_cases(r: Results, confirmed: Snapshot):
             and record().get('snapshot') == newer.sha256 and routes_seen(['w']) == {'w': 200}
             and not any(acted(line) or reconciled(line).get('replaced') for line in lines))
 
-    tuned = Snapshot([*routes, 'w'], deadline=46)   # 与上一份只差 config 段里的一项：要重启网关才生效
+    tuned = Snapshot([*routes, 'w'], idle=46)   # 与上一份只差 config 段里的一项：要重启网关才生效
     name = before['agentgateway'].get('name', '-')
     mark, since, before = keeper.mark(), time.time(), running()
     done = patient(lambda: control_restart(tuned, name))
@@ -2703,7 +2710,7 @@ def keeper_cases(r: Results, confirmed: Snapshot):
     r.check('看守在跑时做一次带重启的发布（gateway-control restart）：ACTIVE，网关重启了，就这一次；启动设置换成了新的',
             outcome(done) == (0, 'ACTIVE') and done['report'].get('restarted') is True
             and events.count('restart') == 1 and events.count('start') == 1
-            and now['config'].get(key) == '46s' and record().get('snapshot') == tuned.sha256
+            and idle_of(now['config']) == '46s' and record().get('snapshot') == tuned.sha256
             and after['agentgateway'].get('pid') != before['agentgateway'].get('pid')
             and all(same_process(before[service], after[service]) for service in ('netns', 'front')))
     r.check('看守没有插手：这期间它没有动过容器，也没有往回放过文件',
@@ -2712,7 +2719,7 @@ def keeper_cases(r: Results, confirmed: Snapshot):
 
     # 一份离线加载得了、网关拿它却起不来的快照（指标端口撞上 front 的，见 SH-11）：发布器重启网关之后读不到它，等满时限，
     # 把上一份放回去再重启一次。网关前后停了 5 秒多，这期间池一直被这次发布占着。
-    clash = Snapshot([*routes, 'w'], deadline=46, stats=PORT['front'])
+    clash = Snapshot([*routes, 'w'], idle=46, stats=PORT['front'])
     ran = {service: container(service).get('started') for service in ('place', 'confirm')}
     mark, since = keeper.mark(), time.time()
     rolled = patient(lambda: control_restart(clash, name, '--timeout', '5s'))
@@ -2729,12 +2736,12 @@ def keeper_cases(r: Results, confirmed: Snapshot):
             and all(container(service).get('started') == ran[service] for service in ran))
     r.check('发布器做完之后看守看到池又好了，账对得上（IN_SYNC）：在跑的是记录的那一份，启动设置也是它的',
             bool(lines) and whole(lines[-1]) and reconciled(lines[-1]).get('outcome') == 'IN_SYNC'
-            and now['config'].get(key) == '46s' and on_disk() == tuned.text and record().get('snapshot') == tuned.sha256)
+            and idle_of(now['config']) == '46s' and on_disk() == tuned.text and record().get('snapshot') == tuned.sha256)
 
     # 带重启的发布做到一半，发布器被强行杀掉：docker 已经把网关带着新设置重新起来，记录里仍是上一份（SH-11）。
     # 等网关在回读口上答得上话才杀：刚启动的头几毫秒里它看不到换上去的文件，看守正好在那时把记录的那一份放回去的话，
     # 那一次对账是 UNKNOWN，要下一次才是 RESTART_PENDING。
-    half = Snapshot([*routes, 'w', 'z'], deadline=47)
+    half = Snapshot([*routes, 'w', 'z'], idle=47)
     mark = keeper.mark()
     for _ in range(3):   # 发布器一开始正好撞上看守在对账时，它什么都没做就退出了：再来
         killed = restart_killed(half, name)
@@ -2754,13 +2761,13 @@ def keeper_cases(r: Results, confirmed: Snapshot):
             and routes_seen(['w', 'z']) == {'w': 200, 'z': 404})
     r.check('它自己不重启网关：又过了 7 秒（它又对了一次账还多），网关还是发布器被杀掉时的那个进程，启动设置还是新的那一套',
             not any(acted(line) for line in lines) and same_process(left_running['agentgateway'], container('agentgateway'))
-            and now['config'].get(key) == '47s')
+            and idle_of(now['config']) == '47s')
     mark = keeper.mark()
     again = patient(lambda: control_restart(None, name))
     settled = keeper.next(lambda line: reconciled(line).get('outcome') == 'IN_SYNC', 20, mark)
     now = observe()
     r.check('由人来做完：不给快照的 restart 拿记录的那一份再重启一次（ACTIVE）。启动设置回来了，看守下一次对账是 IN_SYNC',
-            outcome(again) == (0, 'ACTIVE') and again['report'].get('restarted') is True and now['config'].get(key) == '46s'
+            outcome(again) == (0, 'ACTIVE') and again['report'].get('restarted') is True and idle_of(now['config']) == '46s'
             and whole(settled) and settled.get('action') == '' and not any(acted(line) for line in keeper.lines[mark:]))
     stopped = keeper.stop()
     r.check('这些事做下来看守一直在跑；叫停它，以 0 退出', stopped['exit'] == 0 and not stopped['stderr'])
@@ -3274,10 +3281,10 @@ def history_cases(r: Results, confirmed: Snapshot):
     """SH-24 到 SH-30（docs/adr/ADR-0013.md）：发布历史接在真的池上。开始时池好好地在跑，三个常驻容器和后端都在，confirmed 是
     这个池上最后一次得到确认的那份快照，网关在跑的就是它，看守都停了；结束时也是这样（记录是最后一次发布的那一份）。
     历史目录这时现建：本次运行的池的目录下，0700，归跑这些命令的账号（SH-19 为看守的单元建过一个，空的，先删掉）。
-    池的名字是 PROJECT。发布的快照都与 confirmed 同一套启动设置（deadline 45），要重启的那几次另说。"""
+    池的名字是 PROJECT。发布的快照都与 confirmed 同一套启动设置（idle 45），要重启的那几次另说。"""
     routes = confirmed.routes
     name = container('agentgateway').get('name')
-    key = 'terminationMaxDeadline'
+    key = 'backend'
 
     def answering() -> bool:
         return get('a.test', '/quick')['status'] == 200
@@ -3347,7 +3354,7 @@ def history_cases(r: Results, confirmed: Snapshot):
             and listed(listing, 2).get('state') == 'ACTIVE' and release_steps(1)[-1] == 'ACTIVE'
             and (listing['report'].get('comparison') or {}).get('status') == 'match')
 
-    heavier = Snapshot([*routes, 'h2'], deadline=46)   # 与 second 只差启动时才读的那一项：要重启
+    heavier = Snapshot([*routes, 'h2'], idle=46)   # 与 second 只差启动时才读的那一项：要重启
     before = container('agentgateway')
     done = control_restart(heavier, name, *history_flags())
     seen = observe()
@@ -3359,13 +3366,13 @@ def history_cases(r: Results, confirmed: Snapshot):
             'STAGED、APPLYING（replace-file）、APPLYING（restart-gateway）、OBSERVING、ACTIVE',
             outcome(done) == (0, 'ACTIVE') and done['report'].get('release') == 3 and done['report'].get('replaced') is True
             and done['report'].get('restarted') is True and steps == ['STAGED', 'APPLYING(replace-file)', 'APPLYING(restart-gateway)', 'OBSERVING', 'ACTIVE']
-            and seen['config'].get(key) == '46s' and after.get('pid') != before.get('pid') and shown(3).get('restarted') is True)
+            and idle_of(seen['config']) == '46s' and after.get('pid') != before.get('pid') and shown(3).get('restarted') is True)
     back = control_restart(second, name, *history_flags())
     seen = observe()
     r.check('再用带重启的发布把启动设置改回来（后面各条要用）：ACTIVE，编号 4，历史里也是一次换文件加一次重启；网关在跑的是 second，启动设置是 45 秒',
             outcome(back) == (0, 'ACTIVE') and back['report'].get('release') == 4 and release_steps(4) == [
                 'STAGED', 'APPLYING(replace-file)', 'APPLYING(restart-gateway)', 'OBSERVING', 'ACTIVE']
-            and seen['config'].get(key) == '45s' and on_disk() == second.text and routes_seen(['h1', 'h2']) == {'h1': 404, 'h2': 200})
+            and idle_of(seen['config']) == '45s' and on_disk() == second.text and routes_seen(['h1', 'h2']) == {'h1': 404, 'h2': 200})
     r.check('四次发布之后没有留下别的东西：配置目录里只有配置文件、它的锁文件和记录；池的目录下是 config、gateway.env、history、tls',
             leftovers() == CLEAN and sorted(p.name for p in POOL.iterdir()) == ['config', 'gateway.env', 'history', 'tls'])
 
@@ -3449,10 +3456,10 @@ def history_cases(r: Results, confirmed: Snapshot):
             stopped['exit'] == 0 and not stopped['stderr'] and (lambda d: outcome(d) == (0, 'IN_SYNC') and 'history_settled' not in d['report'])(
                 control_reconcile(*history_flags())))
 
-    middle = Snapshot([*routes, 'k3'], deadline=46)
+    middle = Snapshot([*routes, 'k3'], idle=46)
     top = history_newest()
     killed = restart_killed(middle, name, extra=tuple(history_flags()))
-    applied = wait_for(lambda: observe()['config'].get(key) == '46s', 20)
+    applied = wait_for(lambda: idle_of(observe()['config']) == '46s', 20)
     cut = release_steps(top + 1)
     r.note('带重启的发布做到一半被杀：历史里这一条的各步', cut)
     r.check('带重启的发布：docker 刚把网关重新起来、网关在回读口上答得上话，发布器被强行杀掉：文件是新的，网关已经带着新设置起来，记录里仍是上一份；'
@@ -3476,7 +3483,7 @@ def history_cases(r: Results, confirmed: Snapshot):
             '之后对账（带历史）是 IN_SYNC，没有什么要补的',
             outcome(done) == (0, 'ACTIVE') and done['report'].get('replaced') is False and done['report'].get('restarted') is True
             and release_steps(done['report'].get('release', 0)) == ['STAGED', 'APPLYING(restart-gateway)', 'OBSERVING', 'ACTIVE']
-            and seen['config'].get(key) == '45s' and on_disk() == third.text
+            and idle_of(seen['config']) == '45s' and on_disk() == third.text
             and (lambda d: outcome(d) == (0, 'IN_SYNC') and 'history_settled' not in d['report'])(control_reconcile(*history_flags()))
             and leftovers() == CLEAN)
 

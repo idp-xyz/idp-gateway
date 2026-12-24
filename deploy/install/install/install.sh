@@ -503,6 +503,9 @@ PY
     printf '# 签名器所在的网络命名空间只许向这一个地址发起新连接\nhost: %s\n' "$SF_EGRESS_HOST" > "$ROOT/signer/hosts.yaml"; chmod 0644 "$ROOT/signer/hosts.yaml"
   fi
   [ -s "$ROOT/pool/gateway.env" ] || ( umask 077; echo "SESSION_KEY=$(openssl rand -hex 32)" > "$ROOT/pool/gateway.env" )
+  # 网关停下时等在途请求多久（compose.yml）：默认 15 秒够 route_timeout 不超过 9 秒的后端，更长的在这里写大；够用时 .env 与以前一字不差。
+  DRAIN=
+  [ "$KIND" != ingress ] || DRAIN="$(python3 -I "$HERE/install/ingresscheck.py" --drain "$ROOT/control/ingress-spec.json")"
   ( umask 077; { cat <<ENV
 CALLERS_LISTEN=$CALLERS_LISTEN
 READBACK_PORT=$READBACK_PORT
@@ -567,7 +570,8 @@ ${SF:+GATEWAY_AUTHZ_SF_PLAIN_HTTP_HOST=${SF_PLAIN_HTTP_HOST:-}}
 ${JWKS_URL:+JWKS_URL=$JWKS_URL}
 ENV
     fi
-    # 日志的两项只在声明了才有，所以不放进上面的 heredoc：那里没写时会留下两个空行，没有开关的池的 .env 就不再一字不差。
+    # GATEWAY_DRAIN 和日志的两项只在声明了才有，所以不放进上面的 heredoc：那里没写时会留下两个空行，没有开关的池的 .env 就不再一字不差。
+    [ -z "$DRAIN" ] || printf 'GATEWAY_DRAIN=%s\n' "$DRAIN"
     [ -z "$LOGGING" ] || printf 'GATEWAY_LOGD_ADDR=%s\nGATEWAY_LOG_POOL=%s\n' "$LOGD_ADDR" "$LOG_POOL"
     # 运维控制台的开关：没写就一项都不加。gateway-authz-ops.yml 把几个叠加文件的 command 并成一条，只在某些池里才有的项靠这几个变量选。
     if [ -n "$OPS" ]; then

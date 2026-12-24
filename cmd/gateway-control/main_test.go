@@ -34,18 +34,18 @@ const (
 	configFile   = "config.yaml"
 
 	// 假网关把配置文件原样当成它的 /config_dump，所以这里的"配置"直接写成 dump 的样子。
-	one          = `{"config":{"terminationMaxDeadline":"45s"},"routes":["one"]}`
-	two          = `{"config":{"terminationMaxDeadline":"45s"},"routes":["one","two"]}`
-	unloadable   = `{"config":{"terminationMaxDeadline":"45s"},"routes":["one",{"notAFieldOfARoute":true}]}`
-	needsRestart = `{"config":{"terminationMaxDeadline":"90s"},"routes":["one","two"]}`
+	one          = `{"config":{"terminationMinDeadline":"45s"},"routes":["one"]}`
+	two          = `{"config":{"terminationMinDeadline":"45s"},"routes":["one","two"]}`
+	unloadable   = `{"config":{"terminationMinDeadline":"45s"},"routes":["one",{"notAFieldOfARoute":true}]}`
+	needsRestart = `{"config":{"terminationMinDeadline":"90s"},"routes":["one","two"]}`
 	// 离线加载得了、池里的网关加载不了的：比如引用了一个只有离线加载那边才有的文件。
-	onlyOffline = `{"config":{"terminationMaxDeadline":"45s"},"routes":["one","needs-a-file-the-pool-lacks"]}`
+	onlyOffline = `{"config":{"terminationMinDeadline":"45s"},"routes":["one","needs-a-file-the-pool-lacks"]}`
 	// 池里的网关读到它之后，回读口再也不回答。
-	silences = `{"config":{"terminationMaxDeadline":"45s"},"routes":["one","silences-the-read-back"]}`
+	silences = `{"config":{"terminationMinDeadline":"45s"},"routes":["one","silences-the-read-back"]}`
 
 	// 与 two 只差启动设置；与它启动设置相同、路由不同的另一份；要重启、池里却加载不了的一份。
-	sameSettings      = `{"config":{"terminationMaxDeadline":"90s"},"routes":["one","two","three"]}`
-	restartUnloadable = `{"config":{"terminationMaxDeadline":"120s"},"routes":["one","needs-a-file-the-pool-lacks"]}`
+	sameSettings      = `{"config":{"terminationMinDeadline":"90s"},"routes":["one","two","three"]}`
+	restartUnloadable = `{"config":{"terminationMinDeadline":"120s"},"routes":["one","needs-a-file-the-pool-lacks"]}`
 
 	gatewayContainer = "idp-gateway-test-pool-gateway"
 	recordFile       = "." + configFile + ".confirmed"
@@ -159,7 +159,7 @@ func (g *fakeGateway) setting() string {
 		Config map[string]string `json:"config"`
 	}
 	_ = json.Unmarshal([]byte(g.running), &document)
-	return document.Config["terminationMaxDeadline"]
+	return document.Config["terminationMinDeadline"]
 }
 
 // isDown 报告它是不是拿到了一份加载不了的文件、没有起来。
@@ -562,7 +562,7 @@ func TestWhatIsNotPublishedLeavesThePoolAlone(t *testing.T) {
 
 	// 带环境变量的：不用起容器就拒绝。
 	commands := len(h.docker.commands)
-	environment := h.publish(`{"config":{"terminationMaxDeadline":"45s"},"routes":["one","tenant-$HOSTNAME"]}`)
+	environment := h.publish(`{"config":{"terminationMinDeadline":"45s"},"routes":["one","tenant-$HOSTNAME"]}`)
 	if environment.code != exitNotDone || environment.report.Outcome != "REFUSED" || !strings.Contains(environment.report.Reason, "($HOSTNAME)") ||
 		environment.report.Replaced || len(h.docker.commands) != commands {
 		t.Fatalf("带环境变量的：退出码 %d，%s%s", environment.code, environment.stdout, environment.stderr)
@@ -570,7 +570,7 @@ func TestWhatIsNotPublishedLeavesThePoolAlone(t *testing.T) {
 
 	restart := h.publish(needsRestart)
 	if restart.code != exitNotDone || restart.report.Outcome != "RESTART_REQUIRED" || restart.report.Replaced ||
-		!reflect.DeepEqual(restart.report.Restart, []string{"terminationMaxDeadline"}) || restart.report.Observed == nil {
+		!reflect.DeepEqual(restart.report.Restart, []string{"terminationMinDeadline"}) || restart.report.Observed == nil {
 		t.Fatalf("要重启的：退出码 %d，%s%s", restart.code, restart.stdout, restart.stderr)
 	}
 	if h.inPlace() != one || len(h.leftovers()) != 0 {
@@ -924,7 +924,7 @@ func TestPublishingWhatWasLeftInPlaceCompletesIt(t *testing.T) {
 // 记录文件里有启动设置的名字，没有它们的值。
 func TestTheRecordDoesNotCarryStartupSettingValues(t *testing.T) {
 	h := newHarness(t)
-	const marked = `{"config":{"terminationMaxDeadline":"45s","sessionEncoder":"not-to-be-copied"},"routes":["one"]}`
+	const marked = `{"config":{"terminationMinDeadline":"45s","sessionEncoder":"not-to-be-copied"},"routes":["one"]}`
 	h.place(marked)
 	if r := h.publish(marked); r.code != exitActive || r.report.Replaced {
 		t.Fatalf("发布：退出码 %d，%s%s", r.code, r.stdout, r.stderr)
@@ -933,7 +933,7 @@ func TestTheRecordDoesNotCarryStartupSettingValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"sessionEncoder"`) || !strings.Contains(string(raw), `"terminationMaxDeadline"`) || strings.Contains(string(raw), "not-to-be-copied") {
+	if !strings.Contains(string(raw), `"sessionEncoder"`) || !strings.Contains(string(raw), `"terminationMinDeadline"`) || strings.Contains(string(raw), "not-to-be-copied") {
 		t.Fatalf("记录文件是\n%s", raw)
 	}
 	info, err := os.Stat(filepath.Join(h.poolDir, recordFile))
@@ -951,7 +951,7 @@ func TestRestartPublishesWhatNeedsARestart(t *testing.T) {
 
 	done := h.restart(needsRestart)
 	got := done.report
-	if done.code != exitActive || got.Outcome != "ACTIVE" || !got.Replaced || !got.Restarted || !reflect.DeepEqual(got.Restart, []string{"terminationMaxDeadline"}) ||
+	if done.code != exitActive || got.Outcome != "ACTIVE" || !got.Replaced || !got.Restarted || !reflect.DeepEqual(got.Restart, []string{"terminationMinDeadline"}) ||
 		got.Snapshot != id(needsRestart) || got.Previous != id(two) {
 		t.Fatalf("退出码 %d，%s%s", done.code, done.stdout, done.stderr)
 	}
@@ -1010,7 +1010,7 @@ func TestRestartWithoutASnapshotUsesTheConfirmedOne(t *testing.T) {
 
 	pending := h.reconcile()
 	if pending.code != exitRestartPending || pending.report.Outcome != "RESTART_PENDING" || !pending.report.Replaced || pending.report.Restarted ||
-		!reflect.DeepEqual(pending.report.Restart, []string{"terminationMaxDeadline"}) || h.inPlace() != two || h.pool.setting() != "90s" {
+		!reflect.DeepEqual(pending.report.Restart, []string{"terminationMinDeadline"}) || h.inPlace() != two || h.pool.setting() != "90s" {
 		t.Fatalf("对账：退出码 %d，%s%s（设置 %q）", pending.code, pending.stdout, pending.stderr, h.pool.setting())
 	}
 	done := h.run(h.restartArgs(""))

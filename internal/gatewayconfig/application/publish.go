@@ -392,7 +392,7 @@ func (p *Publisher) publish(ctx context.Context, snapshot domain.Snapshot, opts 
 	case inPlace && seen.before.Confirms(seen.staged):
 		// 已经是这一份了，不用再写配置。记录里没有它，记的是接手时的样子，或者记的是网关另一个
 		// 构建上的样子时，补上。
-		fresh, err := domain.ConfirmedBy(snapshot, seen.before)
+		fresh, err := domain.ConfirmedBy(snapshot, seen.before, seen.staged.Settings)
 		if err != nil {
 			return result, err
 		}
@@ -456,7 +456,7 @@ func (p *Publisher) publish(ctx context.Context, snapshot domain.Snapshot, opts 
 		}
 		why = reason
 		if confirmed {
-			if why = p.record(ctx, snapshot, *observed); why == "" {
+			if why = p.record(ctx, snapshot, *observed, seen.staged.Settings); why == "" {
 				result.Outcome = OutcomeActive
 				led.finish(ctx, &result)
 				return result, nil
@@ -484,7 +484,7 @@ func (p *Publisher) complete(ctx context.Context, snapshot domain.Snapshot, seen
 	}
 	switch {
 	case confirmed:
-		if why := p.record(ctx, snapshot, *observed); why != "" {
+		if why := p.record(ctx, snapshot, *observed, seen.staged.Settings); why != "" {
 			return result, errors.New("gatewayconfig: " + why)
 		}
 		result.Outcome = OutcomeActive
@@ -501,8 +501,8 @@ func (p *Publisher) complete(ctx context.Context, snapshot domain.Snapshot, seen
 
 // record 记下这份快照得到了确认。记不下来时返回原因：没有记下来的不算数，否则下一次对账会把它当成
 // 没做完的发布收回去。这一步不随 ctx 取消。
-func (p *Publisher) record(ctx context.Context, snapshot domain.Snapshot, observed domain.Observation) string {
-	confirmation, err := domain.ConfirmedBy(snapshot, observed)
+func (p *Publisher) record(ctx context.Context, snapshot domain.Snapshot, observed domain.Observation, staged domain.Settings) string {
+	confirmation, err := domain.ConfirmedBy(snapshot, observed, staged)
 	if err == nil {
 		err = p.delivery.Confirm(context.WithoutCancel(ctx), confirmation)
 	}

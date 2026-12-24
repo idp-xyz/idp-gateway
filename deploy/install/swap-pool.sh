@@ -161,9 +161,12 @@ dc config -q || refuse "docker compose does not accept the files that are in pla
 STALE0="$(stale)" || refuse "compose's dry run of 'up' fails (see $LOG)"
 say "before: keeper whole/IN_SYNC, $(grep -c ' true ' <<<"$BEFORE") containers running${FABRIC:+, Fabric generation $(generation), no open publication}, configuration ${DUMP0:0:12}"
 [ -z "$STALE0" ] || say "note: already before the swap, the next full 'up' would recreate: $STALE0"
-# how long the gateway waits for requests in flight once it takes no new ones: its configuration's connectionTerminationDeadline, else 5 s
-DRAIN="$(sed -n "s/^ *connectionTerminationDeadline: *['\"]*\([0-9a-z]*\).*/\1/p" "$ROOT/pool/config/config.yaml" | head -n1)"
-say "requests in flight: once the gateway stops taking new ones it waits ${DRAIN:-5s (its default: the configuration sets none)}, then cuts them"
+# how long the gateway that runs now (the one to be stopped) waits for requests in flight once it takes no new ones, as it says itself:
+# set by its container (GATEWAY_DRAIN in compose.yml); 5 s in a container made before that was there, so the swap to the first package
+# with it still cuts what takes longer.
+waits() { rb /config_dump | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["config"]["terminationMaxDeadline"])'; }
+DRAIN="$(waits)" || refuse "the running gateway does not say how long it waits for requests in flight"
+say "requests in flight: once the running gateway stops taking new ones it waits $DRAIN, then cuts them"
 
 # what layout of the new bundle would change, tried on a copy of the pool directory
 ALLOWED='^(bin/(gateway-control|gateway-fabric|gateway-authz)|deploy/compose/compose\.yml)$'
@@ -343,14 +346,14 @@ if [ "$KIND" = egress ] && [ "$(exe_in gateway-authz)" != "$(sum "$ROOT/bin/gate
 # name" for as long as the resolver says (often an hour) and answers 503 meanwhile; a restart of the gateway clears it (ADR-0010, SH-15).
 # Restarting gateway-authz while the old gateway still serves would be a second gap.
 if [ -n "$AUTHZ" ]; then
-  say "stop agentgateway (new requests may still be served for about 5 s, or not; those still running ${DRAIN:-5s} after that are cut)"
+  say "stop agentgateway (new requests may still be served for about 5 s, or not; those still running $DRAIN after that are cut)"
   dc_bounded stop agentgateway >> "$LOG" 2>&1
   say "the gateway has exited: restart gateway-authz"
   docker restart "$(cid gateway-authz)" >> "$LOG" 2>&1
   running gateway-authz || { say "gateway-authz is not running"; exit 1; }
   say "gateway-authz restarted: create and start the new gateway"
 else
-  say "recreate agentgateway (new requests may still be served for about 5 s, or not; those still running ${DRAIN:-5s} after that are cut)"
+  say "recreate agentgateway (new requests may still be served for about 5 s, or not; those still running $DRAIN after that are cut)"
 fi
 dc_bounded up -d --no-deps --pull never agentgateway >> "$LOG" 2>&1
 say "docker compose up returned"
@@ -373,6 +376,10 @@ PID="$(docker inspect -f '{{.State.Pid}}' "$(cid agentgateway)")"
 LIMIT="$(awk '/Max open files/{print $4"/"$5}' "/proc/$PID/limits" 2>/dev/null || echo unreadable)"
 if grep -q 'nofile: {soft: 65536, hard: 65536}' "$NEW/compose/compose.yml"; then check "gateway limit $LIMIT (wants 65536/65536)" [ "$LIMIT" = 65536/65536 ]
 else say "note  gateway limit $LIMIT (this package sets none)"; fi
+WANTS="$(dc config --format json | python3 -I -c 'import json,sys; print((json.load(sys.stdin)["services"]["agentgateway"].get("environment") or {}).get("CONNECTION_TERMINATION_DEADLINE", ""))')"
+WAITS="$(waits)" || WAITS=unreadable
+if [ -n "$WANTS" ]; then check "the gateway will wait $WAITS for requests in flight when it is stopped (wants $WANTS)" [ "$WAITS" = "$WANTS" ]
+else say "note  the gateway will wait $WAITS for requests in flight when it is stopped (this package sets nothing)"; fi
 [ "$KIND" != egress ] || check "gateway-authz runs the new package's program" [ "$(exe_in gateway-authz)" = "$(sum "$NEW/bin/gateway-authz")" ]
 pexe() { local p; p="$(systemctl show -p MainPID --value "$1")"; sum "/proc/$p/exe" 2>/dev/null; }
 check "keeper runs the new package's gateway-control" [ "$(pexe "$KEEPER")" = "$(sum "$NEW/bin/gateway-control")" ]

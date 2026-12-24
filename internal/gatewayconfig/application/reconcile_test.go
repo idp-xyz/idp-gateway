@@ -180,7 +180,7 @@ func TestWhenTheFileIsRightAnUnreadableGatewayIsWaitedFor(t *testing.T) {
 
 	// 读得到了，网关是带着别的启动设置起来的：照样不写，只报告要重启。
 	p = newPool(t, "one", threeSnapshots).confirmed("one")
-	p.running.Settings["terminationMaxDeadline"] = `"46s"`
+	p.running.Settings["terminationMinDeadline"] = `"46s"`
 	since = p.now
 	p.unreadable = func(now time.Time) bool { return now.Before(since.Add(2 * time.Second)) }
 	if result := reconcile(t, p); result.Outcome != OutcomeRestartPending || result.Replaced || len(p.puts) != 0 {
@@ -229,19 +229,19 @@ func TestARecordMadeOnAnotherBuildCannotBeCompared(t *testing.T) {
 // 文件和运行配置都对得上，启动设置却不是确认时的那一套：有人带着别的设置重启过网关。对账不重启它。
 func TestStartupSettingsThatDifferFromTheRecordNeedARestart(t *testing.T) {
 	p := newPool(t, "one", threeSnapshots).confirmed("one")
-	p.running.Settings["terminationMaxDeadline"] = `"46s"`
+	p.running.Settings["terminationMinDeadline"] = `"46s"`
 	p.running.Settings["dns"] = `"moved"` // 随环境变的不算
 	result := reconcile(t, p)
-	if result.Outcome != OutcomeRestartPending || result.Replaced || len(p.puts) != 0 || !reflect.DeepEqual(result.Restart, []string{"terminationMaxDeadline"}) {
+	if result.Outcome != OutcomeRestartPending || result.Replaced || len(p.puts) != 0 || !reflect.DeepEqual(result.Restart, []string{"terminationMinDeadline"}) {
 		t.Fatalf("%+v，写了 %v", result, p.puts)
 	}
-	if !strings.Contains(result.Reason, "terminationMaxDeadline") {
+	if !strings.Contains(result.Reason, "terminationMinDeadline") {
 		t.Fatalf("%+v", result)
 	}
 
 	// 接手来的记录没有记启动设置：它说不出"要重启"。
 	p = newPool(t, "one", threeSnapshots).adopted("one")
-	p.running.Settings["terminationMaxDeadline"] = `"46s"`
+	p.running.Settings["terminationMinDeadline"] = `"46s"`
 	if result := reconcile(t, p); result.Outcome != OutcomeInSync || len(result.Restart) != 0 || len(p.puts) != 0 {
 		t.Fatalf("%+v，写了 %v", result, p.puts)
 	}
@@ -249,7 +249,7 @@ func TestStartupSettingsThatDifferFromTheRecordNeedARestart(t *testing.T) {
 	// 带重启的发布做到一半死了：文件是新的，网关已经带着新设置起来。文件放回去，设置还差一次重启。
 	p = newPool(t, "one deadline=46", threeSnapshots).confirmed("one")
 	result = reconcile(t, p)
-	if result.Outcome != OutcomeRestartPending || !result.Replaced || !reflect.DeepEqual(p.puts, []string{"one"}) || !reflect.DeepEqual(result.Restart, []string{"terminationMaxDeadline"}) {
+	if result.Outcome != OutcomeRestartPending || !result.Replaced || !reflect.DeepEqual(p.puts, []string{"one"}) || !reflect.DeepEqual(result.Restart, []string{"terminationMinDeadline"}) {
 		t.Fatalf("%+v，写了 %v", result, p.puts)
 	}
 	if !strings.Contains(result.Reason, "was not the snapshot last confirmed") || !strings.Contains(result.Reason, "restarting it") {
