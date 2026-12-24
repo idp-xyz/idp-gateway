@@ -3344,6 +3344,116 @@
     "changing": true,
     "trend_step_seconds": 3600
    },
+   "routes": {
+    "from": "2026-12-09T06:00:00Z",
+    "to": "2026-12-09T08:00:00Z",
+    "items": [
+     {
+      "pool": "ingress",
+      "route": "orders-collection-get",
+      "backend": "orders",
+      "requests": 1993,
+      "forwarded": 1872,
+      "outcome": {
+       "passed": 1872,
+       "denied": 121,
+       "unrouted": 0,
+       "unchecked": 0
+      },
+      "unauthenticated": 39,
+      "upstream_errors": 15,
+      "gateway_5xx": 15,
+      "p50_ms": 9.3,
+      "p95_ms": 165,
+      "p95_capped": false,
+      "trend": {
+       "requests": [
+        null,
+        1993
+       ],
+       "denied": [
+        null,
+        121
+       ],
+       "gateway_5xx": [
+        null,
+        15
+       ]
+      }
+     },
+     {
+      "pool": "ingress",
+      "route": null,
+      "backend": null,
+      "requests": 60,
+      "forwarded": 0,
+      "outcome": {
+       "passed": 0,
+       "denied": 39,
+       "unrouted": 21,
+       "unchecked": 0
+      },
+      "unauthenticated": 39,
+      "upstream_errors": 0,
+      "gateway_5xx": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p95_capped": false,
+      "trend": {
+       "requests": [
+        null,
+        60
+       ],
+       "denied": [
+        null,
+        39
+       ],
+       "gateway_5xx": [
+        null,
+        0
+       ]
+      }
+     },
+     {
+      "pool": "wanbexpress",
+      "route": "wanbexpress-parcels-create",
+      "backend": "wanbexpress",
+      "requests": 1319,
+      "forwarded": 1240,
+      "outcome": {
+       "passed": 1240,
+       "denied": 79,
+       "unrouted": 0,
+       "unchecked": 0
+      },
+      "unauthenticated": 28,
+      "upstream_errors": 7,
+      "gateway_5xx": 7,
+      "p50_ms": 19.7,
+      "p95_ms": 973.7,
+      "p95_capped": false,
+      "trend": {
+       "requests": [
+        null,
+        1319
+       ],
+       "denied": [
+        null,
+        79
+       ],
+       "gateway_5xx": [
+        null,
+        7
+       ]
+      }
+     }
+    ],
+    "other": null,
+    "truncated": false,
+    "changing": true,
+    "unknown_hours": 0,
+    "trend_step_seconds": 3600
+   },
    "pools": [
     {
      "name": "ingress",
@@ -4666,7 +4776,13 @@
      "audiences": [
       "labels-api"
      ],
-     "json_errors": true
+     "json_errors": true,
+     "forwarded_headers": [
+      "accept",
+      "content-type",
+      "traceparent",
+      "x-idempotency-key"
+     ]
     },
     {
      "app": "orders",
@@ -4675,7 +4791,13 @@
      "audiences": [
       "orders-api"
      ],
-     "json_errors": true
+     "json_errors": true,
+     "forwarded_headers": [
+      "accept",
+      "content-type",
+      "traceparent",
+      "x-idempotency-key"
+     ]
     },
     {
      "app": "returns",
@@ -4684,7 +4806,13 @@
      "audiences": [
       "returns-api"
      ],
-     "json_errors": true
+     "json_errors": true,
+     "forwarded_headers": [
+      "accept",
+      "content-type",
+      "traceparent",
+      "x-idempotency-key"
+     ]
     },
     {
      "app": "shipment",
@@ -4693,7 +4821,13 @@
      "audiences": [
       "shipment-api"
      ],
-     "json_errors": true
+     "json_errors": true,
+     "forwarded_headers": [
+      "accept",
+      "content-type",
+      "traceparent",
+      "x-idempotency-key"
+     ]
     },
     {
      "app": "tracking",
@@ -4702,7 +4836,13 @@
      "audiences": [
       "tracking-api"
      ],
-     "json_errors": true
+     "json_errors": true,
+     "forwarded_headers": [
+      "accept",
+      "content-type",
+      "traceparent",
+      "x-idempotency-key"
+     ]
     }
    ]
   }

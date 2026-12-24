@@ -246,7 +246,7 @@ table.requests td:first-child { font-variant-numeric: tabular-nums; }
 .req-cell { display: flex; align-items: center; gap: var(--s-1); min-width: 0; }
 .req-cell:focus-within .copy { opacity: 1; }
 /* 左边往外挪一点：字和上下行、列头对齐，按下去的底色仍有边 */
-.req-pick { flex: 0 1 auto; min-width: 0; max-width: 100%; justify-content: flex-start; gap: 0.5rem; min-height: var(--target-min); margin-left: calc(-1 * var(--s-1) - 1px); padding: 0 var(--s-1); border-color: transparent; background: transparent; font-weight: 400; text-align: left; overflow: hidden; }
+.req-pick { flex: 0 1 auto; min-width: min(100%, var(--target-min)); max-width: 100%; justify-content: flex-start; gap: 0.5rem; min-height: var(--target-min); margin-left: calc(-1 * var(--s-1) - 1px); padding: 0 var(--s-1); border-color: transparent; background: transparent; font-weight: 400; text-align: left; overflow: hidden; }
 .req-pick:hover:not(:disabled) { background: var(--c-neutral-bg); }
 .req-pick[aria-pressed="true"] { font-weight: 600; }
 .req-method { flex: none; }
@@ -387,9 +387,19 @@ table.releases td { vertical-align: middle; }
 table.callers:not(.is-narrow) .meter-cell { display: inline-grid; grid-template-columns: auto auto; justify-content: start; gap: 0 var(--s-2); }
 table.callers:not(.is-narrow) .meter-cell meter { grid-column: 1 / -1; width: 6rem; }
 .fields .meter-cell { flex-wrap: wrap; gap: 0 var(--s-2); }
+/* 能打字也能选的输入框：列表浮在下面，不把后面的控件推开 */
+.combo { position: relative; display: flex; flex-direction: column; gap: var(--s-1); }
+.combo-list { position: absolute; z-index: 5; top: calc(var(--control-h) + 2px); left: 0; right: 0; max-height: 17rem; overflow-y: auto; padding: var(--s-1); background: var(--c-panel); border: 1px solid var(--c-line-strong); border-radius: var(--r-md); box-shadow: 0 8px 24px rgb(8 18 20 / 0.18); }
+.combo-item { min-height: 2rem; padding: var(--s-1) var(--s-2); border-radius: var(--r-sm); cursor: pointer; overflow-wrap: anywhere; }
+.combo-item:hover { background: var(--c-neutral-bg); }
+.combo-item[aria-selected="true"] { background: var(--c-selected); box-shadow: inset 3px 0 0 var(--c-accent); }
+.combo-more { margin: 0; padding: var(--s-1) var(--s-2); font-size: var(--fs-sm); color: var(--c-text-2); }
+.combo-line { overflow-wrap: anywhere; }
+.combo-line:empty { display: none; }
 .spark { display: block; width: 7rem; height: 1.5rem; }
 /* 宽屏上走势占满它那一列，不留一大块空白 */
 @media (min-width: 110rem) { .req-split:not(.has-detail) .trend-cell { width: 34%; } .req-split:not(.has-detail) .spark { width: 100%; } }
+@media (min-width: 140rem) { .has-detail .trend-cell { width: 30%; } .has-detail .spark { width: 100%; } }
 /* 开着详情的时候表只剩一半宽：名字和走势收窄，后面的几列才不用横着滚 */
 @media (max-width: 110rem) { .has-detail table.callers td:first-child { max-width: 13rem; } .has-detail .spark { width: 5rem; } }
 .trend .chart-svg, .trend .chart-y { height: 6rem; }
@@ -601,6 +611,11 @@ table.roles.is-narrow th { width: auto; }
   /* contain: size 让说明有多长都不撑高这一行，只占左边留出来的高度，自己滚 */
   .out-long { flex: 1 1 auto; min-height: 34rem; max-height: none; contain: size; }
 }
+/* 应用的接口文档：一个应用一行，下面说认出了多少 */
+.doc-file { display: grid; gap: var(--s-1); padding: var(--s-1) 0; }
+.doc-file > label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); min-height: var(--target-min); }
+.doc-file input { flex: 1 1 14rem; min-width: 0; max-width: 100%; }
+.doc-file .is-wrong { font-size: var(--fs-xs); color: var(--c-bad); }
 .notes-list { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: var(--s-1); color: var(--c-text-2); overflow-wrap: anywhere; }
 .row-field { align-items: flex-end; }
 .row-field > .field { flex: 1 1 18rem; min-width: 0; }

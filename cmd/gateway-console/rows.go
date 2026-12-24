@@ -54,6 +54,11 @@ func keepRow(q domain.LogQuery) func(logs.Request) bool {
 				return false
 			}
 		}
+		if q.Route != "" || q.NoRoute {
+			if route := logs.RouteOf(r); route != q.Route || (q.NoRoute && route != "") {
+				return false
+			}
+		}
 		if q.Status != 0 && rowStatus(r) != q.Status {
 			return false
 		}

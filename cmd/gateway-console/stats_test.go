@@ -84,15 +84,15 @@ func TestStatsAgreeWithTheRequestQuery(t *testing.T) {
 		switch n % 5 {
 		case 0:
 			put(logs.Entry{Source: logs.SourceLimiter, Event: logs.EventLimitRefused, DecisionID: id, Result: "DENY", Reason: "RATE_LIMITED", Backend: backend, Subject: "s1"})
-			put(logs.Entry{Source: logs.SourceGateway, Event: logs.EventRequest, DecisionID: id, Status: 429})
+			put(logs.Entry{Source: logs.SourceGateway, Event: logs.EventRequest, DecisionID: id, Status: 429, Route: "default/" + backend + "-get"})
 		case 1:
 			put(logs.Entry{Source: logs.SourceGateway, Event: logs.EventRequest, Status: 401})
 		case 2:
 			put(logs.Entry{Source: logs.SourceLimiter, Event: logs.EventLimit, DecisionID: id, Result: "ALLOW", Reason: "WITHIN_LIMITS", Backend: backend, Subject: "s2"})
-			put(logs.Entry{Source: logs.SourceGateway, Event: logs.EventRequest, DecisionID: id, Status: 502, DurationMS: 30})
+			put(logs.Entry{Source: logs.SourceGateway, Event: logs.EventRequest, DecisionID: id, Status: 502, DurationMS: 30, Route: "default/" + backend + "-get"})
 		default:
 			put(logs.Entry{Source: logs.SourceLimiter, Event: logs.EventLimit, DecisionID: id, Result: "ALLOW", Reason: "WITHIN_LIMITS", Backend: backend, Subject: "s3"})
-			put(logs.Entry{Source: logs.SourceGateway, Event: logs.EventRequest, DecisionID: id, Status: 200, DurationMS: int64(5 * n)})
+			put(logs.Entry{Source: logs.SourceGateway, Event: logs.EventRequest, DecisionID: id, Status: 200, DurationMS: int64(5 * n), Route: "default/" + backend + "-get"})
 		}
 	}
 	clock.Add(10 * time.Minute) // 10:12 + 10 分钟：前面的都定下来了
@@ -150,6 +150,26 @@ func TestStatsAgreeWithTheRequestQuery(t *testing.T) {
 	}
 	if seriesSum != int64(n) || backendSum != int64(n) {
 		t.Errorf("series %d backends %d, want %d", seriesSum, backendSum, n)
+	}
+	// 接口页的数与请求页按那条路由查出来的条数是同一个数；没有匹配到路由的也查得出来
+	byRoute, err := svc.Traffic(context.Background(), domain.StatsQuery{Pool: "ingress", Since: from, Until: to, Routes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var routed int64
+	for _, row := range byRoute.Routes.Items {
+		q := domain.LogQuery{Since: from, Until: to, Limit: 200, NoRoute: row.Route == nil}
+		if row.Route != nil {
+			q.Route = *row.Route
+		}
+		res, err := svc.SearchRequests(context.Background(), "ingress", q)
+		if err != nil || int64(len(res.Requests)) != row.Requests {
+			t.Errorf("route %+v: the request list has %d, the stats say %d (%v)", q.Route, len(res.Requests), row.Requests, err)
+		}
+		routed += row.Requests
+	}
+	if len(byRoute.Routes.Items) != 3 || routed != int64(n) || byRoute.Routes.UnknownHours != 0 {
+		t.Errorf("%d routes add up to %d, want 3 and %d", len(byRoute.Routes.Items), routed, n)
 	}
 	// 没有判定行的 401 在「没有判定」那一项里，不丢
 	var none int64

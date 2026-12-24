@@ -1,0 +1,34 @@
+# 客户文档站（ADR-0042）：一个静态网页，由控制台「接入客户」页的「下载文档站网页」生成。步骤见 README「客户文档站」。
+# 它不连网关、不连控制台，也不转发任何请求：这台 nginx 上只有这一个文件。
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name docs.example;
+    server_tokens off;
+
+    ssl_certificate /etc/letsencrypt/live/docs.example/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/docs.example/privkey.pem;
+
+    # 只写在 server 这一级：location 里一写 add_header，这里的就都不继承了。
+    add_header Strict-Transport-Security "max-age=63072000" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    # 换了新的一版，客户下次打开就看到。
+    add_header Cache-Control "no-cache" always;
+
+    # 要口令才能看。决定对外公开的话，删掉这两行。
+    auth_basic "API docs";
+    auth_basic_user_file /etc/nginx/idp-gateway-docs.htpasswd;
+
+    gzip on;
+    root /var/www/idp-gateway-docs;
+
+    location = / {
+        try_files /index.html =404;
+    }
+    location / {
+        return 404;
+    }
+}

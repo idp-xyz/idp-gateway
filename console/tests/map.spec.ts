@@ -525,3 +525,23 @@ test("on a phone: the pools are folded, the first three things to handle come fi
   expect(await smallTargets(page)).toEqual([]);
   await noHorizontalOverflow(page);
 });
+
+test("an ingress pool joined to Fabric says so on the map; its operations are not something to stop, and rollback is not offered", async ({ page, context }) => {
+  const s = await start(page, context, "fabricIngress");
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await visit(s, "/overview?sel=routes:ingress");
+  await expect(node(page, "routes:ingress")).toContainText("接上了 API Fabric");
+  await expect(lane(page, "ingress").locator(".n-op")).toHaveCount(0);
+  await expect(detail(page)).toContainText("没交的还是手写的。回滚都在 Fabric 里做。");
+  await expect(detail(page).getByRole("button", { name: /回滚到这一版/ })).toHaveCount(0);
+  await expectClean(s);
+});
+
+test("from an application on the map to its interfaces, over the same time", async ({ page, context }) => {
+  const s = await start(page, context, "normal");
+  await visit(s, "/overview?sel=backend:ingress:orders&range=1h");
+  await detail(page).getByRole("link", { name: /看它各接口的快慢/ }).click();
+  await expect(page.locator("main h1")).toHaveText("接口");
+  await expect(page.getByLabel("应用")).toHaveValue("orders");
+  await expect(page.locator("table.by-route tbody tr[data-route]")).toHaveCount(4);
+});

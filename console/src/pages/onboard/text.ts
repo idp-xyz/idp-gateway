@@ -87,7 +87,7 @@ const PLAIN_ERRORS = [
 ];
 
 // 快照里路径变量的名字丢了，读回来是 {*}；给人看写成 {…}。
-const publicPath = (r: SnapshotRoute) => `/${r.app}${r.path.replaceAll("{*}", "{…}")}${r.path_match === "prefix" ? "（以它开头的都可以）" : ""}`;
+export const publicPath = (r: SnapshotRoute) => `/${r.app}${r.path.replaceAll("{*}", "{…}")}${r.path_match === "prefix" ? "（以它开头的都可以）" : ""}`;
 
 // 同一个路径的几个方法并成一行。
 export function endpointsOf(routes: SnapshotRoute[], apps: string[]): { methods: string; path: string }[] {
@@ -115,53 +115,70 @@ const table = (rows: string[][]): string[] => {
   return rows.map((r) => `  ${r.map((c, i) => (i === r.length - 1 ? c : c + " ".repeat(widths[i] - cells(c) + 2))).join("")}`);
 };
 
-export function handout(d: Draft, routes: SnapshotRoute[], rules: LimitRule[] | null): string {
+export type Facts = { audiences: string[][]; tokenCall: string[]; call: string[]; endpoints: { methods: string; path: string }[]; limits: string[]; json: boolean; errors: string[][] };
+export const NOTES = {
+  secret: "client_id 和 client_secret 会另外交给你们。client_secret 不要写进代码仓库，不要发到群里。",
+  token: "应答里 access_token 是令牌，expires_in 是它还能用多少秒。没到期就一直用同一个，不要每个请求都取。",
+  audience: "每个应用有自己的受众（audience），要各取一个令牌：",
+  limit: "超过时得到 429，应答头 Retry-After 是要等的秒数。",
+  shape: "网关答的错都是这个样子，应用自己答的错以应用的接口文档为准：",
+  sample: `{"error":{"code":"token_expired","message":"…"},"request_id":"…"}`,
+  traced: "每个应答都有 X-Request-Id 头。找我们查问题时带上它，一次就能找到那个请求。",
+  untraced: "找我们查问题时，带上时间（精确到秒）、方法和路径。",
+};
+
+// 说明里的事实：文字版和网页版（page.ts）用同一份，不会各说各的。
+export function facts(d: Draft, routes: SnapshotRoute[], rules: LimitRule[] | null): Facts {
   const keys = d.apps.map((a) => a.app);
   const first = d.apps[0];
   const example = first ? exampleRoute(routes, first.app) : undefined;
   const method = example?.method.split(", ").includes("GET") ? "" : example ? ` -X ${example.method.split(", ")[0]}` : "";
-  const limits = rules ? limitsFor(rules, d.tenant, keys) : [];
   const json = d.apps.length > 0 && d.apps.every((a) => a.json_errors);
-  const endpoints = endpointsOf(routes, keys);
+  return {
+    audiences: d.apps.map((a) => [a.app, a.audiences.join("、")]),
+    tokenCall: [
+      `curl -sS -u "$CLIENT_ID:$CLIENT_SECRET" \\`,
+      `  -d grant_type=client_credentials -d audience=${first ? shellQuote(first.audiences[0] ?? "") : "〈受众〉"} \\`,
+      `  ${shellQuote(d.token)}`,
+    ],
+    call: [`curl -sS${method} -H "Authorization: Bearer $TOKEN" \\`, `  '${d.base}${example ? publicPath({ ...example, path_match: "exact" }) : `/${first?.app ?? "〈应用〉"}/`}'`],
+    endpoints: endpointsOf(routes, keys),
+    limits: rules ? limitsFor(rules, d.tenant, keys).map(limitForCustomer) : [],
+    json,
+    errors: json ? ERROR_CODES.map((e) => [e.code, e.status, e.meaning]) : PLAIN_ERRORS,
+  };
+}
+
+export function handout(d: Draft, routes: SnapshotRoute[], rules: LimitRule[] | null): string {
+  const f = facts(d, routes, rules);
+  const inset = (l: string) => `  ${l}`;
   return [
     `${d.name}：接口接入说明`,
     "",
     "一、取令牌",
     "",
-    "  client_id 和 client_secret 会另外交给你们。client_secret 不要写进代码仓库，不要发到群里。",
+    inset(NOTES.secret),
     "",
-    `  curl -sS -u "$CLIENT_ID:$CLIENT_SECRET" \\`,
-    `    -d grant_type=client_credentials -d audience=${first ? shellQuote(first.audiences[0] ?? "") : "〈受众〉"} \\`,
-    `    ${shellQuote(d.token)}`,
+    ...f.tokenCall.map(inset),
     "",
-    "  应答里 access_token 是令牌，expires_in 是它还能用多少秒。没到期就一直用同一个，不要每个请求都取。",
-    "  每个应用有自己的受众（audience），要各取一个令牌：",
-    ...(first ? table(d.apps.map((a) => [a.app, a.audiences.join("、")])) : ["  〈还没有选应用〉"]),
+    inset(NOTES.token),
+    inset(NOTES.audience),
+    ...(f.audiences.length ? table(f.audiences) : ["  〈还没有选应用〉"]),
     "",
     "二、调接口",
     "",
-    `  curl -sS${method} -H "Authorization: Bearer $TOKEN" \\`,
-    `    '${d.base}${example ? publicPath({ ...example, path_match: "exact" }) : `/${first?.app ?? "〈应用〉"}/`}'`,
+    ...f.call.map(inset),
     "",
-    ...(endpoints.length ? [`  可以调的接口，地址都以 ${d.base} 开头${endpoints.some((e) => e.path.includes("{…}")) ? "；{…} 换成实际的编号" : ""}：`, ...table(endpoints.map((e) => [e.methods, e.path]))] : ["  可以调的接口见另外给你们的接口文档。"]),
+    ...(f.endpoints.length ? [`  可以调的接口，地址都以 ${d.base} 开头${f.endpoints.some((e) => e.path.includes("{…}")) ? "；{…} 换成实际的编号" : ""}：`, ...table(f.endpoints.map((e) => [e.methods, e.path]))] : ["  可以调的接口见另外给你们的接口文档。"]),
     "",
     "三、限额",
     "",
-    ...(limits.length ? limits.map((r) => `  ${limitForCustomer(r)}`) : ["  以我们另外告诉你们的为准。"]),
-    "  超过时得到 429，应答头 Retry-After 是要等的秒数。",
+    ...(f.limits.length ? f.limits.map(inset) : ["  以我们另外告诉你们的为准。"]),
+    inset(NOTES.limit),
     "",
     "四、出错时",
     "",
-    ...(json
-      ? [
-          "  网关答的错都是这个样子，应用自己答的错以应用的接口文档为准：",
-          `  {"error":{"code":"token_expired","message":"…"},"request_id":"…"}`,
-          "",
-          ...table(ERROR_CODES.map((e) => [e.code, e.status, e.meaning])),
-          "",
-          "  每个应答都有 X-Request-Id 头。找我们查问题时带上它，一次就能找到那个请求。",
-        ]
-      : [...table(PLAIN_ERRORS), "", "  找我们查问题时，带上时间（精确到秒）、方法和路径。"]),
+    ...(f.json ? [inset(NOTES.shape), inset(NOTES.sample), "", ...table(f.errors), "", inset(NOTES.traced)] : [...table(f.errors), "", inset(NOTES.untraced)]),
     "",
   ].join("\n");
 }

@@ -51,8 +51,11 @@ type LogQuery struct {
 	Since, Until time.Time
 	Subject      string
 	Backend      string
-	DecisionID   string
-	Status       int
+	// Route 是路由的名字（发布里的写法）；NoRoute 为真时只要没有匹配到路由的。两个不能一起给。
+	Route      string
+	NoRoute    bool
+	DecisionID string
+	Status     int
 	// Limit 是一页几条（page_size）。
 	Limit int
 	// Class 不空时只要这一类的请求（见 Classes）。
@@ -148,6 +151,9 @@ func (q LogQuery) Bound(now time.Time) (LogQuery, error) {
 	if q.Status < 0 || q.Status > 599 {
 		return q, errors.New("bad query: status")
 	}
+	if q.Route != "" && q.NoRoute {
+		return q, errors.New("bad query: route and no_route exclude each other")
+	}
 	if q.Class != "" && !validClass(q.Class) {
 		return q, errors.New("bad query: class must be one of " + strings.Join(Classes, ", "))
 	}
@@ -157,7 +163,7 @@ func (q LogQuery) Bound(now time.Time) (LogQuery, error) {
 	if q.ScanLimit == 0 || q.ScanLimit > MaxScanLines {
 		q.ScanLimit = MaxScanLines
 	}
-	for _, v := range []string{q.Subject, q.Backend, q.DecisionID, q.Q} {
+	for _, v := range []string{q.Subject, q.Backend, q.Route, q.DecisionID, q.Q} {
 		if len(v) > maxFilterBytes {
 			return q, errors.New("bad query: a filter value is too long")
 		}
@@ -186,6 +192,10 @@ func (q LogQuery) fingerprint() string {
 	for _, part := range []string{q.Pool, q.Subject, q.Backend, q.DecisionID, strconv.Itoa(q.Status), q.Class, strings.ToLower(q.Q)} {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
+	}
+	// 后加的条件只在给了的时候写进去：升级前发出去的游标还能用。
+	if q.Route != "" || q.NoRoute {
+		h.Write([]byte("route\x00" + q.Route))
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }

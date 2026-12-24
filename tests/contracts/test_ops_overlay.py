@@ -644,9 +644,14 @@ class OpsSide(unittest.TestCase):
                     test.unlink()
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_an_ingress_pool_can_have_the_fabric_status_port(self):
+        # 入口池也能接 gateway-fabric（ADR-0039）：控制台要看得到它，也据此不给回滚
+        pools = self.pools('in|ingress|/opt/a|127.0.0.1:9618|9446||29112|fabric.ingress.idp.test')
+        self.assertEqual(pools[0]['fabric_status'], {'address': '127.0.0.1:29112', 'server_name': 'fabric.ingress.idp.test', 'ca': '/opt/a/pki/ca.crt'})
+
     def test_refusals(self):
         mkops = load('mkops')
-        for spec in ('in|ingress|/opt/a|127.0.0.1:9618|9446||9652|x.idp.test',   # Fabric 的状态口只给出站池
+        for spec in ('in|ingress|/opt/a|127.0.0.1:9618|9446||9652|',              # 没有服务端证书的名字
                      'wan|egress|/opt/w|127.0.0.1:9620|9444||9652|',              # 没有服务端证书的名字
                      'wan|egress|/opt/w|127.0.0.1:9620|9444|abc||',
                      'wan|egress|/opt/w|127.0.0.1:9620|9444|1|2|3|4|5'):

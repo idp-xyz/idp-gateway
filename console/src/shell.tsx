@@ -8,6 +8,7 @@ export const TITLES: Record<Page, string> = {
   overview: "总览",
   requests: "请求",
   callers: "调用方",
+  routes: "接口",
   onboard: "接入客户",
   limits: "限流与封禁",
   rule: "限流与封禁",
@@ -20,7 +21,7 @@ export const titleOf = (page: Page, params: URLSearchParams) => (page === "rule"
 
 // 左侧导航：次序固定。「谁能用控制台」在用户那一块里，添加与修改规则算在限流与封禁下面，接入客户算在调用方下面。
 const UNDER: Partial<Record<Page, Page>> = { rule: "limits", onboard: "callers" };
-const NAV: Page[] = ["overview", "requests", "callers", "limits", "pool", "changes"];
+const NAV: Page[] = ["overview", "requests", "callers", "routes", "limits", "pool", "changes"];
 // 修改记录也不带：带着就悄悄只剩一个池的，人会以为别的池没有人动过。
 const NO_POOL: Page[] = ["overview", "changes", "roles"];
 
@@ -29,6 +30,7 @@ const ICON: Partial<Record<Page, string>> = {
   overview: "M1.5 4h4M1.5 12h4M10.5 4h4M10.5 12h4M5.5 4c3 0 2 8 5 8M5.5 12c3 0 2-8 5-8",
   requests: "M2 3.5h12M2 8h12M2 12.5h7",
   callers: "M8 8a2.75 2.75 0 1 0 0-5.5A2.75 2.75 0 0 0 8 8ZM2.75 14c.5-2.75 2.5-4 5.25-4s4.75 1.25 5.25 4",
+  routes: "M2 8h3.5M10.5 4H14M10.5 12H14M5.5 8c2.5 0 2-4 5-4M5.5 8c2.5 0 2 4 5 4",
   limits: "M3 14V5M13 14V5M1.5 5h13M3 9.5h10M8 5V2",
   pool: "M2 3h12v3.5H2zM2 9.5h12V13H2zM4.5 4.75h.01M4.5 11.25h.01",
   changes: "M8 4.5V8l2.5 1.5M2.5 8a5.5 5.5 0 1 0 1.7-4M2.5 2v2.5H5",

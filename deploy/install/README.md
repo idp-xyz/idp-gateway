@@ -483,7 +483,7 @@ install.sh <site.env> certs                     # 再看一眼
 
    这个后端手写的路由必须全部落在这个范围里，连准备关掉的也要，否则 `config` 拒绝（`route … is outside …`）。前缀按段匹配，不能写例外：`/api/v1` 会连 `/api/v1/admin` 一起放开，有不想放开的就把要开的前缀逐个写出来。
 
-2. `site.env` 加 `FABRIC_LISTEN`、`FABRIC_SERVER_NAME`、`FABRIC_IDENTITY`、`FABRIC_CLIENT_DIR`、`FABRIC_CLIENT_CSR`（意思与出站池相同）；**入口池不要写 `FABRIC_OPS_PORT`**：控制台的 Fabric 状态只给出站池，写了它 `ops` 会拒绝，手工把 `fabric_status` 加进池清单则控制台起不来。写了 `KEEPER_OPS_ROLLBACK` 的先去掉：接 Fabric 的池不能从控制台回滚。
+2. `site.env` 加 `FABRIC_LISTEN`、`FABRIC_SERVER_NAME`、`FABRIC_IDENTITY`、`FABRIC_CLIENT_DIR`、`FABRIC_CLIENT_CSR`（意思与出站池相同）；要控制台看得到，**先换上 ADR-0042 的控制台**，再加 `FABRIC_OPS_PORT`、重跑 `ops`（见「换上按接口统计的这一版」）；更早的控制台只认出站池，写了它 `ops` 会拒绝，手工把 `fabric_status` 加进池清单则控制台起不来。写了 `KEEPER_OPS_ROLLBACK` 的先去掉：接 Fabric 的池不能从控制台回滚。
 3. `install.sh <site.env> layout`、`config`、`fabric`。三步都不动在跑的池。`fabric` 会列出交出去的每个后端；规格里一个都没写、或者规格改了还没跑 `config`，它就停。
 4. 照它最后说的装单元、起 `<POOL_NAME>-fabric.service`，把地址和证书交给 Fabric 团队，把 `$ROOT/fabric/ingress-target.json` 贴进 Fabric 登记这个入口目标。要在装机之前先看这一段：`python3 install/mkfabric.py ingress-target --spec <INGRESS_SPEC> --out <文件>`。
 
@@ -562,6 +562,31 @@ install.sh <site.env> certs                     # 再看一眼
 
 2026-12-03 第一次对着生产跑（所有者对这几次写点了头）：`create` 两次（一个保留给检查当第二个调用方，一个用来测吊销），`revoke` 一次。`--admin-url` 是 login-consent 的根地址；写成带 `/admin/api` 的，脚本现在会说地址不对，不再说租户不存在。吊销之后，已经签发的令牌在网关上还被接受到它过期后约 60 秒（网关离线验令牌），按现在 600 秒的有效期最长约 11 分钟（[ADR-0029](../../docs/adr/ADR-0029.md)）。
 
+## 客户文档站
+
+[ADR-0042](../../docs/adr/ADR-0042.md) 决定 11。一个静态网页，写明怎么取令牌、每个接口的参数与应答、限额和报错。里面没有密钥，没有哪个客户的名字，也没有只对某个客户的限额。要一个自己的域名，和一个决定：公开，还是要口令才能看。
+
+1. 控制台「调用方」页「接入客户…」：勾上应用，填对外的地址和令牌端点，选上各应用的接口文档（OpenAPI 3，JSON），点「下载文档站网页」，得到 `index.html`。页面提醒说明里有内部地址的，先让应用团队改掉再生成。发出去之前自己通读一遍：接口的说明是照应用的文档写的。
+2. 域名解析到宿主机，照「五、入口」的办法取证书，把 `nginx-site.docs.example.https` 放进站点，换掉里面的 `docs.example`。
+3. 口令文件（决定公开就删掉站点里 `auth_basic` 的两行，跳过这一步）。口令从提示里输入，不写进命令行：
+
+   ```bash
+   umask 027; printf '%s:%s\n' <用户名> "$(openssl passwd -6)" > /etc/nginx/idp-gateway-docs.htpasswd
+   chgrp www-data /etc/nginx/idp-gateway-docs.htpasswd
+   ```
+
+4. 放上去，`nginx -t` 通过再重载：
+
+   ```bash
+   install -d -m 0755 /var/www/idp-gateway-docs
+   install -m 0644 index.html /var/www/idp-gateway-docs/index.html.new && mv /var/www/idp-gateway-docs/index.html.new /var/www/idp-gateway-docs/index.html
+   nginx -t && systemctl reload nginx
+   ```
+
+**以后更新**：接口、共用的限额或应用的文档变了，重做第 1 步和第 4 步的前两行，不用重载。它不会自己更新：页首写着哪一天生成的。
+
+**退回**：去掉站点文件，`nginx -t && systemctl reload nginx`。网关和控制台不受影响。
+
 ## 运维控制台
 
 设计在 [ADR-0031](../../docs/adr/ADR-0031.md)。控制台管运行，不管定义：看每个池是否健康、查请求、立即封禁一个调用方、调限额。入口是 `https://gw.idp.xyz/ops/`，与出站网关同一个来源。**它在开发机上用本机的 Gatekeeper 整套走通过（见 ADR 的「做出来了」，工作包 7）；宿主机上 2026-12-03 装了，页面按 [ADR-0032](../../docs/adr/ADR-0032.md) 重做过。** 它不是验收通过。
@@ -582,7 +607,7 @@ install.sh <site.env> certs                     # 再看一眼
 
 `$OPS_ROOT`（缺省 `/opt/idp-gateway/ops`）下：`bin/`、`ui/`（root）；`etc/roles.json`、`etc/pools.json`、可选的 `etc/callers.json`（root 写、控制台组可读，`0640 root:idp-ops-console`）；`ca/`（运维控制台客户端 CA：`ca.crt` 0644，`ca.key` 0600 只有 root 读，`ops-console.crt`）；`console/`（`0700`，控制台账号：客户端证书 `client.crt` 与私钥 `client.key`（`0600`），`console-audit.jsonl` `0600`）；`logs/`（`2750 idp-ops-logd:idp-ops-console`，setgid：logd 建的池目录和天文件继承控制台的组，天文件 `0640`）；`login/`（`0700` root：`.env` 没有密钥，`secrets.env` `0600` 有客户端密钥和 cookie 密钥）；`units/`（生成的单元，只生成，不装进 `/etc/systemd/system`）。
 
-**`gateway-logd` 的流量计数（ADR-0032 工作包 3）。** 除了按天的日志文件，新的 `gateway-logd` 还在同一个日志目录（`logs/`）里写三样东西，都由它自己写、控制台只读：`<池>/<日期>.stats.jsonl`（每分钟一格：按后端的请求数、五类、被拦下的原因、网关 5xx、延迟直方图，和每小时的调用方表）、`_logd/alive.json`（存活标记，每 5 秒写一次，带每个池最后一行是什么时候收到的）、`_logd/pending.json`（最近 6 分钟还没定下来的数，每 30 秒重算一次）。它们与天文件同保留期、同算进 `LOG_MAX_SIZE`，权限同天文件（`--file-mode`、`--dir-mode`，`_logd/` 目录建出来时继承 `logs/` 的组）；缺了或写坏了，`gateway-logd` 起来时在后台从天文件重建，不挡收日志。一分钟结束 6 分钟之后才落盘（拼一条请求的窗口是 5 分钟）。新参数都有缺省值，**已经装着的单元不用改**就能用新的二进制：`--alive-every 5s`、`--stats-every 30s`、`--settle-lag 6m`、`--max-callers 200`（每个池每小时的调用方表留多少个，其余并进「其它」）；`gateway-logd --help` 有说明。存活标记超过 2 分钟没动，控制台的总览报「日志收集没在跑」（控制台的 `--log-stale-after`，缺省 2m）；没有标记文件（旧的 `gateway-logd`）同样会报，升级 `gateway-logd` 就好。重启时 UDP 收不到的那一段没有记录，计数里那几分钟显示为「没有数据」，不是 0。装到宿主机是单独的一步，这里没有动单元与脚本。
+**`gateway-logd` 的流量计数（ADR-0032 工作包 3）。** 除了按天的日志文件，新的 `gateway-logd` 还在同一个日志目录（`logs/`）里写三样东西，都由它自己写、控制台只读：`<池>/<日期>.stats.jsonl`（每分钟一格：按后端的请求数、五类、被拦下的原因、网关 5xx、延迟直方图，和每小时的调用方表、按路由的表（ADR-0042））、`_logd/alive.json`（存活标记，每 5 秒写一次，带每个池最后一行是什么时候收到的）、`_logd/pending.json`（最近 6 分钟还没定下来的数，每 30 秒重算一次）。它们与天文件同保留期、同算进 `LOG_MAX_SIZE`，权限同天文件（`--file-mode`、`--dir-mode`，`_logd/` 目录建出来时继承 `logs/` 的组）；缺了或写坏了，`gateway-logd` 起来时在后台从天文件重建，不挡收日志。一分钟结束 6 分钟之后才落盘（拼一条请求的窗口是 5 分钟）。新参数都有缺省值，**已经装着的单元不用改**就能用新的二进制：`--alive-every 5s`、`--stats-every 30s`、`--settle-lag 6m`、`--max-callers 200`（每个池每小时的调用方表留多少个，其余并进「其它」；按路由的表留 2000 条，没有参数）；`gateway-logd --help` 有说明。存活标记超过 2 分钟没动，控制台的总览报「日志收集没在跑」（控制台的 `--log-stale-after`，缺省 2m）；没有标记文件（旧的 `gateway-logd`）同样会报，升级 `gateway-logd` 就好。重启时 UDP 收不到的那一段没有记录，计数里那几分钟显示为「没有数据」，不是 0。装到宿主机是单独的一步，这里没有动单元与脚本。
 
 池清单由各池的 `site.env` 生成（看守的指标地址、限流服务管理口或 gateway-authz 操作员口的端口、各池 CA 的公开证书、日志里的池名；ADR-0032 起还有看守操作员口 `keeper_ops`（`KEEPER_OPS_PORT`）与 Fabric 状态口 `fabric_status`（`FABRIC_OPS_PORT`、`FABRIC_SERVER_NAME`），写了才有）。池清单只在控制台启动时读，改了要重启控制台。
 
@@ -1318,6 +1343,20 @@ SWAP_CALLER_CHECK='<带令牌调一次、成功才退出 0 的命令>' ./swap-po
 **同一天中午换成 `95e7b85`**（V1.3，所有者同意后做的），程序和页面都变了，照第 1 至 4 步做，脚本里仍有验不过就自动换回，没有用到。从重启到新的应答约 1 秒。前后比过，变的只有控制台的程序、页面和它的启动时间；名单没有动，所以退回 `2ec8d51` 不用先改名单。登录后的页面由所有者看。
 
 **同一天傍晚换成 `ca8b78f`**（ADR-0036 的页面问题、ADR-0041 的页面，所有者同意后做的），同样的做法，没有用到自动换回，从重启到新的应答约 1 秒。这一版的提交还改了池用的程序，所以只取了控制台的那一份：新控制台不写 `--attention-file` 时参数和单元都与以前相同，读旧版 `gateway-logd` 的记录只是没有请求编号，入口池的看守是旧版时「接入客户」页只写着为什么没有表单。`gateway-alert` 也放进了 `ops/bin/`，没有账号、单元和收信地址，没有起；开它要照「告警发到企业微信」跑一遍 `ops`。前后比过，变的只有控制台的程序、页面、多出来的 `gateway-alert` 和控制台的启动时间；三个池的文件和容器没有差别。登录后的页面由所有者看。
+
+### 换上按接口统计的这一版（ADR-0042）
+
+`gateway-logd` 和控制台两个都换。池、网关、看守和各池的 `site.env` 不用动，请求不受影响。
+
+1. 换之前备份 `$OPS_ROOT`（`ops/bin`、`ops/ui`、`ops/units`、`ops/etc`、`ops/console`；备份 `0600`），记下在用的 `gateway-logd`、`gateway-console` 的校验和。
+2. 先在副本上空跑一遍 `ops`（`OPS_ROOT` 指过去），比生成的单元、池清单和名单：应该一字不差。再跑真的 `install.sh <ops.env> ops`。
+3. `systemctl restart idp-gateway-ops-logd`，约 1 秒没有请求记录。日志里每个池每一天出现一行 `written before requests were counted per route; rebuilding the day from the log`：它在后台从日志补以前的小时，不挡收日志。
+4. `systemctl restart idp-gateway-ops-console`，约 1 秒。
+5. 验：两个服务 `active`，登录后「接口」页有数；刚换完时页上可能写着「有几个小时只记了总数」，补完就没有了。请求页按一个接口查出来的条数，与接口页同一段时间的一致。
+
+**先后。** 先 logd 后控制台；反过来也不出错，只是接口页先写明没有按接口的数。入口池的看守不用一起换：看守还是旧的时候，「接入客户」页读不出网关转哪些请求头，会当场说明；下次给入口池换包时一起换。**退回**：两个程序换回备份、各重启一次；旧的 `gateway-logd` 不认得按路由的那几项，会照样读完，之后写的小时没有它们。
+
+**入口池也能有 Fabric 的状态口了。** 装了这一版之后，接了 Fabric 的入口池可以在 `site.env` 写 `FABRIC_OPS_PORT`（要先有 `OPS_CA_FILE`）：`layout`、`fabric`，换 `<POOL_NAME>-fabric.service` 的单元并重启它，再跑 `ops`、重启控制台。**在这之前不要写**：以前的 `mkops.py` 会停在这一步，以前的控制台读到这样的池清单起不来。所以要退回旧控制台，先把这一行去掉、重跑旧包的 `ops`。
 
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 

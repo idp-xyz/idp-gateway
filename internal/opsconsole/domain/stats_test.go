@@ -332,3 +332,59 @@ func TestCallerTrendAddsUpAndStaysShortOverSevenDays(t *testing.T) {
 		}
 	}
 }
+
+func TestRoutesAddUpAndSayWhatIsNotKnown(t *testing.T) {
+	now := s0.Add(5 * time.Hour)
+	hist := func(bucket int, n int64) []int64 { h := make([]int64, len(statsEdges)+1); h[bucket] = n; return h }
+	ps := PoolStats{Pool: Pool{Name: "p", LogRoot: "/l"},
+		Minutes: []MinuteCell{cell(s0.Add(time.Hour), true, 60000)}, // 第二个小时听着，没有请求
+		Hours: []HourCell{
+			{Hour: s0, Settled: true, Routes: []RouteCell{
+				{Route: "orders-get", Backend: "orders", N: 10, Classes: [5]int64{6, 1, 2, 1, 0}, E5xx: 2, Hist: hist(5, 8)},
+				{Route: "", N: 4, Classes: [5]int64{0, 0, 0, 0, 4}}}},
+			// 第三个小时是旧版本写的；第四个小时有并进「其它」的，后端也换了
+			{Hour: s0.Add(2 * time.Hour), Settled: true, Callers: []CallerCell{{ID: "x", N: 9}}, RoutesUnknown: true},
+			{Hour: s0.Add(3 * time.Hour), Routes: []RouteCell{{Route: "orders-get", Backend: "orders-v2", N: 5, Classes: [5]int64{5}, Hist: hist(5, 5)}},
+				RoutesOther: &RouteCell{N: 3, Classes: [5]int64{1, 2}, E5xx: 0}, RoutesMerged: 2},
+		}}
+	q := StatsQuery{Since: s0, Until: s0.Add(4 * time.Hour), Callers: 10}
+	if r := BuildStats(q, now, statsEdges, AliveStaleAfter, []PoolStats{ps}); r.Routes != nil {
+		t.Fatalf("not asked for, yet given: %+v", r.Routes)
+	}
+	q.Routes = true
+	b := BuildStats(q, now, statsEdges, AliveStaleAfter, []PoolStats{ps}).Routes
+	if len(b.Items) != 2 || b.UnknownHours != 1 || !b.Changing || b.Truncated || b.TrendStepSeconds != 3600 {
+		t.Fatalf("%+v", b)
+	}
+	o, none := b.Items[0], b.Items[1]
+	if *o.Route != "orders-get" || *o.Backend != "orders-v2" || o.Requests != 15 || o.Forwarded != 13 || o.UpstreamErrors != 2 || o.Unauthenticated != 1 || o.Gateway5xx != 2 ||
+		o.Outcome != (Outcome{Passed: 13, Denied: 2}) || o.P50 == nil || *o.P50 <= 20 || *o.P95 > 50 {
+		t.Errorf("%+v", o)
+	}
+	if none.Route != nil || none.Backend != nil || none.Requests != 4 || none.Outcome != (Outcome{Unrouted: 4}) || none.P95 != nil {
+		t.Errorf("%+v", none)
+	}
+	if b.Other == nil || *b.Other != (RoutesOther{Requests: 3, Denied: 2, MergedRoutes: 2}) {
+		t.Errorf("%+v", b.Other)
+	}
+	show := func(v []*int64) (out []int64) {
+		for _, p := range v {
+			if p == nil {
+				out = append(out, -1)
+			} else {
+				out = append(out, *p)
+			}
+		}
+		return out
+	}
+	// -1 是不知道：旧版本写的那一小时；并进「其它」的那一小时里没有它
+	if g := show(o.Trend.Requests); !slices.Equal(g, []int64{10, 0, -1, 5}) {
+		t.Errorf("orders-get %v", g)
+	}
+	if g := show(o.Trend.Denied); !slices.Equal(g, []int64{2, 0, -1, 0}) {
+		t.Errorf("orders-get denied %v", g)
+	}
+	if g := show(none.Trend.Requests); !slices.Equal(g, []int64{4, 0, -1, -1}) {
+		t.Errorf("no route %v", g)
+	}
+}

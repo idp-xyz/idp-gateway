@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
 export type Scenario =
-  | "normal" | "viewer" | "empty" | "quiet" | "lull" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "backendErrors" | "keeperStale" | "scanLimit" | "missingDay" | "noLogs" | "requestsDown" | "statsGap" | "statsDown" | "statsNone" | "historyDown" | "fabricIdle" | "fabricDown" | "historyMismatch" | "noHistoryPort" | "keeperOld" | "callersNone" | "callersStale" | "callersUnreadable" | "callersOld" | "usageDown" | "usageIdle" | "rollbackOff" | "losesRecords" | "revealAuditDown" | "poolBodiesOff" | "many";
+  | "normal" | "viewer" | "empty" | "quiet" | "lull" | "poolDown" | "poolDownFresh" | "limiterDown" | "backendDown" | "expired" | "denied" | "slow" | "noEnv" | "evilEnv" | "allAttention" | "backendErrors" | "keeperStale" | "scanLimit" | "missingDay" | "noLogs" | "requestsDown" | "statsGap" | "statsDown" | "statsNone" | "historyDown" | "fabricIdle" | "fabricDown" | "historyMismatch" | "noHistoryPort" | "keeperOld" | "callersNone" | "callersStale" | "callersUnreadable" | "callersOld" | "usageDown" | "usageIdle" | "rollbackOff" | "losesRecords" | "revealAuditDown" | "poolBodiesOff" | "many" | "routesPartial" | "fabricIngress";
 
 // 每一页、每个标签、规则表单页都是一个「视图」：通用的断言（pages.spec、tables.spec、viewer.spec）对每个视图跑一遍。
 // nav 是导航里应该是当前页的那一项；user 为真表示它在用户那一块里（谁能用控制台），不在 nav 里。
@@ -12,6 +12,7 @@ export const PAGES = [
   { id: "overview", hash: "/overview", title: "总览", nav: "总览" },
   { id: "requests", hash: "/requests", title: "请求", nav: "请求" },
   { id: "callers", hash: "/callers?pool=ingress", title: "调用方", nav: "调用方" },
+  { id: "routes", hash: "/routes?pool=ingress", title: "接口", nav: "接口" },
   { id: "onboard", hash: "/callers/onboard?pool=ingress", title: "接入客户", nav: "调用方" },
   { id: "pool", hash: "/pool?pool=ingress", title: "池的状态", nav: "池" },
   { id: "limits-blocks", hash: "/limits?pool=ingress&tab=blocks", title: "限流与封禁", nav: "限流与封禁" },
@@ -68,6 +69,8 @@ export async function requireStylesheet(page: Page) {
     return { links: links.length, applied: links.filter((l) => rules(l) > 0).length };
   });
   if (state.links > 0 && state.applied === state.links) return;
+  // 给客户的网页版说明是一个文件，样式写在里面（控制台自己的页面没有 <style>，CSP 也不许）
+  if (state.links === 0 && (await page.evaluate(() => Array.from(document.querySelectorAll("style")).some((x) => (x.sheet?.cssRules.length ?? 0) > 0)))) return;
   const seen = (assetOutcomes.get(page) ?? []).filter((o) => o.includes(".css"));
   throw new Error(`the page's stylesheet did not load: ${state.links === 0 ? "no stylesheet link in the document" : `${state.applied} of ${state.links} stylesheets have rules`}; requests seen: ${seen.length ? seen.join(", ") : "none for a .css file"}`);
 }
@@ -154,6 +157,9 @@ export async function prepare(page: Page, id: PageId) {
       break;
     case "callers":
       await expect(page.locator("table.callers, p.empty, [role=alert]").first()).toBeVisible();
+      break;
+    case "routes":
+      await expect(page.locator("table.by-route, p.empty, [role=alert], .notice").first()).toBeVisible();
       break;
     case "pool":
       await expect(page.getByRole("heading", { name: "逐项检查" })).toBeVisible();

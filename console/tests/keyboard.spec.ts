@@ -91,7 +91,7 @@ test("blocks: add a block with the keyboard only (an expiry preset by arrow keys
   const s = await start(page, context, "normal");
   await visit(s, "/limits?pool=ingress&tab=blocks");
   await waitContent(page, "limits-blocks");
-  await tabTo(page, page.getByLabel("调用方的 id"));
+  await tabTo(page, page.getByLabel("哪个调用方"));
   await page.keyboard.type("kbd-caller");
   // 到期预设：走到「不自动解封」这一组，方向键换成 7 天
   await tabTo(page, page.getByRole("radio", { name: "不自动解封" }));
@@ -131,7 +131,7 @@ test("dialogs: Esc closes them and focus goes back to the button that opened the
   await expect(page.getByRole("dialog")).toBeHidden();
   await expect(unblock).toBeFocused();
   // 新增封禁的确认框
-  await page.getByLabel("调用方的 id").fill("esc-caller");
+  await page.getByLabel("哪个调用方").fill("esc-caller");
   await page.getByLabel(REASON).fill("esc");
   const add = page.getByRole("button", { name: "封禁…" });
   await add.focus();
@@ -173,8 +173,11 @@ test("rules: add a rule with the keyboard only", async ({ page, context }) => {
   await page.keyboard.press("Enter");
   const form = page.getByRole("form", { name: "添加规则" });
   await expect(form).toBeVisible();
-  await tabTo(page, form.getByLabel("每几秒"));
-  await page.keyboard.type("60");
+  // 缺省就是「每分钟」；方向键换单位，换过去再换回来
+  await tabTo(page, form.getByRole("radio", { name: "每分钟" }));
+  await page.keyboard.press("ArrowRight");
+  await expect(form.getByRole("radio", { name: "每小时" })).toBeChecked();
+  await page.keyboard.press("ArrowLeft");
   await tabTo(page, form.getByLabel("最多几次"));
   await page.keyboard.type("50");
   await tabTo(page, form.getByRole("checkbox", { name: /每个调用方/ }));

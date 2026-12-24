@@ -48,6 +48,9 @@ export function matchesQ(row, q) {
   return linesOf(row).some((e) => ["subject", "tenant", "path", "backend", "decision_id", "request_id", "account", "operation_id", "refused_by"].some((k) => has(e[k])));
 }
 
+// 匹配到的路由，写成发布里的名字（internal/gatewaylogs/domain/stats.go 的 RouteOf）：网关行的算数，前面的 default/ 去掉；没有就看判定行。
+export const routeOf = (row) => (row.gateway?.route ? row.gateway.route.replace(/^default\//, "") : (decisionsOf(row).find((d) => d.route)?.route ?? ""));
+
 const rowStatus = (row) => (row.gateway ? row.gateway.status : decisionsOf(row).at(-1)?.status) ?? 0;
 
 // 每一行加上后端算好的几项（与 openapi.yaml 的 RequestRow 一致）。
@@ -83,6 +86,9 @@ export function search(rows, params, scenario, fingerprintBase) {
   const q = get("q").trim();
   if (Buffer.byteLength(q) > MAX_Q) return bad("bad query: q is longer than 128 bytes");
   if (get("status") !== "" && !(Number(get("status")) >= 100 && Number(get("status")) <= 599)) return bad("status");
+  if (get("no_route") && !["true", "false"].includes(get("no_route"))) return bad("no_route must be true or false");
+  const noRoute = get("no_route") === "true";
+  if (noRoute && get("route")) return bad("bad query: route and no_route exclude each other");
   // 情形 noLogs：范围里每一天都没有日志文件，一行也没有（日志收集整段时间都停了）。
   if (scenario === "noLogs") {
     const since = Date.parse(get("since"));
@@ -93,7 +99,7 @@ export function search(rows, params, scenario, fingerprintBase) {
     }
     return { status: 200, body: { requests: [], truncated: false, missing_days: days, scan_limit_reached: false, scanned_lines: 0 } };
   }
-  const fingerprint = [fingerprintBase, get("subject"), get("backend"), get("decision_id"), get("status"), cls, q.toLowerCase()].join("\u0000");
+  const fingerprint = [fingerprintBase, get("subject"), get("backend"), get("decision_id"), get("status"), cls, q.toLowerCase(), get("route"), noRoute].join("\u0000");
   let start = 0;
   if (get("cursor")) {
     let c;
@@ -112,6 +118,8 @@ export function search(rows, params, scenario, fingerprintBase) {
     if (get("decision_id") && !linesOf(row).some((e) => e.decision_id === get("decision_id"))) return false;
     if (get("status") && String(rowStatus(row)) !== get("status")) return false;
     if (cls && row.class !== cls) return false;
+    if (get("route") && routeOf(row) !== get("route")) return false;
+    if (noRoute && routeOf(row) !== "") return false;
     return q === "" || matchesQ(row, q);
   };
   // 情形 scanLimit：带条件的查询每次只读 4 行（真的后端是 50 万行），读到就停下并给游标。

@@ -86,5 +86,7 @@ export function many(fixtures) {
   return out;
 }
 
+// 在用的那一版的 80 条路由里，最后 20 条没人调用
+export const MANY_ROUTES = Array.from({ length: 60 }, (_, i) => [`route-${pad(i)}`, 1 / (i + 1), BACKENDS[i % 4]]);
 // 入口池的 80 个调用方：只列出请求最多的 50 个，其余写「没有列出」
 export const MANY_CALLERS = Array.from({ length: 80 }, (_, i) => `caller-${pad(i)}`);

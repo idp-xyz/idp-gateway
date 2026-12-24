@@ -178,6 +178,9 @@ export type RequestQuery = {
   backend?: string;
   status?: number;
   decision_id?: string;
+  // 发布里那条路由的名字（精确）；no_route 是没有匹配到路由的。两个不能一起给
+  route?: string;
+  no_route?: "true";
   class?: RequestClass;
   q?: string;
   page_size?: number;
@@ -242,6 +245,8 @@ export type StatsReport = {
     // 走势一格多久；没有要走势时是 null。
     trend_step_seconds: number | null;
   };
+  // 只在查询要了 routes 时有
+  routes?: RoutesBlock;
   pools: {
     name: string;
     kind: "egress" | "ingress";
@@ -258,8 +263,36 @@ export type StatsReport = {
   }[];
   collection: { alive: boolean; alive_at: string | null; started_at: string | null; age_seconds: number | null; stale_after_seconds: number };
 };
-// caller_trend：每个调用方再给一条走势。只有调用方页要。
-export type StatsQuery = { pool?: string; since?: string; until?: string; callers?: number; caller_trend?: "true" };
+// 各条路由的计数。只有来过请求的在里面；route 是发布里那条路由的名字，null 是没有匹配到路由的。
+export type RouteStat = {
+  pool: string;
+  route: string | null;
+  backend: string | null;
+  requests: number;
+  forwarded: number;
+  outcome: StatsOutcome;
+  // outcome.denied 里令牌没过的那一部分
+  unauthenticated: number;
+  upstream_errors: number;
+  gateway_5xx: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  p95_capped: boolean;
+  trend: CallerTrend;
+};
+export type RoutesBlock = {
+  from: string;
+  to: string;
+  items: RouteStat[];
+  other: { requests: number; denied: number; gateway_5xx: number; merged_routes: number } | null;
+  truncated: boolean;
+  changing: boolean;
+  // 有请求、但当时还没有按路由数的整小时数
+  unknown_hours: number;
+  trend_step_seconds: number;
+};
+// caller_trend：每个调用方再给一条走势，只有调用方页要。routes：各条路由的计数，只有接口页要。
+export type StatsQuery = { pool?: string; since?: string; until?: string; callers?: number; caller_trend?: "true"; routes?: "true" };
 
 export type Block = {
   id: string;
@@ -552,7 +585,7 @@ export type PoolReleases = {
 export type PathMatch = "exact" | "prefix" | "template" | "regex" | "";
 export type SnapshotRoute = { name: string; method: string; path_match: PathMatch; path: string; backend: string; timeout: string; app?: string };
 /** 一个入口应用对调用方的要求（ADR-0041） */
-export type SnapshotApp = { app: string; hostname: string; issuer: string; audiences: string[]; json_errors: boolean };
+export type SnapshotApp = { app: string; hostname: string; issuer: string; audiences: string[]; json_errors: boolean; /** 转给应用的请求头，小写；没有这一项是守护程序旧或读不出 */ forwarded_headers?: string[] };
 export type ReleaseRoutes = { pool: string; release: number; snapshot: string; routes: SnapshotRoute[]; apps?: SnapshotApp[] };
 
 export type RouteField = "method" | "path" | "backend" | "timeout";

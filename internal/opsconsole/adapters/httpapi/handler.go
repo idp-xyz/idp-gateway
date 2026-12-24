@@ -251,6 +251,12 @@ func (h *handler) requests(w http.ResponseWriter, r *http.Request, _ application
 	}
 	query.Subject, query.Backend, query.DecisionID = q.Get("subject"), q.Get("backend"), q.Get("decision_id")
 	query.Class, query.Q, query.Cursor = q.Get("class"), q.Get("q"), q.Get("cursor")
+	query.Route = q.Get("route")
+	var ok bool
+	if query.NoRoute, ok = flag(q.Get("no_route")); !ok {
+		h.fail(w, badRequest("no_route must be true or false"))
+		return
+	}
 	if q.Get("pool") == "" {
 		h.fail(w, badRequest("pool is required"))
 		return
@@ -289,6 +295,11 @@ func (h *handler) requestDetail(w http.ResponseWriter, r *http.Request, who appl
 	writeJSON(w, http.StatusOK, result)
 }
 
+// flag 读一个是非参数：没给是假；只认 true 与 false。
+func flag(raw string) (value, ok bool) {
+	return raw == "true", raw == "" || raw == "true" || raw == "false"
+}
+
 // stats 是流量数字（ADR-0032 工作包 3）：读 gateway-logd 落盘的计数文件，不扫日志。
 func (h *handler) stats(w http.ResponseWriter, r *http.Request, _ application.Principal) {
 	q := r.URL.Query()
@@ -308,12 +319,13 @@ func (h *handler) stats(w http.ResponseWriter, r *http.Request, _ application.Pr
 			return
 		}
 	}
-	switch q.Get("caller_trend") {
-	case "", "false":
-	case "true":
-		query.CallerTrend = true
-	default:
+	var ok bool
+	if query.CallerTrend, ok = flag(q.Get("caller_trend")); !ok {
 		h.fail(w, badRequest("caller_trend must be true or false"))
+		return
+	}
+	if query.Routes, ok = flag(q.Get("routes")); !ok {
+		h.fail(w, badRequest("routes must be true or false"))
 		return
 	}
 	query.Pool = q.Get("pool")

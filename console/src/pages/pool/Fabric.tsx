@@ -1,5 +1,5 @@
-// 池页的 Fabric 一块（只有出站池显示；ADR-0032 决策 10、工作包 5 的页面）。三种分开：
-// 「由 Fabric 发布：已连接」、「没有配（这个池由人用命令发布）」、「读不到 Fabric 状态」；配了但还没收到过发布意图，另说一句。
+// 池页的 Fabric 一块（ADR-0032 决策 10、工作包 5 的页面；入口池见 ADR-0039、ADR-0042）。三种分开：
+// 「由 Fabric 发布：已连接」、「没有配」（多半由人用命令发布；接了 Fabric 而装机配置里没写状态端口的也是这样，所以不说「没有接上 Fabric」）、「读不到 Fabric 状态」；配了但还没收到过发布意图，另说一句。
 import { useEffect, useState } from "react";
 import { getFabricStatus, isNotConfigured, type Failure, type FabricStatus, type PoolOverview } from "../../api";
 import { DataTable, columnsOf } from "../../table/DataTable";
@@ -42,7 +42,7 @@ export function FabricPanel({ pool, params, rev }: { pool: PoolOverview; params:
     case "none":
       body = (
         <p className="panel-note" data-fabric="none">
-          <Badge tone="unknown">没有配</Badge> 这个池由人用命令发布，没有接上 Fabric。
+          <Badge tone="unknown">没有配</Badge> 控制台没有接上这个池的 Fabric 状态。由人用命令发布的池不用管；接了 Fabric 的池，在装机配置里给它写上状态端口（FABRIC_OPS_PORT），这里就有了。
         </p>
       );
       break;
@@ -54,7 +54,7 @@ export function FabricPanel({ pool, params, rev }: { pool: PoolOverview; params:
       );
       break;
     case "ok":
-      body = <FabricBody status={state.data} params={params} />;
+      body = <FabricBody status={state.data} kind={pool.kind} params={params} />;
       break;
   }
   return (
@@ -76,14 +76,17 @@ const COLUMNS = col.columns([
   col.accessor("operation_id", { id: "operation", header: "操作", meta: { fold: true }, cell: ({ row }) => <Trunc value={row.original.operation_id} size="lg" /> }),
 ]);
 
-function FabricBody({ status, params }: { status: FabricStatus; params: URLSearchParams }) {
+function FabricBody({ status, kind, params }: { status: FabricStatus; kind: PoolOverview["kind"]; params: URLSearchParams }) {
   const table = useTableState({ page: "pool", params, sorts: SORTS, by: "", prefix: "fabric_" });
   const last = status.last_intent;
   return (
     <>
       <div className="panel-note" data-fabric="connected">
         <p>
-          <Badge tone="ok">已连接</Badge> 这个池由 Fabric 发布（目标 <span className="mono">{status.target_id}</span>）。
+          <Badge tone="ok">已连接</Badge>{" "}
+          {/* 入口池可以只交出一部分应用；目标是每次发布自己说的，状态口上没有 */}
+          {kind === "ingress" ? "交给 Fabric 的应用由它发布，没交的那些路由还是手写的。" : "这个池由 Fabric 发布"}
+          {status.target_id ? <>（目标 <span className="mono">{status.target_id}</span>）</> : null}{kind === "ingress" ? "" : "。"}
         </p>
         {last ? (
           <p data-fabric="last">

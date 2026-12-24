@@ -13,10 +13,11 @@
 //   empty          听着，但一个请求也没有：全是 0，调用方空
 //   lull           三个池都正常，最近 3 小时一个请求也没有，再往前照 normal（用得不多的环境平常就是这样）
 //   many           照 normal，但入口池有 80 个调用方（只列出 50 个）
+//   routesPartial  照 normal，但 12 小时之前的那些小时没有按路由数过（旧版本的 gateway-logd 写的）：unknown_hours 大于 0
 //   backendErrors  最近 15 分钟 ingress 的 items 有四成出错，别的照常；总览里的那一项由 backendErrorItems 照后端的规则从同一批格子算出来
 // 数字是造的，不是任何环境的数。
 
-import { MANY_CALLERS } from "./many.mjs";
+import { MANY_CALLERS, MANY_ROUTES } from "./many.mjs";
 
 export const EDGES = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
 export const CLASSES = ["ok", "blocked", "upstream_error", "unauthenticated", "other"];
@@ -38,6 +39,40 @@ const POOLS = {
   sfintl: { kind: "egress", rate: 6, backends: [["sfintl", 1]], reasons: [["ACCOUNT_REVOKED", 1]], callers: ["acct-sf-01", "acct-sf-02"] },
 };
 export const POOL_KINDS = Object.fromEntries(Object.entries(POOLS).map(([k, v]) => [k, v.kind]));
+
+// 每个后端的请求分到哪几条路由：[名字, 份额, 发布里的后端]。名字照 fixtures.json 里在用的那一条发布；另有一条现在的发布里没有的（shipments-old-get）、
+// 一条只有准入检查记录、说不出方法的（public-shipments-get，发布里是 …-get 和 …-head），和一条测试用的后端的（ping）。没列的几条就是没人调用。
+const ROUTES = {
+  orders: [["orders-collection-get", 0.5], ["orders-item-get", 0.25], ["orders-collection-post", 0.15], ["orders-item-items-get", 0.1]],
+  items: [["tracking-get", 0.6, "tracking"], ["tracking-item-get", 0.25, "tracking"], ["labels-create", 0.12, "labels"], ["ping", 0.03, "standin"]],
+  billing: [["public-shipments-get-get", 0.7, "shipment"], ["shipments-old-get", 0.2, "shipment"], ["public-shipments-get", 0.1, "shipment"]],
+  wanbexpress: [["wanbexpress-parcels-create", 0.55], ["wanbexpress-parcels-get", 0.45]],
+  sfintl: [["sfintl-orders-create", 0.7], ["sfintl-orders-get", 0.3]],
+};
+
+// 一个小时里各路由的数：把这个小时每个后端的五类按份额分给它的路由，所以各路由之和恰好等于总数。每条路由有自己的快慢。
+function hourRoutes(minutes, scenario) {
+  const rows = new Map();
+  const sums = new Map();
+  for (const cells of minutes) for (const c of cells) {
+    const s = sums.get(c.backend) ?? { none: c.noBackend, classes: [0, 0, 0, 0, 0] };
+    sums.set(c.backend, s);
+    c.classes.forEach((v, i) => (s.classes[i] += v));
+  }
+  for (const [backend, s] of sums) {
+    const routes = s.none ? [[null, 1]] : scenario === "many" && ROUTES[backend] !== ROUTES.wanbexpress && ROUTES[backend] !== ROUTES.sfintl ? MANY_ROUTES.filter((_, i) => i % 3 === Object.keys(ROUTES).indexOf(backend)) : ROUTES[backend];
+    const by = s.classes.map((v) => split(v, routes.map((r) => r[1])));
+    routes.forEach(([name, , app], i) => {
+      const classes = by.map((x) => x[i]);
+      const n = classes.reduce((a, b) => a + b, 0);
+      if (n === 0) return;
+      const forwarded = s.none ? 0 : classes[0] + classes[2] + classes[4];
+      const slow = 0.5 * (mix("slow", name) - 0.5);
+      rows.set(name, { route: name, backend: s.none ? null : (app ?? backend), n, classes, e5: classes[2], hist: split(forwarded, HIST_WEIGHTS.map((w, k) => w * Math.exp(slow * (k - 5)))) });
+    });
+  }
+  return rows;
+}
 
 // 一个 32 位的混合，给「同一个池同一分钟总是同一个数」。
 function mix(...xs) {
@@ -246,6 +281,8 @@ export function stats(params, scenario, pool, now = Date.now()) {
   if (callersN < 1 || callersN > 50) return bad("bad query: callers must be 1 to 50");
   if (params.get("caller_trend") && !["true", "false"].includes(params.get("caller_trend"))) return bad("caller_trend must be true or false");
   const wantTrend = params.get("caller_trend") === "true";
+  if (params.get("routes") && !["true", "false"].includes(params.get("routes"))) return bad("routes must be true or false");
+  const wantRoutes = params.get("routes") === "true";
   const from = Math.floor(since / MINUTE) * MINUTE;
   const to = Math.ceil(until / MINUTE) * MINUTE;
 
@@ -283,6 +320,7 @@ export function stats(params, scenario, pool, now = Date.now()) {
   let othersAgg = null;
   let changing = false;
   let callersChanging = false;
+  let routesChanging = false;
   let coveredTotal = 0;
   let partialTotal = 0;
   const configured = names.length;
@@ -290,6 +328,9 @@ export function stats(params, scenario, pool, now = Date.now()) {
   const hourTo = Math.floor((to - 1) / HOUR) * HOUR + HOUR;
   const trendStep = (TREND_HOURS.find((h) => Math.ceil((hourTo - hourFrom) / HOUR / h) <= MAX_TREND_POINTS) ?? 24) * HOUR;
   const trendLen = Math.ceil((hourTo - hourFrom) / trendStep);
+  const routeRows = new Map();
+  const routeHours = []; // { name, h, rows }：rows 是 null 的小时没有按路由数过
+  let unknownHours = 0;
   const hourTables = []; // { name, h, table }：走势在调用方选出来之后再填
 
   for (const name of names) {
@@ -334,6 +375,24 @@ export function stats(params, scenario, pool, now = Date.now()) {
       for (let m = h; m < h + HOUR; m += MINUTE) {
         const c = cellOf(name, m);
         if (c) cells.push(c.backends);
+      }
+      if (wantRoutes && cells.length) {
+        if (h + HOUR > settledUntil) routesChanging = true;
+        if (scenario === "routesPartial" && h < now - 12 * HOUR) {
+          unknownHours++;
+        } else {
+          const rows = hourRoutes(cells, scenario);
+          routeHours.push({ name, h, rows });
+          for (const r of rows.values()) {
+            const key = name + "\0" + (r.route ?? "");
+            const sum = routeRows.get(key) ?? { pool: name, route: r.route, backend: r.backend, n: 0, e5: 0, classes: [0, 0, 0, 0, 0], hist: new Array(EDGES.length + 1).fill(0) };
+            routeRows.set(key, sum);
+            sum.n += r.n;
+            sum.e5 += r.e5;
+            r.classes.forEach((v, i) => (sum.classes[i] += v));
+            r.hist.forEach((v, i) => (sum.hist[i] += v));
+          }
+        }
       }
       const t = hourCallers(name, h, cells, scenario);
       if (cells.length) hourTables.push({ name, h, table: t }); // 有分钟格子就是听着的：没有调用方是 0，不是不知道
@@ -423,6 +482,26 @@ export function stats(params, scenario, pool, now = Date.now()) {
         row.trend.gateway_5xx[i] = (row.trend.gateway_5xx[i] ?? 0) + (c?.e5xx ?? 0);
       }
     }
+  const routeItems = [...routeRows.values()]
+    .sort((a, b) => b.n - a.n || (a.pool < b.pool ? -1 : a.pool > b.pool ? 1 : (a.route ?? "") < (b.route ?? "") ? -1 : 1))
+    .map((r) => {
+      const q50 = quantile(r.hist, 0.5);
+      const q95 = quantile(r.hist, 0.95);
+      const line = () => new Array(trendLen).fill(null);
+      const trend = { requests: line(), denied: line(), gateway_5xx: line() };
+      for (const { name, h, rows } of routeHours) {
+        if (name !== r.pool) continue;
+        const c = rows.get(r.route);
+        const i = Math.floor((h - hourFrom) / trendStep);
+        trend.requests[i] = (trend.requests[i] ?? 0) + (c?.n ?? 0);
+        trend.denied[i] = (trend.denied[i] ?? 0) + (c ? c.classes[1] + c.classes[3] : 0);
+        trend.gateway_5xx[i] = (trend.gateway_5xx[i] ?? 0) + (c?.e5 ?? 0);
+      }
+      return {
+        pool: r.pool, route: r.route, backend: r.backend, requests: r.n, forwarded: r.hist.reduce((a, b) => a + b, 0), outcome: outcomeOf({ ...r, backend: r.route }),
+        unauthenticated: r.classes[3], upstream_errors: r.classes[2], gateway_5xx: r.e5, p50_ms: q50 ? round1(q50.ms) : null, p95_ms: q95 ? round1(q95.ms) : null, p95_capped: q95 ? q95.capped : false, trend,
+      };
+    });
   const outcome = backendRows.reduce((a, b) => ({ passed: a.passed + b.outcome.passed, denied: a.denied + b.outcome.denied, unrouted: a.unrouted + b.outcome.unrouted, unchecked: a.unchecked + b.outcome.unchecked }), { passed: 0, denied: 0, unrouted: 0, unchecked: 0 });
   const aliveAt = alive;
   const collectionAlive = aliveAt != null && now - aliveAt <= STALE_AFTER * 1000;
@@ -461,6 +540,9 @@ export function stats(params, scenario, pool, now = Date.now()) {
         changing: callersChanging,
         trend_step_seconds: wantTrend ? trendStep / 1000 : null,
       },
+      ...(wantRoutes
+        ? { routes: { from: iso(hourFrom), to: iso(hourTo), items: routeItems.slice(0, 500), other: null, truncated: routeItems.length > 500, changing: routesChanging, unknown_hours: unknownHours, trend_step_seconds: trendStep / 1000 } }
+        : {}),
       pools: poolInfos,
       collection: {
         alive: collectionAlive,

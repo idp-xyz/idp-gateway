@@ -35,11 +35,11 @@ test("ingress: the real history's routes and a difference, in words, with no int
   await expectClean(s);
 });
 
-test("a pool without a Fabric status port says nothing about Fabric", async ({ page, context }) => {
+test("a pool without a Fabric status port says that its Fabric status is not connected", async ({ page, context }) => {
   const s = await begin(page, context, "viewer");
   await visit(s, "/pool?pool=ingress");
   await waitContent(page, "pool");
-  await expect(page.locator("[data-block=fabric]")).toHaveCount(0);
+  await expect(page.locator("[data-block=fabric] [data-fabric=none]")).toContainText("控制台没有接上这个池的 Fabric 状态。");
   await expect(page.locator("[data-block=history] tbody tr[data-release]")).toHaveCount(2);
 });
 

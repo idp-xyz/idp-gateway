@@ -6,6 +6,7 @@
 // 情形（与 server.mjs 的其余情形并用）：
 //   historyDown   看守读不到历史（503 history_unavailable，控制台把它整理成 502 downstream_error）
 //   fabricIdle    Fabric 的状态口通，但还没有收到过任何发布意图
+//   fabricIngress 入口池也接上了 Fabric（ADR-0039）：状态口通，应答里 target_id 是空串（入口池的目标是每次发布自己说的）
 //   fabricDown    Fabric 的状态口读不到（502 downstream_unreachable）
 //   rollbackOff   看守没有打开回滚的开关：发布列表的 rollback_enabled 为假，POST 回滚答 404 rollback_disabled（其余情形下为真）
 //   losesRecords  网关容器的日志驱动是 local：发布列表的 log_driver 是 local，没有生效过的发布之外、不在用的发布里编号小于 20 的（入口池的 18、19）标 would_lose_records，POST 回滚到它们答 422 would_lose_records
@@ -51,7 +52,7 @@ const downstreamError = (status, downstream) => ({ status: 502, body: { error: "
 
 // 这一条发布里有路由的应用（真的看守从快照里读）；many 情形的应用是现编的，照样子补上
 const appsIn = (routes, known) =>
-  [...new Set(routes.map((r) => r.app))].sort().map((app) => known.find((a) => a.app === app) ?? { app, hostname: `${app}.example`, issuer: "https://gk.idp.test", audiences: [`${app}-api`], json_errors: true });
+  [...new Set(routes.map((r) => r.app))].sort().map((app) => known.find((a) => a.app === app) ?? { app, hostname: `${app}.example`, issuer: "https://gk.idp.test", audiences: [`${app}-api`], json_errors: true, forwarded_headers: ["accept", "content-type", "traceparent"] });
 
 // poolDetail 答 /v1/pools/…。返回 { status, body }。
 export function poolDetail(fixtures, scenario, route, params, shifted) {
@@ -61,7 +62,7 @@ export function poolDetail(fixtures, scenario, route, params, shifted) {
   if (!POOLS.includes(pool)) return { status: 404, body: { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` } };
 
   if (route === "/v1/pools/fabric") {
-    const status = detail.fabric[pool];
+    const status = scenario === "fabricIngress" && pool === "ingress" ? { ...detail.fabric.wanbexpress, pool, target_id: "" } : detail.fabric[pool];
     if (!status) return { status: 200, body: { pool, configured: false } };
     if (scenario === "fabricDown") return { status: 502, body: { error: "downstream_unreachable" } };
     const out = shifted(status);

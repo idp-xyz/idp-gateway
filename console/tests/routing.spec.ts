@@ -13,7 +13,7 @@ test("the navigation has the final order and the roles link sits with the user",
   await visit(s, "/overview");
   await waitContent(page, "overview");
   const nav = page.locator('nav[aria-label="页面"] a');
-  await expect(nav).toHaveText(["总览", "请求", "调用方", "限流与封禁", "池", "修改记录"]);
+  await expect(nav).toHaveText(["总览", "请求", "调用方", "接口", "限流与封禁", "池", "修改记录"]);
   await expect(page.locator(".side-user").getByRole("link", { name: "谁能用控制台" })).toHaveAttribute("href", "#/roles");
 });
 
@@ -42,8 +42,8 @@ test("old bookmarks land on the right page and tab, and the address is rewritten
   await visit(s, "#/blocks?pool=ingress&kind=tenant&value=acme&backend=inventory");
   await settledHeading(page, "限流与封禁");
   await expect(page.getByRole("radio", { name: "租户" })).toBeChecked();
-  await expect(page.getByLabel("租户的 id")).toHaveValue("acme");
-  await expect(page.getByLabel("后端的名字")).toHaveValue("inventory");
+  await expect(page.getByLabel("哪个租户")).toHaveValue("acme");
+  await expect(page.getByLabel("哪个后端")).toHaveValue("inventory");
   // #/limits → 额度规则标签（入口池）
   await visit(s, "#/limits");
   await settledHeading(page, "限流与封禁");
@@ -229,11 +229,11 @@ test("a link to the block form fills it in, and says so when the caller is alrea
   await visit(s, "/limits?pool=ingress&tab=blocks&kind=subject&value=load-test-client");
   await settledHeading(page, "限流与封禁");
   await expect(page.getByRole("tab", { name: "封禁" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByLabel("调用方的 id")).toHaveValue("load-test-client");
+  await expect(page.getByLabel("哪个调用方")).toHaveValue("load-test-client");
   await expect(page.getByRole("radio", { name: "不自动解封" })).toBeChecked();
-  await expect(page.getByRole("alert")).toContainText("调用方 load-test-client 已经封着了");
+  await expect(page.getByRole("alert")).toContainText("调用方 压测脚本 已经封着了");
   await expect(page.getByRole("alert")).toContainText("压测结束后忘记停");
   // 只封一个后端的那条，不算「已经全封了」
-  await page.getByLabel("调用方的 id").fill("b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab");
+  await page.getByLabel("哪个调用方").fill("b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab");
   await expect(page.getByRole("alert")).toHaveCount(0);
 });

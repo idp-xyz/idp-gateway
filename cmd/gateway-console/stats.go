@@ -49,6 +49,10 @@ func callerCell(c logs.CallerAgg) domain.CallerCell {
 	return domain.CallerCell{ID: c.ID, Subject: c.Subject, N: c.N, Denied: c.Denied, E5xx: c.E5xx}
 }
 
+func routeCell(r logs.RouteAgg) domain.RouteCell {
+	return domain.RouteCell{Route: r.Route, Backend: r.Backend, N: r.N, Classes: r.Classes, E5xx: r.Gateway5xx, Hist: r.Hist}
+}
+
 func minuteCell(l logs.StatsLine, settled bool) (domain.MinuteCell, bool) {
 	t, err := time.Parse(logs.MinuteLayout, l.At)
 	if err != nil {
@@ -62,13 +66,20 @@ func hourCell(l logs.StatsLine, settled bool) (domain.HourCell, bool) {
 	if err != nil {
 		return domain.HourCell{}, false
 	}
-	h := domain.HourCell{Hour: t.UTC(), Settled: settled, Merged: l.Merged}
+	h := domain.HourCell{Hour: t.UTC(), Settled: settled, Merged: l.Merged, RoutesMerged: l.RoutesMerged, RoutesUnknown: !l.HasRoutes()}
 	for _, c := range l.Callers {
 		h.Callers = append(h.Callers, callerCell(c))
 	}
 	if l.Other != nil {
 		o := callerCell(*l.Other)
 		h.Other = &o
+	}
+	for _, r := range l.Routes {
+		h.Routes = append(h.Routes, routeCell(r))
+	}
+	if l.RoutesOther != nil {
+		o := routeCell(*l.RoutesOther)
+		h.RoutesOther = &o
 	}
 	return h, true
 }

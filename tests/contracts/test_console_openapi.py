@@ -105,7 +105,7 @@ class ConsoleOpenAPI(unittest.TestCase):
 
     def test_request_lookup_pages_filters_and_searches(self):
         params = {p["name"]: p for p in DOC["paths"]["/v1/requests"]["get"]["parameters"]}
-        for name in ("cursor", "page_size", "class", "q", "limit", "subject", "backend", "status", "decision_id", "since", "until"):
+        for name in ("cursor", "page_size", "class", "q", "limit", "subject", "backend", "route", "no_route", "status", "decision_id", "since", "until"):
             self.assertIn(name, params)
         self.assertEqual(params["page_size"]["schema"]["maximum"], 200)
         self.assertEqual(params["page_size"]["schema"]["default"], 50)
@@ -140,14 +140,15 @@ class ConsoleOpenAPI(unittest.TestCase):
     def test_stats_is_read_only_bounded_and_closed(self):
         self.assertEqual(set(DOC["paths"]["/v1/stats"]), {"get"})
         params = {p["name"]: p for p in DOC["paths"]["/v1/stats"]["get"]["parameters"]}
-        self.assertEqual(set(params), {"pool", "since", "until", "callers", "caller_trend"})
+        self.assertEqual(set(params), {"pool", "since", "until", "callers", "caller_trend", "routes"})
         self.assertFalse(params["pool"].get("required"))
         self.assertEqual(params["callers"]["schema"]["maximum"], 50)
         report = DOC["components"]["schemas"]["StatsReport"]
         self.assertIs(report["additionalProperties"], False)
-        self.assertEqual(set(report["required"]), set(report["properties"]))
+        # routes comes only when asked for (routes=true): the overview reads this path twice a minute
+        self.assertEqual(set(report["required"]), set(report["properties"]) - {"routes"})
         self.assertEqual(report["properties"]["series"]["maxItems"], 120)
-        for name in ("summary", "callers", "collection"):
+        for name in ("summary", "callers", "routes", "collection"):
             self.assertIs(report["properties"][name]["additionalProperties"], False)
         # the five classes of the summary are the five of the request list
         counts = DOC["components"]["schemas"]["StatsCounts"]
@@ -170,6 +171,11 @@ class ConsoleOpenAPI(unittest.TestCase):
         self.assertEqual(fields("CallersBlock"), set(report["properties"]["callers"]["properties"]))
         self.assertEqual(fields("CallerRow"), set(report["properties"]["callers"]["properties"]["items"]["items"]["properties"]))
         self.assertEqual(fields("CallersOther"), set(report["properties"]["callers"]["properties"]["other"]["properties"]))
+        routes = report["properties"]["routes"]["properties"]
+        self.assertEqual(fields("RoutesBlock"), set(routes))
+        self.assertEqual(fields("RouteRow"), set(routes["items"]["items"]["properties"]))
+        self.assertEqual(fields("RoutesOther"), set(routes["other"]["properties"]))
+        self.assertEqual(fields("CallerTrend"), set(routes["items"]["items"]["properties"]["trend"]["properties"]))
         self.assertEqual(fields("CallerTrend"), set(report["properties"]["callers"]["properties"]["items"]["items"]["properties"]["trend"]["properties"]))
         self.assertEqual(fields("Outcome"), set(DOC["components"]["schemas"]["StatsOutcome"]["properties"]))
         self.assertEqual(fields("Collection"), set(report["properties"]["collection"]["properties"]))

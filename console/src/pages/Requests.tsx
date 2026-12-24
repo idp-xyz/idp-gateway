@@ -18,6 +18,7 @@ import { rowRef } from "../lookup";
 import { useActions } from "./limits/actions";
 import { RequestDetail } from "./RequestDetail";
 import { Elsewhere } from "./requests/Elsewhere";
+import { ExportRequests } from "./requests/ExportRequests";
 import { testText } from "../wording";
 
 const MAX_RANGE_MS = 7 * 24 * 3600 * 1000;
@@ -33,12 +34,14 @@ const CLASS_OPTIONS: { id: RequestClass | ""; label: string }[] = [
   { id: "unauthenticated", label: "令牌没过" },
   { id: "other", label: "其它" },
 ];
-// 旧书签里的条件：不并进搜索词（搜索是子串匹配，旧的是精确匹配，并进去会查出别的东西），照旧当参数传给后端，页面上写明并能去掉。
+// 旧书签里的条件，和从接口页带来的那一个接口：不并进搜索词（搜索是子串匹配，这些是精确匹配，并进去会查出别的东西），当参数传给后端，页面上写明并能去掉。
 const LEGACY_FILTERS = [
   ["subject", "调用方"],
   ["backend", "后端"],
   ["decision_id", "准入编号"],
   ["status", "状态码"],
+  ["route", "接口"],
+  ["no_route", "没匹配到路由"],
 ] as const;
 
 type Cond = {
@@ -55,6 +58,8 @@ function condOf(params: URLSearchParams): Cond {
   const size = params.get("page_size") ?? params.get("limit") ?? "";
   const legacy: Record<string, string> = {};
   for (const [k] of LEGACY_FILTERS) if (params.get(k)) legacy[k] = params.get(k) ?? "";
+  // 这两个不能一起问；no_route 只有「是」
+  if (legacy.route || legacy.no_route !== "true") delete legacy.no_route;
   return {
     pool: params.get("pool") ?? "",
     range: readRange(params, TRAFFIC_PRESETS, DEFAULT_RANGE),
@@ -451,7 +456,7 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
                 apply({ legacy: rest });
               }}
             >
-              {label} {cond.legacy[k]}（去掉）
+              {k === "no_route" ? label : `${label} ${cond.legacy[k]}`}（去掉）
             </button>
           ))}
         </div>
@@ -469,6 +474,18 @@ export function Requests({ ctx, params }: { ctx: Ctx; params: URLSearchParams })
               <label className="check">
                 <input type="checkbox" checked={auto} onChange={(e) => { autoOn = e.target.checked; setAuto(autoOn); }} /> 每 30 秒自动刷新
               </label>
+            )}
+            {noLogs || (atEnd && total === 0) ? null : (
+              <ExportRequests
+                key={which}
+                pool={pool}
+                kind={poolKind}
+                nameOf={nameOf}
+                ask={() => {
+                  const win = askOf(cond.range);
+                  return win && { ...filtersOf(cond, pool), since: win.since.toISOString(), until: win.until.toISOString() };
+                }}
+              />
             )}
           </div>
           {page && page.rows.length === 0 && !unfinished && id ? <Elsewhere key={id} id={id} pools={list} /> : null}

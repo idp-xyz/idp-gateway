@@ -128,7 +128,7 @@ function PoolStatus({ pool, params, data, rev, canWrite, sub }: { pool: PoolOver
       </section>
       {expiring ? boxes : null}
       <PoolReleasesPanels key={`releases-${pool.name}`} pool={pool} params={params} rev={rev} canWrite={canWrite} sub={sub} />
-      {pool.kind === "egress" ? <FabricPanel key={`fabric-${pool.name}`} pool={pool} params={params} rev={rev} /> : null}
+      <FabricPanel key={`fabric-${pool.name}`} pool={pool} params={params} rev={rev} />
       {expiring ? null : boxes}
       {pool.keeper_error ? <TechDetails>{pool.keeper_error}</TechDetails> : null}
       <details className="tech">

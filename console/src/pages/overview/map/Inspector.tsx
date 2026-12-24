@@ -238,7 +238,7 @@ function RoutesView({ lane, api }: { lane: Lane; api: BoardApi }) {
   const { pool } = lane;
   const p = pool.name;
   const d = api.detail(p);
-  const mode = rollbackMode(pool, d.releases, d.fabric, api.canWrite);
+  const mode = rollbackMode(d.releases, d.fabric, api.canWrite);
   const [dragging, setDragging] = useState<ReleaseView | null>(null);
   useDragOver(!!dragging, () => setDragging(null));
   const [target, setTarget] = useState<ReleaseView | null>(null);
@@ -262,7 +262,7 @@ function RoutesView({ lane, api }: { lane: Lane; api: BoardApi }) {
   return (
     <>
       <Head where={p} title="路由和发布" />
-      <p>来自现在在用的那一次发布{mode === "fabric" ? "，由 API Fabric 发的。改路由和回滚都在 Fabric 里做。" : "。改路由要重新发布。"}</p>
+      <p>来自现在在用的那一次发布{mode !== "fabric" ? "。改路由要重新发布。" : lane.pool.kind === "ingress" ? "。这个池接上了 API Fabric：交给它的应用，路由在 Fabric 里改；没交的还是手写的。回滚都在 Fabric 里做。" : "，由 API Fabric 发的。改路由和回滚都在 Fabric 里做。"}</p>
       {outcome ? <RollbackOutcomeNotice outcome={outcome} onReload={api.reload} boxRef={box} /> : null}
       <When load={d.releases} what="发布历史" retry={api.reload}>
         {() => (

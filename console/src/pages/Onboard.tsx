@@ -1,11 +1,14 @@
 // 接入客户（#/callers/onboard?pool=…，docs/adr/ADR-0041.md）：填四样，得到在服务器上跑的命令和发给客户的说明，再当场看它接上没有。
 // 应用、受众、签发者、接口都从在用的发布里读。这一页不改任何东西：建客户端要 Gatekeeper 的管理密钥，控制台没有，也不该有。
-import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { getLimits, getPoolReleases, getReleaseRoutes, getRequestPage, type Failure, type LimitTable, type PoolReleases, type ReleaseRoutes, type RequestRow, type SnapshotApp } from "../api";
+import { download } from "../csv";
 import { requestHref } from "../lookup";
 import { markOf, pick } from "../requestwords";
 import { hrefOf } from "../router";
 import { Badge, CopyButton, Field, LoadError, Loading, Notice, PoolScope, Time, usePoolChoice, type Ctx, TestMark } from "../ui";
+import { matchRoutes, naming, readOpenApi, type ApiDoc } from "./onboard/openapi";
+import { handoutPage, sitePage } from "./onboard/page";
 import { audiencesOf, cleanUrl, createCommand, credentialsFile, handout, slugOf, type Draft } from "./onboard/text";
 import { useRead } from "./pool/read";
 
@@ -65,6 +68,7 @@ function Body({ pool, testBackends, routes, apps, limits }: { pool: string; test
   const [tenant, setTenant] = useState("");
   const [picked, setPicked] = useState<string[]>(apps.length === 1 ? [apps[0].app] : []);
   const [kept, setKept] = useState(readKept);
+  const [docs, setDocs] = useState<Record<string, ApiDoc>>({});
   const keep = (patch: Kept) => {
     const next = { ...kept, ...patch };
     setKept(next);
@@ -161,8 +165,34 @@ function Body({ pool, testBackends, routes, apps, limits }: { pool: string; test
       </section>
 
       <section className="panel stack out-note" aria-labelledby="ob-3">
-        <OutHead id="ob-3" title="3　发给客户的说明" lacks={lacks} value={note} from={noteRef} what="说明" file={`${slugOf(name)}-接入说明.txt`} />
+        <OutHead id="ob-3" title="3　发给客户的说明" lacks={lacks} value={note} from={noteRef} what="说明" file={`${slugOf(name)}-接入说明.txt`}>
+          <button type="button" className="btn btn-sm" onClick={() => download(`${slugOf(name)}-接入说明.html`, handoutPage(draft, routes.routes, limits?.rules ?? null, docs), "text/html")}>下载网页版</button>
+        </OutHead>
         <p className="muted">里面没有密钥。密钥走另一条路给，不和这份说明放在一起。</p>
+        {chosen.length ? (
+          <fieldset className="field">
+            <legend className="field-label">应用的接口文档（可以不选）</legend>
+            <span className="hint">选了，网页版就写上每个接口的参数、正文和应答，只写网关放行的。要 OpenAPI 3 的 JSON 文件；只在这个浏览器里读，不上传。</span>
+            {chosen.map((a) => (
+              <DocFile key={a.app} app={a.app} routes={routes} doc={docs[a.app] ?? null} onDoc={(doc) => setDocs(({ [a.app]: _, ...rest }) => (doc ? { ...rest, [a.app]: doc } : rest))} />
+            ))}
+            {chosen.some((a) => docs[a.app] && !a.forwarded_headers) ? <Notice tone="warn">这个池读不出网关会转哪些请求头，网页版会照文档全写上。网关去掉的那些，发出去之前要自己删。换上新版的守护程序就能读出来。</Notice> : null}
+            <div className="row">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!url.base || !url.token}
+                aria-describedby="ob-site"
+                onClick={() => download("index.html", sitePage(draft, routes.routes, limits?.rules ?? null, docs), "text/html")}
+              >
+                下载文档站网页
+              </button>
+              <span className="hint" id="ob-site">
+                {url.base && url.token ? "给所有客户看的一版：不写客户的名字，限额只写对谁都一样的。放到网站上的步骤在装机说明的「客户文档站」。" : "填好对外的地址和令牌端点就能下载。"}
+              </span>
+            </div>
+          </fieldset>
+        ) : null}
         <pre ref={noteRef} className="out-text out-long" tabIndex={0} role="region" aria-label="说明的全文">{note}</pre>
       </section>
       <Arrived pool={pool} audiences={audiencesOf(chosen)} />
@@ -170,23 +200,43 @@ function Body({ pool, testBackends, routes, apps, limits }: { pool: string; test
   );
 }
 
+const MAX_DOC = 5 * 1024 * 1024;
+
+// 选一个应用的接口文档，当场说认出了多少、和网关放行的对上多少。
+function DocFile({ app, routes, doc, onDoc }: { app: string; routes: ReleaseRoutes; doc: ApiDoc | null; onDoc: (doc: ApiDoc | null) => void }) {
+  const [wrong, setWrong] = useState("");
+  const said = useId();
+  const read = async (file: File | undefined) => {
+    const got = !file ? null : file.size > MAX_DOC ? "文件太大，最多 5 MB" : readOpenApi(await file.text());
+    setWrong(typeof got === "string" ? got : "");
+    onDoc(typeof got === "string" ? null : got);
+  };
+  const match = useMemo(() => (doc ? matchRoutes(doc, routes.routes, app) : null), [doc, routes, app]);
+  const inside = useMemo(() => naming(match?.shown ?? []), [match]);
+  return (
+    <div className="doc-file">
+      <label>
+        <span className="mono">{app}</span>
+        <input type="file" accept=".json,application/json" aria-describedby={said} aria-invalid={wrong ? true : undefined} onChange={(e) => void read(e.target.files?.[0]).catch(() => setWrong("读不了这个文件"))} />
+      </label>
+      <span id={said} role="status" className={wrong ? "is-wrong" : "hint"}>
+        {wrong ? `没有用上：${wrong}。` : match ? (match.shown.length ? `写上 ${match.shown.length} 个接口。${match.closed ? `文件里另有 ${match.closed} 个网关没有放行，不写。` : ""}${match.bare.length ? `放行的里有 ${match.bare.length} 条文件里没有，只写方法和路径。` : ""}` : "文件里的接口和网关放行的一个也对不上，是不是选错了应用？") : ""}
+      </span>
+      {inside.length ? <Notice tone="warn">{inside.length} 个接口的说明里写着内部地址，例如 {inside[0].method} {inside[0].path}。会照抄给客户，先让应用团队改掉。</Notice> : null}
+    </div>
+  );
+}
+
 // 标题、还差什么、复制和下载。没填全时不给复制：带着占位的命令和说明发出去更麻烦。
-function OutHead({ id, title, lacks, value, from, what, file }: { id: string; title: string; lacks: string[]; value: string; from: RefObject<HTMLElement>; what: string; file?: string }) {
-  function download() {
-    const href = URL.createObjectURL(new Blob([value], { type: "text/plain;charset=utf-8" }));
-    const a = document.createElement("a");
-    a.href = href;
-    a.download = file ?? "";
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(href), 10_000);
-  }
+function OutHead({ id, title, lacks, value, from, what, file, children }: { id: string; title: string; lacks: string[]; value: string; from: RefObject<HTMLElement>; what: string; file?: string; children?: ReactNode }) {
   return (
     <div className="out-head">
       <h2 id={id}>{title}</h2>
       {lacks.length ? <span className="muted">还差：{lacks.join("、")}</span> : (
         <span className="row">
           <CopyButton value={value} label={what} words={`复制${what}`} from={from} />
-          {file ? <button type="button" className="btn btn-sm" onClick={download}>下载{what}</button> : null}
+          {file ? <button type="button" className="btn btn-sm" onClick={() => download(file, value)}>下载{what}</button> : null}
+          {children}
         </span>
       )}
     </div>

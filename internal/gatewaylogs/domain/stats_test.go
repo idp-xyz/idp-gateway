@@ -118,3 +118,37 @@ func TestOneRequestIsCountedOnceEverywhere(t *testing.T) {
 		t.Errorf("ingress caller %q", id)
 	}
 }
+
+// 路由写成发布里的名字：网关行的算数（去掉静态配置的名字空间），没有网关行才看判定行；都没有就是没匹配到。
+func TestRouteOfIsTheNameInTheRelease(t *testing.T) {
+	dec := Entry{Source: SourceLimiter, Route: "orders"}
+	for _, c := range []struct {
+		req  Request
+		want string
+	}{
+		{Request{Gateway: &Entry{Route: "default/orders-get"}, Decisions: []Entry{dec}}, "orders-get"},
+		{Request{Gateway: &Entry{Route: "team/orders-get"}}, "team/orders-get"},
+		{Request{Decisions: []Entry{dec}}, "orders"},
+		{Request{Gateway: &Entry{Status: 404}}, ""},
+	} {
+		if got := RouteOf(c.req); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.req, got, c.want)
+		}
+	}
+}
+
+func TestCapRoutesKeepsTheBusiestAndTheUnmatched(t *testing.T) {
+	all := map[string]*RouteAgg{}
+	for name, n := range map[string]int{"a": 1, "b": 3, "c": 2, "d": 2, "": 1} {
+		for range n {
+			AddRoute(all, Request{Gateway: &Entry{Route: name, Status: 200, DurationMS: 7}})
+		}
+	}
+	kept, other, merged := CapRoutes(all, 2)
+	if len(kept) != 3 || kept[0].Route != "b" || kept[1].Route != "c" || kept[2].Route != "" || merged != 2 || other == nil || other.N != 3 {
+		t.Fatalf("kept %+v other %+v merged %d", kept, other, merged)
+	}
+	if kept, other, merged = CapRoutes(all, 4); len(kept) != 5 || other != nil || merged != 0 {
+		t.Fatalf("kept %+v other %+v merged %d", kept, other, merged)
+	}
+}

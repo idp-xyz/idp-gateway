@@ -4,6 +4,7 @@
 // 「看正文」是查看、不是改动，量又大，不算在「所有改动」里，单独一个种类。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getChanges, type ChangeEvent, type ChangesResult, type Failure } from "../api";
+import { csvName, csvTime, timeHead } from "../csv";
 import { useCallerNames, usePeople } from "../names";
 import { ANY, RECORD_PRESETS, rangeParams, readRange, windowOf, type Range } from "../range";
 import { hrefOf, updateParams, useParam } from "../router";
@@ -11,7 +12,7 @@ import { DataTable, TIME_ORDER, columnsOf } from "../table/DataTable";
 import { useRange } from "../table/useRange";
 import { useTableState, type Sorts } from "../table/useTableState";
 import { CHANGE_KINDS, changeKind, describeEvent, eventObject, lookup, type ChangeKind } from "../wording";
-import { Badge, Chips, CopyButton, Field, Filters, LoadError, Loading, NoMatch, Notice, Person, PoolSelect, SearchBox, Time, type Ctx, type Tone } from "../ui";
+import { Badge, Chips, CopyButton, ExportButton, Field, Filters, LoadError, Loading, NoMatch, Notice, Person, PoolSelect, SearchBox, Time, type Ctx, type Tone } from "../ui";
 import { dayKey, dayLabel } from "../time";
 
 const RESULT_TONE: Record<string, Tone> = { ok: "ok", refused: "warn", failed: "alarm", forbidden: "unknown", unknown: "unknown" };
@@ -180,6 +181,16 @@ export function Changes({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
             {results.map((r) => <option key={r} value={r}>{lookup("console_result", r).text}</option>)}
           </select>
         </Field>
+        {/* 还没读完时不给：存下来的会少掉更早的 */}
+        <ExportButton
+          name={() => csvName("修改记录", pool)}
+          disabled={!read?.done || shown.length === 0}
+          head={[timeHead("时间"), "谁", "谁的编号", "池", "改了什么", "对象的编号", "改之前", "改之后", "理由", "结果", "经控制台"]}
+          rows={() => shown.map((e) => {
+            const t = describeEvent(e, nameOf);
+            return [csvTime(e.time), whoIs(e.sub), e.sub, e.pool, t.what, eventObject(e)?.id ?? e.target, t.diff?.before ?? t.removed, t.diff?.after, e.reason, lookup("console_result", e.result).text, e.via_console ? "是" : "否"];
+          })}
+        />
       </Filters>
       <Chips label="种类" id="change-kind" value={kind} onChange={setKind} options={KIND_OPTIONS.map((o) => ({ ...o, count: read ? matching.filter((e) => inKind(e, o.id)).length : undefined }))} />
       <LoadError what={read ? "更早的修改记录" : "修改记录"} error={error} onRetry={retry} />
