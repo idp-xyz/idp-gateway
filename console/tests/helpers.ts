@@ -23,6 +23,7 @@ export const PAGES = [
   { id: "limits-rules", hash: "/limits?pool=ingress&tab=rules", title: "限流与封禁", nav: "限流与封禁" },
   { id: "limits-egress", hash: "/limits?pool=wanbexpress&tab=egress", title: "限流与封禁", nav: "限流与封禁" },
   { id: "rule-new", hash: "/limits/rule?pool=ingress", title: "添加额度规则", nav: "限流与封禁" },
+  { id: "help", hash: "/help", title: "帮助", nav: "帮助" },
   { id: "rule-edit", hash: "/limits/rule?pool=ingress&id=default-per-subject", title: "修改额度规则", nav: "限流与封禁" },
   { id: "changes", hash: "/changes", title: "修改记录", nav: "修改记录" },
   { id: "roles", hash: "/roles", title: "谁能用控制台", nav: "", user: true },
@@ -188,6 +189,9 @@ export async function prepare(page: Page, id: PageId) {
     case "onboard":
       // 表单，或者说明为什么没有（看守是旧版本、池不可用）
       await expect(page.locator("#ob-1, .notice, [role=alert]").first()).toBeVisible();
+      break;
+    case "help":
+      await expect(page.locator(".help-groups")).toBeVisible();
       break;
     case "changes":
     case "roles":

@@ -16,6 +16,8 @@
 #                                    生成这个池的两个 systemd 单元（开机的和看守的），叠加文件（含 logging 的）与 --tend 都取自这份 site.env，
 #                                    与 FILES 一致；只生成，不装进 /etc/systemd/system
 #   install.sh <site.env> status
+#   install.sh <site.env> app list|look <app.json>|apply <app.json>|check <key>|back <key>
+#                                    接了 gateway-fabric 的入口池：接一个应用、改它的开放范围，一条命令（ADR-0043；app.py 开头和 README「接一个应用」）
 #   install.sh <site.env> certs      只看：这个池的每张证书还有几天到期
 #   install.sh <site.env> certs-renew [天数]
 #                                    重签不到 [天数]（缺省 30）天到期的叶子证书并换上：先在旁边签好、核对，留下旧的一份，再换入，用到它们的容器
@@ -976,6 +978,14 @@ status)
   echo "read-back: $(readback)"
   [ -z "${STANDBY:-}" ] || python3 -I "$HERE/install/standby.py" status --root "$ROOT"
   [ -z "$FABRIC" ] || echo "fabric: $([ -e "$F/state/state.json" ] && echo "已接上（状态文件在），代次 $(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("generation"))' "$F/state/state.json")" || echo "已声明，状态文件还没有")"
+  ;;
+app)
+  [ "$KIND" = ingress ] || { echo "app：只给入口池（KIND=ingress）" >&2; exit 2; }
+  # site.env 在这里读过、核过了，app.py 只要这几个值；密钥和令牌的内容不经这里。
+  APP_ROOT="$ROOT" APP_POOL_NAME="$POOL_NAME" APP_INGRESS_SPEC="$INGRESS_SPEC" APP_BRIDGE_SPEC="${BRIDGE_SPEC:-}" APP_LIMITS_FILE="$LIMITS_FILE" \
+  APP_FABRIC_LISTEN="${FABRIC_LISTEN:-}" APP_KEEPER_METRICS="${KEEPER_METRICS_LISTEN:-}" APP_RECORD_BODIES="${RECORD_BODIES:-1}" \
+  APP_OTLP_ADDR="${OTLP_ADDR:-}" APP_LOG_POOL="${LOG_POOL:-}" \
+  exec python3 -I "$HERE/install/app.py" "$SITE" "${@:3}"
   ;;
 *) echo "未知步骤 $STEP" >&2; exit 2;;
 esac

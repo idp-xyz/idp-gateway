@@ -1,6 +1,8 @@
 import { cloneElement, createContext, ReactElement, ReactNode, RefObject, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { lookup, shortId, type Section } from "./wording";
+import { readErrorHelp } from "./helpmap";
+import { HowTo } from "./helpui";
 import { usePeople } from "./names";
 import type { Failure, PoolOverview, Site } from "./api";
 import { download, toCsv, type Cell } from "./csv";
@@ -94,7 +96,7 @@ export function LoadError({ what, error, onRetry }: { what: string; error: Failu
           ) : undefined
         }
       >
-        <strong>读不到{what}。</strong> {why}
+        <strong>读不到{what}。</strong> {why} {failure ? <HowTo to={readErrorHelp(failure.status)} about={`读不到${what}`} /> : null}
       </Notice>
       <TechDetails>{raw}</TechDetails>
     </div>

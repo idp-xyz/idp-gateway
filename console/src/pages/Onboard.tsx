@@ -4,6 +4,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { getLimits, getOnboarding, getPoolReleases, getReleaseRoutes, getRequestPage, type Failure, type LimitTable, type OnboardChoices, type PoolReleases, type ReleaseRoutes, type RequestRow, type SnapshotApp } from "../api";
 import { download } from "../csv";
+import { Term } from "../helpui";
 import { requestHref } from "../lookup";
 import { markOf, pick } from "../requestwords";
 import { hrefOf } from "../router";
@@ -131,6 +132,7 @@ function Body({ choices, site, pool, testBackends, routes, apps, limits }: { cho
     <div className="onboard">
       <form className="panel stack" aria-label="接入信息" onSubmit={(e) => e.preventDefault()}>
         <h2 id="ob-1">1　谁来接，能调什么</h2>
+        <p className="muted">一个客户公司是一个<Term name="租户" />；应用按<Term name="受众" />认不认它的令牌。</p>
         <div className="form-grid">
           <Field label="客户系统的名字" hint="在调用方名单里显示的就是它，同一家公司下不能重名">
             <input value={name} maxLength={128} autoComplete="off" placeholder="例如 Acme 订单同步" onChange={(e) => setName(e.target.value)} />

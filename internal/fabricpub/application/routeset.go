@@ -58,6 +58,25 @@ type RouteSetView struct {
 // Ingress 报告这个进程发布的是不是入口池。
 func (s *Service) Ingress() bool { return s.ingress != nil }
 
+// IngressTargetView 是入口目标的摘录和池现在的代次。
+type IngressTargetView struct {
+	Generation int
+	Target     domain.IngressTarget
+}
+
+// IngressTarget 给出底稿的摘录；出站池 found 为 false。代次与 RouteSetStatus 的同一个来源。
+func (s *Service) IngressTarget(ctx context.Context) (IngressTargetView, bool, error) {
+	if s.ingress == nil {
+		return IngressTargetView{}, false, nil
+	}
+	view := IngressTargetView{Target: s.ingress.Target()}
+	err := s.withState(ctx, func(st *ports.State) error {
+		view.Generation = st.Generation
+		return errReadOnly
+	})
+	return view, true, err
+}
+
 // SubmitRouteSet 收下一个后端的整套路由。毛病一次找全；收下之后与单条意图一样往前走。
 func (s *Service) SubmitRouteSet(ctx context.Context, backendKey string, rawBody []byte) (RouteSetResult, error) {
 	if s.ingress == nil {

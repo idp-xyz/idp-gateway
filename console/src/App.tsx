@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
+import { HelpMissing, HelpPanel, HowTo } from "./helpui";
+import { useHelpLib } from "./helpstore";
+import { readErrorHelp } from "./helpmap";
 import { getMe, getOverview, loginUrl, useReachability, type Failure, type Me, type PoolOverview } from "./api";
 import { setSharedPool, useRoute, useSharedPool } from "./router";
 import { Palette } from "./palette";
@@ -125,7 +128,7 @@ export function App() {
     <>
       <SkipLink />
       <Shell me={me} page={route.page} pool={sharedPool}>
-        <PageFrame title={titleOf(route.page, route.params)} onPalette={() => setPalette(true)}>
+        <PageFrame title={titleOf(route.page, route.params)} page={route.page} onPalette={() => setPalette(true)}>
         {!ctx.canWrite ? (
           <Notice tone="unknown">
             <strong>你是查看者：</strong> 所有内容都能看，不能修改。要修改请找操作员。
@@ -140,7 +143,7 @@ export function App() {
               </button>
             }
           >
-            <strong>控制台后端没有应答。</strong> 下面的内容可能已经过时；连上之后再点各页的「重试」或刷新。
+            <strong>控制台后端没有应答。</strong> 下面的内容可能已经过时；连上之后再点各页的「重试」或刷新。 <HowTo to={readErrorHelp(0)} />
           </Notice>
         ) : null}
         {reach.down ? <TechDetails>{reach.message}</TechDetails> : null}
@@ -160,9 +163,16 @@ export function App() {
         {route.page === "pool" ? <Pool key={"pool" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "changes" ? <Changes key={"changes" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "roles" ? <Roles key={"roles" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
+        {route.page === "help" ? <Help key={"help" + route.rev} params={route.params} /> : null}
         </PageFrame>
       </Shell>
+      <HelpPanel />
       <Palette open={palette} onClose={() => setPalette(false)} ctx={ctx} pool={sharedPool} />
     </>
   );
+}
+
+function Help({ params }: { params: URLSearchParams }) {
+  const { lib, failed } = useHelpLib(true);
+  return lib ? <lib.HelpPage params={params} /> : <HelpMissing failed={failed} />;
 }

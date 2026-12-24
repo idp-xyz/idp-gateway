@@ -13,7 +13,7 @@ test("the navigation has the final order and the roles link sits with the user",
   await visit(s, "/overview");
   await waitContent(page, "overview");
   const nav = page.locator('nav[aria-label="页面"] a');
-  await expect(nav).toHaveText(["首页", "总览", "请求", "调用方", "接口", "限流与封禁", "池", "修改记录"]);
+  await expect(nav).toHaveText(["首页", "总览", "请求", "调用方", "接口", "帮助", "限流与封禁", "池", "修改记录"]);
   // 天天看的在上面；不常用的三页收在「高级」里
   await expect(page.locator(".side-more a")).toHaveText(["限流与封禁", "池", "修改记录"]);
   await expect(page.locator(".side-user").getByRole("link", { name: "谁能用控制台" })).toHaveAttribute("href", "#/roles");

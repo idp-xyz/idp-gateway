@@ -1,6 +1,8 @@
 // 「需要处理」：总览右边的一整块（AttentionList），首页顶上只用其中的一条一条（AttentionRow）。话由 wording.ts 按 kind 写。
 import { useState } from "react";
 import type { AttentionItem, PoolOverview } from "../../api";
+import { ATTENTION_HELP } from "../../helpmap";
+import { HowTo } from "../../helpui";
 import { hrefOf } from "../../router";
 import { Badge, Time, ago, isNarrow } from "../../ui";
 import { attentionLink, attentionText } from "../../wording";
@@ -68,9 +70,12 @@ export function AttentionRow({ item, inbound }: { item: AttentionItem; inbound: 
           </div>
         ) : null}
       </div>
-      <a className="link-inline" href={hrefOf(link.page, link.params)}>
-        {link.label}
-      </a>
+      <span className="attn-go">
+        <HowTo to={ATTENTION_HELP[item.kind]} about={t.title} />
+        <a className="link-inline" href={hrefOf(link.page, link.params)}>
+          {link.label}
+        </a>
+      </span>
     </li>
   );
 }

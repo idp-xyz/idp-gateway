@@ -1,0 +1,14 @@
+{
+  "key": "shop",
+  "network": "shop_default",
+  "address": "shop-api-1:8000",
+  "host_header": "shop.example.test",
+  "audiences": ["shop-api"],
+  "path_prefixes": ["/api/v1"],
+  "methods": ["GET", "POST", "PUT", "PATCH", "DELETE"],
+  "route_timeout": "9s",
+  "max_request_body": "2m",
+  "caller_token": "PRESERVE",
+  "forward_request_headers": ["idempotency-key"],
+  "response_location": "STRIP"
+}

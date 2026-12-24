@@ -1,4 +1,6 @@
 // 池页（ADR-0032 工作包 1 的状态，工作包 5 的路由、发布历史与 Fabric）：用现在读得到的数据。上游好不好的表、版本这一轮没有数据，不显示。
+import { ATTENTION_HELP } from "../helpmap";
+import { HowTo, Term } from "../helpui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getOverview, type Failure, type Overview as OverviewData, type PoolOverview } from "../api";
 import { hrefOf, updateParams } from "../router";
@@ -103,14 +105,14 @@ function PoolStatus({ pool, params, data, rev, canWrite, sub }: { pool: PoolOver
       <section className="panel pool-head" aria-label="现状">
         <Badge tone={STATE_TONE[state]}>{POOL_STATE_TEXT[state]}</Badge>
         <div>
-          <div className="attn-title">{headline}{link ? <> <a className="link-inline" href={hrefOf(link.page, link.params)}>{link.label}</a></> : null}</div>
+          <div className="attn-title">{headline}{link ? <> <a className="link-inline" href={hrefOf(link.page, link.params)}>{link.label}</a></> : null}{top ? <> <HowTo to={ATTENTION_HELP[top.kind]} about={headline} /></> : null}</div>
           <div className="muted">
-            {pool.kind === "ingress" ? "入口池" : "出站池"}。逐项检查 {checks.length} 项，{bad} 项坏{unsure ? `，${unsure} 项不知道` : ""}。
+            <Term name={pool.kind === "ingress" ? "入口池" : "出站池"} />。逐项检查 {checks.length} 项，{bad} 项坏{unsure ? `，${unsure} 项不知道` : ""}。
           </div>
         </div>
         <div className="muted">
           数据读于 <Time iso={data.generated_at} />
-          {k.last_look_at ? <>，守护程序最后一次检查是 {ago(k.last_look_at)}</> : null}
+          {k.last_look_at ? <>，<Term name="守护程序" />最后一次检查是 {ago(k.last_look_at)}</> : null}
         </div>
       </section>
 
