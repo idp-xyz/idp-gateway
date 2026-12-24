@@ -8,7 +8,7 @@ info:
     RouteIntent (what to route). The RouteIntent schema stays the single definition of the route itself.
 
     An INGRESS pool is published the other way (ADR-0039): all routes of one application as one set, under
-    /v1/route-sets.
+    /v1/route-sets. It also gives, read only, what Fabric may know of the target, under /v1/ingress-target (ADR-0043).
 
 
     ReleaseState below is the only release-state vocabulary; G03 §3 describes its transitions and G03 §9 maps
@@ -55,6 +55,26 @@ paths:
         '422':
           description: Envelope or RouteIntent failed schema validation or preflight. An INGRESS pool answers every
             request here with reason use_route_sets; it takes /v1/route-sets only.
+  /v1/ingress-target:
+    get:
+      operationId: getIngressTarget
+      description: INGRESS pools only. The excerpt of the pool's spec that the target is registered with, the same as
+        ingress-target.json of the installer, and the pool's generation. Publications do not change the excerpt.
+      security:
+      - WorkloadMTLS: []
+      responses:
+        '200':
+          description: The excerpt as of now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngressTargetAnswer'
+        '401':
+          description: Not the Fabric workload identity
+        '404':
+          description: The pool is not an INGRESS pool
+        '405':
+          description: Only GET; Allow says so
   /v1/route-intents/{intent_id}/status:
     get:
       operationId: getRouteIntentStatus
@@ -187,6 +207,98 @@ components:
     WorkloadMTLS:
       type: mutualTLS
   schemas:
+    IngressTargetAnswer:
+      type: object
+      additionalProperties: false
+      required:
+      - generation
+      - target
+      properties:
+        generation:
+          type: integer
+          minimum: 0
+          description: The same number as RouteSetStatus.generation.
+        target:
+          $ref: '#/components/schemas/IngressTarget'
+    IngressTarget:
+      type: object
+      additionalProperties: false
+      description: Carries no upstream address, no audience, no header list and no secret.
+      required:
+      - format
+      - gateway_pool
+      - gateway_environment
+      - backends
+      properties:
+        format:
+          const: idp-ingress-target/v1
+        gateway_pool:
+          type: string
+        gateway_environment:
+          type: string
+          enum:
+          - DEV
+          - TEST
+          - PROD
+        backends:
+          type: array
+          description: The backends opened to API Fabric, in the order of the spec.
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/IngressTargetBackend'
+    IngressTargetBackend:
+      type: object
+      additionalProperties: false
+      required:
+      - backend_key
+      - public_hostname
+      - backend_service_ref
+      - path_prefixes
+      - methods
+      - handwritten_routes
+      properties:
+        backend_key:
+          type: string
+        public_hostname:
+          type: string
+        backend_service_ref:
+          type: string
+        path_prefixes:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        methods:
+          type: array
+          description: Methods that may be opened. Empty means all of them.
+          items:
+            $ref: '#/components/schemas/HTTPMethod'
+        handwritten_routes:
+          type: array
+          description: The backend's routes written in the spec by hand, whether or not they still serve.
+          items:
+            type: object
+            additionalProperties: false
+            required:
+            - path
+            - methods
+            properties:
+              path:
+                type: string
+              methods:
+                type: array
+                items:
+                  $ref: '#/components/schemas/HTTPMethod'
+    HTTPMethod:
+      type: string
+      enum:
+      - GET
+      - HEAD
+      - OPTIONS
+      - POST
+      - PUT
+      - PATCH
+      - DELETE
     RoutePublicationIntent:
       type: object
       additionalProperties: false

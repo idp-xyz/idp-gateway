@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,70 @@ func TestRouteSets(t *testing.T) {
 	for method, p := range map[string]string{http.MethodPost: path, http.MethodGet: path + "/status"} {
 		if rr = call(t, h, leaf, method, p, `{}`); rr.Code != http.StatusNotFound || rr.Body.String() != `{"error":"not_found"}` {
 			t.Errorf("%s: %d %s", p, rr.Code, rr.Body.String())
+		}
+	}
+}
+
+// 底稿里上游、受众、名单、OTLP 令牌这些东西，一个都不出现在摘录的正文里。
+func TestIngressTarget(t *testing.T) {
+	raw, err := os.ReadFile("../../../../contracts/gateway/ingress-compile-spec.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	pool := doc["pool"].(map[string]any)
+	pool["bodies_otlp"] = map[string]any{"host": "otlp.secret.test:4318", "path": "/otlp/pool/secret-otlp-token"}
+	backend := doc["backends"].([]any)[1].(map[string]any)
+	backend["fabric"] = map[string]any{"path_prefixes": []any{"/v1"}, "authz_profile": "secret-profile", "policy_bundle_ref": "policy:secret-bundle"}
+	backend["audiences"] = []any{"secret-audience"}
+	backend["upstream_host"], backend["upstream_sni"] = "upstream.secret.test", "sni.secret.test"
+	backend["forward_request_headers"] = []any{"x-secret-header"}
+	spec, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := domain.ParseIngressBase(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := &fakeAPI{ingress: true, targetView: &application.IngressTargetView{Generation: 7, Target: base.Target()}}
+	h := mustHandler(t, api)
+	leaf := tlstest.NewCA(t, "ca").Issue("fabric", []string{fabricID})
+
+	rr := call(t, h, leaf, http.MethodGet, PathIngressTarget, "")
+	if rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(rr.Code, rr.Header())
+	}
+	assertKeys(t, rr.Body.Bytes(), "generation", "target")
+	body := rr.Body.String()
+	if decode(t, rr.Body.Bytes())["generation"] != 7.0 || !strings.Contains(body, `"backend_key":"orders"`) || strings.Contains(body, `"shipment"`) {
+		t.Fatal(body)
+	}
+	for _, private := range []string{"secret", "upstream", "sni", "audience", "otlp", "issuer", "publisher", "spiffe", "idempotency-key", "authz", "policy"} {
+		if strings.Contains(body, private) {
+			t.Errorf("摘录带出了 %q：%s", private, body)
+		}
+	}
+
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodHead} {
+		if rr = call(t, h, leaf, method, PathIngressTarget, ""); rr.Code != http.StatusMethodNotAllowed || rr.Header().Get("Allow") != http.MethodGet {
+			t.Error(method, rr.Code, rr.Header())
+		}
+	}
+	other := tlstest.NewCA(t, "ca").Issue("other", []string{"spiffe://idp.test/other"})
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		if rr = call(t, h, other, method, PathIngressTarget, ""); rr.Code != http.StatusUnauthorized || strings.Contains(rr.Body.String(), "target") {
+			t.Error(method, rr.Code, rr.Body.String())
+		}
+	}
+	// 出站池没有这条路径。
+	api.ingress = false
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		if rr = call(t, h, leaf, method, PathIngressTarget, ""); rr.Code != http.StatusNotFound || rr.Body.String() != `{"error":"not_found"}` {
+			t.Error(method, rr.Code, rr.Body.String())
 		}
 	}
 }
@@ -245,6 +310,8 @@ type fakeAPI struct {
 	ingress   bool
 	sets      []string
 	setView   *application.RouteSetView
+
+	targetView *application.IngressTargetView
 }
 
 func (f *fakeAPI) Submit(context.Context, []byte) (application.SubmitResult, error) {
@@ -270,6 +337,13 @@ func (f *fakeAPI) RouteSetStatus(context.Context, string) (application.RouteSetV
 		return application.RouteSetView{}, false, nil
 	}
 	return *f.setView, true, nil
+}
+
+func (f *fakeAPI) IngressTarget(context.Context) (application.IngressTargetView, bool, error) {
+	if f.targetView == nil {
+		return application.IngressTargetView{}, false, nil
+	}
+	return *f.targetView, true, nil
 }
 
 func (f *fakeAPI) Status(context.Context, string) (application.StatusView, bool, error) {

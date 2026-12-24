@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"reflect"
@@ -344,5 +345,35 @@ func TestCarryKeepsWhatTheScopeStillOpens(t *testing.T) {
 	base.backends["shop"] = ingressBackend{Key: "shop", Fabric: &ingressScope{PathPrefixes: []string{"/"}}}
 	if got := base.Carry(served); !reflect.DeepEqual(got["shop"], served["shop"]) {
 		t.Fatalf("范围没有收窄：%+v", got)
+	}
+}
+
+// 期望值是 mkfabric.py 写的（tests/contracts/test_ingress_target.py 保证文件与它一致）。比的是压缩后的字节，字段次序也算。
+func TestIngressTargetGoldenVector(t *testing.T) {
+	raw, err := os.ReadFile("../../../contracts/fabric/ingress-target.golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var golden struct {
+		Spec   json.RawMessage `json:"spec"`
+		Target json.RawMessage `json:"target"`
+	}
+	if err := json.Unmarshal(raw, &golden); err != nil {
+		t.Fatal(err)
+	}
+	base, err := ParseIngressBase(golden.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want bytes.Buffer
+	if err := json.Compact(&want, golden.Target); err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(base.Target())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want.String() {
+		t.Fatalf("\n%s\n%s", got, want.String())
 	}
 }

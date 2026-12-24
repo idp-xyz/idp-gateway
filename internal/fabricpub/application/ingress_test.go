@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -128,6 +129,28 @@ func (h *harness) outcome(o ports.PublishOutcome) {
 	h.pub.mu.Lock()
 	h.pub.outcome = o
 	h.pub.mu.Unlock()
+}
+
+func TestIngressTargetFollowsTheGenerationOnly(t *testing.T) {
+	h := newIngressHarness(t)
+	read := func() IngressTargetView {
+		view, found, err := h.svc.IngressTarget(context.Background())
+		if err != nil || !found {
+			t.Fatal(found, err)
+		}
+		return view
+	}
+	before := read()
+	h.submitSet(t, setOf(t, 1, 0, "/v1/labels"))
+	status := h.waitSet(t, domain.StateActive)
+	after := read()
+	if before.Generation != 0 || after.Generation != 1 || status.Generation != after.Generation {
+		t.Fatal(before.Generation, status.Generation, after.Generation)
+	}
+	// 发布换的是在放行的路由，摘录说的是底稿。
+	if !reflect.DeepEqual(before.Target, after.Target) || len(after.Target.Backends) != 1 || len(after.Target.Backends[0].HandwrittenRoutes) != 2 {
+		t.Fatalf("%+v %+v", before.Target, after.Target)
+	}
 }
 
 func TestRouteSetPublishEmptyAndAgain(t *testing.T) {

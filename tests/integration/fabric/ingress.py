@@ -197,6 +197,19 @@ def view(backend="shop"):
     return status, answer
 
 
+def target_excerpt(cert="fabric-client"):
+    status, answer, _raw = base.fabric_request("GET", "/v1/ingress-target", cert=cert, timeout=10)
+    return status, answer
+
+
+# What GET /v1/ingress-target gives for pool_base(): the two opened backends and their hand-written routes, nothing about the upstreams.
+EXCERPT = {"format": "idp-ingress-target/v1", "gateway_pool": "ingress-test", "gateway_environment": "TEST", "backends": [
+    {"backend_key": key, "public_hostname": BACKENDS[key][0], "backend_service_ref": f"service:suite/{key}-api", "path_prefixes": ["/v1"],
+     "methods": ["GET", "HEAD", "POST"], "handwritten_routes": handwritten}
+    for key, handwritten in (("shop", [{"path": "/v1/items", "methods": ["GET"]}, {"path": "/v1/items/{id}", "methods": ["GET", "POST"]}]),
+                             ("big", []))]}
+
+
 def settle(body, backend="shop", seconds=60):
     """The status once the publication `body` has an outcome."""
     end, answer = time.monotonic() + seconds, {}
@@ -264,6 +277,10 @@ def run_suite(results):
                   status == 200 and got == {"backend_key": "shop", "generation": 0, "latest": None,
                                             "serving": {"source": "HANDWRITTEN", "release_ref": "", "target_id": "", "route_count": 2}})
     results.check("no status for a backend that is not opened, or unknown", view("hand")[0] == 404 and view("nothing")[0] == 404)
+    results.check("the ingress target before any publication: generation 0 and the excerpt of the spec",
+                  target_excerpt() == (200, {"generation": 0, "target": EXCERPT}))
+    status, answer = target_excerpt(cert="other")
+    results.check("another workload's certificate cannot read it: 401", status == 401 and "target" not in answer)
     gateway = base.gateway_pid()
 
     results.case("FI-02", "the first set replaces the backend's hand-written routes; what it would close must be acknowledged")
@@ -283,6 +300,8 @@ def run_suite(results):
                   all(len(w.statuses) > 20 and set(w.statuses) == {200} for w in (watch, item, other)))
     results.note("requests during the switch", len(watch.statuses) + len(item.statuses) + len(other.statuses))
     results.check("the gateway process is the same one", base.gateway_pid() == gateway)
+    results.check("the ingress target after it: the generation moved, the excerpt did not",
+                  target_excerpt() == (200, {"generation": 1, "target": EXCERPT}))
     state = base.load_state()
     names = {r[2]: r[0] for r in rows()}
     results.check("the routes of the same shape keep the hand-written names",

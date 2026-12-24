@@ -1,5 +1,5 @@
 // Package httpapi 实现 Fabric 的发布路径：出站池的单条意图，入口池的整套路由（ADR-0039）。
-// 契约是 contracts/fabric/route-publication-intent.openapi.yaml。
+// 入口池另给一份只读的目标摘录（ADR-0043）。契约是 contracts/fabric/route-publication-intent.openapi.yaml。
 package httpapi
 
 import (
@@ -26,6 +26,8 @@ const (
 	PathRouteSet = "/v1/route-sets/{backend_key}"
 	// PathRouteSetStatus 是 GET 查一个后端状态的路径。
 	PathRouteSetStatus = "/v1/route-sets/{backend_key}/status"
+	// PathIngressTarget 是 GET 读入口目标摘录的路径（只有入口池有）。
+	PathIngressTarget = "/v1/ingress-target"
 
 	maxBody = 1 << 20
 )
@@ -34,10 +36,11 @@ const (
 type API interface {
 	Submit(ctx context.Context, rawBody []byte) (application.SubmitResult, error)
 	Status(ctx context.Context, intentID string) (application.StatusView, bool, error)
-	// Ingress 报告这是不是入口池：整套路径只有入口池有，出站池上是 404。
+	// Ingress 报告这是不是入口池：整套路径和摘录只有入口池有，出站池上是 404。
 	Ingress() bool
 	SubmitRouteSet(ctx context.Context, backendKey string, rawBody []byte) (application.RouteSetResult, error)
 	RouteSetStatus(ctx context.Context, backendKey string) (application.RouteSetView, bool, error)
+	IngressTarget(ctx context.Context) (application.IngressTargetView, bool, error)
 }
 
 type handler struct {
@@ -93,6 +96,12 @@ type setStatusBody struct {
 	Latest     *latestBody `json:"latest"`
 }
 
+// ingressTargetBody 是摘录的 200。
+type ingressTargetBody struct {
+	Generation int                  `json:"generation"`
+	Target     domain.IngressTarget `json:"target"`
+}
+
 // setRefusedBody 是整套发布的 422。
 type setRefusedBody struct {
 	Error        string           `json:"error"`
@@ -132,6 +141,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.api.Ingress() {
+		if r.URL.Path == PathIngressTarget {
+			h.ingressTarget(w, r)
+			return
+		}
 		if key, ok := segment(r.URL.Path, "/v1/route-sets/", "/status"); ok {
 			h.setStatus(w, r, key)
 			return
@@ -228,6 +241,24 @@ func (h *handler) setStatus(w http.ResponseWriter, r *http.Request, backendKey s
 			DesiredDigest: l.DesiredDigest, ObservedDigest: l.ObservedDigest, ReceivedAt: l.ReceivedAt.UTC().Format(time.RFC3339)}
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+func (h *handler) ingressTarget(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeJSON(w, http.StatusMethodNotAllowed, errorBody{Error: "method_not_allowed"})
+		return
+	}
+	view, found, err := h.api.IngressTarget(r.Context())
+	if err != nil {
+		writeCallError(w, err)
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusNotFound, errorBody{Error: "not_found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, ingressTargetBody{Generation: view.Generation, Target: view.Target})
 }
 
 func (h *handler) status(w http.ResponseWriter, r *http.Request, intentID string) {
