@@ -1480,6 +1480,8 @@ SWAP_CALLER_CHECK='<带令牌调一次、成功才退出 0 的命令>' ./swap-po
 
 验：登录后先到首页；四个入口各点一次；旧的地址（书签）照常。**退回**：换回旧的程序、页面和控制台的单元，重启一次；先停掉新加的 `.timer` 和 `.socket`。旧的控制台读到修改记录里「接入客户」的那几条，只会写「改了一项设置」，不出错。
 
+**真机上（2026-12-24 15:45，所有者同意后做的，包 `3e25008`；不是验收通过）。** 只做了第一条：换 `gateway-console` 和页面，重启控制台一次，0.7 秒后恢复应答。`gateway-logd`、`gateway-alert`、单元、`ops.env`、池清单、名单、所有容器都没变；没有跑 `ops`。文档自动更新和在页面上建账号都没有开。装在 `bundle.console-3e25008`（只有控制台的两样）；旧的在 `ops/bin/gateway-console.prev-7de5ec8-3e25008` 和 `ops/ui.prev-c981d13`。以后跑 `ops` 要用 `3e25008` 或更新的整包，用旧包会把控制台换回去。登录之后的页面没有由执笔的助手在真机上看过，它没有账号。
+
 ### 登录是怎样接上的（在开发机上对着本机的 Gatekeeper 量过）
 
 - 控制台自己验访问令牌：RS256、签发者、受众 `idp-ops-console`（`ops.env` 的 `AUDIENCE`）、`exp`；取 `sub`。令牌放在 oauth2-proxy 发给上游的 `X-Forwarded-Access-Token` 里（`oauth2-proxy.yaml` 的 `injectRequestHeaders`：用 alpha 配置时 `--pass-access-token` **不起作用**，上游收到的头是空的）。控制台不读任何身份头。
