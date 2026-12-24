@@ -1,0 +1,180 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "入口替身应用",
+    "version": "1.0.0",
+    "description": "入口网关旁边的测试应用，不做任何业务：每个请求都答同一句话。用来验证从 Fabric 发布到入口网关的整条路。",
+    "contact": {
+      "name": "IDP Gateway"
+    }
+  },
+  "security": [
+    {
+      "ingressToken": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "替身",
+      "description": "只用于测试的接口。"
+    }
+  ],
+  "paths": {
+    "/v1/echo": {
+      "get": {
+        "tags": [
+          "替身"
+        ],
+        "summary": "应答一句话",
+        "operationId": "get_echo",
+        "description": "答固定的一句话，用来看入口通不通。",
+        "responses": {
+          "200": {
+            "description": "替身的固定应答。",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "stand-in-ok\n"
+              }
+            }
+          },
+          "401": {
+            "description": "没有带令牌，或令牌不是发给这个应用的。由入口网关答复。"
+          },
+          "429": {
+            "description": "请求太频繁。由入口网关答复。"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "替身"
+        ],
+        "summary": "应答一句话（只要头）",
+        "operationId": "head_echo",
+        "description": "与 GET 相同，只返回响应头。",
+        "responses": {
+          "200": {
+            "description": "与 GET 相同，没有正文。"
+          },
+          "401": {
+            "description": "没有带令牌，或令牌不是发给这个应用的。由入口网关答复。"
+          },
+          "429": {
+            "description": "请求太频繁。由入口网关答复。"
+          }
+        }
+      }
+    },
+    "/v1/items/{item_id}": {
+      "get": {
+        "tags": [
+          "替身"
+        ],
+        "summary": "读一条",
+        "operationId": "get_item",
+        "description": "路径里带编号的读取，用来验证路径参数。",
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "description": "任意编号，替身不查它。",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "example": "42"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "替身的固定应答。",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "stand-in-ok\n"
+              }
+            }
+          },
+          "401": {
+            "description": "没有带令牌，或令牌不是发给这个应用的。由入口网关答复。"
+          },
+          "429": {
+            "description": "请求太频繁。由入口网关答复。"
+          }
+        }
+      }
+    },
+    "/v1/items/": {
+      "post": {
+        "tags": [
+          "替身"
+        ],
+        "summary": "新增一条",
+        "operationId": "create_item",
+        "description": "收下请求体，不保存任何东西。",
+        "requestBody": {
+          "required": true,
+          "description": "任意 JSON 对象。",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Item"
+              },
+              "example": {
+                "name": "test"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "替身的固定应答。",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "stand-in-ok\n"
+              }
+            }
+          },
+          "401": {
+            "description": "没有带令牌，或令牌不是发给这个应用的。由入口网关答复。"
+          },
+          "429": {
+            "description": "请求太频繁。由入口网关答复。"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Item": {
+        "type": "object",
+        "description": "替身不看里面的内容。",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "名字。",
+            "maxLength": 120
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "ingressToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Gatekeeper 签发、受众是 ingress-standin 的访问令牌。"
+      }
+    }
+  }
+}

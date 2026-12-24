@@ -481,7 +481,7 @@ install.sh <site.env> certs                     # 再看一眼
    "fabric": {"path_prefixes": ["/v1"], "methods": ["GET", "POST"]}
    ```
 
-2. `site.env` 加 `FABRIC_LISTEN`、`FABRIC_SERVER_NAME`、`FABRIC_IDENTITY`、`FABRIC_CLIENT_DIR`、`FABRIC_CLIENT_CSR`（意思与出站池相同）；要控制台看得到，再加 `FABRIC_OPS_PORT`，然后重跑 `ops`。写了 `KEEPER_OPS_ROLLBACK` 的先去掉：接 Fabric 的池不能从控制台回滚。
+2. `site.env` 加 `FABRIC_LISTEN`、`FABRIC_SERVER_NAME`、`FABRIC_IDENTITY`、`FABRIC_CLIENT_DIR`、`FABRIC_CLIENT_CSR`（意思与出站池相同）；**入口池不要写 `FABRIC_OPS_PORT`**：控制台的 Fabric 状态只给出站池，写了它 `ops` 会拒绝，手工把 `fabric_status` 加进池清单则控制台起不来。写了 `KEEPER_OPS_ROLLBACK` 的先去掉：接 Fabric 的池不能从控制台回滚。
 3. `install.sh <site.env> layout`、`config`、`fabric`。三步都不动在跑的池。`fabric` 会列出交出去的每个后端；规格里一个都没写、或者规格改了还没跑 `config`，它就停。
 4. 照它最后说的装单元、起 `<POOL_NAME>-fabric.service`，把地址和证书交给 Fabric 团队，把 `$ROOT/fabric/ingress-target.json` 贴进 Fabric 登记这个入口目标。要在装机之前先看这一段：`python3 install/mkfabric.py ingress-target --spec <INGRESS_SPEC> --out <文件>`。
 
@@ -492,6 +492,10 @@ install.sh <site.env> certs                     # 再看一眼
 **退回。** 先在 Fabric 一侧停用目标，`systemctl stop <POOL_NAME>-fabric.service`，再 `install.sh <site.env> fabric-rollback`：池回到手写快照，Fabric 新发的路由随之没有，状态文件挪开不删。刚退回时 Fabric 仍把发布过的后端当作自己的（本机用真的 Fabric 看到的）：这时 `REDELIVER` 它照收，网关拒绝整套并逐个列出手写的路由，什么都不会关掉。
 
 **演练过的**（开发机，2026-12-23，`tests/integration/bodies/fabric_ingress_rehearsal.py`；真的 `install.sh`、docker、看守，Fabric 用替身）：一个在跑的、两个后端的池，交出一个；不认下就接手被拒，认下后发布、少一条的第二套、换回第一套、空的一套、再发回来、`start`、退回。每 0.25 秒各打一次两个后端手写的路由：没交出的那个全程 200，交出的那个只在空的一套生效时是 404。范围改小时 `fabric` 点出会关掉的那条。连跑三遍都过，一次发布约三到五秒。这一个没有做：真机，systemd 与 root 下的单元，真的 Fabric。接真的 Fabric 的演练是同目录的 `fabric_ingress_real_rehearsal.py`：一个应用 130 条路由、另一个从手写接手，Fabric `27619cd`（PR #122），连续三遍各 234/234，点下发布到生效多数是六到八秒；也不是在真机上。
+
+**真机上（2026-12-24，所有者同意后做的，包 `85caadf`，只交出替身应用 `standin`；不是验收通过）。** `site.env` 去掉 `KEEPER_OPS_ROLLBACK`、加五项 `FABRIC_*`（`172.26.0.1:29445`），规格里只给 `standin` 写 `"fabric": {"path_prefixes": ["/v1"], "methods": ["GET", "HEAD", "POST"]}`；`layout`、`config`、`fabric` 之后停看守、换看守的单元、起 `gateway-fabric`、起看守。容器一个都没有重启，快照、在用的配置、发布历史逐字节没变，三个池每 0.2 秒一个的探测没有一次异常；替身和 myshop 带令牌的读都是 200。Fabric 的 Worker 重建后读得到 `standin`：手写，3 条路由。登记入口、导入契约和第一次发布由所有者在门户里做，写这一段时还没有做。替身的契约在 `tests/integration/ingress/ingress-standin.json`，与手写的路由一条不差；同一天在开发机上用真的 Fabric 和浏览器从登记产品点到发布、撤下、恢复，都通，发布约 6 秒，撤下后四个接口都是 404。
+
+**接上之后、别的后端还手写的时候要知道**：改手写后端（现在是 `myshop`）的路由，`start` 不再发布它，要等 Fabric 对这个池的下一次发布；`standin` 在 Fabric 里点一次「重新下发」就算一次。
 
 ## 外部客户的接入
 
@@ -1226,6 +1230,8 @@ SWAP_CALLER_CHECK='<带令牌调一次、成功才退出 0 的命令>' ./swap-po
 **入口池的 `route_timeout` 改到 10 秒以上时**，`layout` 会在 `.env` 里写 `GATEWAY_DRAIN`（最长的那个加 6 秒，封顶 50 秒），接着的 `start` 因此重建一次网关容器，断一两秒；只改路由的 `start` 不会。超过 44 秒的请求在重启时仍可能被切断。
 
 **退回。** 同一条命令，换成旧包。
+
+**真机上（2026-12-24，所有者同意后做的，包 `85caadf`）。** 三个池一个一个换，每个池只重建了 `agentgateway`，`gateway-authz` 没有重启（两个包里的程序相同）。每 0.2 秒一个的探测里，502 的时间最长：万邦 0.6 秒，顺丰 0.4 秒，入口 0.8 秒。换完三个网关都报 15 秒，带真令牌的调用都通，配置、发布历史和 Fabric 的代次（12、4）没变，看守 `whole`、`IN_SYNC`。停下来的是旧网关，换的时候没有慢请求在途，所以 15 秒这一条在真机上还没有遇到过。
 
 ### 告警发到企业微信（ADR-0037）
 
