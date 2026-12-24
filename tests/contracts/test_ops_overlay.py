@@ -1163,7 +1163,12 @@ class Proxies(unittest.TestCase):
         self.assertIn('proxy_pass http://127.0.0.1:4180;', body)
         self.assertEqual(re.findall(r'proxy_read_timeout (\d+)s', body), ['130'])
         self.assertEqual(re.findall(r'proxy_read_timeout (\d+)s', conf.replace(m.group(0), '')), ['15'])
-        self.assertEqual(conf.count('location = '), 2)   # 另一个是 /ops 到 /ops/ 的跳转
+        self.assertEqual(conf.count('location = '), 3)   # 另外两个是首页和 /ops 到 /ops/ 的跳转
+
+    def test_the_bare_domain_and_ops_without_a_slash_lead_to_the_console(self):
+        conf = text('deploy/install/nginx-ops-location.example.conf')
+        self.assertRegex(conf, r'\nlocation = / \{\n    return 302 /ops/;\n\}\n')
+        self.assertRegex(conf, r'\nlocation = /ops \{\n    return 301 /ops/;\n\}\n')
 
     def test_the_three_timeouts_nest_from_the_inside_out(self):
         console = int(re.search(r'DefaultRollbackTimeout = (\d+) \* time.Second', text('internal/opsconsole/adapters/httpapi/poolrollback.go')).group(1))

@@ -564,10 +564,12 @@ install.sh <site.env> certs                     # 再看一眼
 
 ## 客户文档站
 
-[ADR-0042](../../docs/adr/ADR-0042.md) 决定 11。一个静态网页，写明怎么取令牌、每个接口的参数与应答、限额和报错。里面没有密钥，没有哪个客户的名字，也没有只对某个客户的限额。要一个自己的域名，和一个决定：公开，还是要口令才能看。
+[ADR-0042](../../docs/adr/ADR-0042.md) 决定 11。一个静态网页，写明怎么取令牌、每个接口的参数与应答、限额和报错。里面没有密钥，没有哪个客户的名字，也没有只对某个客户的限额。先定两样：放在哪里，公开还是要口令才能看。放的地方有两种：入口自己的域名下（`https://<入口域名>/docs/`，不要新的域名和证书），或者单独一个域名。
 
 1. 控制台「调用方」页「接入客户…」：勾上应用，填对外的地址和令牌端点，选上各应用的接口文档（OpenAPI 3，JSON），点「下载文档站网页」，得到 `index.html`。页面提醒说明里有内部地址的，先让应用团队改掉再生成。发出去之前自己通读一遍：接口的说明是照应用的文档写的。
-2. 域名解析到宿主机，照「五、入口」的办法取证书，把 `nginx-site.docs.example.https` 放进站点，换掉里面的 `docs.example`。
+2. 配 nginx，两种选一种：
+   - **入口域名下的 `/docs/`**：`nginx-docs-location.example.conf` 拷成 `/etc/nginx/snippets/idp-gateway-docs-location.conf`，在入口站点的 443 `server` 里、`location /` 之前加一行 `include snippets/idp-gateway-docs-location.conf;`。只占 `/docs` 和 `/docs/` 两个路径，别的都照旧交给网关；应用的 key 从此不能叫 `docs`。
+   - **单独的域名**：解析到宿主机，照「五、入口」的办法取证书，把 `nginx-site.docs.example.https` 放进站点，换掉里面的 `docs.example`。
 3. 口令文件（决定公开就删掉站点里 `auth_basic` 的两行，跳过这一步）。口令从提示里输入，不写进命令行：
 
    ```bash
@@ -585,7 +587,9 @@ install.sh <site.env> certs                     # 再看一眼
 
 **以后更新**：接口、共用的限额或应用的文档变了，重做第 1 步和第 4 步的前两行，不用重载。它不会自己更新：页首写着哪一天生成的。
 
-**退回**：去掉站点文件，`nginx -t && systemctl reload nginx`。网关和控制台不受影响。
+**退回**：去掉站点文件（或入口站点里 `include` 的那一行），`nginx -t && systemctl reload nginx`。网关和控制台不受影响。
+
+**真机上（2026-12-24 13:27，所有者选的 `/docs/` 这一种）。** 先在本机的 nginx 上用同样的配置试过。换上之后：没有口令和口令不对都是 401，对的口令是 200，页面与生成的文件逐字节相同；`/docs/` 下面别的路径仍由网关答 404；两个应用的入口和同一台 nginx 上别的六个站点，前后的状态码相同；容器和网关没有动。页面写的是 `myshop` 的 152 个接口，与当时生产的路由和 Fabric 的契约一一对上。用自动化的 Chromium 按宽 1440 和 390 各打开一次，没有报错，没有横向滚动，页内的链接都有去处；样子由所有者看。
 
 ## 运维控制台
 
@@ -1385,7 +1389,7 @@ SWAP_CALLER_CHECK='<带令牌调一次、成功才退出 0 的命令>' ./swap-po
    - 入口池先把装机包换成带管理口的这一版：用旧包（`d74c6d1`）装的入口池，`site.env` 加 `LIMITER_ADMIN_PORT`，`layout`、`config`、`start`：只有限流服务被重建，开发机上 0.25 秒一次的调用方看到 1 个 503（约 1 秒，限流服务那一跳的超时）；其余容器、证书、会话密钥都没动（当时 `pki/` 多了 `ops-console` 一对；现在控制台的证书不在池里做，见「让池给控制台管」），`limiter/` 多了 `blocks.json`（空）和 `changes.jsonl`。再跑一遍 `layout`、`config`、`start` 不重建任何容器。
    - **控制台改过限额之后，`layout` 拒绝覆盖**（退出码 3，见上面「限流服务」）：想在控制台改限额之后再给这个池加日志，先 `limits-export`。最省事的次序是日志先于控制台的第一次改动。
 5. **装单元、起服务**：`install $OPS_ROOT/units/idp-gateway-ops-*.service /etc/systemd/system/`；`daemon-reload`；`enable --now` logd、jwks、console、login。回退：`disable --now` 这四个。池照常服务。
-6. **nginx**：`nginx-ops-zone.example.conf` 放 http 级（例如 `/etc/nginx/conf.d/idp-gateway-ops.conf`），`nginx-ops-location.example.conf` 放成 `/etc/nginx/snippets/idp-gateway-ops-location.conf`，在 gw.idp.xyz 的 443 站点里 `/providers/` 之前 `include` 它（`nginx-site.example.https` 里有一行注释掉的），`nginx -t`，`reload`。要 nginx 1.25.1 以上（`proxy_cookie_flags` 要 1.19.3）。回退：去掉 `include`，`reload`；`/providers/…` 不受影响。
+6. **nginx**：`nginx-ops-zone.example.conf` 放 http 级（例如 `/etc/nginx/conf.d/idp-gateway-ops.conf`），`nginx-ops-location.example.conf` 放成 `/etc/nginx/snippets/idp-gateway-ops-location.conf`，在 gw.idp.xyz 的 443 站点里 `/providers/` 之前 `include` 它（`nginx-site.example.https` 里有一行注释掉的），`nginx -t`，`reload`。要 nginx 1.25.1 以上（`proxy_cookie_flags` 要 1.19.3）。回退：去掉 `include`，`reload`；`/providers/…` 不受影响。 这个文件也把首页 `/` 用 302 送到 `/ops/`，只输入域名的人不会看到 404（真机上 2026-12-24 加的，前后比过，别的路径和同一台 nginx 上别的站点都没变）；站点里已经有自己的 `location = /` 时，删掉文件里的那一条。
 7. **名单**：`$OPS_ROOT/etc/roles.json` 写操作员的 `sub`（仓库所有者一人），控制台马上读到，不用重启。
 
 整套的回退：停四个单元，去掉 nginx 的 `include`；各池照常服务。拿掉封禁功能之前先在控制台里解封所有表项，改过的限额先 `limits-export`（ADR-0031「变更与回退条件」）。
