@@ -6,8 +6,11 @@ import { getSharedPool, hrefOf } from "../router";
 import { classifyWrite, type WriteProblem } from "../writes";
 import { ProblemNotice } from "../writeui";
 import { burstText, limitLine, limitText, rateText, whoText } from "../wording";
+import { Combo } from "../combo";
 import { Field, LoadError, Loading, Modal, Notice, Segmented, type Ctx } from "../ui";
+import { UNKNOWN } from "./limits/BlocksTab";
 import { RESET_NOTE } from "./limits/RulesTab";
+import { useTargets } from "./limits/targets";
 
 const DIMS: { id: Dimension; label: string; note: string }[] = [
   { id: "subject", label: "每个调用方", note: "各有一份" },
@@ -24,6 +27,17 @@ const SCOPES: { id: Scope; label: string }[] = [
   { id: "backend", label: "只管一个后端" },
   { id: "multi", label: "几个条件一起" },
 ];
+
+// 多长时间算一段：和额度表里写的一样（每分钟 60 次），不用自己换算成秒
+type Unit = "1" | "60" | "3600" | "86400" | "custom";
+const UNITS: { id: Unit; label: string }[] = [
+  { id: "1", label: "每秒" },
+  { id: "60", label: "每分钟" },
+  { id: "3600", label: "每小时" },
+  { id: "86400", label: "每天" },
+  { id: "custom", label: "别的长度" },
+];
+const unitOf = (seconds: number): Unit => UNITS.find((u) => u.id === String(seconds))?.id ?? "custom";
 
 export function RuleForm({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) {
   const id = params.get("id") ?? "";
@@ -99,7 +113,9 @@ function Body({ pool, table, orig, preset, reload, back }: { pool: string; table
   const [mSubject, setMSubject] = useState(orig ? (orig.match?.subject ?? "") : preset.subject);
   const [mTenant, setMTenant] = useState(orig ? (orig.match?.tenant ?? "") : preset.tenant);
   const [mBackend, setMBackend] = useState(orig ? (orig.match?.backend ?? "") : preset.backend);
-  const [win, setWin] = useState(orig ? String(orig.window_seconds) : "");
+  const [unit, setUnit] = useState<Unit>(orig ? unitOf(orig.window_seconds) : "60");
+  const [seconds, setSeconds] = useState(orig ? String(orig.window_seconds) : "");
+  const targets = useTargets(pool, scope === "tenant" || scope === "multi");
   const [max, setMax] = useState(orig ? String(orig.max_requests) : "");
   const [burst, setBurst] = useState(orig?.burst !== undefined ? String(orig.burst) : "");
   const [dims, setDims] = useState<Dimension[]>(orig?.key_dimensions ?? (["subject", "tenant", "backend"] as const).filter((k) => preset[k]));
@@ -121,18 +137,18 @@ function Body({ pool, table, orig, preset, reload, back }: { pool: string; table
     return m;
   })();
   const hasMatch = Object.keys(match).length > 0;
-  const nMax = Number(max), nWin = Number(win), nBurst = burst.trim() ? Number(burst) : undefined;
+  const nMax = Number(max), nWin = Number(unit === "custom" ? seconds : unit), nBurst = burst.trim() ? Number(burst) : undefined;
   const numbersOk = Number.isInteger(nMax) && nMax >= 1 && Number.isInteger(nWin) && nWin >= 1;
   // 取代的对象：别的、不带 match 的共用规则。
   const shared = table.rules.filter((r) => r.id !== ruleId.trim() && !r.match);
 
   function build(): LimitRule | string {
     if (!ruleId.trim()) return "规则的名字要填";
-    if (scope === "subject" && !mSubject.trim()) return "第 1 步：要写调用方的 id";
-    if (scope === "tenant" && !mTenant.trim()) return "第 1 步：要写租户的 id";
-    if (scope === "backend" && !mBackend.trim()) return "第 1 步：要写后端的名字";
-    if (scope === "multi" && !hasMatch) return "第 1 步：调用方、租户、后端至少写一个";
-    if (!numbersOk) return "第 2 步：窗口的秒数和次数都要是正整数";
+    if (scope === "subject" && !mSubject.trim()) return "第 1 步：要选一个调用方";
+    if (scope === "tenant" && !mTenant.trim()) return "第 1 步：要选一个租户";
+    if (scope === "backend" && !mBackend.trim()) return "第 1 步：要选一个后端";
+    if (scope === "multi" && !hasMatch) return "第 1 步：调用方、租户、后端至少选一个";
+    if (!numbersOk) return unit === "custom" ? "第 2 步：秒数和次数都要是正整数" : "第 2 步：次数要是正整数";
     if (nBurst !== undefined && (!Number.isInteger(nBurst) || nBurst < 1 || nBurst > nMax)) return "第 2 步：连发的次数要在 1 和上面的次数之间";
     if (dims.length === 0) return "第 3 步：额度怎么分，至少选一项";
     const rule: LimitRule = { id: ruleId.trim(), key_dimensions: dims, max_requests: nMax, window_seconds: nWin };
@@ -204,28 +220,31 @@ function Body({ pool, table, orig, preset, reload, back }: { pool: string; table
             <h2 id="s1">1　这条规则管谁</h2>
             <Segmented legend="范围" name="rule-scope" value={scope} onChange={setScope} options={SCOPES} />
             {scope === "subject" || scope === "multi" ? (
-              <Field label="调用方的 id">
-                <input value={mSubject} onChange={(e) => setMSubject(e.target.value)} />
+              <Field label="哪个调用方" hint="打名字或编号，从列表里选">
+                <Combo value={mSubject} onChange={setMSubject} choices={targets.callers} unknown={UNKNOWN.subject} />
               </Field>
             ) : null}
             {scope === "tenant" || scope === "multi" ? (
-              <Field label="租户的 id">
-                <input value={mTenant} onChange={(e) => setMTenant(e.target.value)} />
+              <Field label="哪个租户" hint="列着 24 小时内来过的，也可以直接填租户的编号">
+                <Combo value={mTenant} onChange={setMTenant} choices={targets.tenants} unknown={UNKNOWN.tenant} />
               </Field>
             ) : null}
             {scope === "backend" || scope === "multi" ? (
-              <Field label="后端的名字">
-                <input value={mBackend} onChange={(e) => setMBackend(e.target.value)} />
+              <Field label="哪个后端">
+                <Combo value={mBackend} onChange={setMBackend} choices={targets.backends} unknown="现在的发布里和 24 小时内的请求里都没有这个后端，请核对。" />
               </Field>
             ) : null}
           </section>
 
           <section className="panel stack" aria-labelledby="s2">
             <h2 id="s2">2　上限是多少</h2>
+            <Segmented legend="按多长时间算" name="rule-window" value={unit} onChange={setUnit} options={UNITS} />
             <div className="form-grid">
-              <Field label="每几秒">
-                <input type="number" min={1} value={win} required onChange={(e) => setWin(e.target.value)} />
-              </Field>
+              {unit === "custom" ? (
+                <Field label="每几秒">
+                  <input type="number" min={1} value={seconds} required onChange={(e) => setSeconds(e.target.value)} />
+                </Field>
+              ) : null}
               <Field label="最多几次">
                 <input type="number" min={1} value={max} required onChange={(e) => setMax(e.target.value)} />
               </Field>
@@ -233,7 +252,7 @@ function Body({ pool, table, orig, preset, reload, back }: { pool: string; table
                 <input type="number" min={1} value={burst} onChange={(e) => setBurst(e.target.value)} />
               </Field>
             </div>
-            <p className="muted">{numbersOk ? `写成：${limitLine(draft)}。` : "两个数填好之后，这里写出人话的上限。"}</p>
+            <p className="muted">{numbersOk ? `写成：${limitLine(draft)}。` : "填好次数，这里写出上限。"}</p>
           </section>
 
           <section className="panel stack" aria-labelledby="s3">

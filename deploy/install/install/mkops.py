@@ -11,7 +11,7 @@
                    --retention-days N --max-size S [--bodies-retention-days N] [--jwks-file <路径>] [--callers-file <路径>]
 
 第六段起可以不写（旧的五段写法照常）；写了看守操作员口的端口就多一项 keeper_ops（回环地址、名字 keeper-ops.idp.test、池的 CA），
-写了 Fabric 状态口的端口（要有服务端证书名）就多一项 fabric_status（回环地址、那个名字、池的 CA；只给出站池）。控制台出示的客户端证书与读限流服务、
+写了 Fabric 状态口的端口（要有服务端证书名）就多一项 fabric_status（回环地址、那个名字、池的 CA；两种池都可以有）。控制台出示的客户端证书与读限流服务、
 gateway-authz 的是同一张。
 --callers-export-admin-url/-key-file/-tenants [--callers-export-oncalendar]：每天导出一次调用方名单的两个单元（idp-gateway-ops-callers-export.service 与 .timer）；
 三项一起给才生成（还要 --callers-file），不给就只有四个单元，输出与没有这个功能时一字不差。租户用分号隔开：`ID=名字:internal|external;ID=名字:external`（名字里不能有分号）。
@@ -72,7 +72,6 @@ def pools(a):
                                    'ca': f'{root.rstrip("/")}/pki/ca.crt'}
         # Fabric 的状态口：用的是 gateway-fabric 的那张服务端证书（名字 FABRIC_SERVER_NAME，池的 CA 签）。有它就是「Fabric 发布的池」，控制台不给回滚。
         if fabric_ops:
-            assert kind == 'egress', f'{name}：fabric_status 只给出站池'
             assert fabric_ops.isdigit() and 1 <= int(fabric_ops) <= 65535, f'{name}：FABRIC_OPS_PORT 要是端口'
             assert fabric_name, f'{name}：fabric_status 要有服务端证书的名字（FABRIC_SERVER_NAME）'
             entry['fabric_status'] = {'address': f'127.0.0.1:{fabric_ops}', 'server_name': fabric_name,

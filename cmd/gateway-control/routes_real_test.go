@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 
 	"go.idp.xyz/idp-gateway/internal/gatewayconfig/domain"
@@ -120,6 +122,16 @@ func TestReadRoutesOfCompiledEgressIngressAndAI(t *testing.T) {
 		len(a.Audiences) != 1 || a.Audiences[0] != "example-ingress" || a.JSONErrors {
 		t.Errorf("%+v", a)
 	}
+	// 转给应用的请求头：默认三个，加上规格里列的；调用方的令牌转不转（authorization）不在这里说。
+	got := map[string]string{}
+	for _, a := range apps {
+		got[a.App] = strings.Join(a.ForwardedHeaders, " ")
+	}
+	for app, want := range forwardedInTheExample(t) {
+		if got[app] != want {
+			t.Errorf("%s forwards %q, want %q", app, got[app], want)
+		}
+	}
 	for _, route := range egress {
 		if route.App != "" {
 			t.Errorf("an egress route has no application: %+v", route)
@@ -142,6 +154,33 @@ func TestReadRoutesOfCompiledEgressIngressAndAI(t *testing.T) {
 			}
 		}
 	}
+}
+
+func forwardedInTheExample(t *testing.T) map[string]string {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "contracts/gateway/ingress-compile-spec.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Backends []struct {
+			Key     string   `json:"key"`
+			Headers []string `json:"forward_request_headers"`
+		} `json:"backends"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	out, listed := map[string]string{}, false
+	for _, b := range spec.Backends {
+		names := append([]string{"accept", "content-type", "traceparent"}, b.Headers...)
+		sort.Strings(names)
+		out[b.Key] = strings.Join(names, " ")
+		listed = listed || len(b.Headers) > 0
+	}
+	if len(out) != 2 || !listed {
+		t.Fatalf("the example no longer has two applications, one with its own headers: %v", out)
+	}
+	return out
 }
 
 // ADR-0038 的开关在快照里认得出来：页面据此决定给客户哪一张错误表。

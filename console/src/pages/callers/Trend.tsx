@@ -80,7 +80,8 @@ const COLUMNS = col.columns([
   col.display({ id: "errors", header: "出错", meta: { num: true }, cell: ({ row: { original: s } }) => (s.requests === null ? "—" : n0(s.errors)) }),
 ]);
 
-export function TrendChart({ steps }: { steps: Step[] }) {
+// whose：这是谁的走势；crowd：除了日志收集没在听，还有什么会让一段不知道
+export function TrendChart({ steps, whose = "这个调用方", crowd = "那时调用方太多，它并进了「其余」" }: { steps: Step[]; whose?: string; crowd?: string }) {
   const H = 100;
   const max = niceMax(Math.max(1, peakOf(steps)?.requests ?? 1));
   const unknown = steps.filter((s) => s.requests === null).length;
@@ -104,10 +105,10 @@ export function TrendChart({ steps }: { steps: Step[] }) {
             </svg>
           </div>
           <div className="chart-x" aria-hidden="true"><span>{fmtShort(steps[0].at)}</span><span>{fmtShort(steps[steps.length - 1].at)}</span></div>
-          {unknown > 0 ? <p className="muted">虚线的 {unknown} 段不知道有多少：日志收集没有在听，或者那时调用方太多，它并进了「其余」。</p> : null}
+          {unknown > 0 ? <p className="muted">虚线的 {unknown} 段不知道有多少：日志收集没有在听，或者{crowd}。</p> : null}
           <details className="tech chart-table">
             <summary>用表格看</summary>
-            <DataTable label="走势" caption="这个调用方每一段的请求数" columns={COLUMNS} data={steps} rowId={(s) => s.at} state={PLAIN} sticky={false} />
+            <DataTable label="走势" caption={`${whose}每一段的请求数`} columns={COLUMNS} data={steps} rowId={(s) => s.at} state={PLAIN} sticky={false} />
           </details>
         </>
       )}

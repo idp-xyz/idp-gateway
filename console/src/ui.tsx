@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { lookup, shortId, type Section } from "./wording";
 import { usePeople } from "./names";
 import type { Failure, PoolOverview } from "./api";
+import { download, toCsv, type Cell } from "./csv";
 import { getSharedPool, setSharedPool, updateParams, type Page } from "./router";
 
 export type Ctx = { canWrite: boolean; sub: string; pools: PoolOverview[] | null; poolsError: string };
@@ -363,6 +364,11 @@ export function CopyButton({ value, label = "值", words, from }: { value: strin
       </span>
     </>
   );
+}
+
+// 把现在列着的（所有页）存成 CSV。表里写成比例的，文件里写个数。
+export function ExportButton({ name, head, rows, disabled = false }: { name: () => string; head: string[]; rows: () => Cell[][]; disabled?: boolean }) {
+  return <button type="button" className="btn" disabled={disabled} onClick={() => download(name(), toCsv(head, rows()), "text/csv")}>导出 CSV</button>;
 }
 
 // 对照表里的码：认得的写成话（原始的码放在 title 里），不认得的原样显示并带一个看得见的「未收录」标记，不悄悄吞掉。

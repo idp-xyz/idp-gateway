@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -55,6 +56,9 @@ type SnapshotApp struct {
 	Audiences []string `json:"audiences"`
 	// JSONErrors 为真：池自己答的错是 JSON，带原因和请求编号（ADR-0038）。
 	JSONErrors bool `json:"json_errors"`
+	// ForwardedHeaders 是调用方的请求头里转给应用的那几个（小写）；名单外的网关删掉，所以给客户的说明只写这些。
+	// 不含 authorization：它由网关收，转不转是应用的事。读不出时没有这一项。
+	ForwardedHeaders []string `json:"forwarded_headers,omitempty"`
 }
 
 // ReadRoutes 从快照的内容里读出业务路由，按名字排序。读不懂时返回错误。
@@ -133,6 +137,26 @@ func at(value any, keys ...string) any {
 	return value
 }
 
+// 编译器写的请求头名单（routecompile 的 ingressFilterExpr）。别的写法当作读不出，不猜。
+var (
+	forwardFilter = regexp.MustCompile(`^request\.headers\.filterKeys\(k, k in \[((?:"[a-z0-9-]+"(?:, )?)+)\]\)$`)
+	quotedName    = regexp.MustCompile(`[a-z0-9-]+`)
+)
+
+func forwardedHeaders(backend any) []string {
+	expr := forwardFilter.FindStringSubmatch(text(at(backend, "policies", "transformations", "request", "replace")))
+	if expr == nil {
+		return nil
+	}
+	names := []string{}
+	for _, name := range quotedName.FindAllString(expr[1], -1) {
+		if name != "authorization" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func readApp(key string, entry map[string]any) SnapshotApp {
 	app := SnapshotApp{App: key, Issuer: text(at(entry, "policies", "jwtAuth", "issuer")), Audiences: []string{}}
 	if names, ok := entry["hostnames"].([]any); ok && len(names) > 0 {
@@ -147,6 +171,7 @@ func readApp(key string, entry map[string]any) SnapshotApp {
 	}
 	if backends, ok := entry["backends"].([]any); ok && len(backends) > 0 {
 		app.JSONErrors = at(backends[0], "policies", "transformations", "response", "set", "x-idp-answered-by") != nil
+		app.ForwardedHeaders = forwardedHeaders(backends[0])
 	}
 	return app
 }

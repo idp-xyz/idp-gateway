@@ -12,8 +12,8 @@ test("add a rule on the form: the table shows it in words, the real limiter enfo
   await waitContent(page, "rule-new");
   const form = page.getByRole("form", { name: "添加规则" });
   await form.getByRole("radio", { name: "只管一个调用方" }).check();
-  await form.getByLabel("调用方的 id").fill(WHO);
-  await form.getByLabel("每几秒").fill("60");
+  await form.getByLabel("哪个调用方").fill(WHO);
+  await form.getByRole("radio", { name: "每分钟" }).check();
   await form.getByLabel("最多几次").fill("2");
   await form.getByLabel(/一下子最多连发几次/).fill("2");
   await form.getByRole("checkbox", { name: /每个调用方/ }).check();
@@ -52,8 +52,8 @@ test("a rule the real limiter refuses (replaces a rule that counts something els
   await waitContent(page, "rule-new");
   const form = page.getByRole("form", { name: "添加规则" });
   await form.getByRole("radio", { name: "只管一个租户" }).check();
-  await form.getByLabel("租户的 id").fill("real-tenant-422");
-  await form.getByLabel("每几秒").fill("60");
+  await form.getByLabel("哪个租户").fill("real-tenant-422");
+  await form.getByRole("radio", { name: "每分钟" }).check();
   await form.getByLabel("最多几次").fill("10");
   await form.getByRole("checkbox", { name: /每个调用方/ }).check();
   await form.getByRole("checkbox", { name: /每个后端/ }).check();
@@ -78,7 +78,7 @@ test("edit the rule: the history event has before and after in words that match 
   await waitContent(page, "rule-edit");
   const form = page.getByRole("form", { name: /修改规则/ });
   await expect(form.getByLabel("规则的名字")).toHaveValue("real-rule-1");
-  await expect(form.getByLabel("调用方的 id")).toHaveValue(WHO);
+  await expect(form.getByLabel("哪个调用方")).toHaveValue(WHO);
   await expect(form.getByLabel("最多几次")).toHaveValue("2");
   await form.getByLabel("最多几次").fill("4");
   await form.getByLabel(/一下子最多连发几次/).fill("4");

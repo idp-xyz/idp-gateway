@@ -31,18 +31,12 @@ func (t *OpsTarget) check(pool, field string) error {
 	return nil
 }
 
-// checkOps 检查一个池的两个可选的只读口。Fabric 的状态口只有出站池有：gateway-fabric 只发布出站池。
+// checkOps 检查一个池的两个可选的只读口。两种池都可以有 Fabric 的状态口：入口池也能接 gateway-fabric（ADR-0039）。
 func (p Pool) checkOps() error {
 	if err := p.KeeperOps.check(p.Name, "keeper_ops"); err != nil {
 		return err
 	}
-	if err := p.FabricStatus.check(p.Name, "fabric_status"); err != nil {
-		return err
-	}
-	if p.FabricStatus != nil && p.Kind != KindEgress {
-		return fmt.Errorf("pools: pool %q: fabric_status is only for egress pools", p.Name)
-	}
-	return nil
+	return p.FabricStatus.check(p.Name, "fabric_status")
 }
 
 // hostPort：host:port，主机写出来（不是只有端口），端口是 1 到 65535。域名里不能有这个检查要拒绝的字符；

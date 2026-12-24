@@ -10,7 +10,7 @@ test("add a block with the 24 hour preset: it shows in the list, the real limite
   await visit(s, BLOCKS);
   await waitContent(page, "limits-blocks");
   await expect(page.getByText("ingress 上没有封禁。")).toBeVisible();
-  await page.getByLabel("调用方的 id").fill("real-blk-1");
+  await page.getByLabel("哪个调用方").fill("real-blk-1");
   await page.getByRole("group", { name: "多久之后自动解封" }).getByRole("radio", { name: "24 小时" }).check();
   await page.getByLabel(REASON).fill("real: abuse in ticket 4411");
   const before = Date.now();
@@ -69,7 +69,7 @@ test("a block that already exists: 'already there' in words, no second history e
   await visit(s, BLOCKS);
   await waitContent(page, "limits-blocks");
   const before = (await eventsWith(request, "real-blk-1")).length;
-  await page.getByLabel("调用方的 id").fill("real-blk-1");
+  await page.getByLabel("哪个调用方").fill("real-blk-1");
   await page.getByLabel(REASON).fill("real: block again");
   await page.getByRole("button", { name: "封禁…" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "确认封禁" }).click();
@@ -92,9 +92,9 @@ test("a tenant block for one backend with no expiry, then lift both: the history
   await visit(s, BLOCKS);
   await waitContent(page, "limits-blocks");
   await page.getByRole("radio", { name: "租户" }).check();
-  await page.getByLabel("租户的 id").fill("real-tenant-9");
+  await page.getByLabel("哪个租户").fill("real-tenant-9");
   await page.getByLabel("范围").selectOption("one");
-  await page.getByLabel("后端的名字").fill("orders");
+  await page.getByLabel("哪个后端").fill("orders");
   await expect(page.getByRole("radio", { name: "不自动解封" })).toBeChecked();
   await page.getByLabel(REASON).fill("real: tenant block");
   await page.getByRole("button", { name: "封禁…" }).click();

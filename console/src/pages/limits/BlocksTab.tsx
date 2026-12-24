@@ -1,6 +1,7 @@
 // 封禁标签：左边是封禁表（正在拦的和过了期的；能搜、按状态和封禁时间筛、排序、分页），右边（窄屏时在下面）是新增封禁；解封是一个确认框。照 docs/design/console-v2-prototype/Limits.dc.html。
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { addBlock, getBlocks, getStats, removeBlock, type Block, type Failure } from "../../api";
+import { Combo } from "../../combo";
 import { useCallerNames, usePeople } from "../../names";
 import { ANY, RECORD_PRESETS, inWindow, rangeParams, readRange, windowOf, type Range } from "../../range";
 import { hrefOf, updateParams, useParam } from "../../router";
@@ -8,6 +9,7 @@ import { DataTable, TIME_ORDER, columnsOf } from "../../table/DataTable";
 import { useRange } from "../../table/useRange";
 import { useTableState, type Sorts } from "../../table/useTableState";
 import { availability, n0 } from "../overview/traffic";
+import { useTargets } from "./targets";
 import { fmtClock } from "../../time";
 import { lookup } from "../../wording";
 import { classifyWrite, type WriteProblem } from "../../writes";
@@ -15,6 +17,11 @@ import { ExpiredNotice, WriteResult } from "../../writeui";
 import { Badge, Chips, Field, Filters, LoadError, Loading, Modal, NoMatch, Notice, Person, SearchBox, Segmented, Time, Trunc, ago, fromLocalInput, toLocalInput, until, type Ctx } from "../../ui";
 
 export const KIND_WORD = { subject: "调用方", tenant: "租户" } as const;
+// 填的编号哪里都没有时说的：不拦着（名单可能不全），但打错一个字就会封错人
+export const UNKNOWN = {
+  subject: "名单里和 24 小时内的请求里都没有这个调用方，会原样当编号用。",
+  tenant: "24 小时内的请求里没有这个租户，会原样当编号用。",
+} as const;
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 
 export type Preset = "1h" | "24h" | "7d" | "never" | "custom";
@@ -253,7 +260,9 @@ function AddForm({ pool, blocks, initial, onStart, onFinished }: { pool: string;
   }, [confirming, kind, value, pool]);
 
   const word = KIND_WORD[kind];
-  const target = value.trim() ? `${word} ${value.trim()}` : `这个${word}`;
+  const targets = useTargets(pool, kind === "tenant");
+  const target = value.trim() ? `${word} ${named?.name ?? value.trim()}` : `这个${word}`;
+  const listed = (kind === "subject" ? targets.callers : targets.tenants).some((c) => c.id === value.trim());
   const only = scope === "one" && backend.trim() ? backend.trim() : "";
   const p = PRESETS.find((x) => x.id === preset)!;
   // 已经封着（所有后端的，或同一个后端的）：再封一次会被拒绝，先说出来
@@ -264,7 +273,7 @@ function AddForm({ pool, blocks, initial, onStart, onFinished }: { pool: string;
   function review(e: FormEvent) {
     e.preventDefault();
     setFormError("");
-    if (scope === "one" && !backend.trim()) return setFormError("只封一个后端时要写后端的名字");
+    if (scope === "one" && !backend.trim()) return setFormError("只封一个后端时要选是哪个后端");
     if (preset === "custom") {
       if (!customAt) return setFormError("自定义的解封时间读不懂，请选一个时间");
       if (customAt.getTime() <= Date.now()) return setFormError("解封时间要晚于现在");
@@ -299,8 +308,8 @@ function AddForm({ pool, blocks, initial, onStart, onFinished }: { pool: string;
       <form onSubmit={review} className="panel stack" aria-labelledby="add-block">
         <h2 id="add-block">新增封禁</h2>
         <Segmented legend="封谁" name="block-kind" value={kind} onChange={setKind} options={[{ id: "subject", label: "调用方" }, { id: "tenant", label: "租户" }]} />
-        <Field label={`${word}的 id`} hint={kind === "subject" ? "令牌里的调用方（sub），请求页上有" : "令牌里的租户"}>
-          <input value={value} maxLength={256} required onChange={(e) => setValue(e.target.value)} />
+        <Field label={`哪个${word}`} hint={kind === "subject" ? "打名字或编号，从列表里选" : "列着 24 小时内来过的，也可以直接填租户的编号"}>
+          <Combo key={kind} value={value} onChange={setValue} choices={kind === "subject" ? targets.callers : targets.tenants} required unknown={UNKNOWN[kind]} />
         </Field>
         <Field label="范围">
           <select value={scope} onChange={(e) => setScope(e.target.value as "all" | "one")}>
@@ -309,8 +318,8 @@ function AddForm({ pool, blocks, initial, onStart, onFinished }: { pool: string;
           </select>
         </Field>
         {scope === "one" ? (
-          <Field label="后端的名字">
-            <input value={backend} maxLength={256} required onChange={(e) => setBackend(e.target.value)} />
+          <Field label="哪个后端">
+            <Combo value={backend} onChange={setBackend} choices={targets.backends} required unknown="现在的发布里和 24 小时内的请求里都没有这个后端，请核对。" />
           </Field>
         ) : null}
         <Segmented legend="多久之后自动解封" name="block-expiry" value={preset} onChange={setPreset} options={PRESETS.map((x) => ({ id: x.id, label: x.label }))} />
@@ -351,6 +360,7 @@ function AddForm({ pool, blocks, initial, onStart, onFinished }: { pool: string;
           </li>
           <li>{expiryLine}。</li>
           {named ? <li>名单里它叫 <strong>{named.name}</strong>（{named.tenant_name ? `${named.tenant_name} · ` : ""}{lookup("caller_kind", named.kind).text}）。</li> : null}
+          {listed ? null : <li><strong>请核对编号：</strong>{UNKNOWN[kind]}</li>}
           {recent ? (
             <li data-testid="recent-count">
               它最近一小时的请求：<strong>{n0(recent.n)}</strong> 个（按整小时统计，{fmtClock(recent.from)} 到 {fmtClock(recent.to)}）。

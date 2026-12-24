@@ -308,6 +308,7 @@ func (h *harness) run(ctx context.Context) (err error) {
 	// 池清单。
 	pools := fmt.Sprintf(`[
 	  {"name":"ingress","kind":"ingress","keeper_metrics_url":"http://%[1]s/ingress/metrics","pki_dir":%[2]q,"log_root":%[3]q,
+	   "test_backends":["ping"],
 	   "limiter":{"admin_url":"https://%[4]s","server_name":"limiter.test","ca":%[5]q}},
 	  {"name":"wanbexpress","kind":"egress","keeper_metrics_url":"http://%[1]s/wanbexpress/metrics","pki_dir":%[6]q,"log_root":%[3]q,
 	   "authz":{"address":%[7]q,"server_name":"authz.test","ca":%[8]q}}]`,

@@ -282,6 +282,37 @@ test("gateway-logd killed and started again: settled minutes do not change, minu
   expect(after.collection.alive).toBe(true);
 });
 
+test("per route: each route's number is what the request list holds for it, and together they are all the requests", async ({ request }) => {
+  test.setTimeout(120_000);
+  type Block = { from: string; to: string; items: { route: string | null; requests: number }[]; other: unknown; unknown_hours: number };
+  const listed = async (query: string) => {
+    let count = 0;
+    let cursor = "";
+    do {
+      const r = await apiGet<any>(request, `/requests?pool=ingress&${query}&page_size=200${cursor ? `&cursor=${cursor}` : ""}`);
+      expect(r.status).toBe(200);
+      count += r.body.requests.length;
+      cursor = r.body.next_cursor ?? "";
+    } while (cursor);
+    return count;
+  };
+  // 按整小时数的，这个小时还没过完：日志收集每隔几秒重算一次，等两边对上
+  await expect.poll(async () => {
+    const r = await apiGet<any>(request, "/stats?pool=ingress&routes=true");
+    const b = r.body.routes as Block;
+    const span = `since=${encodeURIComponent(b.from)}&until=${encodeURIComponent(iso(Math.min(Date.parse(b.to), Date.now())))}`;
+    const off: string[] = b.items.length > 1 && b.unknown_hours === 0 && !b.other ? [] : ["no routes"];
+    for (const i of b.items) {
+      const n = await listed(`${span}&${i.route === null ? "no_route=true" : `route=${encodeURIComponent(i.route)}`}`);
+      if (n !== i.requests) off.push(`${i.route}: stats ${i.requests}, list ${n}`);
+    }
+    const all = await listed(span);
+    const sum = b.items.reduce((x, i) => x + i.requests, 0);
+    if (all !== sum) off.push(`all: stats ${sum}, list ${all}`);
+    return off;
+  }, { timeout: 90_000, intervals: [3000] }).toEqual([]);
+});
+
 test("a stats file that is deleted or has a broken line is built again from the log files with the same numbers", async ({ request }) => {
   test.setTimeout(200_000);
   const files = (await logFiles(request)).filter((f) => f.path.endsWith(".stats.jsonl"));

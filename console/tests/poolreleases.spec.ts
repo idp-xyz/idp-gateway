@@ -48,8 +48,8 @@ test("ingress (published by hand): the routes in use, with the variable noted; t
   // 回滚的按钮只在到过生效、又不是在用的两条（19、18）上；回滚的全部过程在 poolrollback.spec.ts
   await expect(page.getByRole("button", { name: /回滚/ })).toHaveCount(2);
   await expect(page.getByRole("link", { name: /回滚/ })).toHaveCount(0);
-  // 入口池没有 Fabric 一块
-  await expect(page.locator("[data-block=fabric]")).toHaveCount(0);
+  // 入口池没有接 Fabric：照出站池那样说一句
+  await expect(page.locator("[data-block=fabric] [data-fabric=none]")).toContainText("控制台没有接上这个池的 Fabric 状态。");
   // 内部码不在页面上
   const text = await visibleText(page);
   for (const code of INTERNAL) expect(text, code).not.toContain(code);
@@ -127,7 +127,7 @@ test("sfintl: the keeper cannot be read, so the routes and the history say 'cann
   await expect(page.locator("[data-block=history] [role=alert]")).toContainText("读不到发布历史");
   const fabric = page.locator("[data-block=fabric]");
   await expect(fabric.locator("[data-fabric=none]")).toContainText("没有配");
-  await expect(fabric.locator("[data-fabric=none]")).toContainText("这个池由人用命令发布");
+  await expect(fabric.locator("[data-fabric=none]")).toContainText("控制台没有接上这个池的 Fabric 状态。");
   await expect(fabric.getByRole("alert")).toHaveCount(0);
   await shot(page, "pool-sfintl-down", "light", 1440, "normal");
   await expectClean(s, { networkNoise: true });
@@ -183,6 +183,18 @@ test("Fabric: connected but nothing received yet; not readable", async ({ page, 
   await expect(page.locator("[data-fabric=last]")).toHaveCount(0);
   await expect(page.locator("[data-block=fabric]")).toContainText("现在没有记着的目标");
   await expectClean(idle);
+});
+
+test("an ingress pool joined to Fabric: said so, without a target that is not there; no rollback from here", async ({ page, context }) => {
+  const s = await open(page, context, "ingress", "fabricIngress");
+  const fabric = page.locator("[data-block=fabric]");
+  await expect(fabric.locator("[data-fabric=connected]")).toContainText("交给 Fabric 的应用由它发布，没交的那些路由还是手写的。");
+  await expect(fabric.locator("[data-fabric=connected]")).not.toContainText("目标");
+  await expect(fabric.locator("[data-fabric=last]")).toContainText("已生效");
+  await expect(page.getByRole("button", { name: /回滚/ })).toHaveCount(0);
+  await expect(page.locator("[data-rollback-note=fabric]")).toBeVisible();
+  await expect(page.getByRole("link", { name: "看各接口的请求和快慢" })).toHaveAttribute("href", "#/routes?pool=ingress");
+  await expectClean(s);
 });
 
 test("Fabric not readable: 'cannot read the Fabric status', with a retry; the rest of the page is fine", async ({ page, context }) => {

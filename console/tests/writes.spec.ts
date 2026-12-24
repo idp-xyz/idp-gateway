@@ -18,7 +18,7 @@ const RULES = "/limits?pool=ingress&tab=rules";
 const EGRESS = "/limits?pool=wanbexpress&tab=egress";
 
 async function fillBlock(page: Page, value: string, reason: string) {
-  await page.getByLabel("调用方的 id").fill(value);
+  await page.getByLabel("哪个调用方").fill(value);
   await page.getByLabel(REASON).fill(reason);
 }
 
@@ -28,7 +28,7 @@ test("add a block: no POST before confirming, none after cancelling, one after c
   await expect(page.getByRole("radio", { name: "不自动解封" })).toBeChecked();
   await fillBlock(page, "new-caller", "test block");
   await page.getByLabel("范围").selectOption("one");
-  await page.getByLabel("后端的名字").fill("inventory");
+  await page.getByLabel("哪个后端").fill("inventory");
   await page.getByRole("button", { name: "封禁…" }).click();
   const dialog = page.getByRole("dialog");
   await expect(page.locator(".effects")).toContainText("调用方 new-caller 在后端 inventory 上的请求");
@@ -112,8 +112,8 @@ test("rule page: add (confirm gate, body), a 422 stays beside the form, a 409 re
   const s = await open(page, context, "/limits/rule?pool=ingress", "rule-new");
   const form = page.getByRole("form", { name: "添加规则" });
   await form.getByRole("radio", { name: "只管一个调用方" }).check();
-  await form.getByLabel("调用方的 id").fill("someone");
-  await form.getByLabel("每几秒").fill("60");
+  await form.getByLabel("哪个调用方").fill("someone");
+  await form.getByRole("radio", { name: "每分钟" }).check();
   await form.getByLabel("最多几次").fill("1");
   await form.getByRole("checkbox", { name: /每个调用方/ }).check();
   await form.getByLabel("规则的名字").fill("t-rule");
@@ -145,8 +145,8 @@ test("rule page: add posts the rule, the version it was based on and the reason"
   const s = await open(page, context, "/limits/rule?pool=ingress", "rule-new");
   const form = page.getByRole("form", { name: "添加规则" });
   await form.getByRole("radio", { name: "只管一个后端" }).check();
-  await form.getByLabel("后端的名字").fill("myshop");
-  await form.getByLabel("每几秒").fill("1");
+  await form.getByLabel("哪个后端").fill("myshop");
+  await form.getByRole("radio", { name: "每秒" }).check();
   await form.getByLabel("最多几次").fill("5");
   await form.getByLabel(/一下子最多连发几次/).fill("5");
   await form.getByRole("checkbox", { name: /每个调用方/ }).check();
@@ -172,7 +172,7 @@ test("rule page: edit is pre-filled, the name cannot change, the save sends the 
   await expect(form.getByLabel("规则的名字")).toHaveAttribute("readonly", "");
   await expect(form.getByLabel("规则的名字")).toHaveValue("tenant-myshop-0193-per-backend");
   await expect(form.getByRole("radio", { name: "只管一个租户" })).toBeChecked();
-  await expect(form.getByLabel("租户的 id")).toHaveValue("myshop-0193");
+  await expect(form.getByLabel("哪个租户")).toHaveValue("myshop-0193");
   await expect(form.getByLabel("最多几次")).toHaveValue("30");
   await expect(form.getByRole("checkbox", { name: /取代「default-per-subject」/ })).toBeChecked();
   await form.getByLabel(REASON).fill("tune");

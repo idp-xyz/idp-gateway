@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -32,6 +33,9 @@ const (
 	DefaultSettleLag = 6 * time.Minute
 	// DefaultMaxCallers 是一小时里每个池留多少个调用方，其余并进「其它」。量到的文件大小见 ADR-0032「做出来了」工作包 3。
 	DefaultMaxCallers = 200
+	// DefaultMaxRoutes 是一小时里每个池留多少条路由，其余并进「其它」。路由来自配置，不是调用方写得出来的，所以比调用方宽：
+	// 这个上限只防一份写坏了的配置把计数文件撑大。
+	DefaultMaxRoutes = 2000
 	// AliveStaleAfter 是读存活标记的一方（控制台）几分钟没更新就算 logd 没在跑的建议值，写在这里是为了契约里有个出处。
 	AliveStaleAfter = 2 * time.Minute
 	// FullMinuteMS 是一整分钟。
@@ -45,9 +49,10 @@ type TrafficConfig struct {
 	Now   func() time.Time
 	// LastLines 给出每个池最后一行是什么时候收到的（Ingest.LastLines）。可以是 nil。
 	LastLines func() map[string]time.Time
-	// SettleLag、MaxCallers 不给就是默认值。
+	// SettleLag、MaxCallers、MaxRoutes 不给就是默认值。
 	SettleLag  time.Duration
 	MaxCallers int
+	MaxRoutes  int
 	// MaxHeartbeatGap：两次心跳隔得比这还久，中间那段不算「在听」（进程被挂起、整机休眠过：UDP 在那段时间里没有人收）。
 	// 不给就是 30 秒（Run 里按心跳间隔放大）。
 	MaxHeartbeatGap time.Duration
@@ -80,6 +85,9 @@ func NewTraffic(cfg TrafficConfig) (*Traffic, error) {
 	}
 	if cfg.MaxCallers <= 0 {
 		cfg.MaxCallers = DefaultMaxCallers
+	}
+	if cfg.MaxRoutes <= 0 {
+		cfg.MaxRoutes = DefaultMaxRoutes
 	}
 	if cfg.MaxHeartbeatGap <= 0 {
 		cfg.MaxHeartbeatGap = 30 * time.Second
@@ -191,21 +199,27 @@ func (s *Traffic) Heartbeat() error {
 // minuteAcc 是一个分钟里各后端的计数。
 type minuteAcc map[string]*domain.BackendAgg
 
+// hourAcc 是一个小时里各调用方、各路由的计数。
+type hourAcc struct {
+	callers map[string]*domain.CallerAgg
+	routes  map[string]*domain.RouteAgg
+}
+
 // computed 是一次扫描的结果。
 type computed struct {
 	minutes map[time.Time]minuteAcc
-	hours   map[time.Time]map[string]*domain.CallerAgg
+	hours   map[time.Time]*hourAcc
 }
 
-// compute 扫 [scanFrom, to)：锚落在 [from, to) 的请求数进分钟格子；锚所在的小时在 hours 里的数进调用方表。
+// compute 扫 [scanFrom, to)：锚落在 [from, to) 的请求数进分钟格子；锚所在的小时在 hours 里的数进调用方表与路由表。
 // 所有的计数都在这一个函数里，实时、补算和重建都用它。
 func (s *Traffic) compute(ctx context.Context, pool string, scanFrom, from, to time.Time, hours map[time.Time]bool) (computed, error) {
-	out := computed{minutes: map[time.Time]minuteAcc{}, hours: map[time.Time]map[string]*domain.CallerAgg{}}
+	out := computed{minutes: map[time.Time]minuteAcc{}, hours: map[time.Time]*hourAcc{}}
 	if !scanFrom.Before(to) {
 		return out, nil
 	}
 	for h := range hours {
-		out.hours[h] = map[string]*domain.CallerAgg{}
+		out.hours[h] = &hourAcc{callers: map[string]*domain.CallerAgg{}, routes: map[string]*domain.RouteAgg{}}
 	}
 	err := s.cfg.Files.Each(ctx, pool, scanFrom, to, func(anchor time.Time, r domain.Request) {
 		if !anchor.Before(from) {
@@ -223,8 +237,9 @@ func (s *Traffic) compute(ctx context.Context, pool string, scanFrom, from, to t
 			}
 			agg.Add(r)
 		}
-		if callers := out.hours[floorHour(anchor)]; callers != nil {
-			domain.AddCaller(callers, r)
+		if h := out.hours[floorHour(anchor)]; h != nil {
+			domain.AddCaller(h.callers, r)
+			domain.AddRoute(h.routes, r)
 		}
 	})
 	return out, err
@@ -246,12 +261,14 @@ func (s *Traffic) minuteLine(m time.Time, acc minuteAcc, listened int64) (domain
 	return line, true
 }
 
-func (s *Traffic) hourLine(h time.Time, callers map[string]*domain.CallerAgg) (domain.StatsLine, bool) {
-	if len(callers) == 0 {
+func (s *Traffic) hourLine(h time.Time, acc *hourAcc) (domain.StatsLine, bool) {
+	if acc == nil || len(acc.callers) == 0 {
 		return domain.StatsLine{}, false
 	}
-	kept, other, merged := domain.CapCallers(callers, s.cfg.MaxCallers)
-	return domain.StatsLine{Kind: domain.StatsHour, At: domain.HourOf(h), Callers: kept, Other: other, Merged: merged}, true
+	line := domain.StatsLine{Kind: domain.StatsHour, At: domain.HourOf(h)}
+	line.Callers, line.Other, line.Merged = domain.CapCallers(acc.callers, s.cfg.MaxCallers)
+	line.Routes, line.RoutesOther, line.RoutesMerged = domain.CapRoutes(acc.routes, s.cfg.MaxRoutes)
+	return line, true
 }
 
 func (s *Traffic) listenedOf(m time.Time) int64 {
@@ -449,7 +466,7 @@ func (s *Traffic) writePending(ctx context.Context, now, edge time.Time) error {
 
 // Reconcile 起来时做一次（在后台，不挡收日志）：每个池、每个有天文件的日子——
 //
-//   - 计数文件不在，或有读不懂的行、序号接不上：整天从日志重建（rebuildDay）；
+//   - 计数文件不在，或有读不懂的行、序号接不上，或有小时格子没有按路由数（旧版本写的）：整天从日志重建（rebuildDay）；
 //   - 否则，从文件里最后一个分钟之后补算到 SettleLag 之前（重启前没落盘的那几分钟）。
 //
 // 补算不到的、或者出了错的，persisted 停在那里，Refresh 接着试。
@@ -494,8 +511,11 @@ func (s *Traffic) reconcileDay(ctx context.Context, pool, day string, dayStart, 
 	if err != nil {
 		return err
 	}
-	if !sd.Exists || sd.Damaged {
-		if sd.Damaged {
+	old := slices.ContainsFunc(sd.Lines, func(l domain.StatsLine) bool { return !l.HasRoutes() })
+	if !sd.Exists || sd.Damaged || old {
+		if old && !sd.Damaged {
+			s.logf("stats: %s %s: written before requests were counted per route; rebuilding the day from the log", pool, day)
+		} else if sd.Damaged {
 			s.logf("stats: %s %s: the stats file is damaged (%s); rebuilding the day from the log", pool, day, sd.Why)
 		} else {
 			s.logf("stats: %s %s: no stats file; building it from the log", pool, day)

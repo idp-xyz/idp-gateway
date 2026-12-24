@@ -230,11 +230,15 @@ func TestPoolListRefusesHalfWrittenPorts(t *testing.T) {
 	if err != nil || pools[0].FabricStatus == nil || pools[0].KeeperOps == nil || pools[1].FabricStatus != nil {
 		t.Fatalf("%v %+v", err, pools)
 	}
+	// 入口池也能接 gateway-fabric（ADR-0039）
+	joined, err := domain.ParsePools([]byte(`[{"name":"i","kind":"ingress","limiter":{"admin_url":"https://x","server_name":"l"},"fabric_status":{"address":"127.0.0.1:9","server_name":"f"}}]`))
+	if err != nil || joined[0].FabricStatus == nil {
+		t.Errorf("an ingress pool with a Fabric status port: %v", err)
+	}
 	for name, bad := range map[string]string{
-		"no host":           `[{"name":"w","kind":"egress","keeper_ops":{"address":":9","server_name":"k"}}]`,
-		"no name":           `[{"name":"w","kind":"egress","fabric_status":{"address":"127.0.0.1:9"}}]`,
-		"unknown field":     `[{"name":"w","kind":"egress","keeper_ops":{"address":"127.0.0.1:9","server_name":"k","x":1}}]`,
-		"fabric on ingress": `[{"name":"i","kind":"ingress","limiter":{"admin_url":"https://x","server_name":"l"},"fabric_status":{"address":"127.0.0.1:9","server_name":"f"}}]`,
+		"no host":       `[{"name":"w","kind":"egress","keeper_ops":{"address":":9","server_name":"k"}}]`,
+		"no name":       `[{"name":"w","kind":"egress","fabric_status":{"address":"127.0.0.1:9"}}]`,
+		"unknown field": `[{"name":"w","kind":"egress","keeper_ops":{"address":"127.0.0.1:9","server_name":"k","x":1}}]`,
 	} {
 		if _, err := domain.ParsePools([]byte(bad)); err == nil {
 			t.Errorf("%s: accepted", name)

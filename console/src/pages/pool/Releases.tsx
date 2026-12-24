@@ -18,7 +18,7 @@ import {
 } from "../../api";
 import { usePeople } from "../../names";
 import { ANY, RECORD_PRESETS, inWindow, rangeParams, readRange, windowOf, type Range } from "../../range";
-import { updateParams, useParam } from "../../router";
+import { hrefOf, updateParams, useParam } from "../../router";
 import { DataTable, TIME_ORDER, columnsOf } from "../../table/DataTable";
 import { useRange } from "../../table/useRange";
 import { PAGE_SIZES, useTableState, type Sorts } from "../../table/useTableState";
@@ -40,15 +40,13 @@ const NO_PORT = "控制台没有接上这个池的守护程序（池清单里没
 // off（看守没开开关）、viewer（不是操作员：不给，也不多说）、ready（给）。
 export type RollbackMode = "fabric" | "unsure" | "checking" | "off" | "viewer" | "ready";
 
-export function rollbackMode(pool: PoolOverview, list: Load<PoolReleases>, fabric: Load<FabricStatus>, canWrite: boolean): RollbackMode {
+export function rollbackMode(list: Load<PoolReleases>, fabric: Load<FabricStatus>, canWrite: boolean): RollbackMode {
   if (list.kind !== "ok") return "viewer";
   const inUse = list.data.releases.find((r) => r.number === list.data.current);
   if (inUse && publishedByFabric(inUse)) return "fabric";
-  if (pool.kind === "egress") {
-    if (fabric.kind === "loading") return "checking";
-    if (fabric.kind === "ok") return "fabric";
-    if (fabric.kind === "error") return "unsure";
-  }
+  if (fabric.kind === "loading") return "checking";
+  if (fabric.kind === "ok") return "fabric";
+  if (fabric.kind === "error") return "unsure";
   if (!canWrite) return "viewer";
   return list.data.rollback_enabled ? "ready" : "off";
 }
@@ -57,9 +55,9 @@ export function PoolReleasesPanels({ pool, params, rev, canWrite, sub }: { pool:
   const [list, retryList] = useRead<PoolReleases>(() => getPoolReleases(pool.name, READ_AT_MOST), [pool.name, rev]);
   const current = list.kind === "ok" ? list.data.current : null;
   const [routes, retryRoutes] = useRead<ReleaseRoutes>(() => getReleaseRoutes(pool.name, current ?? 0), [pool.name, current, rev], current !== null);
-  // 这个池是不是由 Fabric 发布：出站池读一下 Fabric 状态口（没配就是人手发布）；历史里在用的那一条是 Fabric 发的也算。
-  const [fabric] = useRead<FabricStatus>(() => getFabricStatus(pool.name), [pool.name, rev], pool.kind === "egress" && list.kind === "ok");
-  const mode = rollbackMode(pool, list, fabric, canWrite);
+  // 这个池是不是由 Fabric 发布：读一下 Fabric 状态口（没配就是人手发布）；历史里在用的那一条是 Fabric 发的也算。
+  const [fabric] = useRead<FabricStatus>(() => getFabricStatus(pool.name), [pool.name, rev], list.kind === "ok");
+  const mode = rollbackMode(list, fabric, canWrite);
   return (
     <>
       <HistoryPanel pool={pool} params={params} list={list} retry={retryList} mode={mode} canWrite={canWrite} sub={sub} />
@@ -86,6 +84,7 @@ function RoutesPanel({ pool, params, list, routes, current, retryList, retryRout
       <div className="panel-title">
         <h2 id="routes-h">路由</h2>
         {release ? <small>发布历史里现在在用的那一条是 #{release.number}。只读：改路由要重新发布，不在这里改。</small> : null}
+        <small><a className="link-inline" href={hrefOf("routes", { pool: pool.name })}>看各接口的请求和快慢</a></small>
       </div>
       {list.kind === "ok" ? <SnapshotAgreement pool={pool} releases={list.data.releases} /> : null}
       {body}
@@ -252,7 +251,7 @@ function RollbackNote({ mode, canWrite }: { mode: RollbackMode; canWrite: boolea
     case "ready":
       return <p className="panel-note muted" data-rollback-note="ready">回滚会先列出要增、删、改的路由，填了理由、确认之后才做。</p>;
     case "fabric":
-      return <p className="panel-note muted" data-rollback-note="fabric">这个池由 API Fabric 发布，回滚在 Fabric 里做，这里只能看。</p>;
+      return <p className="panel-note muted" data-rollback-note="fabric">这个池接上了 API Fabric，回滚在 Fabric 里做，这里只能看。</p>;
     case "off":
       return <p className="panel-note muted" data-rollback-note="off">这个池的守护程序没有打开回滚，所以这里不给回滚的按钮；回滚要在服务器上用 gateway-control rollback 命令做。</p>;
     case "unsure":

@@ -188,11 +188,13 @@ export function Board({ ctx, data, stats, statsError, staleAt, statsMissing, vie
         ? [
             { id: "requests", label: "看这个池的请求", key: "R", href: hrefOf("requests", { pool: lane.pool.name, ...span }) },
             { id: "errors", label: "看出错的请求", key: "E", href: hrefOf("requests", { pool: lane.pool.name, class: "upstream_error", ...span }) },
+            { id: "routes", label: "看各接口的快慢", key: "I", href: hrefOf("routes", { pool: lane.pool.name, ...span }) },
           ]
         : [
             ...(ctx.canWrite ? [{ id: "limit", label: "给它加额度规则…", key: "L", href: hrefOf("rule", { pool: lane.pool.name, backend: id, back: hrefOf("overview", { sel: `backend:${lane.pool.name}:${id}`, ...span }) }) }] : []),
             { id: "requests", label: "看它的请求", key: "R", href: hrefOf("requests", { pool: lane.pool.name, backend: id, ...span }) },
             { id: "errors", label: "看出错的请求", key: "E", href: hrefOf("requests", { pool: lane.pool.name, backend: id, class: "upstream_error", ...span }) },
+            { id: "routes", label: "看它各接口的快慢", key: "I", href: hrefOf("routes", { pool: lane.pool.name, app: id, ...span }) },
           ],
   };
 
@@ -345,7 +347,8 @@ function LaneRow(props: LaneProps) {
   // 没有发布过，和不知道有没有，是两回事
   const releaseText = pool.keeper.release ? `发布 #${pool.keeper.release.id}` : release ? `发布 #${release.number}` : d.releases.kind === "ok" ? "还没有发布" : "不知道发布";
   const byFabric = d.fabric.kind === "ok" || (release && publishedByFabric(release));
-  const operations = d.fabric.kind === "ok" ? d.fabric.data.active_intents : [];
+  // 能拖去停用的操作：只有出站池停得了（gateway-authz）
+  const operations = !inbound && d.fabric.kind === "ok" ? d.fabric.data.active_intents : [];
 
   // 收起来的一行：最要紧的一件事写出来，不用展开就知道要不要管
   const worst = open ? undefined : heaviest(p, api.attention);
@@ -425,7 +428,7 @@ function LaneRow(props: LaneProps) {
               <strong>{releaseText}</strong>
               <span className="n-num">{routeCount}</span>
             </span>
-            <span className="n-sub">{byFabric ? "由 API Fabric 发布" : d.releases.kind === "ok" ? "手工发布" : ""}</span>
+            <span className="n-sub">{byFabric ? (inbound ? "接上了 API Fabric" : "由 API Fabric 发布") : d.releases.kind === "ok" ? "手工发布" : ""}</span>
             {operations.length === 0 && d.routes.kind === "ok"
               ? routeGroups(d.routes.data).slice(0, 3).map((g) => (
                   <span key={g.target} className="n-line n-target" title={g.target}><span className="n-name">{g.target.replace(/:\d+$/, "")}</span><span className="n-num">{g.count}</span></span>

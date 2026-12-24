@@ -49,6 +49,30 @@ test("the numbers add up for every pool and range: five classes, the series, the
   }
 });
 
+test("per route: only when asked for, and the routes add up to the same requests as the callers do, class by class and hour by hour", async ({ request }) => {
+  type Row = { pool: string; route: string | null; requests: number; forwarded: number; outcome: Record<string, number>; upstream_errors: number; gateway_5xx: number; p50_ms: number | null; p95_ms: number | null; trend: { requests: (number | null)[]; denied: (number | null)[] } };
+  type Block = { from: string; to: string; items: Row[]; unknown_hours: number; trend_step_seconds: number };
+  expect("routes" in (await get(request, "pool=ingress")).body).toBe(false);
+  expect((await get(request, "pool=ingress&routes=1")).status).toBe(400);
+  for (const pool of ["ingress", "wanbexpress", "sfintl"]) {
+    const since = new Date(Date.now() - 24 * 3600_000).toISOString();
+    const { body } = await get(request, `pool=${pool}&since=${since}&callers=50&routes=true`);
+    const routes = (body as unknown as { routes: Block }).routes;
+    const callers = sum(body.callers.items.map((c) => c.requests)) + (body.callers.other?.requests ?? 0);
+    expect(sum(routes.items.map((r) => r.requests)), pool).toBe(callers);
+    expect(routes.unknown_hours).toBe(0);
+    for (const r of routes.items) {
+      expect(sum(Object.values(r.outcome)), `${pool} ${r.route}`).toBe(r.requests);
+      expect(sum(r.trend.requests)).toBe(r.requests);
+      expect(sum(r.trend.denied)).toBe(r.outcome.denied);
+      if (r.forwarded > 0) expect(r.p50_ms!).toBeLessThanOrEqual(r.p95_ms!);
+    }
+  }
+  const old = (await get(request, `pool=ingress&routes=true&since=${new Date(Date.now() - 24 * 3600_000).toISOString()}`, "routesPartial")).body as unknown as { routes: Block };
+  expect(old.routes.unknown_hours).toBeGreaterThan(10);
+  expect(old.routes.items[0].trend.requests[0]).toBeNull(); // 不知道，不是 0
+});
+
 test("the range is rounded out to whole minutes, bounded to seven days, and the series keeps to 120 points", async ({ request }) => {
   const a = await get(request, "since=2026-01-01T00:00:00Z");
   expect(a.status).toBe(400);

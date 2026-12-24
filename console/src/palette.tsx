@@ -36,6 +36,7 @@ function buildItems(ctx: Ctx, pool: string, stats: StatsReport | null, names: Re
     const dir = p.kind === "ingress" ? "入口池" : "出站池";
     add("池", p.name, hrefOf("overview", { sel: `pool:${p.name}` }), "pool chi", `${dir}，在图上看`);
     add("池", `${p.name} 的路由和发布历史`, hrefOf("pool", { pool: p.name }), "release rollback 回滚 发布 证书", dir);
+    add("池", `${p.name} 的接口`, hrefOf("routes", { pool: p.name }), "routes api 路由 慢 延迟 p95", dir);
     add("池", `${p.name} 的请求`, hrefOf("requests", { pool: p.name }), "requests log 日志", dir);
   }
   // 调用方：统计里出现过的（知道在哪个池），加上名单里有、这段时间没来过的（入口池）
@@ -56,7 +57,7 @@ function buildItems(ctx: Ctx, pool: string, stats: StatsReport | null, names: Re
     if (b.backend === null) continue;
     add("后端", testText(b.backend, isTestBackend(pools.find((p) => p.name === b.pool), b.backend)), hrefOf("overview", { sel: `backend:${b.pool}:${b.backend}` }), "backend houduan", `${b.pool}，在图上看`);
   }
-  for (const [page, label] of [["overview", "总览"], ["requests", "请求"], ["callers", "调用方"], ["limits", "限流与封禁"], ["pool", "池"], ["changes", "修改记录"], ["roles", "谁能用控制台"]] as const)
+  for (const [page, label] of [["overview", "总览"], ["requests", "请求"], ["callers", "调用方"], ["routes", "接口"], ["limits", "限流与封禁"], ["pool", "池"], ["changes", "修改记录"], ["roles", "谁能用控制台"]] as const)
     add("页面", label, hrefOf(page, page === "overview" || page === "roles" || page === "changes" ? {} : { pool }), page);
   if (firstIn) add("页面", "接入客户", hrefOf("onboard", { pool: firstIn.name }), "onboard customer client jieru 新客户 客户端", firstIn.name);
   return out;

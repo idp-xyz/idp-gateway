@@ -10,7 +10,7 @@ export type LayerId = "callers" | "gate" | "routes" | "backends";
 export const LAYERS: { id: LayerId; name: string; asks: string; about: { ingress: string; egress: string } }[] = [
   { id: "callers", name: "调用方", asks: "谁在调", about: { ingress: "令牌里的调用方，它属于一个租户。", egress: "用来调承运商的账户，和发起请求的内部服务。" } },
   { id: "gate", name: "准入", asks: "让不让过", about: { ingress: "先验令牌，再查封禁表，再扣额度。哪一步没过，请求就停在这里。", egress: "gateway-authz 查这个账户、租户、操作有没有授权，有没有被停用。没过就停在这里。" } },
-  { id: "routes", name: "路由", asks: "走哪一条", about: { ingress: "来自现在在用的那一次发布。改路由要重新发布，这里只能回到以前生效过的一版。", egress: "来自现在在用的那一次发布，可能由 API Fabric 发。由 Fabric 发的，回滚也在 Fabric 里做。" } },
+  { id: "routes", name: "路由", asks: "走哪一条", about: { ingress: "来自现在在用的那一次发布。改路由要重新发布，这里只能回到以前生效过的一版；接上 API Fabric 的池，回滚在 Fabric 里做。", egress: "来自现在在用的那一次发布，可能由 API Fabric 发。由 Fabric 发的，回滚也在 Fabric 里做。" } },
   { id: "backends", name: "后端", asks: "转到哪里", about: { ingress: "我们自己的应用。", egress: "承运商。" } },
 ];
 

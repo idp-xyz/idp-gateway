@@ -76,7 +76,7 @@ export function useDetails(pools: PoolOverview[], tick: number, manual: number):
     for (const p of pools) {
       const n = p.name;
       if (!first(`release/${n}`, `${p.keeper.release?.id ?? ""}/${manual}/${again}`)) continue;
-      void patch(n, "fabric", async () => (p.kind === "egress" ? toLoad(await getFabricStatus(n), same) : NONE));
+      void patch(n, "fabric", async () => toLoad(await getFabricStatus(n), same));
       // 路由等发布列表：列表读不到时路由也读不到，不必再问一次看守
       void patch(n, "releases", async () => toLoad(await getPoolReleases(n), same)).then((r) => {
         if (!r) return; // 已经有更新的一次在读了，路由由那一次管

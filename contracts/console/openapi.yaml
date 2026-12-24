@@ -191,6 +191,8 @@ paths:
         - {in: query, name: until, schema: {type: string, format: date-time}}
         - {in: query, name: subject, description: "Caller. Matches when any line of the request has exactly this subject.", schema: {type: string, maxLength: 256}}
         - {in: query, name: backend, description: "Matches when any line of the request has exactly this backend (only the limiter's lines have one).", schema: {type: string, maxLength: 256}}
+        - {in: query, name: route, description: "Matches exactly this route, named as in the release (routes.items[].route of GET /v1/stats, name in GET /v1/pools/release-routes). The gateway line's route decides; without a gateway line, the decision line's.", schema: {type: string, maxLength: 256}}
+        - {in: query, name: no_route, description: "Only requests that matched no route. Not together with route.", schema: {type: boolean, default: false}}
         - {in: query, name: status, description: "The gateway line's status; for a request without a gateway line, the last decision line's.", schema: {type: integer, minimum: 100, maximum: 599}}
         - {in: query, name: decision_id, schema: {type: string, maxLength: 256}}
         - {in: query, name: class, schema: {$ref: "#/components/schemas/RequestClass"}}
@@ -365,6 +367,7 @@ paths:
         - {in: query, name: since, schema: {type: string, format: date-time}}
         - {in: query, name: until, schema: {type: string, format: date-time}}
         - {in: query, name: callers, description: "How many of the busiest callers to list.", schema: {type: integer, minimum: 1, maximum: 50, default: 10}}
+        - {in: query, name: routes, description: "Also give the counts per route (routes in the answer). Off by default, for the same reason as caller_trend.", schema: {type: boolean, default: false}}
         - {in: query, name: caller_trend, description: "Also give each caller listed its counts per step of callers.trend_step_seconds. Off by default - the overview reads this path twice a minute and does not need them.", schema: {type: boolean, default: false}}
       responses:
         "200":
@@ -1382,6 +1385,62 @@ components:
             truncated: {type: boolean, description: There are more callers than callers asked for}
             changing: {type: boolean, description: Some hour counted here is not over or not final}
             trend_step_seconds: {type: integer, nullable: true, description: "How long one step of items[].trend is - the smallest of 1, 2, 3, 6, 12, 24 hours that gives at most 60 steps. Null without caller_trend"}
+        routes:
+          type: object
+          additionalProperties: false
+          required: [from, to, items, other, truncated, changing, unknown_hours, trend_step_seconds]
+          description: >
+            Only when the query says routes=true. Requests per route of the release, counted by whole UTC hours like
+            callers. Only routes that had requests are listed; which routes had none is seen by comparing with
+            GET /v1/pools/release-routes of the active release (route here is name there).
+          properties:
+            from: {type: string, format: date-time}
+            to: {type: string, format: date-time}
+            items:
+              type: array
+              maxItems: 500
+              description: Most requests first
+              items:
+                type: object
+                additionalProperties: false
+                required: [pool, route, backend, requests, forwarded, outcome, unauthenticated, upstream_errors, gateway_5xx, p50_ms, p95_ms, p95_capped, trend]
+                properties:
+                  pool: {type: string}
+                  route: {type: string, nullable: true, description: "The route's name in the release. Null is requests that matched no route - mostly 404. An interface with several methods has one route per method (name-get, name-head); a request with a decision line only is counted under the interface's name, which has no method"}
+                  backend: {type: string, nullable: true, description: The backend last seen for the route; null when no request got as far as a decision}
+                  requests: {type: integer}
+                  forwarded: {type: integer}
+                  outcome: {$ref: "#/components/schemas/StatsOutcome"}
+                  unauthenticated: {type: integer, description: The part of outcome.denied whose token did not pass - class unauthenticated in the request list}
+                  upstream_errors: {type: integer, description: Class upstream_error - forwarded and the backend or carrier failed}
+                  gateway_5xx: {type: integer}
+                  p50_ms: {type: number, nullable: true, description: Null when nothing was forwarded}
+                  p95_ms: {type: number, nullable: true}
+                  p95_capped: {type: boolean}
+                  trend:
+                    type: object
+                    additionalProperties: false
+                    required: [requests, denied, gateway_5xx]
+                    description: As callers.items[].trend, one number per step of routes.trend_step_seconds. Null is not known, 0 is a real zero.
+                    properties:
+                      requests: {type: array, maxItems: 60, items: {type: integer, nullable: true}}
+                      denied: {type: array, maxItems: 60, items: {type: integer, nullable: true}}
+                      gateway_5xx: {type: array, maxItems: 60, items: {type: integer, nullable: true}}
+            other:
+              nullable: true
+              type: object
+              additionalProperties: false
+              required: [requests, denied, gateway_5xx, merged_routes]
+              properties:
+                requests: {type: integer}
+                denied: {type: integer}
+                gateway_5xx: {type: integer}
+                merged_routes: {type: integer, description: "As callers.other.merged_callers; the cap is 2000 routes in an hour"}
+              description: Requests of routes beyond the per-hour cap; null when none
+            truncated: {type: boolean, description: More than 500 routes had requests}
+            changing: {type: boolean, description: Some hour counted here is not over or not final}
+            unknown_hours: {type: integer, description: "Hours (per pool) that had requests but were counted by a gateway-logd that did not count per route yet; their requests are in no row here. gateway-logd counts such hours again when it starts, as long as the day's log file is still there"}
+            trend_step_seconds: {type: integer}
         pools:
           type: array
           items:
@@ -1726,6 +1785,10 @@ components:
         issuer: {type: string}
         audiences: {type: array, items: {type: string}}
         json_errors: {type: boolean, description: "The pool answers its own errors as JSON with a code and a request id (ADR-0038)"}
+        forwarded_headers:
+          description: "The caller's request headers that reach the application, in lower case, without authorization; the gateway drops all others. Absent when the pool's keeper is older than ADR-0042 or the list cannot be read"
+          type: array
+          items: {type: string}
     ReleaseRoutes:
       type: object
       additionalProperties: false

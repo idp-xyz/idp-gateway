@@ -6,16 +6,18 @@
 import { useEffect, useMemo, useState } from "react";
 import { getBlocks, getLimitUsage, getRevocations, getStats, type Block, type Failure, type LimitUsage, type StatsReport } from "../api";
 import { hrefOf, updateParams, useParam } from "../router";
+import { csvName } from "../csv";
 import { useCallerNames } from "../names";
 import { TRAFFIC_PRESETS, rangeParams, readRange, windowOf, type Range } from "../range";
 import { DataTable, columnsOf, type Column } from "../table/DataTable";
 import { useRange } from "../table/useRange";
 import { useTableState, type Sorts } from "../table/useTableState";
-import { errorLevel, lookup } from "../wording";
-import { Badge, Filters, LoadError, Loading, NoMatch, Notice, PoolScope, SearchBox, TechDetails, Time, usePoolChoice, type Ctx } from "../ui";
-import { availability, n0, share } from "./overview/traffic";
+import { lookup } from "../wording";
+import { Badge, ExportButton, Filters, LoadError, Loading, NoMatch, Notice, PoolScope, SearchBox, TechDetails, Time, usePoolChoice, type Ctx } from "../ui";
+import { availability, n0 } from "./overview/traffic";
 import { closestBuckets, namesLine, type Closest, type Row } from "./callers/words";
 import { Meter } from "./callers/Meter";
+import { Part } from "./callers/Part";
 import { Spark, stepsOf, type Step } from "./callers/Trend";
 import { CallerDetail } from "./callers/Detail";
 import { useActions } from "./limits/actions";
@@ -166,6 +168,15 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
         <button type="button" className="btn" onClick={() => setNonce((n) => n + 1)}>
           重新读取
         </button>
+        <ExportButton
+          name={() => csvName(ingress ? "调用方" : "账户", pool)}
+          disabled={found.length === 0}
+          head={ingress ? ["名字", "编号", "租户", "类别", "请求", "被拦下", "出错"] : ["账户", "发起", "请求", "被拦下", "出错"]}
+          rows={() => found.map((r) => {
+            const n = ingress ? names.find(r.id) : undefined;
+            return [...(ingress ? [n?.name, r.id, n?.tenant_name, n ? lookup("caller_kind", n.kind).text : ""] : [r.id, r.subject]), r.requests, r.denied, r.gateway_5xx];
+          })}
+        />
         {ingress ? <a className="btn" href={hrefOf("onboard", { pool })}>接入客户…</a> : null}
       </Filters>
 
@@ -267,12 +278,6 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
 }
 
 const col = columnsOf<Row>();
-
-// 几个，占它自己的请求多少。出错的比例过了「需要处理」的那两档（样本够时）就上色加粗
-function Part({ n, of, errors }: { n: number; of: number; errors?: boolean }) {
-  const level = errors ? errorLevel(of, n / Math.max(1, of)) : "";
-  return <><span className={level ? `n-err n-err-${level}` : undefined}>{share(n, of)}</span><span className="cell-sub">{n0(n)} 个</span></>;
-}
 
 function callerColumns({ ingress, picked, listed, nameOf, blockOf, blocksKnown, closest, usageKnown, stepsFor, onPick }: {
   ingress: boolean;

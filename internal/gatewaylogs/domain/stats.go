@@ -288,7 +288,77 @@ func AddCaller(all map[string]*CallerAgg, r Request) {
 	}
 }
 
-// StatsLine 是计数文件（<池>/<日期>.stats.jsonl）里的一行：一分钟的格子或一小时的调用方表。
+// RouteAgg 是一条路由在一小时里的计数。Route 是发布里那条路由的名字（见 RouteOf）。
+// 没有匹配到路由的请求（多半是 404）归到 Route 为空的那一项：不丢，所以一小时里各项加起来就是请求数。
+type RouteAgg struct {
+	Route string `json:"rt,omitempty"`
+	// Backend 是这一小时里最后见到的后端（令牌没过的请求没有判定行，说不出后端）。
+	Backend string `json:"b,omitempty"`
+	Agg
+}
+
+// staticNamespace 是网关给静态配置里的路由加的名字空间：日志里是 default/<名字>，发布里是 <名字>。
+const staticNamespace = "default/"
+
+// RouteOf 是请求匹配到的路由，写成发布里的名字。没有匹配到就是空串。
+// 网关行的算数：一个接口收几种方法时，网关里每种方法一条路由（<接口>-get、<接口>-head），判定行里只写 <接口>。
+// 只有判定行的请求说不出是哪种方法，就记在判定行写的那个名字下。
+func RouteOf(r Request) string {
+	if r.Gateway != nil && r.Gateway.Route != "" {
+		return strings.TrimPrefix(r.Gateway.Route, staticNamespace)
+	}
+	for _, d := range r.DecisionLines() {
+		if d.Route != "" {
+			return d.Route
+		}
+	}
+	return ""
+}
+
+// AddRoute 把一条请求数进路由表。被拦下的原因不按路由留：分钟格子里有。
+func AddRoute(all map[string]*RouteAgg, r Request) {
+	route := RouteOf(r)
+	a := all[route]
+	if a == nil {
+		a = &RouteAgg{Route: route}
+		all[route] = a
+	}
+	if b := BackendOf(r); b != "" {
+		a.Backend = b
+	}
+	a.Add(r)
+	a.Reasons = nil
+}
+
+// CapRoutes 与 CapCallers 同一个办法：按请求数从多到少（相同按名字）留前 max 条，其余并成一项并数出并了几条。
+// 没有匹配到路由的那一项总是留着，不占名额。
+func CapRoutes(all map[string]*RouteAgg, max int) (kept []RouteAgg, other *RouteAgg, merged int) {
+	list := make([]RouteAgg, 0, len(all))
+	for _, a := range all {
+		if a.Route != "" {
+			list = append(list, *a)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].N != list[j].N {
+			return list[i].N > list[j].N
+		}
+		return list[i].Route < list[j].Route
+	})
+	if len(list) > max {
+		other = &RouteAgg{}
+		for _, a := range list[max:] {
+			other.Merge(a.Agg)
+		}
+		list, merged = list[:max], len(list)-max
+	}
+	if none := all[""]; none != nil {
+		list = append(list, *none)
+	}
+	return list, other, merged
+}
+
+// StatsLine 是计数文件（<池>/<日期>.stats.jsonl）里的一行：一分钟的格子或一小时的调用方表与路由表。
 // 一行一个 JSON，N 是文件内的序号（从 1 起，连续）：缺一行、多一行、写了一半都看得出来，见 filestore。
 // 同一个格子写了两次（重算）时，后写的算数。
 type StatsLine struct {
@@ -303,6 +373,16 @@ type StatsLine struct {
 	Callers []CallerAgg `json:"c,omitempty"`
 	Other   *CallerAgg  `json:"o,omitempty"`
 	Merged  int         `json:"m,omitempty"`
+	// Routes、RoutesOther、RoutesMerged 只有小时格子有，同样的三样，按路由数。有请求的小时总有 Routes（没有匹配到路由的也是一项）；
+	// 有调用方表而没有它的，是还不会按路由数的版本写的（HasRoutes）。
+	Routes       []RouteAgg `json:"r,omitempty"`
+	RoutesOther  *RouteAgg  `json:"ro,omitempty"`
+	RoutesMerged int        `json:"rm,omitempty"`
+}
+
+// HasRoutes 为假：这个小时格子有请求，但写它的版本没有按路由数。分钟格子总是真。
+func (l StatsLine) HasRoutes() bool {
+	return l.Kind != StatsHour || len(l.Routes) > 0 || (len(l.Callers) == 0 && l.Other == nil)
 }
 
 const (

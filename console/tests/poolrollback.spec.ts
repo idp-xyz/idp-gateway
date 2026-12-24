@@ -59,7 +59,7 @@ test("a viewer gets no button and no extra line", async ({ page, context }) => {
 test("a pool published by Fabric: no button, the sentence says rollback is done in Fabric", async ({ page, context }) => {
   const s = await open(page, context, "normal", "wanbexpress");
   await expect(history(page).getByRole("button", { name: /回滚/ })).toHaveCount(0);
-  await expect(page.locator("[data-rollback-note=fabric]")).toHaveText("这个池由 API Fabric 发布，回滚在 Fabric 里做，这里只能看。");
+  await expect(page.locator("[data-rollback-note=fabric]")).toHaveText("这个池接上了 API Fabric，回滚在 Fabric 里做，这里只能看。");
   await shot(page, "pool-rollback-fabric", "light", 1440, "normal");
   await expectClean(s);
   // 查看者也看得到这句（它说的是这个池）

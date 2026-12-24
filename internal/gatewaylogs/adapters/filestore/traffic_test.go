@@ -117,6 +117,12 @@ func authzLine(id, result, reason, account, provider string, status int) domain.
 	return domain.Entry{Pool: "wanbexpress", Source: domain.SourceAuthz, Event: domain.EventAuthz, DecisionID: id, Result: result, Reason: reason, Account: account, ProviderID: provider, Subject: "svc", Status: status}
 }
 
+// routed 给网关行加上路由：静态配置里的名字带 default/，一个后端两种方法两条路由；没走到判定的 404 没有路由。
+func routed(e domain.Entry, name string) domain.Entry {
+	e.Route = "default/" + name + []string{"-get", "-head"}[int(e.DurationMS)%2]
+	return e
+}
+
 // oneRequest 写一条随机的请求（它的行按各种先后到 logd）。
 func (r *rig) oneRequest() {
 	rng := r.rng
@@ -135,24 +141,24 @@ func (r *rig) oneRequest() {
 	}
 	switch k := rng.Intn(14); {
 	case k < 5:
-		order(limLine(id, "ALLOW", "WITHIN_LIMITS", subj, backend, 200), gwLine("ingress", id, 200, subj, ms, false))
+		order(limLine(id, "ALLOW", "WITHIN_LIMITS", subj, backend, 200), routed(gwLine("ingress", id, 200, subj, ms, false), backend))
 	case k == 5:
-		order(limLine(id, "DENY", "RATE_LIMITED", subj, backend, 429), gwLine("ingress", id, 429, subj, ms, false))
+		order(limLine(id, "DENY", "RATE_LIMITED", subj, backend, 429), routed(gwLine("ingress", id, 429, subj, ms, false), backend))
 	case k == 6:
 		order(limLine(id, "DENY", "CALLER_BLOCKED", subj, backend, 403), gwLine("ingress", id, 403, subj, ms, false))
 	case k == 7:
 		order(limLine(id, "DENY", "UNAUTHENTICATED", "", backend, 401), gwLine("ingress", id, 401, "", ms, false))
 	case k == 8:
-		order(limLine(id, "ALLOW", "WITHIN_LIMITS", subj, backend, 200), gwLine("ingress", id, 502, subj, ms, false))
+		order(limLine(id, "ALLOW", "WITHIN_LIMITS", subj, backend, 200), routed(gwLine("ingress", id, 502, subj, ms, false), backend))
 	case k == 9:
-		r.put(gwLine("ingress", "", 401, "", 2, false)) // 没走到判定的 401
+		r.put(routed(gwLine("ingress", "", 401, "", 2, false), backend)) // 没走到判定的 401：路由有，后端说不出
 	case k == 10:
 		r.put(gwLine("ingress", "", 404, "", 1, false))
 	case k == 11:
 		r.put(limLine(id, "ALLOW", "WITHIN_LIMITS", subj, backend, 200)) // 只有判定行
 	case k == 12:
 		acct := fmt.Sprintf("acct-%d", rng.Intn(3))
-		order(authzLine(id, "ALLOW", "ACTIVE_ACCOUNT_GRANT", acct, "carrier", 200), gwLine("wanbexpress", id, 200, "", ms, true))
+		order(authzLine(id, "ALLOW", "ACTIVE_ACCOUNT_GRANT", acct, "carrier", 200), routed(gwLine("wanbexpress", id, 200, "", ms, true), "carrier"))
 	default:
 		order(authzLine(id, "DENY", "OPERATION_BANNED", "acct-9", "carrier", 403), gwLine("wanbexpress", id, 403, "", ms, true))
 	}
@@ -270,6 +276,39 @@ func walkRequests(t *testing.T, dir, pool string, since, until time.Time) map[st
 				out[m][b] = &refCell{}
 			}
 			out[m][b].add(row.Request)
+		}
+		if res.Next == nil {
+			return out
+		}
+		pos := *res.Next
+		q.Before, q.BeforeTs = &pos, res.NextTs
+	}
+}
+
+// walkRoutes 与 walkRequests 同一个翻法，按锚的小时与路由数。只要 [since, until) 里的整小时。
+func walkRoutes(t *testing.T, dir, pool string, since, until time.Time) map[string]map[string]*refCell {
+	t.Helper()
+	q := PageQuery{Pool: pool, Since: since, Until: until, Limit: 200, MaxLines: 1 << 40}
+	out := map[string]map[string]*refCell{}
+	for {
+		res, err := Page(context.Background(), dir, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range res.Rows {
+			h, route := domain.HourOf(row.AnchorTs), ""
+			for _, e := range row.Request.AllLines() {
+				if e.Route != "" {
+					route = strings.TrimPrefix(e.Route, "default/")
+				}
+			}
+			if out[h] == nil {
+				out[h] = map[string]*refCell{}
+			}
+			if out[h][route] == nil {
+				out[h][route] = &refCell{}
+			}
+			out[h][route].add(row.Request)
 		}
 		if res.Next == nil {
 			return out
@@ -413,6 +452,28 @@ func TestCountsAgreeWithTheRequestReaderAndWithTheLogFile(t *testing.T) {
 		compare(t, pool+" vs the log file joined by decision id", cells, joinFile(t, r.dir, pool), edge)
 	}
 	t.Logf("compared %d requests over two pools", total)
+	// 小时的路由表：每条路由的数与一页页翻出来的一样，加起来就是那一小时的请求数
+	for _, pool := range pools {
+		_, hours := persisted(t, r.dir, pool)
+		want := walkRoutes(t, r.dir, pool, base, edge.Truncate(time.Hour))
+		for h, routes := range want {
+			line := hours[h]
+			if len(line.Routes) != len(routes) || line.RoutesOther != nil || !line.HasRoutes() {
+				t.Errorf("%s %s: %d routes in the file, %d in the log", pool, h, len(line.Routes), len(routes))
+			}
+			for _, got := range line.Routes {
+				if ref := routes[got.Route]; ref == nil || !matches(got.Agg, *ref) || got.Reasons != nil {
+					t.Errorf("%s %s route %q: got %+v want %+v", pool, h, got.Route, got.Agg, ref)
+				}
+				if strings.HasPrefix(got.Route, "default/") || (got.Route != "" && got.Backend != "" && !strings.HasPrefix(got.Route, got.Backend)) {
+					t.Errorf("%s %s: route %q of backend %q", pool, h, got.Route, got.Backend)
+				}
+			}
+		}
+		if len(want) < 3 {
+			t.Errorf("%s: only %d hours of routes compared", pool, len(want))
+		}
+	}
 	// 每个分钟都在听：三小时里没有请求的分钟也有格子，听了整整一分钟
 	cells, _ := persisted(t, r.dir, "ingress")
 	for m := base; m.Before(base.Add(3 * time.Hour)); m = m.Add(time.Minute) {
@@ -575,7 +636,7 @@ func TestAMissingOrDamagedStatsFileIsRebuiltFromTheLog(t *testing.T) {
 			}
 		}
 		for h, l := range wantHours {
-			if !reflect.DeepEqual(l.Callers, gotHours[h].Callers) || !reflect.DeepEqual(l.Other, gotHours[h].Other) {
+			if !reflect.DeepEqual(l.Callers, gotHours[h].Callers) || !reflect.DeepEqual(l.Other, gotHours[h].Other) || !reflect.DeepEqual(l.Routes, gotHours[h].Routes) {
 				t.Fatalf("%s: hour %s differs after the rebuild", name, h)
 			}
 		}
@@ -646,6 +707,37 @@ func TestAMissingOrDamagedStatsFileIsRebuiltFromTheLog(t *testing.T) {
 	}
 	r.start()
 	check("a torn last line")
+	r.crash()
+	// 4. 不会按路由数的版本写的文件（小时格子有调用方表、没有路由表）：起来时重建一次，再起来就不重建了
+	lines = strings.Split(strings.TrimRight(string(good), "\n"), "\n")
+	stripped := 0
+	for i, raw := range lines {
+		var l domain.StatsLine
+		if err := json.Unmarshal([]byte(raw), &l); err != nil {
+			t.Fatal(err)
+		}
+		if l.Kind == domain.StatsHour {
+			l.Routes, l.RoutesOther, l.RoutesMerged = nil, nil, 0
+			stripped++
+		}
+		b, _ := json.Marshal(l)
+		lines[i] = string(b)
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o640); err != nil || stripped == 0 {
+		t.Fatal(err, stripped)
+	}
+	r.logs = nil
+	r.start()
+	check("written before routes were counted")
+	if !hasLog(r.logs, "per route") {
+		t.Errorf("no diagnostic about the old file: %v", r.logs)
+	}
+	r.crash()
+	r.logs = nil
+	r.start()
+	if len(r.logs) != 0 {
+		t.Errorf("rebuilt again although nothing was missing: %v", r.logs)
+	}
 }
 
 func hasLog(logs []string, sub string) bool {

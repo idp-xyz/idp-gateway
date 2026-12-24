@@ -28,6 +28,8 @@ const (
 	MaxStatsCallers     = 50
 	// MaxStatsBackends 是返回多少行后端（池数乘后端数；超过的略去，truncated 为真）。
 	MaxStatsBackends = 100
+	// MaxStatsRoutes 是应答里最多多少条路由。
+	MaxStatsRoutes = 500
 	// AliveStaleAfter：存活标记比现在早多于这么久，就说日志收集没在跑。写存活标记每 5 秒一次，2 分钟是它的二十四倍：
 	// 容得下 logd 重启、磁盘忙，又不至于等太久才报。
 	AliveStaleAfter = 2 * time.Minute
@@ -60,13 +62,29 @@ type CallerCell struct {
 	E5xx        int64
 }
 
-// HourCell 是一个池一小时的调用方表。
+// RouteCell 是一条路由在一小时里的计数。Route 为空是没有匹配到路由的请求；Backend 是最后见到的后端。
+type RouteCell struct {
+	Route   string
+	Backend string
+	N       int64
+	Classes [5]int64
+	E5xx    int64
+	Hist    []int64
+}
+
+// HourCell 是一个池一小时的调用方表与路由表。
 type HourCell struct {
 	Hour    time.Time
 	Settled bool
 	Callers []CallerCell
 	Other   *CallerCell
 	Merged  int
+	Routes  []RouteCell
+	// RoutesOther、RoutesMerged 是超过每小时上限、并进「其它」的合计与条数。
+	RoutesOther  *RouteCell
+	RoutesMerged int
+	// RoutesUnknown 为真：这一小时有请求，但写它的 gateway-logd 还不会按路由数。不知道，不是 0。
+	RoutesUnknown bool
 }
 
 // PoolStats 是从一个池的文件里读到的东西。
@@ -255,6 +273,49 @@ type CallersBlock struct {
 	TrendStepSeconds *int `json:"trend_step_seconds"`
 }
 
+// RouteRow 是一条路由。Route 为 null 是没有匹配到路由的请求（多半是 404）。
+type RouteRow struct {
+	Pool  string  `json:"pool"`
+	Route *string `json:"route"`
+	// Backend 是最后见到的后端；全是没走到判定的请求时说不出，是 null。
+	Backend   *string `json:"backend"`
+	Requests  int64   `json:"requests"`
+	Forwarded int64   `json:"forwarded"`
+	Outcome   Outcome `json:"outcome"`
+	// Unauthenticated 是 Outcome.Denied 里令牌没过的那一部分：请求列表里它是单独一类，说不出是谁发的。
+	Unauthenticated int64 `json:"unauthenticated"`
+	// UpstreamErrors 是类别 upstream_error：转过去了，应用或承运商自己出错。Gateway5xx 是网关答的 5xx，不管是谁的错。
+	UpstreamErrors int64    `json:"upstream_errors"`
+	Gateway5xx     int64    `json:"gateway_5xx"`
+	P50            *float64 `json:"p50_ms"`
+	P95            *float64 `json:"p95_ms"`
+	P95Capped      bool     `json:"p95_capped"`
+	// Trend 与调用方的走势同一个样子，从 RoutesBlock.From 起。
+	Trend *CallerTrend `json:"trend"`
+}
+
+// RoutesOther 是并进「其它」的合计。MergedRoutes 与 CallersOther.MergedCallers 同一个数法。
+type RoutesOther struct {
+	Requests     int64 `json:"requests"`
+	Denied       int64 `json:"denied"`
+	Gateway5xx   int64 `json:"gateway_5xx"`
+	MergedRoutes int   `json:"merged_routes"`
+}
+
+// RoutesBlock 是各条路由的计数，与 CallersBlock 一样按整小时数。有请求的路由才在里面：哪些路由一次都没有被调用，
+// 要拿现在的发布里的路由来比。
+type RoutesBlock struct {
+	From      string       `json:"from"`
+	To        string       `json:"to"`
+	Items     []RouteRow   `json:"items"`
+	Other     *RoutesOther `json:"other"`
+	Truncated bool         `json:"truncated"`
+	Changing  bool         `json:"changing"`
+	// UnknownHours 是有请求、但当时没有按路由数的整小时数（每个池各算）：那几小时的请求不在这里的任何一行里。
+	UnknownHours     int `json:"unknown_hours"`
+	TrendStepSeconds int `json:"trend_step_seconds"`
+}
+
 // PoolInfo 是每个池数据到哪里。
 type PoolInfo struct {
 	Name string `json:"name"`
@@ -298,8 +359,10 @@ type StatsReport struct {
 	Backends           []BackendRow  `json:"backends"`
 	BackendsTruncated  bool          `json:"backends_truncated"`
 	Callers            CallersBlock  `json:"callers"`
-	Pools              []PoolInfo    `json:"pools"`
-	Collection         Collection    `json:"collection"`
+	// Routes 只在查询要了 routes 时有。
+	Routes     *RoutesBlock `json:"routes,omitempty"`
+	Pools      []PoolInfo   `json:"pools"`
+	Collection Collection   `json:"collection"`
 }
 
 // StatsQuery 是一次查询，已经过边界检查。
@@ -309,6 +372,8 @@ type StatsQuery struct {
 	Callers      int
 	// CallerTrend：每个调用方再给一条按小时的走势。只有调用方页要，默认不给（总览每半分钟读一次，不该白长几十倍）。
 	CallerTrend bool
+	// Routes：每条路由的计数。只有接口页要，默认不给，理由同上。
+	Routes bool
 }
 
 // ErrBadStatsQuery：参数不合边界。
@@ -612,6 +677,9 @@ func BuildStats(q StatsQuery, now time.Time, edges []int64, staleAfter time.Dura
 	}
 
 	r.Callers = buildCallers(q, pools)
+	if q.Routes {
+		r.Routes = buildRoutes(q, edges, pools)
+	}
 	r.Collection = collectionOf(now, staleAfter, pools)
 	return r
 }
@@ -698,16 +766,133 @@ func buildCallers(q StatsQuery, pools []PoolStats) CallersBlock {
 
 // addTrends 给已经选出来的调用方各加一条走势。
 func addTrends(blk *CallersBlock, from, to time.Time, pools []PoolStats) {
-	step := trendStepFor(to.Sub(from))
-	n := int((to.Sub(from) + step - 1) / step)
-	seconds := int(step.Seconds())
+	rows := map[string]map[string]*CallerTrend{}
+	t := newTrends(from, to)
+	seconds := int(t.step.Seconds())
 	blk.TrendStepSeconds = &seconds
-	byPool := map[string][]*CallerRow{}
 	for i := range blk.Items {
 		row := &blk.Items[i]
-		row.Trend = &CallerTrend{Requests: make([]*int64, n), Denied: make([]*int64, n), Gateway5xx: make([]*int64, n)}
-		byPool[row.Pool] = append(byPool[row.Pool], row)
+		row.Trend = t.row(rows, row.Pool, deref(row.ID))
 	}
+	t.fill(rows, pools, func(h HourCell) (map[string]CallerCell, bool, bool) {
+		cells := make(map[string]CallerCell, len(h.Callers))
+		for _, c := range h.Callers {
+			sum := cells[c.ID]
+			cells[c.ID] = CallerCell{N: sum.N + c.N, Denied: sum.Denied + c.Denied, E5xx: sum.E5xx + c.E5xx}
+		}
+		return cells, h.Other != nil, true
+	})
+}
+
+// buildRoutes 按路由合计，请求多的在前（没有匹配到路由的那一行按同一个规则排）。
+func buildRoutes(q StatsQuery, edges []int64, pools []PoolStats) *RoutesBlock {
+	from, to := q.Since.Truncate(time.Hour), q.Until.Add(time.Hour-time.Nanosecond).Truncate(time.Hour)
+	t := newTrends(from, to)
+	blk := &RoutesBlock{From: iso(from), To: iso(to), Items: []RouteRow{}, TrendStepSeconds: int(t.step.Seconds())}
+	type sum struct {
+		acc
+		pool, route, backend string
+		backendAt            time.Time
+	}
+	sums := map[[2]string]*sum{}
+	var other RoutesOther
+	for _, p := range pools {
+		for _, h := range p.Hours {
+			if h.Hour.Before(from) || !h.Hour.Before(to) {
+				continue
+			}
+			blk.Changing = blk.Changing || !h.Settled
+			if h.RoutesUnknown {
+				blk.UnknownHours++
+				continue
+			}
+			for _, c := range h.Routes {
+				key := [2]string{p.Pool.Name, c.Route}
+				s := sums[key]
+				if s == nil {
+					s = &sum{pool: p.Pool.Name, route: c.Route}
+					sums[key] = s
+				}
+				if c.Backend != "" && !h.Hour.Before(s.backendAt) {
+					s.backend, s.backendAt = c.Backend, h.Hour
+				}
+				s.add(BackendCell{N: c.N, Classes: c.Classes, E5xx: c.E5xx, Hist: c.Hist})
+			}
+			if o := h.RoutesOther; o != nil {
+				other.Requests += o.N
+				other.Denied += o.Classes[1] + o.Classes[3]
+				other.Gateway5xx += o.E5xx
+				other.MergedRoutes += h.RoutesMerged
+			}
+		}
+	}
+	rows := map[string]map[string]*CallerTrend{}
+	for _, s := range sums {
+		l := latencyOf(s.hist, edges)
+		row := RouteRow{Pool: s.pool, Requests: s.n, Forwarded: s.forwarded(), Outcome: outcomeOf(&s.acc, s.route == ""), Unauthenticated: s.classes[3], UpstreamErrors: s.classes[2],
+			Gateway5xx: s.e5xx, P50: l.P50, P95: l.P95, P95Capped: l.P95Capped}
+		if s.route != "" {
+			row.Route = &s.route
+		}
+		if s.backend != "" {
+			row.Backend = &s.backend
+		}
+		blk.Items = append(blk.Items, row)
+	}
+	sort.Slice(blk.Items, func(i, j int) bool {
+		a, b := blk.Items[i], blk.Items[j]
+		if a.Requests != b.Requests {
+			return a.Requests > b.Requests
+		}
+		if a.Pool != b.Pool {
+			return a.Pool < b.Pool
+		}
+		return deref(a.Route) < deref(b.Route)
+	})
+	if len(blk.Items) > MaxStatsRoutes {
+		blk.Items, blk.Truncated = blk.Items[:MaxStatsRoutes], true
+	}
+	for i := range blk.Items {
+		row := &blk.Items[i]
+		row.Trend = t.row(rows, row.Pool, deref(row.Route))
+	}
+	t.fill(rows, pools, func(h HourCell) (map[string]CallerCell, bool, bool) {
+		cells := make(map[string]CallerCell, len(h.Routes))
+		for _, c := range h.Routes {
+			cells[c.Route] = CallerCell{N: c.N, Denied: c.Classes[1] + c.Classes[3], E5xx: c.E5xx}
+		}
+		return cells, h.RoutesOther != nil, !h.RoutesUnknown
+	})
+	if other.Requests > 0 || other.MergedRoutes > 0 {
+		blk.Other = &other
+	}
+	return blk
+}
+
+// trends 把小时格子铺成走势：从 from 起，每格 step，共 n 格。
+type trends struct {
+	from, to time.Time
+	step     time.Duration
+	n        int
+}
+
+func newTrends(from, to time.Time) trends {
+	step := trendStepFor(to.Sub(from))
+	return trends{from: from, to: to, step: step, n: int((to.Sub(from) + step - 1) / step)}
+}
+
+// row 是池 pool 里键为 key 的那一行的走势，三个数组都还是 null。
+func (t trends) row(rows map[string]map[string]*CallerTrend, pool, key string) *CallerTrend {
+	if rows[pool] == nil {
+		rows[pool] = map[string]*CallerTrend{}
+	}
+	tr := &CallerTrend{Requests: make([]*int64, t.n), Denied: make([]*int64, t.n), Gateway5xx: make([]*int64, t.n)}
+	rows[pool][key] = tr
+	return tr
+}
+
+// fill 填数。cellsOf 给一个小时格子里各个键的计数、有没有并进「其它」的、以及这一小时知不知道。
+func (t trends) fill(rows map[string]map[string]*CallerTrend, pools []PoolStats, cellsOf func(HourCell) (cells map[string]CallerCell, merged, known bool)) {
 	put := func(at **int64, v int64) {
 		if *at == nil {
 			*at = new(int64)
@@ -715,35 +900,32 @@ func addTrends(blk *CallersBlock, from, to time.Time, pools []PoolStats) {
 		**at += v
 	}
 	for _, p := range pools {
-		// 一小时里有分钟格子就是听着的：那一小时没有调用方表，是没有请求，不是不知道。
+		// 一小时里有分钟格子就是听着的：那一小时没有小时格子，是没有请求，不是不知道。
 		listened, tables := map[time.Time]bool{}, map[time.Time]bool{}
 		add := func(hour time.Time, cells map[string]CallerCell, merged bool) {
-			i := int(hour.Sub(from) / step)
-			for _, row := range byPool[p.Pool.Name] {
-				c, found := cells[deref(row.ID)]
+			i := int(hour.Sub(t.from) / t.step)
+			for key, tr := range rows[p.Pool.Name] {
+				c, found := cells[key]
 				if !found && merged {
 					continue
 				}
-				put(&row.Trend.Requests[i], c.N)
-				put(&row.Trend.Denied[i], c.Denied)
-				put(&row.Trend.Gateway5xx[i], c.E5xx)
+				put(&tr.Requests[i], c.N)
+				put(&tr.Denied[i], c.Denied)
+				put(&tr.Gateway5xx[i], c.E5xx)
 			}
 		}
 		for _, h := range p.Hours {
-			if h.Hour.Before(from) || !h.Hour.Before(to) {
+			if h.Hour.Before(t.from) || !h.Hour.Before(t.to) {
 				continue
 			}
 			tables[h.Hour.UTC()] = true
-			cells := make(map[string]CallerCell, len(h.Callers))
-			for _, c := range h.Callers {
-				sum := cells[c.ID]
-				cells[c.ID] = CallerCell{N: sum.N + c.N, Denied: sum.Denied + c.Denied, E5xx: sum.E5xx + c.E5xx}
+			if cells, merged, known := cellsOf(h); known {
+				add(h.Hour, cells, merged)
 			}
-			add(h.Hour, cells, h.Other != nil)
 		}
 		for _, m := range p.Minutes {
 			hour := m.Minute.UTC().Truncate(time.Hour)
-			if hour.Before(from) || !hour.Before(to) || listened[hour] || tables[hour] {
+			if hour.Before(t.from) || !hour.Before(t.to) || listened[hour] || tables[hour] {
 				continue
 			}
 			listened[hour] = true
