@@ -15,6 +15,8 @@ import { isTestBackend, testText } from "./wording";
 
 type Item = { id: string; group: string; label: string; hint?: string; words: string; href: string };
 const PER_GROUP = 8;
+// 页面就这么些，全列出来
+const limitOf = (group: string) => (group === "页面" ? 16 : PER_GROUP);
 const typed = (q: string) => q.trim() !== "";
 
 function buildItems(ctx: Ctx, pool: string, stats: StatsReport | null, names: ReturnType<typeof useCallerNames>): Item[] {
@@ -57,9 +59,15 @@ function buildItems(ctx: Ctx, pool: string, stats: StatsReport | null, names: Re
     if (b.backend === null) continue;
     add("后端", testText(b.backend, isTestBackend(pools.find((p) => p.name === b.pool), b.backend)), hrefOf("overview", { sel: `backend:${b.pool}:${b.backend}` }), "backend houduan", `${b.pool}，在图上看`);
   }
+  add("页面", "首页", hrefOf("home"), "home shouye");
+  if (firstIn) {
+    add("页面", "接入客户", hrefOf("onboard", { pool: firstIn.name }), "onboard customer client jieru 新客户 客户端 接一个客户", firstIn.name);
+    add("页面", "客户说调不通", hrefOf("trouble", { pool: firstIn.name }), "trouble why 查原因 排查 报错 不通", firstIn.name);
+    add("页面", "停掉一个客户", hrefOf("stop", { pool: firstIn.name }), "stop 封禁 停用 不合作", firstIn.name);
+  }
+  add("页面", "发布接口", hrefOf("publish", { pool }), "publish release fabric 发布 上线 文档");
   for (const [page, label] of [["overview", "总览"], ["requests", "请求"], ["callers", "调用方"], ["routes", "接口"], ["limits", "限流与封禁"], ["pool", "池"], ["changes", "修改记录"], ["roles", "谁能用控制台"]] as const)
     add("页面", label, hrefOf(page, page === "overview" || page === "roles" || page === "changes" ? {} : { pool }), page);
-  if (firstIn) add("页面", "接入客户", hrefOf("onboard", { pool: firstIn.name }), "onboard customer client jieru 新客户 客户端", firstIn.name);
   return out;
 }
 
@@ -112,7 +120,7 @@ function Body({ ctx, pool, onClose }: { ctx: Ctx; pool: string; onClose: () => v
       if (!words.every((w) => i.words.includes(w))) return false;
       const n = (count.get(i.group) ?? 0) + 1;
       count.set(i.group, n);
-      return n <= PER_GROUP;
+      return n <= limitOf(i.group);
     });
     if (id && list.length === 0) {
       const f = found?.id === id ? found.f : null;

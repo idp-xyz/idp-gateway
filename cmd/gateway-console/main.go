@@ -11,6 +11,9 @@
 //	    [--tls-cert <文件> --tls-key <文件>]                         旧参数：给出站池另用一张证书；不给就用 --client-cert
 //	    [--audit-log <文件>] [--ui <目录>] [--timeout 5s] [--log-stale-after 2m]
 //	    [--attention-file <文件>]                                    把「需要处理」写给告警程序（gateway-alert，ADR-0037）；不给就不写
+//	    [--fabric-url <URL>] [--docs-url <URL>] [--api-base <URL>] [--token-url <URL>]   页面上给人用的几个地址（ADR-0044）
+//	    [--docs-pool <入口池> --docs-source <文件> --docs-status <文件>]   客户文档页的自动更新（ADR-0044）：写接口清单，读结果；三项一起给
+//	    [--onboard-socket <套接字>]                                  在页面上建客户账号（ADR-0044）：连本机的代建程序；不给就没有
 //
 // 登录：每个 /v1/ 请求要带访问令牌。oauth2-proxy 以 --pass-access-token 启动时放在发往上游的
 // X-Forwarded-Access-Token 里，控制台先认这个头，没有它再认 Authorization: Bearer。控制台自己验 RS256 签名
@@ -53,6 +56,7 @@ import (
 	"go.idp.xyz/idp-gateway/internal/opsconsole/adapters/httpapi"
 	"go.idp.xyz/idp-gateway/internal/opsconsole/adapters/keeper"
 	"go.idp.xyz/idp-gateway/internal/opsconsole/adapters/limiter"
+	"go.idp.xyz/idp-gateway/internal/opsconsole/adapters/onboard"
 	"go.idp.xyz/idp-gateway/internal/opsconsole/application"
 	"go.idp.xyz/idp-gateway/internal/opsconsole/domain"
 	"go.idp.xyz/idp-gateway/internal/platform/workloadtls"
@@ -87,6 +91,12 @@ type options struct {
 	consoleAudit               string
 	// attentionFile：把「需要处理」写到这个文件，给 gateway-alert 读；空是不写。
 	attentionFile string
+	// site：页面上给人用的几个地址；都空就不带。
+	site httpapi.Site
+	// docsPool、docsSource、docsStatus：客户文档页的自动更新，三项一起给或都不给。
+	docsPool, docsSource, docsStatus string
+	// onboardSocket：代建客户账号的程序（ADR-0044）；空是没有接上。
+	onboardSocket string
 
 	clientCert, clientKey, clientCA string
 
@@ -137,6 +147,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	errc := make(chan error, 1)
 	go func() { errc <- server.Serve(listener) }()
 	go sampleKeepers(ctx, service, o.attentionFile, log)
+	if service.Docs != nil {
+		go syncDocs(ctx, service.Docs, log)
+	}
 	select {
 	case err := <-errc:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -197,6 +210,35 @@ func attentionWriter(service *application.Service, path string, log *slog.Logger
 	}
 }
 
+// onboardTimeout：建一个账号最多等多久。
+const onboardTimeout = 75 * time.Second
+
+// docsEvery 是看在用的发布和限额变没变的间隔；没变就什么也不写。
+const docsEvery = 30 * time.Second
+
+// syncDocs 把「现在对外开放了什么」写给写客户文档页的程序（ADR-0044）。读不到、写不成都不影响控制台，网上那一页照旧：记一条日志，接连不成只记第一次。
+func syncDocs(ctx context.Context, docs *application.Docs, log *slog.Logger) {
+	ticker := time.NewTicker(docsEvery)
+	defer ticker.Stop()
+	for failing := false; ; {
+		err := docs.Look(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil && !failing {
+			log.Warn("the interface list for the documentation page was not refreshed", "error", err.Error())
+		} else if err == nil && failing {
+			log.Info("the interface list for the documentation page is refreshed again")
+		}
+		failing = err != nil
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 // build 把适配器接成处理器。读不成的配置在这里就报错，进程不监听。
 func build(o options, log *slog.Logger) (http.Handler, error) {
 	_, handler, err := assemble(o, log)
@@ -244,18 +286,29 @@ func assemble(o options, log *slog.Logger) (*application.Service, http.Handler, 
 	if err != nil {
 		return nil, nil, err
 	}
+	var docs *application.Docs
+	if o.docsPool != "" {
+		if docs, err = application.NewDocs(pools, o.docsPool, detail, limiterClient, files.NewDocsFiles(o.docsSource, o.docsStatus)); err != nil {
+			return nil, nil, err
+		}
+	}
 	service := application.New(application.Config{
 		Verifier: domain.Verifier{Issuer: o.issuer, Audience: o.audience},
 		Pools:    pools, Keys: keys, Roles: roles,
 		Keeper: keeper.New(keeperTimeout), Certs: files.Certs{}, Logs: logReader{}, Bodies: bodiesReader{}, Stats: statsReader{}, LogStaleAfter: o.logStaleAfter,
 		Limiter: limiterClient, Revoker: revoker, Journal: journal, Clock: files.SystemClock{}, Log: log,
-		Callers: files.OpenCallers(o.callersFile, log),
+		Callers: files.OpenCallers(o.callersFile, log), Docs: docs,
 	})
 	rollback, err := buildPoolRollback(o, pools, journal, log)
 	if err != nil {
 		return nil, nil, err
 	}
-	api := httpapi.New(httpapi.Options{Service: service, PublicOrigin: o.publicOrigin, AuditLog: o.auditLog, EnvironmentLabel: o.envLabel, Log: log, PoolDetail: detail,
+	var onboarding *application.Onboarding
+	if o.onboardSocket != "" {
+		onboarding = application.NewOnboarding(pools, detail, onboard.New(o.onboardSocket, onboardTimeout), journal, files.SystemClock{}, log)
+		o.site.Onboarding = true
+	}
+	api := httpapi.New(httpapi.Options{Onboarding: onboarding, Service: service, PublicOrigin: o.publicOrigin, AuditLog: o.auditLog, EnvironmentLabel: o.envLabel, Site: o.site, Log: log, PoolDetail: detail,
 		PoolRollback: rollback, RollbackTimeout: o.rollbackTimeout})
 	s := &server{api: api, base: o.basePath}
 	if o.ui != "" {
@@ -335,6 +388,14 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	flags.StringVar(&o.poolsFile, "pools-file", "", "池清单（JSON 数组）")
 	flags.StringVar(&o.callersFile, "callers-file", "", "调用方名单（JSON，onboard_client.py export-callers 导出），可选：不给就是没有名单；变了就重读，读不成沿用上一份；不许组或其他人可写")
 	flags.StringVar(&o.attentionFile, "attention-file", "", "把「需要处理」每 15 秒写到这个文件，给告警程序（gateway-alert，ADR-0037）读；可选，不给就不写。目录要能写")
+	flags.StringVar(&o.site.FabricURL, "fabric-url", "", "API Fabric 的地址，「发布接口」页给一个去那里的链接；可选")
+	flags.StringVar(&o.site.DocsURL, "docs-url", "", "客户文档页的地址，页面上给一个链接；可选")
+	flags.StringVar(&o.site.APIBase, "api-base", "", "对外的地址，写进给客户的说明，例如 https://api.idp.xyz；可选")
+	flags.StringVar(&o.site.TokenURL, "token-url", "", "客户取令牌的地址，写进给客户的说明；可选")
+	flags.StringVar(&o.docsPool, "docs-pool", "", "客户文档页写的是哪个入口池（ADR-0044）；与 --docs-source、--docs-status 一起给")
+	flags.StringVar(&o.docsSource, "docs-source", "", "把在用的接口清单写到这个文件，给 docs_site.py 读；目录要能写")
+	flags.StringVar(&o.docsStatus, "docs-status", "", "docs_site.py 写的结果，只读")
+	flags.StringVar(&o.onboardSocket, "onboard-socket", "", "代建客户账号的程序的 unix 套接字（onboard_helper.py，ADR-0044）；可选，不给就没有这个功能")
 	flags.StringVar(&o.consoleAudit, "console-audit", "", "控制台自己的审计文件 console-audit.jsonl，追加，0600")
 	flags.StringVar(&o.clientCert, "client-cert", "", "操作员客户端证书（运维控制台客户端 CA 签的，身份 spiffe://idp.xyz/ops-console）：访问各池限流服务的管理口和 gateway-authz 的操作员口")
 	flags.StringVar(&o.clientKey, "client-key", "", "上面证书的私钥")
@@ -379,6 +440,17 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	}
 	if strings.ContainsAny(o.attentionFile, "\r\n") {
 		return o, errors.New("--attention-file must be a single line")
+	}
+	for name, v := range map[string]string{"--fabric-url": o.site.FabricURL, "--docs-url": o.site.DocsURL, "--api-base": o.site.APIBase, "--token-url": o.site.TokenURL} {
+		if err := validateSiteURL(name, v); err != nil {
+			return o, err
+		}
+	}
+	if o.onboardSocket != "" && (!strings.HasPrefix(o.onboardSocket, "/") || strings.ContainsAny(o.onboardSocket, "\r\n")) {
+		return o, errors.New("--onboard-socket must be an absolute path")
+	}
+	if some := o.docsPool + o.docsSource + o.docsStatus; some != "" && (o.docsPool == "" || o.docsSource == "" || o.docsStatus == "" || strings.ContainsAny(some, "\r\n")) {
+		return o, errors.New("--docs-pool, --docs-source and --docs-status go together")
 	}
 	if strings.ContainsAny(o.auditLog, "\r\n") {
 		return o, errors.New("--audit-log must be a single line")
@@ -425,6 +497,18 @@ func validateOrigin(origin string) error {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Path != "" || u.RawQuery != "" ||
 		u.Fragment != "" || u.User != nil || origin != u.Scheme+"://"+u.Host {
 		return fmt.Errorf("--public-origin must look like https://gw.idp.xyz (scheme and host, nothing after), got %q", origin)
+	}
+	return nil
+}
+
+// validateSiteURL：这些地址会成为页面上的链接、写进给客户的说明，所以只收完整的 https 地址，不带用户名、查询和片段。空是合法的。
+func validateSiteURL(name, raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(raw, " \t\r\n\"'<>\\") {
+		return fmt.Errorf("%s must be a complete https:// address without a query or a fragment, got %q", name, raw)
 	}
 	return nil
 }

@@ -131,11 +131,20 @@ func TestFlagsAreValidated(t *testing.T) {
 		"half a client pair":    append(append([]string{}, base...), "--client-cert", "c"),
 		"authz without name":    append(append([]string{}, base...), "--authz", "127.0.0.1:1"),
 		"stray argument":        append(append([]string{}, base...), "extra"),
+		"a plain http address":  append(append([]string{}, base...), "--api-base", "http://api.example"),
+		"an address with query": append(append([]string{}, base...), "--fabric-url", "https://f.example/?a=1"),
+		"half the docs flags":   append(append([]string{}, base...), "--docs-pool", "in", "--docs-source", "/s"),
+		"a relative socket":     append(append([]string{}, base...), "--onboard-socket", "run/s"),
 	}
 	for name, args := range cases {
 		if _, err := parse(args, io.Discard); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
+	}
+	all, err := parse(append(append([]string{}, base...), "--fabric-url", "https://f.example", "--docs-url", "https://api.example/docs/", "--api-base", "https://api.example",
+		"--token-url", "https://gk.example/oauth2/token", "--docs-pool", "in", "--docs-source", "/s", "--docs-status", "/t", "--onboard-socket", "/run/s"), io.Discard)
+	if err != nil || all.site.DocsURL != "https://api.example/docs/" || all.onboardSocket != "/run/s" {
+		t.Errorf("the ADR-0044 flags: %v %+v", err, all.site)
 	}
 }
 
@@ -542,5 +551,31 @@ func writeFile(t *testing.T, path string, body []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, body, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// 不接代建程序，两个路径都没有、页面也不知道有这回事；接上了 /v1/me 才说有，看的人用不了。
+func TestOnboardingExistsOnlyWhenTheSocketIsGiven(t *testing.T) {
+	off := newRig(t, egressPool, nil)
+	if got := off.do("GET", "/ops/v1/onboarding", off.token("owner"), ""); got.Code != http.StatusNotFound {
+		t.Errorf("without the socket: %d", got.Code)
+	}
+	if got := off.do("POST", "/ops/v1/onboarding/clients", off.token("owner"), `{}`); got.Code != http.StatusNotFound {
+		t.Errorf("without the socket: %d", got.Code)
+	}
+	if got := off.do("GET", "/ops/v1/me", off.token("owner"), ""); strings.Contains(got.Body.String(), "onboarding") {
+		t.Errorf("without the socket: %s", got.Body)
+	}
+	on := newRig(t, egressPool, func(o *options) { o.onboardSocket = "/nonexistent/socket" })
+	if got := on.do("GET", "/ops/v1/me", on.token("owner"), ""); !strings.Contains(got.Body.String(), `"onboarding":true`) {
+		t.Errorf("with the socket: %s", got.Body)
+	}
+	for sub, want := range map[string]int{"viewer": http.StatusForbidden, "owner": http.StatusBadGateway} {
+		if got := on.do("GET", "/ops/v1/onboarding", on.token(sub), ""); got.Code != want {
+			t.Errorf("%s: %d %s", sub, got.Code, got.Body)
+		}
+	}
+	if got := on.do("POST", "/ops/v1/onboarding/clients", on.token("viewer"), `{"pool":"wan","tenant":"t","name":"n","apps":["a"],"reason":"r"}`); got.Code != http.StatusForbidden {
+		t.Errorf("a viewer: %d %s", got.Code, got.Body)
 	}
 }

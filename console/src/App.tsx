@@ -4,6 +4,10 @@ import { setSharedPool, useRoute, useSharedPool } from "./router";
 import { Palette } from "./palette";
 import { BackendDownCard, CenterPage, DeniedCard, ExpiredCard, PageFrame, Shell, ShellSkeleton, SkipLink, titleOf } from "./shell";
 import { LoadError, Loading, Notice, TechDetails, type Ctx } from "./ui";
+import { Home } from "./pages/Home";
+import { Trouble } from "./pages/Trouble";
+import { Stop } from "./pages/Stop";
+import { Publish } from "./pages/Publish";
 import { Overview } from "./pages/Overview";
 import { Requests } from "./pages/Requests";
 import { Callers } from "./pages/Callers";
@@ -115,8 +119,8 @@ export function App() {
   }
 
   // 池清单读不到：只在这里说一遍（总览自己读总览，它说它的）。后端整个不应答时由下面那条总的提示说。
-  const poolsProblem = poolsError && route.page !== "overview" && poolsError.status !== 0 ? poolsError : null;
-  const ctx: Ctx = { canWrite: me.role === "operator", sub: me.sub, pools, poolsError: poolsError?.message ?? "" };
+  const poolsProblem = poolsError && route.page !== "overview" && route.page !== "home" && poolsError.status !== 0 ? poolsError : null;
+  const ctx: Ctx = { canWrite: me.role === "operator", sub: me.sub, site: me.site ?? {}, pools, poolsError: poolsError?.message ?? "" };
   return (
     <>
       <SkipLink />
@@ -142,6 +146,10 @@ export function App() {
         {reach.down ? <TechDetails>{reach.message}</TechDetails> : null}
         {poolsProblem ? <LoadError what="池清单" error={poolsProblem} onRetry={retry} /> : null}
         {/* key 让换页时状态重置；页面自己改筛选条件不换 key（route.rev 只在地址被别人改了时变） */}
+        {route.page === "home" ? <Home key={"home" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
+        {route.page === "trouble" ? <Trouble key={"trouble" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
+        {route.page === "stop" ? <Stop key={"stop" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
+        {route.page === "publish" ? <Publish key={"publish" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "overview" ? <Overview key={"overview" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "requests" ? <Requests key={"requests" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "callers" ? <Callers key={"callers" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}

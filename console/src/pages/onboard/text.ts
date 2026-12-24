@@ -45,6 +45,12 @@ export function createCommand(d: Draft): string {
   return ["read -rs ADMIN_API_KEY && export ADMIN_API_KEY", `python3 gk/onboard_client.py create \\\n    ${args.join(" \\\n    ")}`, "unset ADMIN_API_KEY"].join("\n");
 }
 
+// 以后不再合作：连客户端一起删掉的命令。停在网关上只是不让它进来，账号还在。
+export function revokeCommand(d: Pick<Draft, "admin" | "tenant"> & { client: string }): string {
+  const args = [`--admin-url ${shellQuote(d.admin)}`, `--tenant-id ${shellQuote(d.tenant)}`, `--client-id ${shellQuote(d.client)}`];
+  return ["read -rs ADMIN_API_KEY && export ADMIN_API_KEY", `python3 gk/onboard_client.py revoke \\\n    ${args.join(" \\\n    ")}`, "unset ADMIN_API_KEY"].join("\n");
+}
+
 // 对这个客户起作用的限额：只管别的调用方、别的租户、没选的应用的不算；被一条更具体的取代了的也不算。
 export function limitsFor(rules: LimitRule[], tenant: string, apps: string[]): LimitRule[] {
   const mine = rules.filter((r) => !r.match?.subject && (!r.match?.tenant || r.match.tenant === tenant) && (!r.match?.backend || apps.includes(r.match.backend)));
@@ -89,6 +95,9 @@ const PLAIN_ERRORS = [
 // 快照里路径变量的名字丢了，读回来是 {*}；给人看写成 {…}。
 export const publicPath = (r: SnapshotRoute) => `/${r.app}${r.path.replaceAll("{*}", "{…}")}${r.path_match === "prefix" ? "（以它开头的都可以）" : ""}`;
 
+// 按字的编码排，不按语言的习惯：在哪台机器、哪个程序里写都是同一个次序（docs_site.py 要写得一模一样）。
+export const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 // 同一个路径的几个方法并成一行。
 export function endpointsOf(routes: SnapshotRoute[], apps: string[]): { methods: string; path: string }[] {
   const by = new Map<string, Set<string>>();
@@ -97,7 +106,7 @@ export function endpointsOf(routes: SnapshotRoute[], apps: string[]): { methods:
     const path = publicPath(r);
     by.set(path, new Set([...(by.get(path) ?? []), ...r.method.split(", ").filter(Boolean)]));
   }
-  return [...by].map(([path, m]) => ({ path, methods: [...m].sort().join(", ") || "任何方法" })).sort((a, b) => a.path.localeCompare(b.path, "en"));
+  return [...by].map(([path, m]) => ({ path, methods: [...m].sort().join(", ") || "任何方法" })).sort((a, b) => byText(a.path, b.path));
 }
 
 // 例子用哪个接口：能照抄就跑的最好，所以先找没有变量的 GET。

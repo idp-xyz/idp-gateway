@@ -1,0 +1,79 @@
+/* 首页和它带着走的几件事（docs/adr/ADR-0044.md）。 */
+
+/* 导航里收起来的「高级」：和上面的页面同一列对齐，标题比页面轻 */
+.side-more { margin-top: var(--s-3); padding-top: var(--s-3); border-top: 1px solid var(--c-side-line); }
+.side-more summary { display: flex; align-items: center; gap: 0.625rem; min-height: 2rem; padding: 0 0.625rem; border-radius: var(--r-md); color: var(--c-side-muted); cursor: pointer; list-style: none; }
+.side-more summary::-webkit-details-marker { display: none; }
+.side-more summary::before { content: ""; flex: none; width: 0.4375rem; height: 0.4375rem; margin: 0 0.25rem 0 0.3125rem; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); }
+.side-more[open] summary::before { transform: rotate(45deg); }
+.side-more summary:hover { background: var(--c-side-line); color: var(--c-side-text); }
+
+/* 首页：一句现状，下面左边是要办的事，右边是最近谁在调 */
+.home-now-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-4); padding: var(--s-4) 1.125rem; }
+.home-now-head h2 { font-size: var(--fs-2xl); line-height: 1.35; }
+.home-now-head h2::before { content: ""; display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: 0.625rem; border-radius: 50%; background: var(--c-ok); vertical-align: 0.0625rem; }
+.home-now[data-state="action"] h2::before { background: var(--c-bad); }
+.home-now-head .link-inline, .home-all { margin-left: auto; }
+.home { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); align-items: start; }
+
+.tasks { list-style: none; margin: 0; padding: 0 0 var(--s-2); }
+.tasks li { position: relative; display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); gap: var(--s-3); padding: var(--s-4) 1.125rem; }
+.tasks li + li { border-top: 1px solid var(--c-line-soft); }
+.tasks svg { width: 1.5rem; height: 1.5rem; margin-top: 0.0625rem; fill: none; stroke: var(--c-accent); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.tasks a { font-size: var(--fs-xl); font-weight: 600; line-height: 1.5; text-decoration: none; }
+/* 整行都能点；焦点框画在整行上 */
+.tasks a::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-md); }
+.tasks a:focus-visible { outline: none; }
+.tasks a:focus-visible::after { outline: 2px solid var(--c-accent); outline-offset: -3px; }
+.tasks li:hover { background: var(--c-selected); }
+.tasks p { color: var(--c-text-2); }
+.home-who td:first-child { min-width: 8rem; }
+.home-who .to { text-align: right; }
+.home-who .to a { white-space: nowrap; }
+
+/* 标题和正文之间只留一份间距：.panel 给标题的，和 .stack 给每一样的，不叠在一起 */
+:is(.task-cols, .flow) .panel.stack > :is(h2, h3):first-child { margin-bottom: 0; }
+
+/* 一件事的页面：左边办，右边是办的时候要看的 */
+.task-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); align-items: start; }
+.task-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-3) var(--s-4); align-items: start; }
+.task-form .btn { justify-self: start; }
+/* 一行只有一个链接的，点的地方不小于 24px */
+.task-cols .seen > li > a { display: inline-flex; align-items: center; min-height: var(--target-min); }
+.verdict-line h2 { font-size: var(--fs-xl); line-height: 1.6; }
+.verdict-line .badge { vertical-align: 0.125rem; }
+.reply { display: grid; justify-items: start; gap: var(--s-2); padding: var(--s-3) var(--s-4); border-left: 3px solid var(--c-line-strong); background: var(--c-neutral-bg); }
+.reply h4 { font-size: var(--fs-sm); font-weight: 600; color: var(--c-text-2); }
+.reply p { max-width: 48rem; overflow-wrap: anywhere; }
+.goodbye summary { min-height: var(--target-min); cursor: pointer; font-weight: 600; }
+.goodbye[open] summary { margin-bottom: var(--s-3); }
+
+/* 三步：有先后，所以有编号 */
+.flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); }
+.flow-n { display: inline-block; min-width: 1.375rem; color: var(--c-accent); font-weight: 700; }
+
+@media (min-width: 64rem) {
+  .task-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+  /* 和两个输入框对齐：越过它们上面的名字 */
+  .task-form .btn { margin-top: 1.375rem; }
+  .task-cols { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .flow { grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); }
+}
+@media (min-width: 72rem) { .home { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } }
+
+/* 窄屏：导航在上面一行，「高级」展开时另起一行 */
+@media (max-width: 56rem) {
+  .side-nav { display: flex; flex-wrap: wrap; align-items: center; }
+  .side-more { margin: 0; padding: 0; border: 0; }
+  .side-more[open] { flex-basis: 100%; }
+  .side-more summary { min-height: 2.25rem; }
+}
+@media (max-width: 40rem) {
+  .side-nav > ul { flex: 1 1 auto; }
+  .side-more summary { padding: 0 0.3125rem; gap: 0.25rem; }
+  .side-more ul { justify-content: flex-start; }
+}
+
+/* 建账号的结果：框关了之后焦点落在这里，焦点框离内容远一点 */
+.result-box:empty { display: none; }
+.result-box:focus-visible { outline-offset: 6px; }

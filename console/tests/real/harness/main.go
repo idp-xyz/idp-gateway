@@ -324,6 +324,7 @@ func (h *harness) run(ctx context.Context) (err error) {
 		"--issuer", issuer, "--audience", audience, "--jwks-file", filepath.Join(h.root, "jwks.json"), "--roles-file", filepath.Join(h.root, "roles.json"),
 		"--pools-file", filepath.Join(h.root, "pools.json"), "--console-audit", filepath.Join(h.root, "console-audit.jsonl"),
 		"--audit-log", filepath.Join(h.root, "authz", "audit.jsonl"), "--environment-label", envLabel, "--log-stale-after", "10s",
+		"--fabric-url", "https://fabric.idp.test/", "--docs-url", "https://api.idp.test/docs/",
 		"--client-cert", filepath.Join(h.root, "console.crt"), "--client-key", filepath.Join(h.root, "console.key"),
 		// 名单文件一开始不存在（读口说 unreadable）；测试经控制口 POST /callers 写它。
 		"--callers-file", filepath.Join(h.root, "callers.json")}

@@ -5,7 +5,11 @@
   "/v1/me": {
    "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
    "role": "operator",
-   "environment": "沙箱环境 · gw.idp.test"
+   "environment": "沙箱环境 · gw.idp.test",
+   "site": {
+    "fabric_url": "https://fabric.idp.test/",
+    "docs_url": "https://api.idp.test/docs/"
+   }
   },
   "/v1/overview": {
    "generated_at": "2026-12-09T08:00:00Z",
@@ -3573,6 +3577,16 @@
    "changed": true,
    "revocation_epoch": 4
   },
+  "/v1/onboarding/clients": {
+   "client_id": "5d0e7a52-1b7c-4f0e-9d43-2f6f0c8f1a77",
+   "client_secret": "stub-only-not-a-real-secret",
+   "tenant_id": "myshop-0193",
+   "tenant_name": "My Shop",
+   "audiences": [
+    "orders-api"
+   ],
+   "listed": true
+  },
   "/v1/pools/rollback": {
    "result": "done",
    "outcome": "ACTIVE",
@@ -3765,6 +3779,19 @@
     "count": 1,
     "older_than_days": 7,
     "active_blocks": 3
+   }
+  },
+  {
+   "kind": "docs_stale",
+   "pool": "",
+   "severity": "watch",
+   "since": "2026-12-09T06:40:00Z",
+   "facts": {
+    "pool": "ingress",
+    "problem": "failed",
+    "reason": "openapi_unreadable",
+    "app": "orders",
+    "release": 20
    }
   },
   {
@@ -5802,5 +5829,29 @@
   "text": "…",
   "next": null,
   "total": 102401
+ },
+ "docs": {
+  "pool": "ingress",
+  "configured": true,
+  "status": {
+   "state": "ok",
+   "checked_at": "2026-12-09T07:59:00Z",
+   "written_at": "2026-12-09T07:40:00Z",
+   "release": 1,
+   "operations": 6
+  }
+ },
+ "onboarding": {
+  "tenants": [
+   {
+    "id": "myshop-0193",
+    "name": "My Shop"
+   },
+   {
+    "id": "acme-0207",
+    "name": "Acme 贸易"
+   }
+  ],
+  "new_tenants": true
  }
 }

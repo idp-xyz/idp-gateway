@@ -46,6 +46,7 @@ var examples = map[console.Kind]map[string]any{
 	console.KindBlocksStale:       {"count": 2, "older_than_days": 7, "active_blocks": 5},
 	console.KindLogCollectionDown: {"marker": "stale", "pools": []string{"ingress"}, "stale_after_seconds": 120, "last_alive_at": "2026-12-23T02:00:00Z", "seconds_since_alive": 300},
 	console.KindBackendErrors:     {"window_seconds": 900, "min_requests": 20, "backends": []map[string]any{{"backend": "shop", "forwarded": 120, "errors": 40, "ratio": 0.333}}},
+	console.KindDocsStale:         {"pool": "ingress", "problem": "failed", "reason": "openapi_unreadable", "app": "shop", "release": 20},
 }
 
 // throughTheFile 走真的路：控制台的写法写，告警程序的读法读。
@@ -117,7 +118,7 @@ func TestTheFactsReadHereAreOnesTheConsoleWrites(t *testing.T) {
 		}
 		return string(raw)
 	}
-	writer := read("internal/opsconsole/application/attention.go")
+	writer := read("internal/opsconsole/application/attention.go") + read("internal/opsconsole/application/docs.go")
 	reader := read("internal/opsalert/domain/texts.go") + read("internal/opsalert/domain/report.go")
 	names := map[string]bool{}
 	for _, m := range regexp.MustCompile(`(?:Facts|\bc|\bb|bad\[0\])\["(\w+)"\]|fieldsOf\([^,]+, "(\w+)"\)`).FindAllStringSubmatch(reader, -1) {

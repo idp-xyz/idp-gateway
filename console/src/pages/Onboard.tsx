@@ -1,12 +1,14 @@
 // 接入客户（#/callers/onboard?pool=…，docs/adr/ADR-0041.md）：填四样，得到在服务器上跑的命令和发给客户的说明，再当场看它接上没有。
-// 应用、受众、签发者、接口都从在用的发布里读。这一页不改任何东西：建客户端要 Gatekeeper 的管理密钥，控制台没有，也不该有。
+// 应用、受众、签发者、接口都从在用的发布里读。建客户端要 Gatekeeper 的管理密钥，控制台没有：缺省给一条在服务器上跑的命令；
+// 接上了代建程序（site.onboarding，ADR-0044）而且登录的是操作员，第 2 步就在页面上建，公司从允许的里面选。
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { getLimits, getPoolReleases, getReleaseRoutes, getRequestPage, type Failure, type LimitTable, type PoolReleases, type ReleaseRoutes, type RequestRow, type SnapshotApp } from "../api";
+import { getLimits, getOnboarding, getPoolReleases, getReleaseRoutes, getRequestPage, type Failure, type LimitTable, type OnboardChoices, type PoolReleases, type ReleaseRoutes, type RequestRow, type SnapshotApp } from "../api";
 import { download } from "../csv";
 import { requestHref } from "../lookup";
 import { markOf, pick } from "../requestwords";
 import { hrefOf } from "../router";
 import { Badge, CopyButton, Field, LoadError, Loading, Notice, PoolScope, Time, usePoolChoice, type Ctx, TestMark } from "../ui";
+import { Create, keptFor, type Made } from "./onboard/Create";
 import { matchRoutes, naming, readOpenApi, type ApiDoc } from "./onboard/openapi";
 import { handoutPage, sitePage } from "./onboard/page";
 import { audiencesOf, cleanUrl, createCommand, credentialsFile, handout, slugOf, type Draft } from "./onboard/text";
@@ -38,7 +40,10 @@ export function Onboard({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   const [routes, retryRoutes] = useRead<ReleaseRoutes>(() => getReleaseRoutes(pool, current ?? 0), [pool, current], current !== null);
   const [limits, retryLimits] = useRead<LimitTable>(() => getLimits(pool), [pool], pool !== "");
 
+  const [choices, retryChoices] = useRead<OnboardChoices>(getOnboarding, [], !!ctx.site.onboarding && ctx.canWrite);
+
   if (ctx.pools && !pool) return <p className="empty">没有入口池。外部客户只从入口池进来。</p>;
+  const byHand = !ctx.site.onboarding || !ctx.canWrite || choices.kind === "error";
   const apps = routes.kind === "ok" ? (routes.data.apps ?? []) : [];
   const failed = list.kind === "error" ? list.failure : routes.kind === "error" ? routes.failure : null;
   const missing = list.kind === "none" || routes.kind === "none" || (list.kind === "ok" && current === null) || (routes.kind === "ok" && apps.length === 0);
@@ -50,12 +55,13 @@ export function Onboard({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
       </nav>
       <LoadError what="这个池的应用" error={failed} onRetry={list.kind === "error" ? retryList : retryRoutes} />
       <LoadError what="限额" error={limits.kind === "error" ? limits.failure : null} onRetry={retryLimits} />
+      <LoadError what="可以建在哪些公司下面（先照下面的命令在服务器上建）" error={choices.kind === "error" ? choices.failure : null} onRetry={retryChoices} />
       {missing ? (
         <Notice tone="unknown">
           <strong>读不到 {pool} 有哪些应用和受众。</strong> 这个池的守护程序还是旧版本，或者还没有生效的发布。升级这个池之后这一页就能用；在那之前照装机说明的「外部客户的接入」一节做。
         </Notice>
-      ) : routes.kind === "ok" ? (
-        <Body key={pool} pool={pool} testBackends={pools.find((p) => p.name === pool)?.test_backends ?? []} routes={routes.data} apps={apps} limits={limits.kind === "ok" ? limits.data : null} />
+      ) : routes.kind === "ok" && (byHand || choices.kind === "ok") ? (
+        <Body key={`${pool} ${byHand}`} choices={!byHand && choices.kind === "ok" ? choices.data : null} site={ctx.site} pool={pool} testBackends={pools.find((p) => p.name === pool)?.test_backends ?? []} routes={routes.data} apps={apps} limits={limits.kind === "ok" ? limits.data : null} />
       ) : failed ? null : (
         <Loading label="正在读取这个池的应用" lines={5} />
       )}
@@ -63,9 +69,16 @@ export function Onboard({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   );
 }
 
-function Body({ pool, testBackends, routes, apps, limits }: { pool: string; testBackends: string[]; routes: ReleaseRoutes; apps: SnapshotApp[]; limits: LimitTable | null }) {
+const NEW = "new:";
+
+function Body({ choices, site, pool, testBackends, routes, apps, limits }: { choices: OnboardChoices | null; site: Ctx["site"]; pool: string; testBackends: string[]; routes: ReleaseRoutes; apps: SnapshotApp[]; limits: LimitTable | null }) {
   const [name, setName] = useState("");
   const [tenant, setTenant] = useState("");
+  const [fresh, setFresh] = useState("");
+  const [made, setMade] = useState<Made | null>(() => (choices ? keptFor(pool) : null));
+  // 在页面上建：公司是选的，或者新写一个名字
+  const isNew = !!choices && (tenant === NEW || choices.tenants.length === 0);
+  const company = isNew ? fresh.trim() : (choices?.tenants.find((t) => t.id === tenant)?.name ?? "");
   const [picked, setPicked] = useState<string[]>(apps.length === 1 ? [apps[0].app] : []);
   const [kept, setKept] = useState(readKept);
   const [docs, setDocs] = useState<Record<string, ApiDoc>>({});
@@ -81,22 +94,23 @@ function Body({ pool, testBackends, routes, apps, limits }: { pool: string; test
   const chosen = apps.filter((a) => picked.includes(a.app));
   const issuer = (chosen[0] ?? apps[0]).issuer;
   const issuers = new Set(chosen.map((a) => a.issuer)).size;
-  const token = kept.token ?? (issuer ? `${issuer.replace(/\/+$/, "")}/oauth2/token` : "");
+  // 对外的地址和令牌端点：控制台配了就不用填
+  const token = kept.token ?? site.token_url ?? (issuer ? `${issuer.replace(/\/+$/, "")}/oauth2/token` : "");
   const admin = kept.admin ?? originOf(issuer);
-  const base = kept.base ?? "";
+  const base = kept.base ?? site.api_base ?? "";
   const url = { base: cleanUrl(base), token: cleanUrl(token), admin: cleanUrl(admin) };
 
   const lacks = [
     name.trim() ? "" : "客户系统的名字",
-    tenant.trim() ? "" : "租户编号",
+    choices ? (company ? "" : "公司") : tenant.trim() ? "" : "租户编号",
     chosen.length ? "" : "应用",
     url.base ? "" : "对外的地址",
     url.token ? "" : "令牌端点",
-    url.admin ? "" : "Gatekeeper 的地址",
+    choices || url.admin ? "" : "Gatekeeper 的地址",
   ].filter(Boolean);
   const draft: Draft = {
     name: name.trim() || "〈客户系统的名字〉",
-    tenant: tenant.trim() || "〈租户编号〉",
+    tenant: (choices ? (made?.tenant_id ?? (isNew ? "" : tenant)) : tenant.trim()) || "〈租户编号〉",
     apps: chosen,
     base: url.base ?? "〈对外的地址〉",
     token: url.token ?? "〈令牌端点〉",
@@ -118,12 +132,27 @@ function Body({ pool, testBackends, routes, apps, limits }: { pool: string; test
       <form className="panel stack" aria-label="接入信息" onSubmit={(e) => e.preventDefault()}>
         <h2 id="ob-1">1　谁来接，能调什么</h2>
         <div className="form-grid">
-          <Field label="客户系统的名字" hint="在调用方名单里显示的就是它，同一个租户下不能重名">
+          <Field label="客户系统的名字" hint="在调用方名单里显示的就是它，同一家公司下不能重名">
             <input value={name} maxLength={128} autoComplete="off" placeholder="例如 Acme 订单同步" onChange={(e) => setName(e.target.value)} />
           </Field>
-          <Field label="租户编号" hint="客户公司在 Gatekeeper 里的编号；没有就先在那里建">
-            <input value={tenant} maxLength={128} autoComplete="off" spellCheck={false} className="mono" onChange={(e) => setTenant(e.target.value)} />
-          </Field>
+          {!choices ? (
+            <Field label="租户编号" hint="客户公司在 Gatekeeper 里的编号；没有就先在那里建">
+              <input value={tenant} maxLength={128} autoComplete="off" spellCheck={false} className="mono" onChange={(e) => setTenant(e.target.value)} />
+            </Field>
+          ) : choices.tenants.length ? (
+            <Field label="哪家公司">
+              <select value={tenant} onChange={(e) => setTenant(e.target.value)}>
+                <option value="">选一家</option>
+                {choices.tenants.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                {choices.new_tenants ? <option value={NEW}>新公司…</option> : null}
+              </select>
+            </Field>
+          ) : null}
+          {isNew ? (
+            <Field label="新公司的名字" hint="建账号时一起在 Gatekeeper 里建">
+              <input value={fresh} maxLength={128} autoComplete="off" onChange={(e) => setFresh(e.target.value)} />
+            </Field>
+          ) : null}
         </div>
         <fieldset className="field">
           <legend className="field-label">可以调的应用</legend>
@@ -147,14 +176,18 @@ function Body({ pool, testBackends, routes, apps, limits }: { pool: string; test
           <Field label="令牌端点" hint={bad(token, url.token) ?? "照应用认的签发者写好了，一般不用改"}>
             <input type="url" value={token} spellCheck={false} aria-invalid={bad(token, url.token) ? true : undefined} onChange={(e) => keep({ token: e.target.value })} />
           </Field>
-          <Field label="Gatekeeper 的地址" hint={bad(admin, url.admin) ?? "只用在下面的命令里，不写给客户"}>
-            <input type="url" value={admin} spellCheck={false} aria-invalid={bad(admin, url.admin) ? true : undefined} onChange={(e) => keep({ admin: e.target.value })} />
-          </Field>
+          {choices ? null : (
+            <Field label="Gatekeeper 的地址" hint={bad(admin, url.admin) ?? "只用在下面的命令里，不写给客户"}>
+              <input type="url" value={admin} spellCheck={false} aria-invalid={bad(admin, url.admin) ? true : undefined} onChange={(e) => keep({ admin: e.target.value })} />
+            </Field>
+          )}
         </div>
-        <p className="muted">这三个地址记在这个浏览器里；客户的名字和租户编号不记。</p>
+        <p className="muted">这{choices ? "两" : "三"}个地址记在这个浏览器里；客户的名字和{choices ? "公司" : "租户编号"}不记。</p>
       </form>
 
-      <section className="panel stack" aria-labelledby="ob-2">
+      {choices ? (
+        <Create ask={{ pool, name: name.trim(), apps: picked, ...(isNew ? { new_tenant: company } : { tenant }) }} company={company} lacks={lacks} made={made} onMade={setMade} />
+      ) : <section className="panel stack" aria-labelledby="ob-2">
         <OutHead id="ob-2" title="2　在服务器上建客户端" lacks={lacks} value={command} from={commandRef} what="命令" />
         <pre ref={commandRef} className="out-text" tabIndex={0} role="region" aria-label="建客户端的命令">{command}</pre>
         <ul className="notes-list">
@@ -162,7 +195,7 @@ function Body({ pool, testBackends, routes, apps, limits }: { pool: string; test
           <li>它会改 Gatekeeper，跑之前要负责人点头。控制台没有管理密钥，不能在这里直接建。</li>
           <li>客户端编号和密钥写在 <code>{credentialsFile(draft)}</code>，只有 root 能读。交给客户之后删掉这个文件。</li>
         </ul>
-      </section>
+      </section>}
 
       <section className="panel stack out-note" aria-labelledby="ob-3">
         <OutHead id="ob-3" title="3　发给客户的说明" lacks={lacks} value={note} from={noteRef} what="说明" file={`${slugOf(name)}-接入说明.txt`}>
@@ -195,7 +228,7 @@ function Body({ pool, testBackends, routes, apps, limits }: { pool: string; test
         ) : null}
         <pre ref={noteRef} className="out-text out-long" tabIndex={0} role="region" aria-label="说明的全文">{note}</pre>
       </section>
-      <Arrived pool={pool} audiences={audiencesOf(chosen)} />
+      <Arrived key={made?.client_id ?? ""} pool={pool} client={made?.client_id ?? ""} audiences={audiencesOf(chosen)} />
     </div>
   );
 }
@@ -247,9 +280,9 @@ type Seen = { id: string; at: string; rows: RequestRow[]; error: Failure | null 
 const AGAIN_MS = 15_000;
 
 // 接上没有：照客户端编号查它最近的请求。没有就每 15 秒再查一次，只查刚过去的几分钟，不反复翻一整天的日志。
-function Arrived({ pool, audiences }: { pool: string; audiences: string[] }) {
-  const [typed, setTyped] = useState("");
-  const [id, setId] = useState("");
+function Arrived({ pool, client, audiences }: { pool: string; client: string; audiences: string[] }) {
+  const [typed, setTyped] = useState(client);
+  const [id, setId] = useState(client);
   const [seen, setSeen] = useState<Seen | null>(null);
   const [round, setRound] = useState(0);
   const head = useId();
@@ -323,7 +356,7 @@ function Arrived({ pool, audiences }: { pool: string; audiences: string[] }) {
         客户说在调、这里却没有，多半是令牌没过：受众不对{audiences.length ? `（应该是 ${audiences.join("、")}）` : ""}，或者过期了。这样的请求看不出是谁发的，
         <a href={hrefOf("requests", { pool, class: "unauthenticated", range: "1h" })}>看最近 1 小时令牌没过的请求</a>。
       </p>
-      <p className="muted">名单重新导出之后，调用方页才显示它的名字，之前只有编号。</p>
+      {client ? null : <p className="muted">名单重新导出之后，调用方页才显示它的名字，之前只有编号。</p>}
     </section>
   );
 }

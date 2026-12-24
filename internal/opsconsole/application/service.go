@@ -57,6 +57,8 @@ type Config struct {
 	Log           *slog.Logger
 	// Callers 是调用方名单（ADR-0032 决策 7）；nil 是没有配。
 	Callers ports.CallerSource
+	// Docs 是客户文档页的自动更新（ADR-0044）；nil 是没有接上。
+	Docs *Docs
 }
 
 // Service 是控制台的用例集合。

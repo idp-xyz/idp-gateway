@@ -83,6 +83,19 @@ paths:
                       guesses one from the host name. A 401 or 403 carries no
                       label; a 403 for a sub not on the roles list carries that sub
                       (see the Forbidden response).
+                  site:
+                    type: object
+                    additionalProperties: false
+                    description: >
+                      Public addresses the console was started with, for the page to
+                      link to and to fill in (ADR-0044). Each is absent when it was
+                      not given; the whole object is absent when none was.
+                    properties:
+                      fabric_url: {type: string, format: uri, description: "Where interfaces are changed and published (--fabric-url)"}
+                      docs_url: {type: string, format: uri, description: "The documentation page customers read (--docs-url)"}
+                      api_base: {type: string, format: uri, description: "The public address interfaces are called at (--api-base)"}
+                      token_url: {type: string, format: uri, description: "Where customers get a token (--token-url)"}
+                      onboarding: {type: boolean, description: "True when the console was given the onboarding helper's socket (--onboard-socket): an operator can create customer accounts from the page"}
         "401": {$ref: "#/components/responses/Unauthenticated"}
         "403": {$ref: "#/components/responses/Forbidden"}
   /v1/overview:
@@ -797,6 +810,83 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {description: Unknown pool}
         "502": {$ref: "#/components/responses/Downstream"}
+  /v1/docs:
+    get:
+      summary: Whether the customer documentation page follows the release in force (ADR-0044, read only)
+      description: >
+        The console writes the interfaces in force to a file; a separate program without any credential writes the page
+        from it and leaves the outcome in another file, which is what this answers. A pool without the automatic page is
+        200 with configured false. status is null when the program has not run yet.
+      parameters:
+        - {$ref: "#/components/parameters/pool"}
+      responses:
+        "200":
+          description: The last outcome, or configured false
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: "#/components/schemas/Docs"}
+                  - {$ref: "#/components/schemas/PoolPortNotConfigured"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool}
+  /v1/onboarding:
+    get:
+      summary: The companies a customer account may be created under (operator only; ADR-0044)
+      description: >
+        Asked of the onboarding helper, which alone holds Gatekeeper's admin key. The path exists only when the
+        console was started with --onboard-socket (404 otherwise); that is off by default.
+      responses:
+        "200":
+          description: The companies, and whether a new one may be created
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/OnboardChoices"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: The console has no onboarding helper}
+        "502": {$ref: "#/components/responses/Downstream"}
+  /v1/onboarding/clients:
+    post:
+      summary: Create one customer account in Gatekeeper (operator only; ADR-0044)
+      description: >
+        The console turns the applications into their audiences by the release in force and passes the request to the
+        onboarding helper, which checks it again against what its unit allows, creates the client, registers the
+        audiences, takes a token to verify, and deletes the client when that fails. client_secret is in this answer
+        only: it is not logged, not audited and cannot be read again. Exactly one of tenant and new_tenant is given.
+        Every outcome after the request left the console is one audit row, operation client.create, target the
+        client id (the name when nothing was created), ref the company's id or the error code.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NewClient"}
+      responses:
+        "200":
+          description: Created and verified
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MadeClient"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: Unknown pool, or the console has no onboarding helper}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422":
+          description: >
+            Nothing was created - tenant_not_allowed, tenant_exists, tenant_missing, audience_not_allowed, name_taken,
+            onboard_refused
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/OnboardProblem"}
+        "502":
+          description: >
+            not_created (it failed on the way and what was made is deleted), maybe_created (detail says what is left) or
+            downstream_unreachable (no answer from the helper; not known)
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/OnboardProblem"}
   /v1/callers/names:
     get:
       summary: The caller names list (subject to name, tenant name, internal or external) and its state (ADR-0032 decision 7)
@@ -989,6 +1079,7 @@ components:
             - blocks_stale
             - log_collection_down
             - backend_errors
+            - docs_stale
         pool: {type: string}
         severity:
           type: string
@@ -1033,7 +1124,42 @@ components:
             test (true, only on a backend listed in the pool's test_backends).
             A backend with fewer than min_requests (20) forwarded is not judged; watch from 5 percent, action from 20 percent. The window does not depend on
             any range asked for elsewhere. Not reported when the counts cannot be read or gateway-logd is not running (log_collection_down says that).
+            docs_stale - the customer documentation page does not follow the release in force (ADR-0044). Severity is watch and pool is the empty string: the pool is
+            fine, the page is behind; facts.pool is whose interfaces it describes, release the release it was written from (absent when never written).
+            problem is failed (for more than 15 minutes; reason and app as in DocsStatus, since = when it began), stopped (the program that writes
+            it has not run for 15 minutes; since = its last run) or unreadable (its outcome cannot be read).
           additionalProperties: true
+    Docs:
+      type: object
+      additionalProperties: false
+      required: [pool, configured, status]
+      properties:
+        pool: {type: string}
+        configured: {type: boolean, const: true}
+        status:
+          oneOf:
+            - {$ref: "#/components/schemas/DocsStatus"}
+            - {type: "null"}
+    DocsStatus:
+      type: object
+      additionalProperties: false
+      required: [state, checked_at]
+      properties:
+        state: {type: string, enum: [ok, failed]}
+        checked_at: {type: string, format: date-time, description: When the program last looked}
+        since: {type: string, format: date-time, description: Since when it has been failing; only with state failed}
+        written_at: {type: string, format: date-time, description: When the page online was last replaced}
+        release: {type: integer, minimum: 1, description: The release the page online describes}
+        operations: {type: integer, minimum: 0, description: How many interfaces are on it}
+        reason:
+          type: string
+          enum: [source_unreadable, openapi_unreadable, openapi_invalid, nothing_matched, inside_address, write_failed]
+          description: Only with state failed; the page online stays as it was
+        app: {type: string, description: The application the reason is about}
+        bare:
+          type: array
+          items: {type: string}
+          description: Applications without an interface description of their own; the page lists only their methods and paths
     ChangeEvent:
       type: object
       additionalProperties: false
@@ -1045,7 +1171,7 @@ components:
         pool: {type: string}
         operation:
           type: string
-          enum: [block.add, block.remove, limits.upsert_rule, limits.remove_rule, account.revoke, account.restore, operation.ban, operation.unban, other, pool.rollback, request.body.reveal]
+          enum: [block.add, block.remove, limits.upsert_rule, limits.remove_rule, account.revoke, account.restore, operation.ban, operation.unban, other, pool.rollback, client.create, request.body.reveal]
           description: other is a limiter operation this version does not know; the raw row is in limiter_record
         target: {type: string}
         reason: {type: string}
@@ -1774,6 +1900,51 @@ components:
         backend: {type: string}
         timeout: {type: string}
         app: {type: string, description: "Ingress only: the key of the application the route belongs to, the first segment of the public address"}
+    OnboardChoices:
+      type: object
+      additionalProperties: false
+      required: [tenants, new_tenants]
+      properties:
+        tenants:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name]
+            properties:
+              id: {type: string}
+              name: {type: string}
+        new_tenants: {type: boolean}
+    NewClient:
+      type: object
+      additionalProperties: false
+      required: [pool, name, apps, reason]
+      properties:
+        pool: {type: string}
+        tenant: {type: string, description: "An id from GET /v1/onboarding"}
+        new_tenant: {type: string, minLength: 1, description: "The name of a company to create; at most 128 bytes"}
+        name: {type: string, minLength: 1, description: "The customer system's name; at most 128 bytes, unique in the company"}
+        apps: {type: array, minItems: 1, items: {type: string}, description: "Applications of the pool's release in force"}
+        reason: {type: string, minLength: 1, description: "At most 512 bytes"}
+    MadeClient:
+      type: object
+      additionalProperties: false
+      required: [client_id, client_secret, tenant_id, tenant_name, audiences, listed]
+      properties:
+        client_id: {type: string}
+        client_secret: {type: string, description: "Only in this answer"}
+        tenant_id: {type: string}
+        tenant_name: {type: string}
+        audiences: {type: array, items: {type: string}}
+        listed: {type: boolean, description: "False when the names list could not be updated; the daily export will add the name"}
+        audit_written: {type: boolean, description: "Only present, and false, when the console's own audit row could not be written"}
+    OnboardProblem:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+        detail: {type: string}
+        audit_written: {type: boolean}
     SnapshotApp:
       description: What one ingress application asks of its callers (ADR-0041), read from the release's snapshot
       type: object

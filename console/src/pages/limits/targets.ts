@@ -11,7 +11,9 @@ import { n0 } from "../overview/traffic";
 const DAY_MS = 24 * 3600_000;
 const daySince = () => new Date(Date.now() - DAY_MS).toISOString();
 
-export type Targets = { callers: Choice[]; tenants: Choice[]; backends: Choice[] };
+// recent：这个调用方最近 24 小时的数；读到了而没有它，就是没来过（null）；还没读到是 undefined
+export type Recent = StatsReport["callers"]["items"][number];
+export type Targets = { callers: Choice[]; tenants: Choice[]; backends: Choice[]; recent: (id: string) => Recent | null | undefined };
 
 // tenants：要选租户的时候才去读（要翻最近的请求才知道有哪些租户）
 export function useTargets(pool: string, tenants: boolean): Targets {
@@ -58,6 +60,7 @@ export function useTargets(pool: string, tenants: boolean): Targets {
     callers.sort((a, b) => (count.get(b.id) ?? 0) - (count.get(a.id) ?? 0));
     const flow = new Map((stats?.backends ?? []).flatMap((b) => (b.backend && b.pool === pool ? [[b.backend, b.requests] as const] : [])));
     return {
+      recent: (id) => (stats ? (stats.callers.items.find((c) => c.pool === pool && c.id === id) ?? null) : undefined),
       callers,
       tenants: [...new Set(seen)].filter(Boolean).sort().map((id) => ({ id, note: "24 小时内来过" })),
       backends: [...new Set([...flow.keys(), ...apps])].sort().map((id) => ({ id, note: flow.has(id) ? `24 小时 ${n0(flow.get(id)!)} 个请求` : "24 小时没有请求" })),
