@@ -216,6 +216,11 @@ class Rehearsal:
             time.sleep(0.2)
         return self.check((view.get('latest') or {}).get('state') == 'ACTIVE', f'Fabric publishes {key}: {" ".join(routes)}', f'{status} {answer} {view}')
 
+    def opened(self) -> dict:
+        """What Fabric's worker reads of the pool (GET /v1/ingress-target): the application -> the prefixes opened."""
+        status, answer = self.p.fabric_request('GET', '/v1/ingress-target')
+        return {b['backend_key']: b['path_prefixes'] for b in answer['target']['backends']} if status == 200 else {'status': status}
+
     def get(self, path: str, key: str) -> int:
         return ur.http_call(self.p.ports['callers'], 'GET', path, {'Authorization': 'Bearer ' + self.tokens[key]})[0]
 
@@ -338,6 +343,7 @@ class Rehearsal:
         t_applied = time.time()
         self.released()
         self.check(self.get('/shop/v1/items', 'shop') == 404, 'before Fabric publishes it the new application is dark')
+        self.check(self.opened() == {'orders': ['/v1'], 'shop': ['/v1']}, 'Fabric reads the new application from the gateway itself', str(self.opened()))
         code, out = self.app('check', 'shop')
         self.check(code == 0 and '一切正常' in out, 'check', out[-900:])
         applied = self.picture()
@@ -372,6 +378,7 @@ class Rehearsal:
         code, out = self.app('apply', str(wider))
         self.check(code == 0 and '不重建任何容器' in out and '开放路径：多了 /v2' in out, 'widening what orders opens', out[-900:])
         self.check(cur.snap(self.p) == boxes, 'no container was touched')
+        self.check(self.opened()['orders'] == ['/v1', '/v2'], 'Fabric reads the wider range from the gateway itself', str(self.opened()))
         t_ranged = time.time()
         self.publish('orders', ['/v1/items', '/v2/things'], 'orders.ingress.example')
         self.check(self.get('/orders/v2/things', 'orders') == 200 and self.get('/shop/v1/items', 'shop') == 200, 'the wider range is published, shop still serves')
