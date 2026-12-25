@@ -8,6 +8,7 @@ export const REASON_HELP: Record<"limiter_reason" | "authz_reason", Record<strin
     RATE_LIMITED: "failed-request#s429",
     UNAUTHENTICATED: "failed-request#s403",
     CALLER_BLOCKED: "failed-request#s403",
+    ROUTE_NOT_ALLOWED: "open-interface#refused",
     GATEWAY_WORKLOAD_UNAUTHENTICATED: "failed-request#gateway",
   },
   authz_reason: {

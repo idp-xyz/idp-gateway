@@ -10,13 +10,15 @@ import type { useCallerNames } from "../../names";
 import { Badge, CopyButton, LoadError, Loading, Person, Time, until } from "../../ui";
 import type { Actions } from "../limits/actions";
 import type { Row as Stopped } from "../limits/EgressTab";
+import { reachOf } from "../access/model";
+import { ruleName, useGrantTable } from "../access/who";
 import { n0, share } from "../overview/traffic";
 import { Meter } from "./Meter";
 import { TrendChart, type Step } from "./Trend";
 import { fillText } from "./usage";
 import type { Closest, Row } from "./words";
 
-type Backends = { names: string[]; rows: number } | null;
+type Backends = { names: string[]; rows: number; tenant: string } | null;
 
 export function CallerDetail({ row, pool, kind, names, block, closest, stopped, steps, canWrite, act, range, since, until: to, onClose }: {
   row: Row;
@@ -40,6 +42,7 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
   const n = kind === "ingress" ? names.find(row.id) : undefined;
   const [backends, setBackends] = useState<Backends>(null);
   const [error, setError] = useState<Failure | null>(null);
+  const [grants] = useGrantTable(pool, kind === "ingress");
 
   // 最近出现过的后端：只有入口池的判定行里有后端；取这个调用方最近的请求，按出现的先后去重。
   useEffect(() => {
@@ -55,12 +58,15 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
         const b = pick(req, "backend");
         if (b && !seen.includes(b)) seen.push(b);
       }
-      setBackends({ names: seen, rows: r.data.requests.length });
+      setBackends({ names: seen, rows: r.data.requests.length, tenant: r.data.requests.map((req) => pick(req, "tenant")).find(Boolean) ?? "" });
     });
     return () => {
       alive = false;
     };
   }, [pool, kind, row.id, since, to]);
+
+  // 公司的那一项要先知道它是哪家公司的，那是从它的请求里看出来的
+  const reach = grants.kind === "ok" && (backends || error) ? reachOf(grants.data.entries, { subject: row.id, tenant: backends?.tenant }) : null;
 
   const copyId = <CopyButton value={row.id} label={kind === "egress" ? "账户" : "调用方编号"} />;
   return (
@@ -87,6 +93,17 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
             <dd>
               <Meter c={closest} />
               <span className="cell-sub">规则 {closest.rule} · {fillText(closest.bucket.seconds_to_full)}</span>
+            </dd>
+          </div>
+        ) : null}
+        {reach ? (
+          <div className="kv-row">
+            <dt>能调的接口</dt>
+            <dd>
+              {reach.map((g) => (
+                <span key={g.backend} className="reach-line">{g.backend} 只开 {n0(Object.values(g.routes).reduce((sum, m) => sum + m.length, 0))} 个<span className="cell-sub">按{ruleName(g, (t) => t.value, row.id)}</span></span>
+              ))}
+              {reach.length ? "别的应用没有限制" : "没有限制，开放的都能调"}
             </dd>
           </div>
         ) : null}
@@ -123,6 +140,7 @@ export function CallerDetail({ row, pool, kind, names, block, closest, stopped, 
 
       <div className="row req-actions">
         {kind === "ingress" ? <a className="btn btn-sm" href={hrefOf("trouble", { pool, who: row.id })}>查它为什么调不通</a> : null}
+        {reach ? <a className="btn btn-sm" href={hrefOf("access", { pool, app: reach.find((g) => g.value === row.id)?.backend ?? reach[0]?.backend, kind: "subject", who: row.id })}>{canWrite ? "改它能调的接口" : "看它能调的接口"}</a> : null}
         <a className="btn btn-sm" href={hrefOf("requests", { pool, q: row.id, ...range })}>看它的请求</a>
         <a className="btn btn-sm" href={hrefOf("overview", { sel: `caller:${pool}:${row.id}` })}>在图上看</a>
         {canWrite && kind === "ingress" ? (

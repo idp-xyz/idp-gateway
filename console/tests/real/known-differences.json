@@ -61,5 +61,13 @@
  },
  "/v1/requests": {
   "ONLY_STUB $.requests[].gateway.request_id string": "only a pool whose spec has caller_errors JSON gives its requests a number (ADR-0038); the ingress pool of this rig does not"
+ },
+ "POST /v1/grants/set": {
+  "OPTIONAL $.after.added stub=always real=sometimes": "stub answers one fixed entry; the real answer echoes the entry set or removed (the default one has no value; added and removed are left out when nothing was opened or closed). The page reads only whether it worked.",
+  "OPTIONAL $.after.value stub=always real=sometimes": "stub answers one fixed entry; the real answer echoes the entry set or removed (the default one has no value; added and removed are left out when nothing was opened or closed). The page reads only whether it worked."
+ },
+ "POST /v1/grants/remove": {
+  "OPTIONAL $.before.removed stub=always real=sometimes": "stub answers one fixed entry; the real answer echoes the entry set or removed (the default one has no value; added and removed are left out when nothing was opened or closed). The page reads only whether it worked.",
+  "OPTIONAL $.before.value stub=always real=sometimes": "stub answers one fixed entry; the real answer echoes the entry set or removed (the default one has no value; added and removed are left out when nothing was opened or closed). The page reads only whether it worked."
  }
 }

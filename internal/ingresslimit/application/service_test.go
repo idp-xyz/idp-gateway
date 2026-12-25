@@ -27,7 +27,7 @@ func service(t *testing.T, now *time.Time, rules ...domain.Rule) (*Service, *dom
 		t.Fatal(err)
 	}
 	empty, _ := domain.NewBlockTable(nil)
-	s := New(fixedLimits{table}, fixedBlocks{empty})
+	s := New(fixedLimits{table}, fixedBlocks{empty}, nil)
 	s.now = func() time.Time { return *now }
 	n := 0
 	s.newID = func() string { n++; return "dec-" + strconv.Itoa(n) }
@@ -149,12 +149,24 @@ func (r limitsRecorder) Upsert(rule domain.Rule, v string) (ports.LimitsChange, 
 	r.calls = append(r.calls, "upsert")
 	return ports.LimitsChange{Version: "console-1", After: &rule}, nil
 }
+
+type grantsRecorder struct{ *recorder }
+
+func (r grantsRecorder) View() ports.GrantsView { return ports.GrantsView{} }
+func (r grantsRecorder) Set(g domain.Grant, v string) (ports.GrantChange, error) {
+	r.calls = append(r.calls, "set_grant")
+	return ports.GrantChange{Version: "1", After: &g}, nil
+}
+func (r grantsRecorder) Remove(k domain.GrantKey, v string) (ports.GrantChange, error) {
+	r.calls = append(r.calls, "remove_grant")
+	return ports.GrantChange{Version: "2", Before: &domain.Grant{Kind: k.Kind, Value: k.Value, Backend: k.Backend}}, nil
+}
 func (r *recorder) Append(rec ports.ChangeRecord) error   { r.logs = append(r.logs, rec); return nil }
 func (r *recorder) Recent(int) ([]json.RawMessage, error) { return nil, nil }
 
 func TestAdminRefusesWithoutReasonAndTouchesNothing(t *testing.T) {
 	rec := &recorder{}
-	a := NewAdmin(limitsRecorder{rec}, rec, rec)
+	a := NewAdmin(limitsRecorder{rec}, rec, grantsRecorder{rec}, rec)
 	rule := domain.Rule{ID: "x", KeyDimensions: []string{"backend"}, MaxRequests: 1, WindowSeconds: 1}
 	tests := map[string]func() error{
 		"封禁没有理由": func() error {
@@ -177,6 +189,26 @@ func TestAdminRefusesWithoutReasonAndTouchesNothing(t *testing.T) {
 		"改规则没有理由":  func() error { _, err := a.UpsertRule(rule, "v1", "u", ""); return err },
 		"改规则没有版本":  func() error { _, err := a.UpsertRule(rule, "", "u", "r"); return err },
 		"删规则没有操作者": func() error { _, err := a.RemoveRule("x", "v1", "", "r"); return err },
+		"设权限没有写接口": func() error {
+			_, err := a.SetGrant(SetGrantInput{Kind: "subject", Value: "a", Backend: "shop", ExpectedVersion: "0", By: "u", Reason: "r"})
+			return err
+		},
+		"设权限没有版本": func() error {
+			_, err := a.SetGrant(SetGrantInput{Kind: "subject", Value: "a", Backend: "shop", Routes: map[string][]string{}, By: "u", Reason: "r"})
+			return err
+		},
+		"设权限没有应用": func() error {
+			_, err := a.SetGrant(SetGrantInput{Kind: "subject", Value: "a", Routes: map[string][]string{}, ExpectedVersion: "0", By: "u", Reason: "r"})
+			return err
+		},
+		"删权限没有理由": func() error {
+			_, err := a.RemoveGrant(domain.GrantKey{Kind: "default", Backend: "shop"}, "0", "u", "")
+			return err
+		},
+		"删权限对象不成形": func() error {
+			_, err := a.RemoveGrant(domain.GrantKey{Kind: "everyone", Backend: "shop"}, "0", "u", "r")
+			return err
+		},
 	}
 	for name, do := range tests {
 		if err := do(); !errors.Is(err, ErrBadRequest) {
@@ -190,7 +222,7 @@ func TestAdminRefusesWithoutReasonAndTouchesNothing(t *testing.T) {
 
 func TestAdminRecordsEveryChange(t *testing.T) {
 	rec := &recorder{}
-	a := NewAdmin(limitsRecorder{rec}, rec, rec)
+	a := NewAdmin(limitsRecorder{rec}, rec, grantsRecorder{rec}, rec)
 	if _, err := a.AddBlock(AddBlockInput{Kind: "tenant", Value: "tenant-red", By: "op-1", Reason: "投诉"}); err != nil {
 		t.Fatal(err)
 	}
@@ -200,12 +232,73 @@ func TestAdminRecordsEveryChange(t *testing.T) {
 	if _, err := a.UpsertRule(domain.Rule{ID: "x", KeyDimensions: []string{"backend"}, MaxRequests: 1, WindowSeconds: 1}, "v1", "op-3", "调"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := a.SetGrant(SetGrantInput{Kind: "tenant", Value: "acme", Backend: "shop", Routes: map[string][]string{}, ExpectedVersion: "0", By: "op-4", Reason: "只读"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.RemoveGrant(domain.GrantKey{Kind: "tenant", Value: "acme", Backend: "shop"}, "1", "op-5", "放开"); err != nil {
+		t.Fatal(err)
+	}
 	ops := []string{}
 	for _, l := range rec.logs {
 		ops = append(ops, l.Operation+"/"+l.By+"/"+l.Reason)
 	}
-	want := "add_block/op-1/投诉,remove_block/op-2/误封,upsert_rule/op-3/调"
+	want := "add_block/op-1/投诉,remove_block/op-2/误封,upsert_rule/op-3/调,set_grant/op-4/只读,remove_grant/op-5/放开"
 	if strings.Join(ops, ",") != want {
 		t.Fatalf("%v", ops)
+	}
+}
+
+type fixedGrants struct{ table *domain.GrantTable }
+
+func (f fixedGrants) Current() *domain.GrantTable { return f.table }
+
+// 没有开通的接口：403，不建桶、不扣额度；封禁先说；没有配这一层就和以前一样。
+func TestRouteNotAllowedChargesNothing(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	rule := domain.Rule{ID: "per-caller", KeyDimensions: []string{"backend", "subject"}, MaxRequests: 1, WindowSeconds: 3600}
+	blocks := []domain.Block{{ID: "blk-1", Kind: domain.BlockSubject, Value: "client-b", Reason: "r", By: "u", At: now.Add(-time.Hour)}}
+	s, table := blockedService(t, &now, blocks, rule)
+	grants, err := domain.NewGrantTable([]domain.Grant{{Kind: domain.GrantTenant, Value: "tenant-blue", Backend: "shipment",
+		Routes: map[string][]string{"shipment-get": {"GET"}}, Reason: "r", By: "u", At: now}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.grants = fixedGrants{grants}
+	ask := func(subject, tenant, route, method string) Outcome {
+		return s.Decide(domain.Request{Backend: "shipment", Subject: subject, Tenant: tenant, Route: route, Method: method})
+	}
+	for _, c := range [][2]string{{"shipment-get", "POST"}, {"shipment-list", "GET"}, {"shipment-get", ""}} {
+		if out := ask("client-a", "tenant-blue", c[0], c[1]); out.Allowed || out.Reason != ReasonRouteNotAllowed || out.GrantKind != "tenant" || out.DecisionID == "" || out.RetryAfterSeconds != 0 {
+			t.Fatalf("%v: %+v", c, out)
+		}
+	}
+	if table.Buckets() != 0 {
+		t.Fatalf("没有开通的请求建了桶：%d", table.Buckets())
+	}
+	if out := ask("client-a", "tenant-blue", "shipment-get", "GET"); !out.Allowed || out.GrantKind != "" {
+		t.Fatalf("%+v", out)
+	}
+	if out := ask("client-b", "tenant-blue", "shipment-list", "GET"); out.Reason != ReasonCallerBlocked {
+		t.Fatalf("封禁没有先说：%+v", out)
+	}
+	if out := ask("client-c", "tenant-red", "shipment-list", "DELETE"); !out.Allowed {
+		t.Fatalf("没有设过的客户被拦：%+v", out)
+	}
+	s.grants = nil
+	if out := ask("client-d", "tenant-blue", "shipment-list", "DELETE"); !out.Allowed {
+		t.Fatalf("没有配这一层却拦了：%+v", out)
+	}
+}
+
+func TestAdminWithoutGrants(t *testing.T) {
+	rec := &recorder{}
+	a := NewAdmin(limitsRecorder{rec}, rec, nil, rec)
+	_, read := a.Grants()
+	_, set := a.SetGrant(SetGrantInput{})
+	_, remove := a.RemoveGrant(domain.GrantKey{}, "", "", "")
+	for _, err := range []error{read, set, remove} {
+		if !errors.Is(err, ErrNoGrants) {
+			t.Errorf("%v", err)
+		}
 	}
 }

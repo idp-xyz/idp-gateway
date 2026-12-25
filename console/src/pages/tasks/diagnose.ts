@@ -1,9 +1,9 @@
 // 「客户说调不通」（docs/adr/ADR-0044.md）：把一个客户最近的请求归成几种原因，每种给两段话：我们这边做什么，可以怎么回客户。
-// 只看请求日志里有的；「现在是不是还封着、是哪条额度」由页面拿现在的表去对（requests/Remedy.tsx）。纯函数，tests/diagnose.spec.ts 直接测。
+// 只看请求日志里有的；「现在是不是还封着、是哪条额度、开通了没有」由页面拿现在的表去对（requests/Remedy.tsx）。纯函数，tests/diagnose.spec.ts 直接测。
 import type { RequestRow } from "../../api";
 import { isDeny, isWrite, markOf, pick, statusOf, verdictOf } from "../../requestwords";
 
-export type Cause = "blocked" | "limited" | "refused" | "token" | "backend" | "not_found" | "app_refused" | "gateway" | "unknown";
+export type Cause = "blocked" | "limited" | "not_allowed" | "refused" | "token" | "backend" | "not_found" | "app_refused" | "gateway" | "unknown";
 export type Finding = {
   key: string;
   cause: Cause;
@@ -34,6 +34,8 @@ function sort(row: RequestRow): { cause: Cause; key: string } | null {
       const reason = reasonOf(row);
       if (reason === "CALLER_BLOCKED") return { cause: "blocked", key: "blocked" };
       if (reason === "RATE_LIMITED") return { cause: "limited", key: `limited ${row.decisions.find(isDeny)?.refused_by ?? ""}` };
+      // 一个没开通的接口是一件事：开哪一个、开给谁，要一个一个定
+      if (reason === "ROUTE_NOT_ALLOWED") return { cause: "not_allowed", key: `not_allowed ${row.decisions.find(isDeny)?.route ?? ""} ${pick(row, "method")}` };
       return { cause: "refused", key: `refused ${reason}` };
     }
     default: {
@@ -56,6 +58,12 @@ function words(cause: Cause, rows: RequestRow[]): Pick<Finding, "title" | "ours"
       return { title: "被封禁，网关直接拒绝（403）", ours: "", reply: "你们的客户端现在是停用的，请求会得到 403。我们核对之后告诉你们什么时候恢复。" };
     case "limited":
       return { title: "超过额度，被限流（429）", ours: "", reply: "你们的请求超过了限额，得到了 429。请照应答头 Retry-After 的秒数等一会儿再试，并把请求摊开一些。需要更高的额度，告诉我们大概的用量。" };
+    case "not_allowed":
+      return {
+        title: `${where(row)} 没有对它开通（403）`,
+        ours: "",
+        reply: `你们调的 ${where(row)} 没有对你们开通，所以得到 403。要用的话告诉我们用在哪里，我们确认之后开通，开通了马上就能调。`,
+      };
     case "token":
       return {
         title: `令牌没过（${status ?? 401}）`,

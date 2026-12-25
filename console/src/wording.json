@@ -9,6 +9,7 @@
     "RATE_LIMITED": "超过额度，被限流（429）",
     "UNAUTHENTICATED": "令牌里没有调用方（sub），没有扣额度（403）",
     "CALLER_BLOCKED": "调用方或租户被封禁（403）",
+    "ROUTE_NOT_ALLOWED": "这个接口没有对它开通（403）",
     "GATEWAY_WORKLOAD_UNAUTHENTICATED": "来问限流服务的不是网关（证书身份不对）"
   },
   "authz_result": {
@@ -51,6 +52,8 @@
     "block.remove": "解封",
     "limits.upsert_rule": "改额度规则",
     "limits.remove_rule": "删额度规则",
+    "grant.set": "改接口权限",
+    "grant.remove": "去掉一项接口权限",
     "account.revoke": "停用账户",
     "account.restore": "恢复账户",
     "operation.ban": "停用操作",
@@ -96,10 +99,12 @@
     "revoker_not_configured": "控制台没有接上这个池的停用功能",
     "invalid_request": "请求的内容不对",
     "invalid_rules": "改完之后整份额度表不成立",
-    "version_conflict": "别人刚改过这份额度",
+    "version_conflict": "别人刚改过这份表",
+    "grants_not_configured": "这个池的限流服务没有打开接口权限",
+    "invalid_grants": "这份接口权限不成立",
     "already_blocked": "这个对象已经被封了",
     "not_written": "没有写成文件，所以什么也没有改",
-    "state_file_unreadable": "额度文件读不成，没有改",
+    "state_file_unreadable": "限流服务存这份表的文件读不成，没有改",
     "change_in_effect_changes_log_not_written": "改动已生效，但限流服务的改动记录没有写成",
     "block_in_effect_not_persisted": "封禁已生效，但没有写进文件",
     "unknown_account": "不认识这个账户，多半是名字写错了",
@@ -174,6 +179,7 @@
   "request_mark": {
     "RATE_LIMITED": "被限流",
     "CALLER_BLOCKED": "已封禁",
+    "ROUTE_NOT_ALLOWED": "接口没开通",
     "UNAUTHENTICATED": "令牌没过",
     "GATEWAY_WORKLOAD_UNAUTHENTICATED": "网关身份没过",
     "ENVIRONMENT_MISMATCH": "环境不符",
@@ -198,6 +204,7 @@
   "verdict_limiter": {
     "RATE_LIMITED": "被限流：超过了额度规则{rule}的上限，限流服务拒绝了请求（429）。请求没有转给后端。",
     "CALLER_BLOCKED": "被封禁：这个调用方（或它的租户）在封禁名单上，限流服务拒绝了请求（403）。请求没有转给后端。",
+    "ROUTE_NOT_ALLOWED": "没有开通：这个接口没有对这个客户开通，请求被拒绝（403），没有扣额度，也没有转给后端。",
     "UNAUTHENTICATED": "令牌没过：令牌里没有调用方（sub），限流服务拒绝了请求（403），没有扣额度。请求没有转给后端。",
     "GATEWAY_WORKLOAD_UNAUTHENTICATED": "被拦下：来问限流服务的不是网关（证书身份不对），限流服务拒绝了请求。请求没有转给后端。"
   },

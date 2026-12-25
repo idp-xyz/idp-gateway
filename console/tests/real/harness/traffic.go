@@ -46,8 +46,8 @@ func clientTLS(caPEM, certPEM, keyPEM []byte, serverName string) (*tls.Config, e
 	return &tls.Config{Certificates: []tls.Certificate{pair}, RootCAs: roots, ServerName: serverName}, nil
 }
 
-func (c *caller) do(addr string, cfg *tls.Config, path string, headers map[string]string) (int, http.Header, error) {
-	req, _ := http.NewRequest("GET", "https://"+addr+path, nil)
+func (c *caller) do(method, addr string, cfg *tls.Config, path string, headers map[string]string) (int, http.Header, error) {
+	req, _ := http.NewRequest(method, "https://"+addr+path, nil)
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
@@ -84,14 +84,15 @@ type callResult struct {
 
 // 一次入口的判定：限流服务（真的）答，网关行（照网关写法拼的）带着它的判定编号。
 func (c *caller) ingress(s *syslogSender, k call) (callResult, error) {
-	status, header, err := c.do(c.limiterAddr, c.limiterTLS, "/v1/limit", map[string]string{
+	// 网关把原来的方法照样带给限流服务，接口权限（ADR-0045）按它判
+	method, path := or(k.Method, "GET"), or(k.Path, "/v1/items")
+	status, header, err := c.do(method, c.limiterAddr, c.limiterTLS, "/v1/limit", map[string]string{
 		"X-Idp-Verified-Subject": k.Subject, "X-Idp-Verified-Tenant": k.Tenant, "X-Idp-Backend": k.Backend, "X-Idp-Route-Id": k.Route,
 	})
 	if err != nil {
 		return callResult{}, err
 	}
 	res := callResult{Status: status, DecisionID: header.Get("X-Idp-Decision-Id"), Reason: header.Get("X-Idp-Reason")}
-	method, path := or(k.Method, "GET"), or(k.Path, "/v1/items")
 	s.send("ingress.agentgateway", fmt.Sprintf("%s\tinfo\trequest listener=l route=default/%s http.method=%s http.status=%d http.path=%q tenant_ref=%q subject_ref=%q limit_decision_id=%q duration=3ms",
 		time.Now().UTC().Format(time.RFC3339Nano), k.Route, method, status, path, k.Tenant, k.Subject, res.DecisionID))
 	return res, nil
@@ -113,7 +114,7 @@ func (c *caller) egress(s *syslogSender, k call) (callResult, error) {
 	if k.Traceparent != "" {
 		headers["traceparent"] = k.Traceparent
 	}
-	status, header, err := c.do(c.authzAddr, c.authzTLS, "/v1/extauthz/check", headers)
+	status, header, err := c.do("GET", c.authzAddr, c.authzTLS, "/v1/extauthz/check", headers)
 	if err != nil {
 		return callResult{}, err
 	}

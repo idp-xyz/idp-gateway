@@ -31,6 +31,7 @@ function buildItems(ctx: Ctx, pool: string, stats: StatsReport | null, names: Re
   if (ctx.canWrite) {
     if (firstIn) {
       add("操作", "封禁调用方或租户…", hrefOf("limits", { pool: firstIn.name, tab: "blocks" }), "block ban fengjin", firstIn.name);
+      add("操作", "给客户开接口、关接口…", hrefOf("access", { pool: firstIn.name }), "access permission quanxian 权限 开通 授权", firstIn.name);
       add("操作", "添加额度规则…", hrefOf("rule", { pool: firstIn.name }), "limit rate 限流 限额 xiane", firstIn.name);
     }
     if (firstOut) add("操作", "停用承运商账户或操作…", hrefOf("limits", { pool: firstOut.name, tab: "egress" }), "revoke stop tingyong", firstOut.name);
@@ -63,6 +64,7 @@ function buildItems(ctx: Ctx, pool: string, stats: StatsReport | null, names: Re
   add("页面", "首页", hrefOf("home"), "home shouye");
   if (firstIn) {
     add("页面", "接入客户", hrefOf("onboard", { pool: firstIn.name }), "onboard customer client jieru 新客户 客户端 接一个客户", firstIn.name);
+    add("页面", "接口权限", hrefOf("access", { pool: firstIn.name }), "access permission quanxian 谁能调 开通", firstIn.name);
     add("页面", "客户说调不通", hrefOf("trouble", { pool: firstIn.name }), "trouble why 查原因 排查 报错 不通", firstIn.name);
     add("页面", "停掉一个客户", hrefOf("stop", { pool: firstIn.name }), "stop 封禁 停用 不合作", firstIn.name);
   }

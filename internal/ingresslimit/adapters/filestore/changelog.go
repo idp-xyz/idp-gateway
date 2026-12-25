@@ -14,7 +14,7 @@ import (
 	"go.idp.xyz/idp-gateway/internal/ingresslimit/ports"
 )
 
-// ChangeLog 是 changes.jsonl：每次封禁、解封、改限额一行，只追加，0600。
+// ChangeLog 是 changes.jsonl：每次封禁、解封、改限额、改接口权限一行，只追加，0600。
 // 它记「改了什么」；「谁」是控制台传来的操作者，限流服务不验证，也不凭它做任何判断（ADR-0031 决策 7）。
 type ChangeLog struct {
 	path string
@@ -45,11 +45,26 @@ type changeLine struct {
 	Persisted bool   `json:"persisted"`
 }
 
+// orNil：空指针放进 any 就不是 nil 了，写出来要是 null，不是一个空的对象。
+func orNil(c *wire.GrantChange) any {
+	if c == nil {
+		return nil
+	}
+	return c
+}
+
 // Append 实现 ports.ChangeLog：一行一个 JSON，一次 write，写完刷盘。
 func (c *ChangeLog) Append(record ports.ChangeRecord) error {
+	before, after := encodeSubject(record.Before), encodeSubject(record.After)
+	was, wasGrant := record.Before.(*domain.Grant)
+	now, nowGrant := record.After.(*domain.Grant)
+	if wasGrant || nowGrant {
+		b, a := wire.GrantChanges(was, now)
+		before, after = orNil(b), orNil(a)
+	}
 	line, err := json.Marshal(changeLine{
 		Time: record.Time.UTC().Format(time.RFC3339Nano), Operation: record.Operation, By: record.By, Reason: record.Reason,
-		Before: encodeSubject(record.Before), After: encodeSubject(record.After), Version: record.Version, Persisted: record.Persisted,
+		Before: before, After: after, Version: record.Version, Persisted: record.Persisted,
 	})
 	if err != nil {
 		return err
@@ -72,7 +87,8 @@ func (c *ChangeLog) Append(record ports.ChangeRecord) error {
 
 // maxChangeTail 是读回时最多读文件末尾多少字节。文件只追加、会越来越长，而每次打开「改动记录」页都读一遍：
 // 一条几百字节，4 MiB 够上万条，更早的在文件里，不经接口给。
-const maxChangeTail = 4 << 20
+// 控制台一次最多收 4 MiB（opsconsole 的 limiter 适配器），应答外面还有几个字，所以比它小一点。
+const maxChangeTail = 4<<20 - 1<<10
 
 // Recent 实现 ports.ChangeLog：读文件末尾的至多 limit 行，新的在前。读不懂的行略过（一行坏的不该让整页打不开）。
 func (c *ChangeLog) Recent(limit int) ([]json.RawMessage, error) {

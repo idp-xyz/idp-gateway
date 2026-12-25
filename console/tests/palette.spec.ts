@@ -33,7 +33,7 @@ test("an action takes you to its form, filled in; anything typed can be searched
   await visit(s, "/overview");
   await waitContent(page, "overview");
   await page.getByRole("button", { name: /搜索或执行操作/ }).click();
-  await expect(page.getByRole("group", { name: "操作" }).getByRole("option")).toHaveText([/封禁调用方或租户…/, /添加额度规则…/, /停用承运商账户或操作…/]);
+  await expect(page.getByRole("group", { name: "操作" }).getByRole("option")).toHaveText([/封禁调用方或租户…/, /给客户开接口、关接口…/, /添加额度规则…/, /停用承运商账户或操作…/]);
   await box(page).fill("封禁 acme");
   await options(page).filter({ hasText: "封禁 Acme 物流对账…" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "限流与封禁" })).toBeVisible();

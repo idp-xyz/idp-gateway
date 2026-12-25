@@ -34,6 +34,9 @@ const (
 	limiterLimits     = "/v1/ops/limits"
 	limiterUpsertRule = "/v1/ops/limits/upsert_rule"
 	limiterRemoveRule = "/v1/ops/limits/remove_rule"
+	limiterGrants     = "/v1/ops/grants"
+	limiterSetGrant   = "/v1/ops/grants/set"
+	limiterRmGrant    = "/v1/ops/grants/remove"
 )
 
 // Options 是装配进来的东西。
@@ -98,6 +101,9 @@ func New(o Options) http.Handler {
 		"/v1/limits":               {get: h.limits},
 		"/v1/limits/upsert_rule":   {write: h.upsertRule},
 		"/v1/limits/remove_rule":   {write: h.removeRule},
+		"/v1/grants":               {get: h.grants},
+		"/v1/grants/set":           {write: h.setGrant},
+		"/v1/grants/remove":        {write: h.removeGrant},
 		"/v1/changes":              {get: h.changes},
 		"/v1/roles":                {get: h.roles},
 		"/v1/audit":                {get: h.audit},
@@ -376,6 +382,10 @@ func (h *handler) limits(w http.ResponseWriter, r *http.Request, _ application.P
 	h.readLimiter(w, r, limiterLimits)
 }
 
+func (h *handler) grants(w http.ResponseWriter, r *http.Request, _ application.Principal) {
+	h.readLimiter(w, r, limiterGrants)
+}
+
 func (h *handler) readLimiter(w http.ResponseWriter, r *http.Request, path string) {
 	pool, err := h.Service.IngressPool(r.URL.Query().Get("pool"))
 	if err != nil {
@@ -540,7 +550,11 @@ func methodNotAllowed(w http.ResponseWriter, rt route) {
 
 // decodeBody 严格解正文：大小有上限、不认识的字段拒绝、后面不许有第二个值。
 func decodeBody(w http.ResponseWriter, r *http.Request, into any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	return decodeBodyUpTo(w, r, into, maxBodyBytes)
+}
+
+func decodeBodyUpTo(w http.ResponseWriter, r *http.Request, into any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(into); err != nil {

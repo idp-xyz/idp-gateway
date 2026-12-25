@@ -135,7 +135,7 @@ test("rule page: add (confirm gate, body), a 422 stays beside the form, a 409 re
   await form.getByLabel(REASON).fill("stale-test");
   await form.getByRole("button", { name: "保存规则…" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "确认保存" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "别人刚改过这份额度" })).toContainText("现在的版本是 9f2c4e7a1b63");
+  await expect(page.getByRole("alert").filter({ hasText: "别人刚改过这份表" })).toContainText("现在的版本是 9f2c4e7a1b63");
   await expect(form).toBeVisible(); // 填的留着，对照新的表再改
   expect(await posts(s)).toHaveLength(2);
   expect(await gets(s, "/v1/limits")).toBeGreaterThanOrEqual(2); // 重新读取了

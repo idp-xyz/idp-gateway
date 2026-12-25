@@ -329,6 +329,13 @@ export type LimitTable = {
   rules: LimitRule[];
 };
 
+// 接口权限（ADR-0045）：谁能调一个应用的哪些接口。routes 是接口编号（SnapshotRoute.route_id）到方法；空的是一个也不能调。
+// 一个请求只看最近的一项：客户自己的，没有就看公司（tenant）的，再没有看 default；一项也没有就是全部能调。
+export type GrantKind = "subject" | "tenant" | "default";
+export type GrantRoutes = Record<string, string[]>;
+export type Grant = { kind: GrantKind; value?: string; backend: string; routes: GrantRoutes; reason: string; by: string; at: string };
+export type GrantTable = { version: string; read_at: string; last_load_error: { at: string; error: string } | null; entries: Grant[] };
+
 export type ChangeRecord = {
   source?: "console" | "limiter";
   time?: string;
@@ -355,6 +362,8 @@ export type ChangeOperation =
   | "block.remove"
   | "limits.upsert_rule"
   | "limits.remove_rule"
+  | "grant.set"
+  | "grant.remove"
   | "account.revoke"
   | "account.restore"
   | "operation.ban"
@@ -533,6 +542,10 @@ export const upsertRule = (body: { pool: string; rule: LimitRule; expected_versi
   call<Record<string, unknown>>("POST", "limits/upsert_rule", { body });
 export const removeRule = (body: { pool: string; id: string; expected_version: string; reason: string }) =>
   call<Record<string, unknown>>("POST", "limits/remove_rule", { body });
+export const getGrants = (pool: string) => call<GrantTable>("GET", "grants", { query: { pool } });
+type GrantTarget = { pool: string; kind: GrantKind; value?: string; backend: string; expected_version: string; reason: string };
+export const setGrant = (body: GrantTarget & { routes: GrantRoutes }) => call<Record<string, unknown>>("POST", "grants/set", { body });
+export const removeGrant = (body: GrantTarget) => call<Record<string, unknown>>("POST", "grants/remove", { body });
 export const getChanges = (query: Query) => call<ChangesResult>("GET", "changes", { query });
 export const getRoles = () => call<RoleList>("GET", "roles");
 export const getAudit = (query: Query) => call<{ records: AuditRecord[] }>("GET", "audit", { query });
@@ -588,7 +601,7 @@ export type PoolReleases = {
 };
 
 export type PathMatch = "exact" | "prefix" | "template" | "regex" | "";
-export type SnapshotRoute = { name: string; method: string; path_match: PathMatch; path: string; backend: string; timeout: string; app?: string };
+export type SnapshotRoute = { name: string; method: string; path_match: PathMatch; path: string; backend: string; timeout: string; app?: string; route_id?: string };
 /** 一个入口应用对调用方的要求（ADR-0041） */
 export type SnapshotApp = { app: string; hostname: string; issuer: string; audiences: string[]; json_errors: boolean; /** 转给应用的请求头，小写；没有这一项是守护程序旧或读不出 */ forwarded_headers?: string[] };
 export type ReleaseRoutes = { pool: string; release: number; snapshot: string; routes: SnapshotRoute[]; apps?: SnapshotApp[] };

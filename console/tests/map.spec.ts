@@ -199,7 +199,7 @@ test("the limit dialog keeps what was typed when someone else just changed the t
   await dialog.getByLabel("最多几次").fill("5");
   await dialog.getByLabel(/理由/).fill("stale-test");
   await dialog.getByRole("button", { name: "确认限额" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("别人刚改过这份额度");
+  await expect(dialog.getByRole("alert")).toContainText("别人刚改过这份表");
   await expect(dialog.getByLabel("最多几次")).toHaveValue("5");
   expect(await posts(s)).toHaveLength(2);
 });

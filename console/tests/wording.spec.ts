@@ -169,6 +169,16 @@ test.describe("change events in words", () => {
     expect(t.diff).toEqual({ before: "每秒 5 次，最多连发 5 次", after: "每秒 2 次，最多连发 2 次" });
     expect(describeEvent(ev({ operation: "limits.upsert_rule", target: "r", after })).what).toBe("添加了额度规则「r」");
   });
+  test("interface permissions: whose, in which application, how many, and how many more or fewer", () => {
+    const row = (routes: number, more: Record<string, unknown> = {}) => ({ kind: "subject", value: "X", backend: "shop", routes, added: {}, removed: {}, ...more });
+    const set = describeEvent(ev({ operation: "grant.set", target: "subject:X@shop", before: row(5), after: row(6, { added: { a: ["GET", "POST"] }, removed: { b: ["PUT"] } }) }));
+    expect(set.what).toBe("改了调用方 X 在 shop 能调的接口");
+    expect(set.diff).toEqual({ before: "开 5 个接口", after: "开 6 个接口，多 2 个、少 1 个" });
+    expect(describeEvent(ev({ operation: "grant.set", target: "tenant:acme@shop", after: row(3, { kind: "tenant" }) })).diff).toEqual({ before: "（没有这一项）", after: "开 3 个接口" });
+    expect(describeEvent(ev({ operation: "grant.set", target: "default@shop", result: "refused", console_record: { ref: "version_conflict" } })).what).toBe("想改没有单独设的客户在 shop 能调的接口");
+    expect(describeEvent(ev({ operation: "grant.remove", target: "default@shop", before: row(5) })).what).toBe("去掉了 shop 对没有单独设的客户的接口限制");
+    expect(describeEvent(ev({ operation: "grant.remove", target: "tenant:acme@shop", before: row(5) })).what).toBe("去掉了租户 acme 在 shop 单独设的接口权限");
+  });
   test("what was not done says so, and says why when the code is known", () => {
     expect(describeEvent(ev({ result: "refused", target: "subject:X", console_record: { ref: "already_blocked" } })).note).toEqual({ text: "没有执行：这个对象已经被封了" });
     expect(describeEvent(ev({ result: "failed", console_record: { ref: "downstream_unreachable" } })).note?.text).toBe("没有拿到确定的结果：控制台没有得到对方服务的应答");

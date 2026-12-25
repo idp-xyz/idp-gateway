@@ -109,6 +109,15 @@ func TestReadRoutesOfCompiledEgressIngressAndAI(t *testing.T) {
 		t.Errorf("%+v", shipment)
 	}
 
+	// 接口权限（ADR-0045）按编号加方法记：两种方法两条路由，名字不同，编号要相同
+	if head := routeNamed(t, ingress, "public-shipments-get-head"); shipment.RouteID != "public-shipments-get" || head.RouteID != shipment.RouteID {
+		t.Errorf("the route id of an ingress route is what the gateway tells the limiter: %+v %+v", shipment, head)
+	}
+	for _, route := range append(egress, ingress...) {
+		if (route.RouteID == "") != (route.App == "") {
+			t.Errorf("a route id without an application, or the other way round: %+v", route)
+		}
+	}
 	if shipment.App != "shipment" {
 		t.Errorf("the application of an ingress route is its backend's key: %+v", shipment)
 	}

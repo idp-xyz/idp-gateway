@@ -93,7 +93,7 @@ test("edit the rule: the history event has before and after in words that match 
   await form.getByLabel(REASON).fill("real: stale edit");
   await form.getByRole("button", { name: "保存规则…" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "确认保存" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "别人刚改过这份额度" })).toContainText(`现在的版本是 ${other.body.version}`);
+  await expect(page.getByRole("alert").filter({ hasText: "别人刚改过这份表" })).toContainText(`现在的版本是 ${other.body.version}`);
   await expect(form).toBeVisible(); // 填的留着
   // 没改成的那一次：限流服务没有记录，规则还是 2 次
   const rules = (await apiGet(request, "/limits?pool=ingress")).body.rules;

@@ -177,6 +177,7 @@ export function Callers({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
             return [...(ingress ? [n?.name, r.id, n?.tenant_name, n ? lookup("caller_kind", n.kind).text : ""] : [r.id, r.subject]), r.requests, r.denied, r.gateway_5xx];
           })}
         />
+        {ingress ? <a className="btn" href={hrefOf("access", { pool })}>接口权限</a> : null}
         {ingress ? <a className="btn" href={hrefOf("onboard", { pool })}>接入客户…</a> : null}
       </Filters>
 

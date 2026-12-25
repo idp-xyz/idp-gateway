@@ -27,7 +27,8 @@ function walk(v: unknown, p: string, shape: Shape, opaque: (p: string) => boolea
   else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, `${p}.${k}`, shape, opaque);
 }
 // 键随数据变的对象：只比它是对象，里面的键按种类另比。
-const opaque = (p: string) => p.endsWith(".facts") || p.endsWith(".match");
+// 接口权限的表：键是接口编号，不是字段名（修改记录里的 routes 是个数）
+const opaque = (p: string) => p.endsWith(".facts") || p.endsWith(".match") || p === "$.entries[].routes" || /\.(before|after)\.(added|removed)$/.test(p);
 
 const parentOf = (p: string) => (p.endsWith("[]") ? "" : p.slice(0, p.lastIndexOf(".")));
 const optional = (shape: Shape, p: string) => {
@@ -110,6 +111,13 @@ async function exercise(request: APIRequestContext, seen: Record<string, unknown
   await get("limits", "/limits?pool=ingress");
   const rm = await post("limits/remove_rule", { pool: "ingress", id: "shape-rule", expected_version: up3.version, reason: "shape: remove rule" });
   await post("limits/remove_rule", { pool: "ingress", id: "shape-noburst", expected_version: rm.version, reason: "shape: remove rule 2" });
+  // 接口权限（ADR-0045）：设一家公司的、读、去掉
+  const grants = await get("grants", "/grants?pool=ingress");
+  const set = await post("grants/set", { pool: "ingress", kind: "tenant", value: "shape-tenant", backend: "orders", routes: { "shape-route": ["GET", "POST"] }, expected_version: grants.version, reason: "shape: open two" });
+  const rest = await post("grants/set", { pool: "ingress", kind: "default", backend: "shape-backend", routes: {}, expected_version: set.version, reason: "shape: nobody else" });
+  await get("grants", "/grants?pool=ingress");
+  const gone = await post("grants/remove", { pool: "ingress", kind: "tenant", value: "shape-tenant", backend: "orders", expected_version: rest.version, reason: "shape: remove the entry" });
+  await post("grants/remove", { pool: "ingress", kind: "default", backend: "shape-backend", expected_version: gone.version, reason: "shape: remove the default" });
   // 出站：停用的账户与操作在的时候读一遍；不认识的账户
   await post("revocations", { pool: "wanbexpress", account_id: "acct-1", revoked: true, reason: "shape: revoke" });
   await post("operation-bans", { pool: "wanbexpress", operation_id: "tracking.get", banned: true, reason: "shape: ban" });

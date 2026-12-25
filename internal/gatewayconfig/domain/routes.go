@@ -44,6 +44,9 @@ type SnapshotRoute struct {
 	// App 是入口路由属于哪个应用：规格里后端的 key，也是对外地址的第一段。取自网关告诉限流服务的那个头，
 	// 出站和没有限流服务的入口配置读不出，留空。Backend 不能代替它：经桥的应用，Backend 都是桥的地址。
 	App string `json:"app,omitempty"`
+	// RouteID 是这个接口的编号，网关告诉限流服务的就是它：接口权限（docs/adr/ADR-0045.md）按它和方法记。
+	// 一个接口收几种方法时，每种方法一条路由，名字不同，编号相同。出站的不写：那边没有按接口的权限。
+	RouteID string `json:"route_id,omitempty"`
 }
 
 // SnapshotApp 是一个入口应用对调用方的要求：接入一个客户时要告诉对方的几样（docs/adr/ADR-0041.md）。
@@ -215,6 +218,9 @@ func readRoute(entry map[string]any) SnapshotRoute {
 	route.Timeout = text(at(entry, "policies", "timeout", "requestTimeout"))
 	// 编译器把 key 写成 CEL 的字符串字面量：'"shipment"'。
 	route.App = strings.Trim(text(at(entry, "policies", "extAuthz", "protocol", "http", "addRequestHeaders", "x-idp-backend")), `"`)
+	if route.App != "" {
+		route.RouteID = strings.Trim(text(at(entry, "policies", "extAuthz", "protocol", "http", "addRequestHeaders", "x-idp-route-id")), `"`)
+	}
 	if backends, ok := entry["backends"].([]any); ok && len(backends) > 0 {
 		if backend, ok := backends[0].(map[string]any); ok {
 			route.Backend = readBackend(backend)

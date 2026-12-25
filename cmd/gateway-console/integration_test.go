@@ -123,6 +123,10 @@ func TestIntegration(t *testing.T) {
 	gwPEM, gwKey := mintLeaf(t, caKey, caCert, "gateway", x509.ExtKeyUsageClientAuth, gatewayID)
 	put(filepath.Join(dir, "gateway.crt"), gwPEM, 0o644)
 	put(filepath.Join(dir, "gateway.key"), gwKey, 0o600)
+	ingressID, _ := url.Parse("spiffe://idp.xyz/gateway")
+	inPEM, inKey := mintLeaf(t, caKey, caCert, "ingress-gateway", x509.ExtKeyUsageClientAuth, ingressID)
+	put(filepath.Join(dir, "gateway-limiter-caller.crt"), inPEM, 0o644)
+	put(filepath.Join(dir, "gateway-limiter-caller.key"), inKey, 0o600)
 
 	// 限流服务。
 	state := filepath.Join(dir, "limiter")
@@ -132,11 +136,13 @@ func TestIntegration(t *testing.T) {
 	changes := filepath.Join(state, "changes.jsonl")
 	put(limits, []byte(`{"version":"v1","rules":[{"id":"per-caller","key_dimensions":["backend","subject"],"max_requests":20,"window_seconds":2}]}`), 0o644)
 	put(blocks, []byte(`{"entries":[]}`), 0o600)
+	grants := filepath.Join(state, "grants.json")
+	put(grants, []byte(`{"version":"0","entries":[]}`), 0o600)
 	gwAddr, adminAddr := freeTCP(t), freeTCP(t)
 	lim := startProc(t, limiterBin, "--listen", gwAddr, "--admin-listen", adminAddr,
 		"--tls-cert", filepath.Join(pki, "limiter.crt"), "--tls-key", filepath.Join(pki, "limiter.key"), "--client-ca", filepath.Join(pki, "ca.crt"),
 		"--admin-client-ca", filepath.Join(pki, "ops-ca.crt"), "--gateway-identity", "spiffe://idp.xyz/gateway", "--admin-identity", "spiffe://idp.xyz/ops-console",
-		"--limits", limits, "--blocks", blocks, "--changes-log", changes)
+		"--limits", limits, "--blocks", blocks, "--grants", grants, "--changes-log", changes)
 	waitFor(t, "limiter", lim, func() bool {
 		c, err := net.Dial("tcp", adminAddr)
 		if err == nil {
@@ -413,6 +419,67 @@ func TestIntegration(t *testing.T) {
 	// 限流服务的记录经它的管理接口读（池清单里没有改动记录文件的路径，控制台不读文件）；记录不缺、没有哪个池标成读不到。
 	if code, ch := api("GET", "/v1/changes?source=limiter&limit=100", viewer, "", ""); code != 200 || len(ch["records"].([]any)) != 4 || ch["unavailable"] != nil {
 		t.Fatalf("limiter changes through the API: %d %v", code, ch)
+	}
+
+	// 接口权限（ADR-0045）：设、改、删，下一个问到限流服务的请求就按它；修改记录把两边的行对成一条。
+	limiterCert, err := tls.LoadX509KeyPair(filepath.Join(dir, "gateway-limiter-caller.crt"), filepath.Join(dir, "gateway-limiter-caller.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	askLimiter := func(method, tenant, route string) string {
+		t.Helper()
+		req, _ := http.NewRequest(method, "https://"+gwAddr+"/v1/limit", nil)
+		for k, v := range map[string]string{"X-Idp-Verified-Subject": "carol", "X-Idp-Verified-Tenant": tenant, "X-Idp-Backend": "orders", "X-Idp-Route-Id": route} {
+			req.Header.Set(k, v)
+		}
+		resp, err := (&http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil,
+			TLSClientConfig: &tls.Config{Certificates: []tls.Certificate{limiterCert}, RootCAs: roots, ServerName: "limiter.test"}}}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return fmt.Sprint(resp.StatusCode, resp.Header.Get("X-Idp-Reason"))
+	}
+	if got := askLimiter("POST", "acme", "orders-list"); got != "200" {
+		t.Fatalf("with nobody restricted: %s", got)
+	}
+	grant := func(version string) string {
+		return fmt.Sprintf(`{"kind":"tenant","value":"acme","backend":"orders","routes":{"orders-list":["GET"]},"expected_version":%q,"reason":"reads only"}`, version)
+	}
+	if code, _ := api("POST", "/v1/grants/set", viewer, public, grant("0")); code != 403 {
+		t.Fatalf("viewer grant: %d", code)
+	}
+	if code, got := api("POST", "/v1/grants/set", owner, public, grant("0")); code != 200 || got["version"] != "1" {
+		t.Fatalf("set grant: %d %v", code, got)
+	}
+	for call, want := range map[[3]string]string{
+		{"POST", "acme", "orders-list"}: "403 ROUTE_NOT_ALLOWED", {"GET", "acme", "orders-item"}: "403 ROUTE_NOT_ALLOWED",
+		{"GET", "acme", "orders-list"}: "200", {"POST", "other", "orders-list"}: "200",
+	} {
+		if got := strings.TrimSpace(strings.Replace(askLimiter(call[0], call[1], call[2]), "403", "403 ", 1)); got != want {
+			t.Errorf("%v: %q, want %q", call, got, want)
+		}
+	}
+	if code, got := api("POST", "/v1/grants/set", owner, public, grant("0")); code != 409 || got["current_version"] != "1" {
+		t.Fatalf("stale grant version: %d %v", code, got)
+	}
+	if code, got := api("GET", "/v1/grants", viewer, "", ""); code != 200 || got["version"] != "1" || len(got["entries"].([]any)) != 1 {
+		t.Fatalf("grants: %d %v", code, got)
+	}
+	if code, got := api("POST", "/v1/grants/remove", owner, public, `{"kind":"tenant","value":"acme","backend":"orders","expected_version":"1","reason":"open again"}`); code != 200 {
+		t.Fatalf("remove grant: %d %v", code, got)
+	}
+	if got := askLimiter("POST", "acme", "orders-list"); got != "200" {
+		t.Fatalf("after the removal: %s", got)
+	}
+	_, ch = api("GET", "/v1/changes?limit=3", viewer, "", "")
+	for i, want := range []struct{ op, result string }{{"grant.remove", "ok"}, {"grant.set", "refused"}, {"grant.set", "ok"}} {
+		e := ch["events"].([]any)[i].(map[string]any)
+		if e["operation"] != want.op || e["result"] != want.result || e["via_console"] != true || e["target"] != "tenant:acme@orders" ||
+			(want.result == "ok") != (e["limiter_record"] != nil) {
+			t.Errorf("event %d: %v", i, e)
+		}
 	}
 
 	// 出站池：撤销、恢复、封禁、解封都经控制台到 gateway-authz 的操作员口，下一个请求就看得到。
