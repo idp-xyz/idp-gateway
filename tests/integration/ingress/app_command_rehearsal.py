@@ -6,6 +6,7 @@
 The pool serves one application (`orders`), already published by Fabric, as the host's does. Then `shop` is attached with the command: a wrong address is
 refused, every kind of failure in the middle (a step that fails, Ctrl-C, SIGKILL) ends with the pool as it was, `back` takes an unpublished application
 off again, the applied application is dark until Fabric publishes it, `back` then refuses, and widening what `orders` opens touches no container.
+Last, a path whose bodies are not kept (ADR-0046): the body reaches the application and is in no log.
 A caller probes `orders` every 0.25 s from start to end.
 
 The failures are injected into a COPY of the bundle: its install.sh sources a one-shot file at the end of a step. systemd is stood in by a `systemctl`
@@ -194,7 +195,7 @@ class Rehearsal:
         self.tokens = {name: self.keys.token(subject='rehearsal-caller', tenant='tenant-r', iss=ur.ISSUER, aud=f'aud-{name}') for name in APPS}
 
     # -------------------------------------------------------------- Fabric and callers
-    def publish(self, key: str, routes: list[str], audience_host: str):
+    def publish(self, key: str, routes: list[str], audience_host: str, methods=('GET',)):
         p = self.p
         base = json.loads((p.F / 'pool-base.json').read_text())
         n = int(time.time() * 1000)
@@ -202,7 +203,7 @@ class Rehearsal:
                 'route_set': {'gateway_pool': base['pool']['name'], 'environment': base['pool']['environment'], 'public_hostname': audience_host,
                               'backend_service_ref': next(b for b in base['backends'] if b['key'] == key)['backend_service_ref'],
                               'api_asset_ref': 'apiasset:rehearsal/fabric', 'approval_ref': 'APPROVAL-R-0001',
-                              'expected_generation': p.state().get('generation', 0), 'routes': [{'path': r, 'methods': ['GET']} for r in routes],
+                              'expected_generation': p.state().get('generation', 0), 'routes': [{'path': r, 'methods': list(methods)} for r in routes],
                               'acknowledged_closures': ['POST /v1/items'] if key == 'orders' and not p.state().get('ingress_taken') else []}}
         if not body['route_set']['acknowledged_closures']:
             del body['route_set']['acknowledged_closures']
@@ -267,6 +268,25 @@ class Rehearsal:
         end = time.time() + 30
         while time.time() < end and self.get('/orders/v1/items', 'orders') != 200:
             time.sleep(0.25)
+
+    def push(self, path: str) -> tuple[bool, dict, int]:
+        """POSTs a body with a marker: (the application echoed it whole, what logd stored, places where the marker is: logd's files, the containers' output)."""
+        marker, port = 'bm' + os.urandom(8).hex(), self.p.ports['callers']
+        body = json.dumps({'consignee': marker}).encode()
+        headers = {'Authorization': 'Bearer ' + self.tokens['orders'], 'Content-Type': 'application/json'}
+        before = len(self.logd.files('ingress')[1])
+        status, answer = ur.http_call(port, 'POST', '/orders' + path, headers, body)
+        record, end = {}, time.time() + 15
+        while not record and time.time() < end:
+            time.sleep(0.5)
+            # the prober's requests have no body: the one with this size is this one
+            record = next((r for r in self.logd.files('ingress')[1][before:] if r['req'].get('body_size') == len(body)), {})
+        ids = docker('ps', '-aq', '--filter', f'label=com.docker.compose.project={PROJECT}').stdout.split()
+        text = ''.join(f.read_text(errors='replace') for f in (self.logd.dir / 'ingress').iterdir())
+        for c in ids:
+            r = docker('logs', c, check=False)
+            text += r.stdout + r.stderr
+        return status == 200 and answer == body, record, text.count(marker)
 
     # -------------------------------------------------------------- the story
     def run(self):
@@ -382,6 +402,23 @@ class Rehearsal:
         t_ranged = time.time()
         self.publish('orders', ['/v1/items', '/v2/things'], 'orders.ingress.example')
         self.check(self.get('/orders/v2/things', 'orders') == 200 and self.get('/shop/v1/items', 'shop') == 200, 'the wider range is published, shop still serves')
+
+        print('-- paths whose bodies are not kept (ADR-0046)', flush=True)
+        self.publish('orders', ['/v1/items', '/v2/things'], 'orders.ingress.example', methods=('GET', 'POST'))
+        whole, record, found = self.push('/v2/things')
+        self.check(whole and record.get('req', {}).get('body_state') == 'recorded' and found > 0, 'without the list the body is stored', f'{whole} {found} {record}')
+        boxes, t_list = cur.snap(self.p), time.time()
+        code, out = self.app('apply', str(self.app_json('orders', path_prefixes=['/v1', '/v2'], unrecorded_body_paths=['/v2/things'])))
+        self.check(code == 0 and '不保存正文的路径：多了 /v2/things' in out and '要到 Fabric 下一次发布才生效' in out and cur.snap(self.p) == boxes,
+                   'the list is set with one command, no container was touched, and it says when it takes effect', out[-900:])
+        self.publish('orders', ['/v1/items', '/v2/things'], 'orders.ingress.example', methods=('GET', 'POST'))
+        whole, record, found = self.push('/v2/things')
+        sides = [(record.get(k, {}).get('body_state'), record.get(k, {}).get('why'), record.get(k, {}).get('body', ''), (record.get(k, {}).get('body_size') or 0) > 0) for k in ('req', 'resp')]
+        self.check(whole and found == 0 and sides == [('not_recorded', 'by_rule', '', True)] * 2,
+                   'after the next publication: the application has the body whole, logd stored sizes and the reason, the marker is nowhere', f'{whole} {found} {record}')
+        whole, record, found = self.push('/v1/items')
+        self.check(whole and record.get('req', {}).get('body_state') == 'recorded' and found > 0, 'another path of the same application is stored as before', f'{whole} {found} {record}')
+        self.check(not [x for x in self.prober.results if x[0] >= t_list and x[1] != 200], 'the list dropped no request of orders')
 
         time.sleep(1)
         self.prober.stop.set()
