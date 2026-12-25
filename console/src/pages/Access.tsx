@@ -205,8 +205,9 @@ function Body({ ctx, pool, testBackends, routes, grants, params, reload }: { ctx
         </section>
       </div>
       <ChooseWho open={choosing} who={who} onClose={() => setChoosing(false)} onPick={go} />
-      <SaveDialog saving={saving} used={used} onClose={() => setSaving(null)} onFinished={finished} />
-      <RemoveDialog removing={removing} onClose={() => setRemoving(null)} onFinished={finished} />
+      {/* 名字和 used 一样跟着读的：点得比名字读得快时，框里先是编号，读到了就换成名字 */}
+      <SaveDialog saving={saving && { ...saving, name: who.nameOf(saving.target) }} used={used} onClose={() => setSaving(null)} onFinished={finished} />
+      <RemoveDialog removing={removing && { ...removing, name: who.nameOf(removing.target), nextName: ruleName(removing.next, who.nameOf) }} onClose={() => setRemoving(null)} onFinished={finished} />
     </>
   );
 }

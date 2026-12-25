@@ -339,3 +339,43 @@ func TestReadBackFilter(t *testing.T) {
 		}
 	}
 }
+
+// ---- ADR-0046：有的路径不留正文 ----
+
+func TestIngressUnrecordedBodyPaths(t *testing.T) {
+	plain := compileIngressText(t, nil)
+	if strings.Contains(plain, "body_rule") || compileIngressText(t, func(s *IngressSpec) { s.Backends[0].UnrecordedBodyPaths = []string{} }) != plain {
+		t.Fatal("no list must compile to the same bytes as before")
+	}
+	const cond = `(request.path == "/v1/orders" || request.path.startsWith("/v1/orders/") || request.path == "/v1/people" || request.path.startsWith("/v1/people/"))`
+	for _, otlp := range []*BodiesOTLP{nil, {Host: "172.17.0.1:4318", Path: "/otlp/ingress/0123456789abcdefTOKEN"}} {
+		spec := loadIngressExample(t)
+		spec.Pool.BodiesOTLP = otlp
+		spec.Backends[0].UnrecordedBodyPaths = []string{"/v1/people", "/v1/orders"}
+		spec.Backends[1].UnrecordedBodyPaths = []string{"/v1/orders"} // 两个后端写了同一条，只比一次
+		art, err := CompileIngress(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		add := compiledAdd(t, art)
+		for _, side := range []string{"req_body", "resp_body"} {
+			if !strings.HasPrefix(add[side], "      "+side+": '"+cond+` ? "" : `) {
+				t.Errorf("%s: %s", side, add[side])
+			}
+		}
+		if add["body_rule"] != "      body_rule: '"+cond+` ? "unrecorded" : ""'` {
+			t.Errorf("body_rule: %s", add["body_rule"])
+		}
+		if !strings.Contains(add["req_body_size"], "size(request.body)") || strings.Contains(add["req_body_size"]+add["resp_body_size"]+add["req_h"]+add["resp_h"], "/v1/orders") {
+			t.Error("sizes and headers stay as they were")
+		}
+	}
+	for name, bad := range map[string][]string{"root": {"/"}, "slash": {"/v1/orders/"}, "template": {"/v1/orders/{id}"}, "relative": {"v1"}, "quote": {`/v1/"x`},
+		"twice": {"/v1/a", "/v1/a"}, "too many": strings.Split(strings.Repeat("/x,", 16)+"/x", ",")} {
+		spec := loadIngressExample(t)
+		spec.Backends[0].UnrecordedBodyPaths = bad
+		if _, err := CompileIngress(spec); !refusalHas(err, "UNRECORDED_BODY_PATHS") {
+			t.Errorf("%s: %v was not refused: %v", name, bad, err)
+		}
+	}
+}

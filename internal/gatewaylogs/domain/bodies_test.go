@@ -118,6 +118,10 @@ func TestBodyStates(t *testing.T) {
 		{"换行与制表是文本", `req_body="a\nb\tc\r\n" req_body_size=7`, NormaliseOptions{}, StateRecorded, "", 7, "a\nb\tc\r\n", false},
 		{"没有字段，不大", `foo=1`, NormaliseOptions{}, StateNotRecorded, WhyFieldMissing, -1, "", false},
 		{"只有大小没有文字", `req_body_size=10`, NormaliseOptions{}, StateNotRecorded, WhyFieldMissing, 10, "", false},
+		{"按规则不留", `req_body="" req_body_size=214 body_rule="unrecorded"`, NormaliseOptions{}, StateNotRecorded, WhyByRule, 214, "", false},
+		{"按规则不留，字段里却有字：也不存", `req_body="Zhang San" req_body_size=9 body_rule="unrecorded"`, NormaliseOptions{}, StateNotRecorded, WhyByRule, 9, "", false},
+		{"按规则不留，本来就没有正文", `req_body="" req_body_size=0 body_rule="unrecorded"`, NormaliseOptions{}, StateEmpty, "", 0, "", false},
+		{"有名单，路径不在里面", `req_body="0123456789" req_body_size=10 body_rule=""`, NormaliseOptions{}, StateRecorded, "", 10, "0123456789", false},
 		{"转义读不懂", `req_body="a\qb" req_body_size=3`, NormaliseOptions{}, StateNotRecorded, WhyFieldMissing, 3, "", false},
 		{"大小不是整数", `req_body="abc" req_body_size=x`, NormaliseOptions{}, StateNotRecorded, WhyFieldMissing, -1, "", false},
 	}

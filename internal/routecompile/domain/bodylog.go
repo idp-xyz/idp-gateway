@@ -19,6 +19,7 @@ import (
 //	resp_h_masked    名字像凭证的头，每行 `名字: 缩短后的值`，全文最多 headerMaskedChars 个字符
 //	req_body, resp_body            正文按文本，最多 bodyCharsNarrow 个字符（见 bodyTextExpr）
 //	req_body_size, resp_body_size  正文的原始字节数
+//	body_rule        只在有后端写了 unrecorded_body_paths 时才有（ADR-0046）：路径在名单里是 "unrecorded"，两个正文字段是空的；不在是 ""
 //
 // 为什么头是「按行的文本」而不是网关能直接写出的 JSON 映射：映射没有总长度上限（头多、值长时一行能超过 docker syslog
 // 驱动一行 16384 字节的限制，整行连元数据一起丢；ADR-0033 第 19、22 条），表达式里没有办法给映射限个数。
@@ -91,6 +92,8 @@ type BodyLogging struct {
 	// OTLP 非空：这个池的访问日志另走 OTLP（ADR-0033 工作包 4）：正文整个记、头不按 syslog 的预算截，两处输出都带标记 log_via=otlp，
 	// 网关配置里多一段 accessLog.otlp。
 	OTLP *BodiesOTLP
+	// UnrecordedPaths 是不留正文的路径前缀（ADR-0046），已经排好、去重；空就一个字也不多写。
+	UnrecordedPaths []string
 	// ExtraSchemes 是承运商的凭证方案词（规格的 credential_scheme 去掉结尾空格）；它加进白名单。
 	ExtraSchemes []string
 }
@@ -296,15 +299,33 @@ func BodyTextExpr(body string) string {
 func bodyWholeExpr(body string) string { return `string(` + body + `)` }
 
 func (b BodyLogging) bodyExpr(body string) string {
+	expr := BodyTextExpr(body)
 	if b.OTLP != nil {
-		return bodyWholeExpr(body)
+		expr = bodyWholeExpr(body)
 	}
-	return BodyTextExpr(body)
+	if len(b.UnrecordedPaths) == 0 {
+		return expr
+	}
+	// 正文在这里就不取了，所以它不到标准输出，也不到 OTLP，后面没有哪一处要再去遮。大小照记。
+	return `(` + b.unrecordedExpr() + `) ? "" : ` + expr
+}
+
+// unrecordedExpr：这个请求的路径在名单里。按整段比，/v1/orders 盖住 /v1/orders/1，不盖 /v1/orders2。
+// request.path 是请求行里的原文；路由也拿原文去匹配，换一种写法（%2D、//）的路径匹配不上路由，得到 404，正文没有被读。
+func (b BodyLogging) unrecordedExpr() string {
+	terms := make([]string, 0, 2*len(b.UnrecordedPaths))
+	for _, p := range b.UnrecordedPaths {
+		terms = append(terms, `request.path == `+celString(p), `request.path.startsWith(`+celString(p+"/")+`)`)
+	}
+	return strings.Join(terms, " || ")
 }
 
 // bodyLogPairs 是要加进 accessLog.add 的字段，先后固定。
 func bodyLogPairs(b BodyLogging) []ypair {
 	pairs := bodyLogPairsBase(b)
+	if len(b.UnrecordedPaths) > 0 {
+		pairs = append(pairs, yp("body_rule", ys(`(`+b.unrecordedExpr()+`) ? "`+bodyRuleUnrecorded+`" : ""`)))
+	}
 	if b.OTLP != nil {
 		// 标记：标准输出里的这一行是副本（同一个请求另有 OTLP 记录），logd 丢掉它，只留 OTLP 的那一份。
 		pairs = append(pairs, yp("log_via", ys(`"otlp"`)))
@@ -325,6 +346,9 @@ func bodyLogPairsBase(b BodyLogging) []ypair {
 		yp("resp_body_size", ys("size(response.body)")),
 	}
 }
+
+// bodyRuleUnrecorded 是 body_rule 的值，gateway-logd 认它（internal/gatewaylogs/domain/bodies.go）。
+const bodyRuleUnrecorded = "unrecorded"
 
 // ReadBackFilter 是访问日志的 filter：回读口上看守读配置的那两个 GET（200）不记。
 //

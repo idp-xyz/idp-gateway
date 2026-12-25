@@ -540,6 +540,7 @@ install.sh <site.env> app list                  # 各应用由谁发布、几条
 | `caller_token` | 可省。`PRESERVE` 把调用方的令牌给应用，缺省 `STRIP` 不给 |
 | `forward_request_headers` | 可省。另外转给应用的请求头，缺省没有 |
 | `response_location` | 可省。见「应答里的 `Location` 和 `Set-Cookie`」，缺省 `STRIP` |
+| `unrecorded_body_paths` | 可省。不保存正文的路径，见[「有的接口不保存正文」](#有的接口不保存正文adr-0046)，缺省没有 |
 
 `app.json` 里没写的可省字段，已经在规格里的应用保持原样。主机名、后端引用、桥上的名字照现有应用的样子推出来。命令只改 `INGRESS_SPEC` 和 `BRIDGE_SPEC`，原来的写法和次序不动。
 
@@ -1085,6 +1086,20 @@ grep -Eq '^ +otlp:' $ROOT/pool/config/config.yaml && echo '在跑的配置里有
 5. **控制台的池清单。** 每种都要 `install.sh <ops.env> ops`（重写 `pools.json`）、重启 `idp-gateway-ops-console`，页面才说「不记」；不跑它，网关不记了，页面还说记。
 
 **已经写下的文件：** `<池>/<日>.bodies.jsonl` 与天文件里的 `req_id` 不动，留到保留期（`--bodies-retention-days`、14 天）到期；控制台继续能读到这些旧的请求的头与正文。**退回（打开）：** 去掉 `RECORD_BODIES`（或写 `1`），同样的步骤；**要回到 OTLP（并回到第二阶段），在同一次 `start` 里一起做：去掉 `RECORD_BODIES`，加 `OTLP_ADDR` 和 `OTLP_STDOUT=local`，`layout`、`config`、`start`（看守停着）、`units`、起看守**：这条路演练过（SF 池，`--scenario c`）：在跑的网关里没有 `otlp:`，`start` 先不重建容器、先发布带 `otlp` 的配置（标准输出仍走 syslog 驱动），等出口规则放行 OTLP 地址、等 3 秒，才重建网关换成 `local` 驱动；85 个探测 6 个 502（1.5 秒），旧容器收尾那几秒里 79 个答 200 的探测有 20 个没有请求行；之后的请求一次、整个、经 OTLP，发布历史多一条，看守 `IN_SYNC`。只回第一阶段（不要第二阶段）就不写 `OTLP_STDOUT`：热发布，没有容器被重建，没有 502（入口池 63 个探测，每一个都有请求行）。
+
+### 有的接口不保存正文（ADR-0046）
+
+正文里有收件人姓名、电话、地址的接口，在 `app.json` 里写上路径，网关对它们只记大小，不记内容：
+
+```json
+"unrecorded_body_paths": ["/api/v1/merchant-orders"]
+```
+
+写应用收到的路径，不带 `/<key>` 前缀，按整段比，下面的子路径都算。先 `app look` 看差别，再 `app apply`。只比路径：别的应用有同样的路径，那里也不留。没有接 `app` 命令的池，直接写在规格的 `backends` 里，再 `layout`、`config`、`start`。
+
+- **生效的时候：** 接 Fabric 的池要到 Fabric 下一次发布。所以先写名单、发布一次，再开放新接口。`grep -c body_rule $ROOT/pool/config/config.yaml` 不是 0，就是生效了。
+- 控制台要写出「设成了不保存正文」，日志收集程序和控制台也要是这一版（`install.sh <ops.env> ops`）。旧的也存不下正文，只是原因写得不对。
+- 已经记下来的不删，等保留期到。
 
 ### 标出只用来测试的后端（`TEST_BACKENDS`）
 

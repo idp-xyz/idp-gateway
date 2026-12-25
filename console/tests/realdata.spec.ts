@@ -145,6 +145,17 @@ test("not read: the caller sent a body the gateway never read, with its size", a
   await expect(req).not.toContainText("请求没有正文");
 });
 
+test("by rule: a path whose bodies are not kept says why, with the size, and offers nothing to reveal", async ({ page, context }) => {
+  await start(page, context, "normal");
+  await openWith(page, side({ body_state: "not_recorded", why: "by_rule", body_size: 640 }), side({ body_state: "not_recorded", why: "by_rule", body_size: 512 }));
+  for (const [block, size] of [["req", 640], ["resp", 512]] as const) {
+    const part = bodies(page).locator(`[data-block="${block}"]`);
+    await expect(part).toContainText("这个接口设成了不保存正文");
+    await expect(part).toContainText(`原始 ${size} 字节`);
+    await expect(part.getByRole("button", { name: "显示完整" })).toHaveCount(0);
+  }
+});
+
 test("each other state says its own thing: recorded shows the text; a response with no body does not blame the gateway", async ({ page, context }) => {
   await start(page, context, "normal");
   await openWith(page, side({ body_state: "recorded", body: '{"a":1}', body_size: 7 }), side({ body_state: "empty" }));

@@ -113,6 +113,9 @@ func ingressRemovedHeaders(backend IngressBackend) []string {
 	return ingressRemovedResponseHeaders
 }
 
+// 一个后端最多写几条不留正文的路径：每条在每个请求的日志表达式里比两次。
+const ingressUnrecordedPathsMax = 16
+
 // IngressSpec 是入口编译的输入。主机名、签发者、受众和后端都在这份文档里，编译器不写死。
 type IngressSpec struct {
 	TrafficClass string           `json:"traffic_class"`
@@ -182,6 +185,9 @@ type IngressBackend struct {
 	// ResponseLocation：应答里的 Location 怎么办（ADR-0034 决定 2）。不写或 STRIP 是网关去掉它；
 	// PREFIX_PATH 是网关放行，front 只把以 / 开头的路径加上 /<key> 交给调用方，别的形式一律丢掉（mkfront.py）。
 	ResponseLocation string `json:"response_location,omitempty"`
+	// UnrecordedBodyPaths 是请求和应答的正文都不留的路径（ADR-0046）：收件人的姓名、电话、地址这类东西，日志里只记大小。
+	// 写后端收到的路径，按整段比。比的只有路径：别的后端有同样的路径，那里也不留。
+	UnrecordedBodyPaths []string `json:"unrecorded_body_paths,omitempty"`
 	// Fabric 给了，这个后端的路由由 API Fabric 经 gateway-fabric 发布（ADR-0039），只许在这里写的范围之内。
 	// 编译出来的配置里没有它；这份规格里属于这个后端的路由是起点，gateway-fabric 第一次发布时接过去。
 	Fabric *IngressFabric `json:"fabric,omitempty"`
@@ -487,6 +493,19 @@ func ingressBackendIssues(backend IngressBackend) []Issue {
 	}
 	if backend.ResponseLocation != "" && backend.ResponseLocation != responseLocationStrip && backend.ResponseLocation != responseLocationPrefixPath {
 		add("RESPONSE_LOCATION", "response_location must be STRIP or PREFIX_PATH")
+	}
+	if len(backend.UnrecordedBodyPaths) > ingressUnrecordedPathsMax {
+		add("UNRECORDED_BODY_PATHS", "unrecorded_body_paths has more than "+strconv.Itoa(ingressUnrecordedPathsMax)+" items")
+	}
+	seenUnrecorded := map[string]struct{}{}
+	for _, path := range backend.UnrecordedBodyPaths {
+		if !IsCanonicalPath(path) {
+			add("UNRECORDED_BODY_PATHS", "unrecorded_body_paths item "+strconv.Quote(path)+" must be literal segments without a trailing slash")
+		}
+		if _, ok := seenUnrecorded[path]; ok {
+			add("UNRECORDED_BODY_PATHS", "unrecorded_body_paths item "+strconv.Quote(path)+" is repeated")
+		}
+		seenUnrecorded[path] = struct{}{}
 	}
 	if !reIngressMaxRequestBody.MatchString(backend.MaxRequestBody) {
 		add("MAX_REQUEST_BODY", "max_request_body is required and must be 1k to 999k or 1m to 64m")
@@ -866,9 +885,20 @@ func ingressAccessLogFields(spec IngressSpec) []ypair {
 	}
 	// 头与正文（ADR-0033）：入口没有注入的承运商凭证，要防的主要是被拒绝的请求里调用方的令牌，规则与出站是同一份。
 	if recordBodies(spec.Pool.RecordBodies) {
-		fields = append(fields, bodyLogPairs(BodyLogging{OTLP: spec.Pool.BodiesOTLP})...)
+		fields = append(fields, bodyLogPairs(BodyLogging{OTLP: spec.Pool.BodiesOTLP, UnrecordedPaths: ingressUnrecordedPaths(spec)})...)
 	}
 	return fields
+}
+
+// ingressUnrecordedPaths 是各后端 unrecorded_body_paths 合起来的一份，次序固定，后端换个先后编出来的一样。
+func ingressUnrecordedPaths(spec IngressSpec) []string {
+	var all []string
+	for _, backend := range spec.Backends {
+		all = append(all, backend.UnrecordedBodyPaths...)
+	}
+	all = uniqueSorted(all, nil)
+	sort.Strings(all)
+	return all
 }
 
 // ingressExtAuthz 是路由上问限流服务的那一步，形状与出站对 gateway-authz 的一样：失败即拒绝（503）、

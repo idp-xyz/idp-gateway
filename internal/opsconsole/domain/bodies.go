@@ -37,6 +37,7 @@ const (
 	WhyFieldMissing = "field_missing"
 	WhyGuard        = "guard"
 	WhyNotRead      = "not_read"
+	WhyByRule       = "by_rule"
 	WhyUnknown      = "unknown"
 )
 
