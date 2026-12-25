@@ -228,7 +228,7 @@
 
 文件是 `$ROOT/limiter/grants.json`（0600），`layout` 在没有它的时候建一份空的，有了就不动。它缺了、读不成，限流服务拒绝启动；运行中读不成沿用上一份，读口的 `last_load_error` 写着原因。限流服务的启动参数是 `--grants`；不给这个参数就没有这张表，三个口答 404 `grants_not_configured`，控制台的那一页说这个池还不能按接口设。
 
-**旧的池升级到带接口权限的这一版。** 先 `layout`（它建出 `grants.json`），再 `config`、`start`：跳过 `layout` 直接 `start`，它会说缺哪个文件，在动容器之前停下。不经 `start` 自己换程序的，限流服务找不到文件就不启动，入口也就停了。控制台、限流服务、看守三个都要是这一版：看守给出接口编号，控制台才有得勾。
+**旧的池升级到带接口权限的这一版。** 先 `layout`（它建出 `grants.json`），再 `config`，再重建限流服务，步骤见「换上按接口开权限的这一版」。跳过 `layout` 直接 `start`，它会说缺哪个文件，在动容器之前停下。不经 `start` 自己换程序的，限流服务找不到文件就不启动，入口也就停了。控制台、限流服务、看守三个都要是这一版：看守给出接口编号，控制台才有得勾。
 
 **退回旧版本之前先看这张表。** 旧的限流服务不认识它，退回去之后受限制的客户又能调全部接口。有备机的，两台要用同一版的包：旧的一边不收带接口权限的那一份（见「备机」）。
 
@@ -1496,13 +1496,26 @@ SWAP_CALLER_CHECK='<带令牌调一次、成功才退出 0 的命令>' ./swap-po
 
 入口池的限流服务、看守（`gateway-control`）和控制台三个都换；出站池、`gateway-logd`、规格、`site.env` 不用动。换之前备份 `$ROOT/limiter/`、在用的程序和 `$OPS_ROOT`。
 
-1. 入口池：新包跑 `layout`（没有 `grants.json` 就建一份空的，0600），看一眼它在；再 `config`、`start`。限流服务的容器会重建，这段时间入口答 503，照以前量的约一到两秒；看守重启不影响请求。
+1. 入口池，不跑 `start`（`DC` 是池的单元里那一串 `docker compose … -f …`，在 `$ROOT/deploy/compose` 下跑）：
+
+   ```
+   systemctl stop <POOL_NAME>-keep.service
+   <新包>/install/install.sh <site.env> layout     # 没有 grants.json 就建一份空的，0600；看一眼它在
+   <新包>/install/install.sh <site.env> config
+   DC up -d --no-deps --force-recreate gateway-limiter   # 启动参数多了一个，要重建，restart 不够
+   DC run --rm --no-deps egress forget                   # 限流服务的地址变了，再 DC restart agentgateway
+   DC restart front                                      # 报错脚本多了一种
+   systemctl restart <POOL_NAME>-fabric.service          # 接了 Fabric 的池才有
+   systemctl start <POOL_NAME>-keep.service
+   ```
 2. 控制台：照「只换控制台」。
 3. 验：带有效令牌的请求照常（表是空的，谁也没有限制）；控制台「接口权限」页列得出应用和接口，左边写着「没有限制」。
 
 **先后。** 先池后控制台；反过来也不出错，那一页会说这个池还不能按接口设。**退回**：先看表是不是空的。不空的话，换回旧程序那一刻起受限制的客户又能调全部接口；`grants.json` 留着不动，旧的限流服务不读它。
 
-还没有在宿主机上做过。
+**演练过的**（开发机，2026-12-25，`tests/integration/bodies/grants_upgrade_rehearsal.py --rounds 3`，从 `c981d13` 到 `7157c11`，来回四趟，28 项全过）：每趟最多断两下，换限流服务约 0.5 秒（503），重启 front 约 0.25 秒（连接被重置）；限流服务的地址没有变过；封禁和限额都在；退回去之后限制没有了，再换上来原来的表项又生效；没有 `layout` 就 `start`，在动容器之前停下。
+
+**真机上（2026-12-25 17:12，所有者同意后做的，包 `7157c11`；不是验收通过）。** 先在副本上空跑 `layout`、`config`，变的只有三个程序、两个 compose 文件里的一行、报错脚本和新的空表。带有效令牌的探测每 0.25 秒一次，127 次里一次 503、一次连接被重置；重建的只有限流服务，重启的只有 front，地址没变，没有新的发布。替身和 myshop 的十种调用换前换后一样；看守给出的 156 个接口都有编号。控制台重启到重新应答 0.7 秒。登录后的「接口权限」页由所有者看。
 
 ### 换上按要办的事分的这一版（ADR-0044）
 
