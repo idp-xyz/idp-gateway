@@ -2,13 +2,15 @@
 // 应用、受众、签发者、接口都从在用的发布里读。建客户端要 Gatekeeper 的管理密钥，控制台没有：缺省给一条在服务器上跑的命令；
 // 接上了代建程序（site.onboarding，ADR-0044）而且登录的是操作员，第 2 步就在页面上建，公司从允许的里面选。
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { getLimits, getOnboarding, getPoolReleases, getReleaseRoutes, getRequestPage, type Failure, type LimitTable, type OnboardChoices, type PoolReleases, type ReleaseRoutes, type RequestRow, type SnapshotApp } from "../api";
+import { getLimits, getOnboarding, getPoolReleases, getReleaseRoutes, getRequestPage, type Failure, type Grant, type LimitTable, type OnboardChoices, type PoolReleases, type ReleaseRoutes, type RequestRow, type SnapshotApp } from "../api";
 import { download } from "../csv";
 import { Term } from "../helpui";
 import { requestHref } from "../lookup";
 import { markOf, pick } from "../requestwords";
 import { hrefOf } from "../router";
 import { Badge, CopyButton, Field, LoadError, Loading, Notice, PoolScope, Time, usePoolChoice, type Ctx, TestMark } from "../ui";
+import { closest, mayCall } from "./access/model";
+import { useGrantTable } from "./access/who";
 import { Create, keptFor, type Made } from "./onboard/Create";
 import { matchRoutes, naming, readOpenApi, type ApiDoc } from "./onboard/openapi";
 import { handoutPage, sitePage } from "./onboard/page";
@@ -41,6 +43,7 @@ export function Onboard({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
   const [routes, retryRoutes] = useRead<ReleaseRoutes>(() => getReleaseRoutes(pool, current ?? 0), [pool, current], current !== null);
   const [limits, retryLimits] = useRead<LimitTable>(() => getLimits(pool), [pool], pool !== "");
 
+  const [grants, retryGrants] = useGrantTable(pool);
   const [choices, retryChoices] = useRead<OnboardChoices>(getOnboarding, [], !!ctx.site.onboarding && ctx.canWrite);
 
   if (ctx.pools && !pool) return <p className="empty">没有入口池。外部客户只从入口池进来。</p>;
@@ -56,13 +59,14 @@ export function Onboard({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
       </nav>
       <LoadError what="这个池的应用" error={failed} onRetry={list.kind === "error" ? retryList : retryRoutes} />
       <LoadError what="限额" error={limits.kind === "error" ? limits.failure : null} onRetry={retryLimits} />
+      <LoadError what="接口权限（第 3 步的说明会写上全部接口，发出去之前要自己核对）" error={grants.kind === "error" ? grants.failure : null} onRetry={retryGrants} />
       <LoadError what="可以建在哪些公司下面（先照下面的命令在服务器上建）" error={choices.kind === "error" ? choices.failure : null} onRetry={retryChoices} />
       {missing ? (
         <Notice tone="unknown">
           <strong>读不到 {pool} 有哪些应用和受众。</strong> 这个池的守护程序还是旧版本，或者还没有生效的发布。升级这个池之后这一页就能用；在那之前照装机说明的「外部客户的接入」一节做。
         </Notice>
       ) : routes.kind === "ok" && (byHand || choices.kind === "ok") ? (
-        <Body key={`${pool} ${byHand}`} choices={!byHand && choices.kind === "ok" ? choices.data : null} site={ctx.site} pool={pool} testBackends={pools.find((p) => p.name === pool)?.test_backends ?? []} routes={routes.data} apps={apps} limits={limits.kind === "ok" ? limits.data : null} />
+        <Body key={`${pool} ${byHand}`} choices={!byHand && choices.kind === "ok" ? choices.data : null} site={ctx.site} pool={pool} testBackends={pools.find((p) => p.name === pool)?.test_backends ?? []} routes={routes.data} apps={apps} grants={grants.kind === "ok" ? grants.data.entries : null} limits={limits.kind === "ok" ? limits.data : null} />
       ) : failed ? null : (
         <Loading label="正在读取这个池的应用" lines={5} />
       )}
@@ -72,7 +76,7 @@ export function Onboard({ ctx, params }: { ctx: Ctx; params: URLSearchParams }) 
 
 const NEW = "new:";
 
-function Body({ choices, site, pool, testBackends, routes, apps, limits }: { choices: OnboardChoices | null; site: Ctx["site"]; pool: string; testBackends: string[]; routes: ReleaseRoutes; apps: SnapshotApp[]; limits: LimitTable | null }) {
+function Body({ choices, site, pool, testBackends, routes, apps, grants, limits }: { choices: OnboardChoices | null; site: Ctx["site"]; pool: string; testBackends: string[]; routes: ReleaseRoutes; apps: SnapshotApp[]; grants: Grant[] | null; limits: LimitTable | null }) {
   const [name, setName] = useState("");
   const [tenant, setTenant] = useState("");
   const [fresh, setFresh] = useState("");
@@ -118,7 +122,12 @@ function Body({ choices, site, pool, testBackends, routes, apps, limits }: { cho
     admin: url.admin ?? "〈Gatekeeper 的地址〉",
   };
   const command = createCommand(draft);
-  const note = handout(draft, routes.routes, limits?.rules ?? null);
+  // 这个客户能调的：公司单独设过就按公司的，没有就按「没有单独设的客户」那一项。说明里只写这些
+  const ruleFor = (app: string) => closest(grants ?? [], app, { subject: made?.client_id, tenant: draft.tenant });
+  const allowed = routes.routes.filter((r) => !r.app || mayCall(ruleFor(r.app), r));
+  const openIn = (app: string) => allowed.filter((r) => r.app === app).length;
+  const limited = chosen.filter((a) => ruleFor(a.app));
+  const note = handout(draft, allowed, limits?.rules ?? null);
   const counts = useMemo(() => {
     const m = new Map<string, number>();
     for (const r of routes.routes) if (r.app) m.set(r.app, (m.get(r.app) ?? 0) + 1);
@@ -163,13 +172,19 @@ function Body({ choices, site, pool, testBackends, routes, apps, limits }: { cho
               <label key={a.app} className="check">
                 <input type="checkbox" checked={picked.includes(a.app)} onChange={() => setPicked((p) => (p.includes(a.app) ? p.filter((x) => x !== a.app) : [...p, a.app]))} />
                 <span>
-                  {a.app} <TestMark on={testBackends.includes(a.app)} /> <span className="muted">{counts.get(a.app) ?? 0} 条路由，受众 {a.audiences.join("、")}</span>
+                  {a.app} <TestMark on={testBackends.includes(a.app)} /> <span className="muted">{ruleFor(a.app) ? `${counts.get(a.app) ?? 0} 个接口里能调 ${openIn(a.app)} 个` : `${counts.get(a.app) ?? 0} 个接口，全部能调`}，受众 {a.audiences.join("、")}</span>
                 </span>
               </label>
             ))}
           </div>
-          <span className="hint">勾上的应用，全部路由都能调；没勾的应用不收这个客户的令牌。</span>
+          <span className="hint">没勾的应用不收这个客户的令牌。</span>
         </fieldset>
+        {grants ? (
+          <p className="muted">
+            {limited.length ? `${limited.map((a) => a.app).join("、")} 不是全部接口都开，第 3 步的说明只写它能调的。要给它多开几个或者少开几个，建好账号之后到` : "要让它只能调其中几个，建好账号之后到"}
+            <a href={hrefOf("access", { pool, app: chosen[0]?.app, ...(made ? { kind: "subject", who: made.client_id } : {}) })}>接口权限</a>里给它单独设，再回来复制说明。
+          </p>
+        ) : null}
         {issuers > 1 ? <Notice tone="warn">勾上的应用认的签发者不一样，要分开接：每次只勾同一个签发者的。</Notice> : null}
         <div className="form-grid">
           <Field label="对外的地址" hint={bad(base, url.base) ?? "客户访问的公网名字，网关自己不知道它"}>
@@ -201,7 +216,7 @@ function Body({ choices, site, pool, testBackends, routes, apps, limits }: { cho
 
       <section className="panel stack out-note" aria-labelledby="ob-3">
         <OutHead id="ob-3" title="3　发给客户的说明" lacks={lacks} value={note} from={noteRef} what="说明" file={`${slugOf(name)}-接入说明.txt`}>
-          <button type="button" className="btn btn-sm" onClick={() => download(`${slugOf(name)}-接入说明.html`, handoutPage(draft, routes.routes, limits?.rules ?? null, docs), "text/html")}>下载网页版</button>
+          <button type="button" className="btn btn-sm" onClick={() => download(`${slugOf(name)}-接入说明.html`, handoutPage(draft, allowed, limits?.rules ?? null, docs), "text/html")}>下载网页版</button>
         </OutHead>
         <p className="muted">里面没有密钥。密钥走另一条路给，不和这份说明放在一起。</p>
         {chosen.length ? (

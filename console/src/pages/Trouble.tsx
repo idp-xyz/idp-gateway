@@ -184,8 +184,8 @@ function BlockedNow({ b, pool, name, ctx, act }: { b: Block; pool: string; name:
 }
 
 function Cause({ f, pool, ctx, act, nameOf, round, example }: { f: Finding; pool: string; ctx: Ctx; act: Actions; nameOf: (id: string) => string; round: number; example: boolean }) {
-  // 封禁和额度的，拿现在的表对上是哪一条；别的不用读
-  const looked = f.cause === "blocked" || f.cause === "limited" ? f.rows[0] : null;
+  // 封禁、额度和没有开通的，拿现在的表对上是哪一条；别的不用读
+  const looked = f.cause === "blocked" || f.cause === "limited" || f.cause === "not_allowed" ? f.rows[0] : null;
   const [again, setAgain] = useState(0);
   const gate = useGate(pool, "ingress", looked, round + again);
   const row = f.rows[0];

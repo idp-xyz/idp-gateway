@@ -18,6 +18,8 @@ const VIEWS = [
   { id: "limits-blocks", hash: "/limits?pool=ingress&tab=blocks", action: "下一页", size: [390, 844], scenario: "many" },
   // 应用读到了才有表单和右边的说明
   { id: "onboard", hash: "/callers/onboard?pool=ingress", action: "查询", size: [1366, 768], scenario: "normal" },
+  // 二十个接口的勾一次全换；最近调过的次数后读到，不把表往下推
+  { id: "access", hash: "/callers/access?pool=ingress&app=orders", action: "清空", size: [1440, 900], scenario: "many" },
 ] as const;
 for (const { id, hash, action, size: [width, height], scenario } of VIEWS) {
   test(`web vitals on ${id}, ${width} wide, ${scenario}`, async ({ page, context }) => {

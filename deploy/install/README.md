@@ -150,7 +150,7 @@
 
 ### 限流服务（`LIMITS_FILE`，入口池必装）
 
-设计与量过的东西在 [ADR-0028](../../docs/adr/ADR-0028.md)。`gateway-limiter` 是池默认网络上自己的一个服务（叠加文件 `compose/gateway-limiter.yml`，加固与 `gateway-authz` 一样：只读根、没有 capability、`no-new-privileges`、镜像只当 shell、宿主机上的静态二进制挂进去），不在 netns 里，判定的那个端口没有发布。每条业务路由在令牌验过之后问它一次（`extAuthz`）：网关把验过的主体、租户、后端 key 和路由 id 作为请求头交给它，令牌不交给它；它按限额文件扣额度，放行答 200，超额答 429（带 `Retry-After`、头 `X-Idp-Reason: RATE_LIMITED` 和正文里的原因码），没有（合格的）主体答 403 `UNAUTHENTICATED` 且不扣额度。网关按别名 `gateway-limiter.idp.test:9445` 连它，双向 TLS：它只认网关的证书，自己的证书由池的 CA 签（`mkpki.sh --ingress --limiter`）。它还拥有一张封禁表：被封禁的调用方在限额之前就得 403 `CALLER_BLOCKED`，不扣额度（见下面「封禁与管理接口」）。
+设计与量过的东西在 [ADR-0028](../../docs/adr/ADR-0028.md)。`gateway-limiter` 是池默认网络上自己的一个服务（叠加文件 `compose/gateway-limiter.yml`，加固与 `gateway-authz` 一样：只读根、没有 capability、`no-new-privileges`、镜像只当 shell、宿主机上的静态二进制挂进去），不在 netns 里，判定的那个端口没有发布。每条业务路由在令牌验过之后问它一次（`extAuthz`）：网关把验过的主体、租户、后端 key 和路由 id 作为请求头交给它，令牌不交给它；它按限额文件扣额度，放行答 200，超额答 429（带 `Retry-After`、头 `X-Idp-Reason: RATE_LIMITED` 和正文里的原因码），没有（合格的）主体答 403 `UNAUTHENTICATED` 且不扣额度。网关按别名 `gateway-limiter.idp.test:9445` 连它，双向 TLS：它只认网关的证书，自己的证书由池的 CA 签（`mkpki.sh --ingress --limiter`）。它还拥有一张封禁表：被封禁的调用方在限额之前就得 403 `CALLER_BLOCKED`，不扣额度（见下面「封禁与管理接口」）；还有一张接口权限表，管谁能调哪几个接口（见下面「接口权限」）。
 
 **装它。** 入口池一定带它（封禁表在它里面，没有它就没有封禁）：`site.env` 写 `LIMITS_FILE=<绝对路径>` 和 `LIMITER_ADMIN_PORT=<端口>`，规格里写：
 
@@ -206,13 +206,31 @@
 | `GET /v1/ops/limits/usage?per_rule=N` | 只读（写方法 405）：每条规则此刻最接近上限的至多 N 个桶（缺省 10，最多 50）：键按维度拆开、`remaining`、`capacity`、`seconds_to_full`，另有每条规则的桶数。读它不改任何桶 |
 | `POST /v1/ops/limits/upsert_rule` | `{rule, expected_version, reason, by}`：同 id 原地换，没有就加；`expected_version` 对不上答 409 与现在的 `current_version`；合并后的整份过读文件同一个校验，不过答 422，文件不动 |
 | `POST /v1/ops/limits/remove_rule` | `{id, expected_version, reason, by}` |
-| `GET /v1/ops/changes?limit=` | 改动记录的最后 `limit` 行（缺省 50，1 到 200），新的在前，每行是 `changes.jsonl` 里的那一行原样；文件仍是 0600，控制台经这个口读，不读文件 |
+| `GET /v1/ops/grants` | 整张接口权限表、`version`、`read_at`、`last_load_error` |
+| `POST /v1/ops/grants/set` | `{kind, value, backend, routes, expected_version, reason, by}`：设一项，已经有就整项换掉；版本对不上答 409，编号或方法不成立答 422 |
+| `POST /v1/ops/grants/remove` | `{kind, value, backend, expected_version, reason, by}`：去掉一项 |
+| `GET /v1/ops/changes?limit= | 改动记录的最后 `limit` 行（缺省 50，1 到 200），新的在前，每行是 `changes.jsonl` 里的那一行原样；文件仍是 0600，控制台经这个口读，不读文件 |
 
 每个写都要 `reason`（1 到 512 字节，无控制字符）和 `by`（控制台传来的操作者 `sub`），缺了答 400；限流服务只记录它们，不凭它们判断任何事。每次成功的写在 `$ROOT/limiter/changes.jsonl`（0600，只追加）里加一行：`time`、`operation`、`before`、`after`、`by`、`reason`、改限额时的新 `version`、`persisted`。封禁是收紧：先在内存里生效再落盘，落盘失败时应答 500 `block_in_effect_not_persisted`（已生效，重启会丢）；解封和改限额先落盘，写不成什么也不改。每次改限额，`version` 变成 `console-<n>`，整张表的各桶重置为满。
 
-限流服务因此多了一个可写的目录：`$ROOT/limiter/`（限额文件、封禁文件、改动记录和各自的 `.lock`），根文件系统和别的挂载仍只读；它是 ADR-0028 加固里唯一放宽的一处。
+限流服务因此多了一个可写的目录：`$ROOT/limiter/`（限额文件、封禁文件、接口权限文件、改动记录和各自的 `.lock`），根文件系统和别的挂载仍只读；它是 ADR-0028 加固里唯一放宽的一处。
 
 **控制台改过限额之后。** `$ROOT/limiter/limits.json` 的 `version` 是 `console-<n>` 时，它与 `LIMITS_FILE` 已经不是同一份：`layout` 此时**拒绝**覆盖它（退出码 3，什么也没改），否则下一次 `layout` 会悄悄盖掉控制台改过的限额。两条路：`install.sh <site.env> limits-export` 把生效的整份写回 `LIMITS_FILE`（先过 `gateway-limiter check`，写临时文件再改名），再跑 `layout`；或者明说以 `LIMITS_FILE` 为准、丢掉控制台的改动：`LAYOUT_FORCE_LIMITS=1 install.sh <site.env> layout`。没改过（`version` 不是 `console-` 开头）时 `layout` 照常换。回退这套之前先 `limits-export`。
+
+### 接口权限（ADR-0045）
+
+一个应用给了客户，不等于它的每个接口都给。限流服务的第三张表写着谁能调哪几个：表项是 `{kind, value, backend, routes, reason, by, at}`，`kind` 是 `subject`（一个客户）、`tenant`（一家公司）或 `default`（没有单独设的，`value` 不写），`routes` 是接口编号到方法，例如 `{"myshop-api-v1-products-1a2b3c4d": ["GET"]}`；编号是发布里的 `route_id`。
+
+- **只看最近的一项**：客户自己的，没有就看公司的，再没有看 `default`。都没有就没有限制，和没有这张表时一样。升级之后表是空的，谁也不受影响。
+- `routes` 是空的，等于一个也不能调。受限制的客户，新发布的接口和新加的方法都要另外开。
+- 次序是形状检查、封禁、接口权限、限额。没开通的答 403、`X-Idp-Reason: ROUTE_NOT_ALLOWED`，不扣额度，不转给应用；统一报错打开时给客户的 `error.code` 是 `route_not_allowed`。
+- 在控制台的「接口权限」页上改，写应答返回之后的下一个请求就按新的。每次改动记进 `changes.jsonl`，写着多了哪些、少了哪些。
+
+文件是 `$ROOT/limiter/grants.json`（0600），`layout` 在没有它的时候建一份空的，有了就不动。它缺了、读不成，限流服务拒绝启动；运行中读不成沿用上一份，读口的 `last_load_error` 写着原因。限流服务的启动参数是 `--grants`；不给这个参数就没有这张表，三个口答 404 `grants_not_configured`，控制台的那一页说这个池还不能按接口设。
+
+**旧的池升级到带接口权限的这一版。** 先 `layout`（它建出 `grants.json`），再 `config`、`start`：跳过 `layout` 直接 `start`，它会说缺哪个文件，在动容器之前停下。不经 `start` 自己换程序的，限流服务找不到文件就不启动，入口也就停了。控制台、限流服务、看守三个都要是这一版：看守给出接口编号，控制台才有得勾。
+
+**退回旧版本之前先看这张表。** 旧的限流服务不认识它，退回去之后受限制的客户又能调全部接口。有备机的，两台要用同一版的包：旧的一边不收带接口权限的那一份（见「备机」）。
 
 **失败即拒绝。** 路由的 `extAuthz` 写着 `failureMode.denyWithStatus: 503`：问不到限流服务，带有效令牌的请求就得 503，后端什么也收不到（没有令牌的请求仍是 401，令牌先验）。它在每个入口请求的路径上，它停了入口就停了。所以看守要照看它：`--tend-pinned gateway-limiter`（上面的命令行），网关按别名经出口规则连它，容器换了地址之后规则里还是旧地址。入口套件里量到的（2026-12-02，未提交的工作树，不是验收）：`docker stop` 之后带有效令牌的请求 503（约 1 秒，是这一跳的超时），`docker start` 之后约 1 秒又是 200，地址没变；另一个容器占了它的旧地址、它换了新地址之后，请求一直 503，只做 `egress forget` 还不够，再停下 `front` 和网关、`up -d`（看守的做法）之后约 23 秒恢复（`tests/integration/ingress/README.md` IN-46、IN-47）。
 
@@ -443,7 +461,7 @@ install.sh <site.env> certs                     # 再看一眼
 
 ## 备机
 
-[ADR-0040](../../docs/adr/ADR-0040.md)。第二台机器照主机装一遍，平时不收流量，每分钟把主机上封禁和限额的改动拉过来。**先看那篇的「要所有者定的」**：应用和 Gatekeeper 只有一份的时候，有没有备机对客户没有区别。
+[ADR-0040](../../docs/adr/ADR-0040.md)。第二台机器照主机装一遍，平时不收流量，每分钟把主机上封禁、限额和接口权限的改动拉过来。**先看那篇的「要所有者定的」**：应用和 Gatekeeper 只有一份的时候，有没有备机对客户没有区别。
 
 **装备机。**
 
@@ -455,7 +473,7 @@ install.sh <site.env> certs                     # 再看一眼
    command="/bin/bash <包>/install/install.sh <主机的 site.env> standby-export",restrict ssh-ed25519 AAAA… idp-gateway-standby
    ```
 
-   这把钥匙只能拿到封禁和限额，跑不了别的。一个池一把。
+   这把钥匙只能拿到封禁、限额和接口权限，跑不了别的。一个池一把。
 4. 备机上 `install.sh <site.env> standby-pull` 先跑一次，看它说收了什么；再 `standby-units <目录>`，把两个单元装进 `/etc/systemd/system/`，`enable --now <POOL_NAME>-standby.timer`。
 5. 负载均衡的健康检查：`GET /<后端>/<登记过的路径>`，不带令牌，4xx 算好，5xx 和连不上算不好。用登记过的路径：没登记的前缀由 front 答 404，网关停了也一样。
 
@@ -467,6 +485,8 @@ install.sh <site.env> certs                     # 再看一眼
 2. 主机停之前最后一分钟里加的封禁没有过来，问一下当时在操作的人，补上。
 3. 顺丰的池：确认主机上的 `gateway-authz` 确实停了，再在备机上 `start`。
 4. 原来那台修好之后，让它当备机：它的 `site.env` 写 `STANDBY=1`，拉一次；被换下的在 `$ROOT/standby/*.before`，看里面有没有没带过去的封禁。
+
+**两台用同一版的包。** 带接口权限（ADR-0045）的主机给出的那一份，旧包的备机不收，会一直说失败；反过来新备机收旧主机的没有问题。升级时先换备机。
 
 **拉取失败怎么看。** `install.sh <site.env> status` 说上一次收到是多久以前；`systemctl status <POOL_NAME>-standby.service` 是失败的原因。规格不同时会一直失败，直到备机跟着改：每次在主机上改规格、换包，备机照做一遍。
 
@@ -1471,6 +1491,18 @@ SWAP_CALLER_CHECK='<带令牌调一次、成功才退出 0 的命令>' ./swap-po
 **入口池也能有 Fabric 的状态口了。** 装了这一版之后，接了 Fabric 的入口池可以在 `site.env` 写 `FABRIC_OPS_PORT`（要先有 `OPS_CA_FILE`）：`layout`、`fabric`，换 `<POOL_NAME>-fabric.service` 的单元并重启它，再跑 `ops`、重启控制台。**在这之前不要写**：以前的 `mkops.py` 会停在这一步，以前的控制台读到这样的池清单起不来。所以要退回旧控制台，先把这一行去掉、重跑旧包的 `ops`。
 
 **入口池的看守和 Fabric 状态口（真机，同一天 12:52，所有者同意后做的，同一个包）。** 入口池的 `site.env` 加一行 `FABRIC_OPS_PORT`，用新包跑 `layout`、`fabric`；看守的单元没有变，`<POOL_NAME>-fabric.service` 只多了三项 `--ops-*`。依次重启看守、`gateway-fabric`、控制台，从重启到重新应答分别是 0.76、0.37、0.59 秒；没有跑 `start`，容器没有重启，在用的配置、发布历史和 Fabric 的状态文件都没有变，不带令牌的 24 次探测都是 401。没有跑 `ops`：用新包的 `mkops.py` 按三个池的 `site.env` 生成池清单，先证明不加这个端口时与在用的那份逐字节相同，加上之后只多 `fabric_status` 一项，再换上去。之后看守读出两个应用转给后端的请求头，状态口报 `myshop` 的发布已生效。两个出站池的看守没有换，它们没有「接入客户」页要读的东西。
+
+### 换上按接口开权限的这一版（ADR-0045）
+
+入口池的限流服务、看守（`gateway-control`）和控制台三个都换；出站池、`gateway-logd`、规格、`site.env` 不用动。换之前备份 `$ROOT/limiter/`、在用的程序和 `$OPS_ROOT`。
+
+1. 入口池：新包跑 `layout`（没有 `grants.json` 就建一份空的，0600），看一眼它在；再 `config`、`start`。限流服务的容器会重建，这段时间入口答 503，照以前量的约一到两秒；看守重启不影响请求。
+2. 控制台：照「只换控制台」。
+3. 验：带有效令牌的请求照常（表是空的，谁也没有限制）；控制台「接口权限」页列得出应用和接口，左边写着「没有限制」。
+
+**先后。** 先池后控制台；反过来也不出错，那一页会说这个池还不能按接口设。**退回**：先看表是不是空的。不空的话，换回旧程序那一刻起受限制的客户又能调全部接口；`grants.json` 留着不动，旧的限流服务不读它。
+
+还没有在宿主机上做过。
 
 ### 换上按要办的事分的这一版（ADR-0044）
 

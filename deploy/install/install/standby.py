@@ -7,7 +7,7 @@
     standby.py units  --pool-name … --install <install.sh> --site <site.env> --out <目录>  生成每分钟拉一次的 .service 和 .timer
 
 带的只有这几个文件，别的（证书、密钥、令牌、规格、二进制）两台各装各的：
-    入口池  limiter/limits.json（限额）、limiter/blocks.json（封禁）
+    入口池  limiter/limits.json（限额）、limiter/blocks.json（封禁）、limiter/grants.json（接口权限，ADR-0045；主机的装机包旧、还没有它，就不带）
     出站池  authz/state/revocations.json（撤销的账户、封禁的操作）；没有接控制台的出站池没有它，导出时说明
 封禁里有调用方的编号和人写的原因，所以导出的内容按敏感数据放：不落在别人读得到的地方。
 
@@ -16,8 +16,10 @@
 """
 import argparse, datetime, hashlib, json, os, re, subprocess, sys, tempfile
 
-FILES = {'ingress': ('limiter/limits.json', 'limiter/blocks.json'), 'egress': ('authz/state/revocations.json',)}
-KEYS = {'limiter/limits.json': 'rules', 'limiter/blocks.json': 'entries', 'authz/state/revocations.json': 'epoch'}
+FILES = {'ingress': ('limiter/limits.json', 'limiter/blocks.json', 'limiter/grants.json'), 'egress': ('authz/state/revocations.json',)}
+# 先换备机、后换主机的那段时间，主机上还没有它：不带，备机上的不动。
+OPTIONAL = {'limiter/grants.json'}
+KEYS = {'limiter/limits.json': 'rules', 'limiter/blocks.json': 'entries', 'limiter/grants.json': 'entries', 'authz/state/revocations.json': 'epoch'}
 MAX = 16 << 20
 
 
@@ -86,6 +88,8 @@ def export(a):
     for name in FILES[a.kind]:
         path = os.path.join(a.root, name)
         if not os.path.exists(path):
+            if name in OPTIONAL:
+                continue
             raise Refused(f'{path} 不在' + ('：这个出站池没有接控制台（site.env 没有 OPS_AUTHZ_PORT），没有要带的' if a.kind == 'egress' else ''))
         files[name] = checked(name, read(path).decode('utf-8'))
     json.dump({'v': 1, 'kind': a.kind, 'spec_sha256': sha(read(a.spec)), 'made_at': now(), 'files': files}, sys.stdout, ensure_ascii=False)
@@ -101,8 +105,10 @@ def bring_in(a, raw):
         raise Refused('收到的不是完整的一份（主机那边没跑成，或者断了）') from None
     if not isinstance(doc, dict) or doc.get('v') != 1 or set(doc) != {'v', 'kind', 'spec_sha256', 'made_at', 'files'}:
         raise Refused('不认识的格式：两台的装机包版本不同？')
-    if doc['kind'] != a.kind or not isinstance(doc['files'], dict) or set(doc['files']) != set(FILES[a.kind]):
+    if doc['kind'] != a.kind or not isinstance(doc['files'], dict):
         raise Refused(f'主机导出的是 {doc["kind"]} 池，这里是 {a.kind}')
+    if not set(FILES[a.kind]) - OPTIONAL <= set(doc['files']) <= set(FILES[a.kind]):
+        raise Refused('主机带来的文件与这里认识的不是同一套：两台的装机包版本不同？')
     if not isinstance(doc['made_at'], str) or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ', doc['made_at']):
         raise Refused('made_at 不对')
     if doc['spec_sha256'] != sha(read(a.spec)) and not a.accept_other_spec:
@@ -116,7 +122,9 @@ def bring_in(a, raw):
             raise Refused(f'{os.path.dirname(path)} 不在：先在这台上 layout')
         new[name] = checked(name, text).encode('utf-8')
         here = read(path) if os.path.exists(path) else None
-        if last and here is not None and sha(here) not in (last['files'].get(name), sha(new[name])) and not a.accept_local_changes:
+        # 以前没有收过这个文件（主机的包刚换新），这台上的又是 layout 建的空的：没有什么会被抹掉。
+        first = name in OPTIONAL and last and name not in last['files'] and here is not None and json.loads(checked(name, here.decode('utf-8')))[KEYS[name]] == []
+        if last and here is not None and not first and sha(here) not in (last['files'].get(name), sha(new[name])) and not a.accept_local_changes:
             raise Refused(f'{path} 在上一次收了之后被改过：这台多半已经接管了，再收会把那些改动抹掉。已经接管就停掉定时同步、去掉 site.env 里的 STANDBY=1；'
                           '确实不要那些改动，加 --accept-local-changes')
     if a.limiter and 'limiter/limits.json' in new:

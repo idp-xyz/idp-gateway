@@ -23,7 +23,7 @@ export type WriteKind =
   | "in_effect_not_saved" // 已经生效，但没有写进文件
   | "record_missing" // 已经生效，但改动记录没写成
   | "exists" // 已经有了（409）
-  | "conflict" // 别人刚改过（409，额度表）
+  | "conflict" // 别人刚改过（409，额度表、接口权限）
   | "not_changed" // 明确没改成
   | "invalid" // 请求或规则本身有问题（400、422）
   | "forbidden"
@@ -70,7 +70,7 @@ export function classifyWrite(f: Failure, what: string): WriteProblem {
   if (f.status === 409) {
     if (error === "version_conflict") {
       const cv = typeof body.current_version === "string" ? body.current_version : "";
-      return { kind: "conflict", tone: "warn", reread: true, currentVersion: cv, title: "别人刚改过这份额度", text: `现在的版本是 ${cv || "?"}，已经重新读取。这次没有改。`, todo: "对照新的表再改一次。" };
+      return { kind: "conflict", tone: "warn", reread: true, currentVersion: cv, title: "别人刚改过这份表", text: `现在的版本是 ${cv || "?"}，已经重新读取。这次没有改。`, todo: "对照新的再改一次。" };
     }
     return { kind: "exists", tone: "warn", reread: true, title: "已经有了", text: `${lookup("console_error", error || "already_blocked").text}，这次没有再加。` };
   }

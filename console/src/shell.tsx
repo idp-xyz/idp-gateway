@@ -15,6 +15,7 @@ export const TITLES: Record<Page, string> = {
   callers: "调用方",
   routes: "接口",
   onboard: "接入客户",
+  access: "接口权限",
   limits: "限流与封禁",
   rule: "限流与封禁",
   pool: "池",
@@ -26,8 +27,8 @@ export const TITLES: Record<Page, string> = {
 export const titleOf = (page: Page, params: URLSearchParams) => (page === "rule" ? (params.get("id") ? "修改额度规则" : "添加额度规则") : page === "pool" ? "池的状态" : TITLES[page]);
 
 // 左侧导航：次序固定（ADR-0044）。天天要看的在上面，不常用的收在「高级」里。「谁能用控制台」在用户那一块里，
-// 添加与修改规则算在限流与封禁下面，接入客户算在调用方下面，首页带着走的几件事算在首页下面。
-const UNDER: Partial<Record<Page, Page>> = { rule: "limits", onboard: "callers", trouble: "home", stop: "home", publish: "home" };
+// 添加与修改规则算在限流与封禁下面，接入客户、接口权限算在调用方下面，首页带着走的几件事算在首页下面。
+const UNDER: Partial<Record<Page, Page>> = { rule: "limits", onboard: "callers", access: "callers", trouble: "home", stop: "home", publish: "home" };
 const NAV: Page[] = ["home", "overview", "requests", "callers", "routes", "help"];
 const MORE: Page[] = ["limits", "pool", "changes"];
 // 修改记录也不带：带着就悄悄只剩一个池的，人会以为别的池没有人动过。

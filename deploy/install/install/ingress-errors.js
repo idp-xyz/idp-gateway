@@ -16,6 +16,7 @@ const CODES = {
   token_invalid: 'The access token was not accepted: its signature, issuer or audience is not valid for this API.',
   token_without_subject: 'The access token does not say who the caller is (claim sub).',
   caller_blocked: 'This caller is blocked. Contact the operator of this API.',
+  route_not_allowed: 'This operation is not open to this caller. Contact the operator of this API.',
   api_not_found: 'No API is published under this path prefix.',
   route_not_found: 'No operation is published for this method and path.',
   body_too_large: 'The request body is larger than this API accepts.',
@@ -29,6 +30,7 @@ const CODES = {
 const REASONS = {
   RATE_LIMITED: 'rate_limited',
   CALLER_BLOCKED: 'caller_blocked',
+  ROUTE_NOT_ALLOWED: 'route_not_allowed',
   UNAUTHENTICATED: 'token_without_subject',
 };
 

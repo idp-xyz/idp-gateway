@@ -17,10 +17,11 @@
 | `#/requests` | 请求：打开就查所选池最近的请求，能往前翻，按结果类别筛，一个框搜，点一行看它经过了什么；入口池与出站池同一页（见下） | `pool`、时间范围、`class`（`ok`、`blocked`、`upstream_error`、`unauthenticated`、`other`）、`q`（搜索词）、`row`（选中的那一条：判定编号，没有就用网关行的编号）、`page`（第几页；刷新回到第 1 页）、`page_size`（每页几条，没写是 50）；旧书签带来的 `subject`、`backend`、`decision_id`、`status`、`limit` |
 | `#/callers` | 调用方：谁在调、调了多少、走势、被拦下和出错各占它自己请求的多少、封着没有、额度用了多少；点列头排序；选中一个再看它按段的走势图 | `pool`、时间范围（没写是 24 小时）、`q`、`caller`（选中的）、表格的那几个 |
 | `#/callers/onboard` | 接入客户（[ADR-0041](../docs/adr/ADR-0041.md)）：填谁来接、能调哪些应用，得到在服务器上建客户端的命令和发给客户的说明，再看它接上没有。不写 Gatekeeper；接上了代建程序时（[ADR-0044](../docs/adr/ADR-0044.md) 决定 3，缺省没有），操作员能在第 2 步直接建账号 | `pool` |
+| `#/callers/access` | 接口权限（[ADR-0045](../docs/adr/ADR-0045.md)）：一个应用的哪些接口给谁调。左边选没有单独设的、一家公司或一个客户，右边按路径分组勾；改的留在页面上，确认才写。规则在 `src/pages/access/model.ts`（纯函数，`tests/accessmodel.spec.ts` 直接测） | `pool`、`app`、`kind`（`subject`、`tenant`；没写是没有单独设的）、`who`、`q`、`add`（`接口编号 方法`：从别的页带来、先勾好的那一个，用过就去掉） |
 | `#/limits` | 限流与封禁：入口池两个标签（封禁、额度规则），出站池一个（出站停用） | `pool`、`tab`（`blocks`、`rules`、`egress`）；`q`、`state`（封禁：`on`、`old`、`expired`；出站停用：`account`、`operation`）、时间范围（封禁和停用的时间）、表格的那几个；封禁表单的预填 `kind`、`value`、`backend`（请求页的「封禁此调用方」带来的） |
 | `#/limits/rule` | 添加（没有 `id`）与修改（有 `id`）额度规则，五步加「保存之后会怎样」 | `pool`、`id`；添加时的预填 `subject`、`tenant`、`backend`；`back`（取消和保存之后回到哪里，只认 `#/` 开头的） |
 | `#/pool` | 池：逐项检查、发布历史（能回滚的给按钮）、路由、出站池的 Fabric、证书、入口池的限流服务；有证书快到期时证书排到发布历史前面 | `pool`、`at`（`history`：打开就滚到发布历史）；发布历史的 `q`、`state`（`took`、`failed`、`open`）、时间范围和表格的那几个；路由、证书、Fabric 的表各带前缀 `routes_`、`cert_`、`fabric_` |
-| `#/changes` | 修改记录：一件事一行，按本地日期分组；「看正文」是查看，不算在「所有改动」里，种类按钮上写着有几条 | `kind`（`block`、`limit`、`egress`、`rollback`、`client`、`reveal`）、`pool`、`who`、`result`、时间范围、`q`、表格的那几个（没写 `size` 是 50）；旧书签的 `days` 换成时间范围，`limit` 去掉 |
+| `#/changes` | 修改记录：一件事一行，按本地日期分组；「看正文」是查看，不算在「所有改动」里，种类按钮上写着有几条 | `kind`（`block`、`limit`、`grant`、`egress`、`rollback`、`client`、`reveal`）、`pool`、`who`、`result`、时间范围、`q`、表格的那几个（没写 `size` 是 50）；旧书签的 `days` 换成时间范围，`limit` 去掉 |
 | `#/help` | 帮助（[ADR-0043](../docs/adr/ADR-0043.md) 决定 6）：按要做的事分组的文章、搜索；见下面的「帮助文章」 | `a`（文章）、`s`（小节）、`q`（搜索词） |
 | `#/roles` | 谁能用控制台：名单上的名字、账号和角色，只读；写了名字、现在不在名单上的另列。这份名字别的页面也用（`src/names.ts` 的 `usePeople`、`src/ui.tsx` 的 `Person`） | `q`、表格的那几个 |
 

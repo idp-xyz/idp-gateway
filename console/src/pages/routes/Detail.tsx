@@ -3,6 +3,8 @@ import type { PoolOverview } from "../../api";
 import { hrefOf } from "../../router";
 import { isTestBackend, lookup } from "../../wording";
 import { CopyButton, TestMark } from "../../ui";
+import { mayCall } from "../access/model";
+import { useGrantTable } from "../access/who";
 import { TrendChart, type Step } from "../callers/Trend";
 import { msText, n0, outcomeParts, share } from "../overview/traffic";
 import { matchText, timeoutText } from "../pool/words";
@@ -21,6 +23,9 @@ export function RouteDetail({ line, pool, release, steps, range, onClose }: {
 }) {
   const { route, stat } = line;
   const app = appOf(line);
+  const [grants] = useGrantTable(pool.name, pool.kind === "ingress" && !!route?.route_id);
+  const entries = grants.kind === "ok" ? grants.data.entries.filter((g) => g.backend === app) : null;
+  const own = entries?.filter((g) => g.kind !== "default") ?? [];
   const see = (extra: Record<string, string> = {}) => hrefOf("requests", { pool: pool.name, route: line.name, ...range, ...extra });
   return (
     <aside id="route-detail" className="panel req-detail" aria-label="接口详情" tabIndex={0}>
@@ -43,6 +48,15 @@ export function RouteDetail({ line, pool, release, steps, range, onClose }: {
           </>
         ) : null}
         {app ? <div className="kv-row"><dt>应用</dt><dd>{app}{route?.backend ? <span className="cell-sub mono">{route.backend}</span> : null}</dd></div> : null}
+        {route && entries ? (
+          <div className="kv-row">
+            <dt>谁能调</dt>
+            <dd>
+              {mayCall(entries.find((g) => g.kind === "default"), route) ? (own.length ? "没有单独设的客户都能调" : "所有客户都能调") : "没有单独设的客户不能调"}
+              {own.length ? <span className="cell-sub">单独设过的 {n0(own.length)} 个里，{n0(own.filter((g) => mayCall(g, route)).length)} 个能调</span> : null}
+            </dd>
+          </div>
+        ) : null}
         {route ? (
           <>
             <div className="kv-row"><dt>怎么匹配</dt><dd>{route.path_match ? matchText(route.path_match) : lookup("path_match", "").text}</dd></div>
@@ -59,6 +73,7 @@ export function RouteDetail({ line, pool, release, steps, range, onClose }: {
         {stat && stat.upstream_errors > 0 ? <a className="btn btn-sm" href={see({ class: "upstream_error" })}>看出错的</a> : null}
         {stat && stat.outcome.denied > stat.unauthenticated ? <a className="btn btn-sm" href={see({ class: "blocked" })}>看被拦下的</a> : null}
         {stat && stat.unauthenticated > 0 ? <a className="btn btn-sm" href={see({ class: "unauthenticated" })}>看令牌没过的</a> : null}
+        {route && entries ? <a className="btn btn-sm" href={hrefOf("access", { pool: pool.name, app, q: route.path })}>看接口权限</a> : null}
         {route ? <a className="btn btn-sm" href={hrefOf("pool", { pool: pool.name, routes_q: line.name })}>在池的路由表里看</a> : null}
       </div>
     </aside>

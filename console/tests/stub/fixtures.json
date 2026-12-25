@@ -744,7 +744,7 @@
    ]
   },
   "/v1/changes": {
-   "total": 20,
+   "total": 22,
    "until": "2026-12-09T08:00:00Z",
    "records": [
     {
@@ -1098,6 +1098,82 @@
      "target": "acct-demo-001",
      "reason": "演练",
      "result": "failed",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-07T06:20:00Z",
+     "operation": "set_grant",
+     "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "reason": "合同里写的几个",
+     "before": null,
+     "after": {
+      "kind": "tenant",
+      "value": "myshop-0193",
+      "backend": "orders",
+      "routes": 4,
+      "added": {
+       "orders-v1-orders-7c8314de": [
+        "GET",
+        "POST"
+       ],
+       "orders-v1-orders-id-440f95f5": [
+        "GET"
+       ],
+       "orders-v1-orders-id-items-517ecf06": [
+        "GET"
+       ]
+      }
+     },
+     "version": "3",
+     "persisted": true,
+     "source": "limiter",
+     "pool": "ingress"
+    },
+    {
+     "time": "2026-12-07T06:20:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "grant.set",
+     "pool": "ingress",
+     "target": "tenant:myshop-0193@orders",
+     "reason": "合同里写的几个",
+     "result": "ok",
+     "downstream_status": 200,
+     "ref": "3",
+     "source": "console"
+    },
+    {
+     "time": "2026-12-07T05:40:00Z",
+     "operation": "remove_grant",
+     "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "reason": "先不限，等合同定了再收",
+     "before": {
+      "kind": "default",
+      "backend": "orders",
+      "routes": 1,
+      "removed": {
+       "orders-v1-orders-7c8314de": [
+        "GET"
+       ]
+      }
+     },
+     "after": null,
+     "version": "2",
+     "persisted": true,
+     "source": "limiter",
+     "pool": "ingress"
+    },
+    {
+     "time": "2026-12-07T05:40:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "operation": "grant.remove",
+     "pool": "ingress",
+     "target": "default@orders",
+     "reason": "先不限，等合同定了再收",
+     "result": "ok",
+     "downstream_status": 200,
+     "ref": "2",
      "source": "console"
     },
     {
@@ -1744,6 +1820,126 @@
       "result": "failed"
      },
      "limiter_record": null
+    },
+    {
+     "time": "2026-12-07T06:20:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "grant.set",
+     "target": "tenant:myshop-0193@orders",
+     "reason": "合同里写的几个",
+     "result": "ok",
+     "via_console": true,
+     "after": {
+      "kind": "tenant",
+      "value": "myshop-0193",
+      "backend": "orders",
+      "routes": 4,
+      "added": {
+       "orders-v1-orders-7c8314de": [
+        "GET",
+        "POST"
+       ],
+       "orders-v1-orders-id-440f95f5": [
+        "GET"
+       ],
+       "orders-v1-orders-id-items-517ecf06": [
+        "GET"
+       ]
+      }
+     },
+     "console_record": {
+      "time": "2026-12-07T06:20:00Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "grant.set",
+      "pool": "ingress",
+      "target": "tenant:myshop-0193@orders",
+      "reason": "合同里写的几个",
+      "result": "ok",
+      "downstream_status": 200,
+      "ref": "3"
+     },
+     "limiter_record": {
+      "time": "2026-12-07T06:20:00Z",
+      "operation": "set_grant",
+      "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "reason": "合同里写的几个",
+      "before": null,
+      "after": {
+       "kind": "tenant",
+       "value": "myshop-0193",
+       "backend": "orders",
+       "routes": 4,
+       "added": {
+        "orders-v1-orders-7c8314de": [
+         "GET",
+         "POST"
+        ],
+        "orders-v1-orders-id-440f95f5": [
+         "GET"
+        ],
+        "orders-v1-orders-id-items-517ecf06": [
+         "GET"
+        ]
+       }
+      },
+      "version": "3",
+      "persisted": true
+     }
+    },
+    {
+     "time": "2026-12-07T05:40:00Z",
+     "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "role": "operator",
+     "pool": "ingress",
+     "operation": "grant.remove",
+     "target": "default@orders",
+     "reason": "先不限，等合同定了再收",
+     "result": "ok",
+     "via_console": true,
+     "before": {
+      "kind": "default",
+      "backend": "orders",
+      "routes": 1,
+      "removed": {
+       "orders-v1-orders-7c8314de": [
+        "GET"
+       ]
+      }
+     },
+     "console_record": {
+      "time": "2026-12-07T05:40:00Z",
+      "sub": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "role": "operator",
+      "operation": "grant.remove",
+      "pool": "ingress",
+      "target": "default@orders",
+      "reason": "先不限，等合同定了再收",
+      "result": "ok",
+      "downstream_status": 200,
+      "ref": "2"
+     },
+     "limiter_record": {
+      "time": "2026-12-07T05:40:00Z",
+      "operation": "remove_grant",
+      "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+      "reason": "先不限，等合同定了再收",
+      "before": {
+       "kind": "default",
+       "backend": "orders",
+       "routes": 1,
+       "removed": {
+        "orders-v1-orders-7c8314de": [
+         "GET"
+        ]
+       }
+      },
+      "after": null,
+      "version": "2",
+      "persisted": true
+     }
     },
     {
      "time": "2026-12-06T09:30:00Z",
@@ -3506,6 +3702,77 @@
     "age_seconds": 3,
     "stale_after_seconds": 120
    }
+  },
+  "/v1/grants": {
+   "version": "4",
+   "read_at": "2026-12-09T08:00:00Z",
+   "last_load_error": null,
+   "entries": [
+    {
+     "kind": "default",
+     "backend": "shipment",
+     "routes": {
+      "shipment-v1-shipments-1f0e4866": [
+       "GET"
+      ]
+     },
+     "reason": "明细要先确认用途才开",
+     "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "at": "2026-12-02T03:10:00Z"
+    },
+    {
+     "kind": "subject",
+     "value": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+     "backend": "orders",
+     "routes": {
+      "orders-v1-orders-7c8314de": [
+       "GET"
+      ],
+      "orders-v1-orders-id-440f95f5": [
+       "GET"
+      ]
+     },
+     "reason": "只对账，不下单",
+     "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "at": "2026-12-08T09:30:00Z"
+    },
+    {
+     "kind": "subject",
+     "value": "9c0e8a47-13d5-4b6f-a2e8-71f4d0c35e69",
+     "backend": "tracking",
+     "routes": {
+      "tracking-v1-tracking-fd5411db": [
+       "GET"
+      ],
+      "tracking-v1-tracking-old-f0baea4e": [
+       "GET"
+      ]
+     },
+     "reason": "只查单号",
+     "by": "ops-check",
+     "at": "2026-12-05T02:00:00Z"
+    },
+    {
+     "kind": "tenant",
+     "value": "myshop-0193",
+     "backend": "orders",
+     "routes": {
+      "orders-v1-orders-7c8314de": [
+       "GET",
+       "POST"
+      ],
+      "orders-v1-orders-id-440f95f5": [
+       "GET"
+      ],
+      "orders-v1-orders-id-items-517ecf06": [
+       "GET"
+      ]
+     },
+     "reason": "合同里写的几个",
+     "by": "3f6a1c9e-77b2-4d51-9a0e-5c2d8e41b7f0",
+     "at": "2026-12-07T06:20:00Z"
+    }
+   ]
   }
  },
  "post": {
@@ -3605,6 +3872,52 @@
    "body": "{...}",
    "body_size": 1146,
    "body_truncated": false
+  },
+  "/v1/grants/set": {
+   "version": "5",
+   "previous_version": "4",
+   "before": null,
+   "after": {
+    "kind": "tenant",
+    "value": "myshop-0193",
+    "backend": "orders",
+    "routes": 4,
+    "added": {
+     "orders-v1-orders-7c8314de": [
+      "GET",
+      "POST"
+     ],
+     "orders-v1-orders-id-440f95f5": [
+      "GET"
+     ],
+     "orders-v1-orders-id-items-517ecf06": [
+      "GET"
+     ]
+    }
+   }
+  },
+  "/v1/grants/remove": {
+   "version": "5",
+   "previous_version": "4",
+   "before": {
+    "kind": "tenant",
+    "value": "myshop-0193",
+    "backend": "orders",
+    "routes": 4,
+    "removed": {
+     "orders-v1-orders-7c8314de": [
+      "GET",
+      "POST"
+     ],
+     "orders-v1-orders-id-440f95f5": [
+      "GET"
+     ],
+     "orders-v1-orders-id-items-517ecf06": [
+      "GET"
+     ]
+    }
+   },
+   "after": null
   }
  },
  "attention_all": [
@@ -4035,6 +4348,304 @@
    ]
   }
  ],
+ "requests_access": [
+  {
+   "gateway": {
+    "ts": "2026-12-09T07:59:49.000123Z",
+    "pool": "ingress",
+    "status": 403,
+    "decision_id": "dec-acc0-0000",
+    "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+    "tenant": "myshop-0193",
+    "route": "orders-collection-post",
+    "source": "agentgateway",
+    "event": "request",
+    "method": "POST",
+    "path": "/v1/orders",
+    "duration_ms": 20,
+    "level": "info",
+    "listener": "https",
+    "limit_decision_id": "dec-acc0-0000",
+    "request_id": "5b2d057141c8f7dfed4f883f8f167be7"
+   },
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:59:49.000123Z",
+     "pool": "ingress",
+     "status": 403,
+     "decision_id": "dec-acc0-0000",
+     "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+     "tenant": "myshop-0193",
+     "route": "orders-v1-orders-7c8314de",
+     "source": "gateway-limiter",
+     "event": "ingress limit",
+     "backend": "orders",
+     "result": "DENY",
+     "reason": "ROUTE_NOT_ALLOWED",
+     "level": "info"
+    }
+   ]
+  },
+  {
+   "gateway": {
+    "ts": "2026-12-09T07:59:19.000123Z",
+    "pool": "ingress",
+    "status": 200,
+    "decision_id": "dec-acc0-0001",
+    "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+    "tenant": "myshop-0193",
+    "route": "orders-collection-get",
+    "source": "agentgateway",
+    "event": "request",
+    "method": "GET",
+    "path": "/v1/orders",
+    "duration_ms": 21,
+    "level": "info",
+    "listener": "https",
+    "limit_decision_id": "dec-acc0-0001",
+    "request_id": "a102a48f4503a1f3a77071a45e0cc334"
+   },
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:59:19.000123Z",
+     "pool": "ingress",
+     "status": 200,
+     "decision_id": "dec-acc0-0001",
+     "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+     "tenant": "myshop-0193",
+     "route": "orders-v1-orders-7c8314de",
+     "source": "gateway-limiter",
+     "event": "ingress limit",
+     "backend": "orders",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS",
+     "level": "info"
+    }
+   ]
+  },
+  {
+   "gateway": {
+    "ts": "2026-12-09T07:58:49.000123Z",
+    "pool": "ingress",
+    "status": 403,
+    "decision_id": "dec-acc0-0002",
+    "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+    "tenant": "myshop-0193",
+    "route": "orders-collection-post",
+    "source": "agentgateway",
+    "event": "request",
+    "method": "POST",
+    "path": "/v1/orders",
+    "duration_ms": 22,
+    "level": "info",
+    "listener": "https",
+    "limit_decision_id": "dec-acc0-0002",
+    "request_id": "82fce3111ad2f4a1a3481db842e53cea"
+   },
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:58:49.000123Z",
+     "pool": "ingress",
+     "status": 403,
+     "decision_id": "dec-acc0-0002",
+     "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+     "tenant": "myshop-0193",
+     "route": "orders-v1-orders-7c8314de",
+     "source": "gateway-limiter",
+     "event": "ingress limit",
+     "backend": "orders",
+     "result": "DENY",
+     "reason": "ROUTE_NOT_ALLOWED",
+     "level": "info"
+    }
+   ]
+  },
+  {
+   "gateway": {
+    "ts": "2026-12-09T07:58:24.000123Z",
+    "pool": "ingress",
+    "status": 200,
+    "decision_id": "dec-acc0-0003",
+    "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+    "tenant": "myshop-0193",
+    "route": "orders-item-get",
+    "source": "agentgateway",
+    "event": "request",
+    "method": "GET",
+    "path": "/v1/orders/7781",
+    "duration_ms": 23,
+    "level": "info",
+    "listener": "https",
+    "limit_decision_id": "dec-acc0-0003",
+    "request_id": "c3a3f9e445fa5abe615931d48caef697"
+   },
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:58:24.000123Z",
+     "pool": "ingress",
+     "status": 200,
+     "decision_id": "dec-acc0-0003",
+     "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+     "tenant": "myshop-0193",
+     "route": "orders-v1-orders-id-440f95f5",
+     "source": "gateway-limiter",
+     "event": "ingress limit",
+     "backend": "orders",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS",
+     "level": "info"
+    }
+   ]
+  },
+  {
+   "gateway": {
+    "ts": "2026-12-09T07:57:49.000123Z",
+    "pool": "ingress",
+    "status": 200,
+    "decision_id": "dec-acc0-0004",
+    "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+    "tenant": "myshop-0193",
+    "route": "orders-collection-get",
+    "source": "agentgateway",
+    "event": "request",
+    "method": "GET",
+    "path": "/v1/orders",
+    "duration_ms": 24,
+    "level": "info",
+    "listener": "https",
+    "limit_decision_id": "dec-acc0-0004",
+    "request_id": "ea6c597d295b99f3ca8c518156a18376"
+   },
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:57:49.000123Z",
+     "pool": "ingress",
+     "status": 200,
+     "decision_id": "dec-acc0-0004",
+     "subject": "b0b4c5d2-6f1e-4c0a-9d3b-0123456789ab",
+     "tenant": "myshop-0193",
+     "route": "orders-v1-orders-7c8314de",
+     "source": "gateway-limiter",
+     "event": "ingress limit",
+     "backend": "orders",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS",
+     "level": "info"
+    }
+   ]
+  },
+  {
+   "gateway": {
+    "ts": "2026-12-09T07:57:29.000123Z",
+    "pool": "ingress",
+    "status": 200,
+    "decision_id": "dec-acc0-0005",
+    "subject": "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73",
+    "tenant": "beta-wh",
+    "route": "orders-collection-get",
+    "source": "agentgateway",
+    "event": "request",
+    "method": "GET",
+    "path": "/v1/orders",
+    "duration_ms": 25,
+    "level": "info",
+    "listener": "https",
+    "limit_decision_id": "dec-acc0-0005",
+    "request_id": "46da75a5cea9aa604e900a550c03ec16"
+   },
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:57:29.000123Z",
+     "pool": "ingress",
+     "status": 200,
+     "decision_id": "dec-acc0-0005",
+     "subject": "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73",
+     "tenant": "beta-wh",
+     "route": "orders-v1-orders-7c8314de",
+     "source": "gateway-limiter",
+     "event": "ingress limit",
+     "backend": "orders",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS",
+     "level": "info"
+    }
+   ]
+  },
+  {
+   "gateway": {
+    "ts": "2026-12-09T07:57:09.000123Z",
+    "pool": "ingress",
+    "status": 403,
+    "decision_id": "dec-acc0-0006",
+    "subject": "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73",
+    "tenant": "beta-wh",
+    "route": "public-shipment-item-get",
+    "source": "agentgateway",
+    "event": "request",
+    "method": "GET",
+    "path": "/v1/shipments/991/detail",
+    "duration_ms": 26,
+    "level": "info",
+    "listener": "https",
+    "limit_decision_id": "dec-acc0-0006",
+    "request_id": "c185a9d06c41339c53ca44668dcc4573"
+   },
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:57:09.000123Z",
+     "pool": "ingress",
+     "status": 403,
+     "decision_id": "dec-acc0-0006",
+     "subject": "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73",
+     "tenant": "beta-wh",
+     "route": "shipment-v1-shipments-id-detail-823ed72b",
+     "source": "gateway-limiter",
+     "event": "ingress limit",
+     "backend": "shipment",
+     "result": "DENY",
+     "reason": "ROUTE_NOT_ALLOWED",
+     "level": "info"
+    }
+   ]
+  },
+  {
+   "gateway": {
+    "ts": "2026-12-09T07:56:39.000123Z",
+    "pool": "ingress",
+    "status": 200,
+    "decision_id": "dec-acc0-0007",
+    "subject": "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73",
+    "tenant": "beta-wh",
+    "route": "orders-item-items-get",
+    "source": "agentgateway",
+    "event": "request",
+    "method": "GET",
+    "path": "/v1/orders/12/items",
+    "duration_ms": 27,
+    "level": "info",
+    "listener": "https",
+    "limit_decision_id": "dec-acc0-0007",
+    "request_id": "0a83b4a8923a135505a4917a6e8ceea5"
+   },
+   "decisions": [
+    {
+     "ts": "2026-12-09T07:56:39.000123Z",
+     "pool": "ingress",
+     "status": 200,
+     "decision_id": "dec-acc0-0007",
+     "subject": "e07b5d93-8a21-4f4c-b6d0-2c8f1a9e4d73",
+     "tenant": "beta-wh",
+     "route": "orders-v1-orders-id-items-517ecf06",
+     "source": "gateway-limiter",
+     "event": "ingress limit",
+     "backend": "orders",
+     "result": "ALLOW",
+     "reason": "WITHIN_LIMITS",
+     "level": "info"
+    }
+   ]
+  }
+ ],
  "_comment_requests_egress": "Rows for the egress pools in the shape the real writers give: gateway-authz's 'egress authorization' line (decision_id, no method or path) and the gateway's request line (authz_decision_id, no subject, no backend). server.mjs serves them when the pool is an egress pool. Five rows: allowed (with a trace id), denied (account revoked), allowed then 504 (upstream error), denied (no such operation), and a decision with no gateway line (operation banned).",
  "pool_detail": {
   "_comment": "Fixed answers of the pool page's read-only ports (ADR-0032 work package 5): the keeper's operator port (release list and the routes of each release; the stub works the differences out from the routes with the same rules as internal/gatewayconfig/domain/routes.go DiffRoutes) and gateway-fabric's status port. Shapes follow what internal/gatewayconfig/adapters/opsapi and internal/fabricpub/adapters/httpapi write and what the console passes on (internal/opsconsole/application/pooldetail.go). Three pools: ingress is published by hand, wanbexpress by Fabric (it has a fabric_status entry in the pool list), sfintl by hand and its keeper cannot be read. Each readable pool has four releases, one of which did not take effect (FAILED).",
@@ -4210,7 +4821,8 @@
       "path": "/v1/orders",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-7c8314de"
      },
      {
       "name": "orders-collection-post",
@@ -4219,7 +4831,8 @@
       "path": "/v1/orders",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-7c8314de"
      },
      {
       "name": "orders-collection-slash-get",
@@ -4228,7 +4841,8 @@
       "path": "/v1/orders/",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-495f85fe"
      },
      {
       "name": "orders-item-get",
@@ -4237,7 +4851,8 @@
       "path": "/v1/orders/{*}",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-id-440f95f5"
      },
      {
       "name": "orders-item-items-get",
@@ -4246,7 +4861,8 @@
       "path": "/v1/orders/{*}/items",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-id-items-517ecf06"
      },
      {
       "name": "public-shipment-item-get",
@@ -4255,7 +4871,8 @@
       "path": "/v1/shipments/{*}",
       "backend": "shipment-api.example:443",
       "timeout": "9s",
-      "app": "shipment"
+      "app": "shipment",
+      "route_id": "shipment-v1-shipments-id-acf63ff2"
      },
      {
       "name": "public-shipments-get-get",
@@ -4264,7 +4881,8 @@
       "path": "/v1/shipments",
       "backend": "shipment-api.example:443",
       "timeout": "9s",
-      "app": "shipment"
+      "app": "shipment",
+      "route_id": "shipment-v1-shipments-1f0e4866"
      },
      {
       "name": "public-shipments-get-head",
@@ -4273,7 +4891,8 @@
       "path": "/v1/shipments",
       "backend": "shipment-api.example:443",
       "timeout": "9s",
-      "app": "shipment"
+      "app": "shipment",
+      "route_id": "shipment-v1-shipments-1f0e4866"
      }
     ],
     "19": [
@@ -4284,7 +4903,8 @@
       "path": "/v1/labels",
       "backend": "labels-api.example:443",
       "timeout": "15s",
-      "app": "labels"
+      "app": "labels",
+      "route_id": "labels-v1-labels-172eed5d"
      },
      {
       "name": "labels-item-get",
@@ -4293,7 +4913,8 @@
       "path": "/v1/labels/{*}",
       "backend": "labels-api.example:443",
       "timeout": "15s",
-      "app": "labels"
+      "app": "labels",
+      "route_id": "labels-v1-labels-id-075b81f1"
      },
      {
       "name": "orders-collection-get",
@@ -4302,7 +4923,8 @@
       "path": "/v1/orders",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-7c8314de"
      },
      {
       "name": "orders-collection-post",
@@ -4311,7 +4933,8 @@
       "path": "/v1/orders",
       "backend": "orders-api.example:443",
       "timeout": "20s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-7c8314de"
      },
      {
       "name": "orders-collection-slash-get",
@@ -4320,7 +4943,8 @@
       "path": "/v1/orders/",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-495f85fe"
      },
      {
       "name": "orders-item-get",
@@ -4329,7 +4953,8 @@
       "path": "/v1/orders/{*}",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-id-440f95f5"
      },
      {
       "name": "orders-item-items-get",
@@ -4338,7 +4963,8 @@
       "path": "/v1/orders/{*}/items",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-id-items-517ecf06"
      },
      {
       "name": "public-shipment-item-get",
@@ -4347,7 +4973,8 @@
       "path": "/v1/shipments/{*}",
       "backend": "shipment-api.example:443",
       "timeout": "9s",
-      "app": "shipment"
+      "app": "shipment",
+      "route_id": "shipment-v1-shipments-id-acf63ff2"
      },
      {
       "name": "public-shipments-get-get",
@@ -4356,7 +4983,8 @@
       "path": "/v1/shipments",
       "backend": "shipment-api.example:443",
       "timeout": "9s",
-      "app": "shipment"
+      "app": "shipment",
+      "route_id": "shipment-v1-shipments-1f0e4866"
      },
      {
       "name": "public-shipments-get-head",
@@ -4365,7 +4993,8 @@
       "path": "/v1/shipments",
       "backend": "shipment-api.example:443",
       "timeout": "9s",
-      "app": "shipment"
+      "app": "shipment",
+      "route_id": "shipment-v1-shipments-1f0e4866"
      },
      {
       "name": "tracking-get",
@@ -4374,7 +5003,8 @@
       "path": "/v1/tracking",
       "backend": "tracking-api.example:443",
       "timeout": "5s",
-      "app": "tracking"
+      "app": "tracking",
+      "route_id": "tracking-v1-tracking-fd5411db"
      },
      {
       "name": "tracking-item-get",
@@ -4383,7 +5013,8 @@
       "path": "/v1/tracking/{*}",
       "backend": "tracking-api.example:443",
       "timeout": "5s",
-      "app": "tracking"
+      "app": "tracking",
+      "route_id": "tracking-v1-tracking-id-48a6c725"
      }
     ],
     "20": [
@@ -4394,7 +5025,8 @@
       "path": "/v1/labels",
       "backend": "labels-api.example:443",
       "timeout": "15s",
-      "app": "labels"
+      "app": "labels",
+      "route_id": "labels-v1-labels-172eed5d"
      },
      {
       "name": "labels-item-get",
@@ -4403,7 +5035,8 @@
       "path": "/v1/labels/{*}",
       "backend": "labels-api.example:443",
       "timeout": "15s",
-      "app": "labels"
+      "app": "labels",
+      "route_id": "labels-v1-labels-id-075b81f1"
      },
      {
       "name": "orders-collection-get",
@@ -4412,7 +5045,8 @@
       "path": "/v1/orders",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-7c8314de"
      },
      {
       "name": "orders-collection-post",
@@ -4421,7 +5055,8 @@
       "path": "/v1/orders",
       "backend": "orders-api.example:443",
       "timeout": "20s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-7c8314de"
      },
      {
       "name": "orders-collection-slash-get",
@@ -4430,7 +5065,8 @@
       "path": "/v1/orders/",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-495f85fe"
      },
      {
       "name": "orders-item-get",
@@ -4439,7 +5075,8 @@
       "path": "/v1/orders/{*}",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-id-440f95f5"
      },
      {
       "name": "orders-item-items-get",
@@ -4448,7 +5085,8 @@
       "path": "/v1/orders/{*}/items",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-id-items-517ecf06"
      },
      {
       "name": "public-shipment-item-get",
@@ -4457,7 +5095,8 @@
       "path": "/v1/shipments/{*}",
       "backend": "shipment-api.example:443",
       "timeout": "9s",
-      "app": "shipment"
+      "app": "shipment",
+      "route_id": "shipment-v1-shipments-id-acf63ff2"
      },
      {
       "name": "public-shipments-get-get",
@@ -4466,7 +5105,8 @@
       "path": "/v1/shipments",
       "backend": "shipment-api.example:443",
       "timeout": "9s",
-      "app": "shipment"
+      "app": "shipment",
+      "route_id": "shipment-v1-shipments-1f0e4866"
      },
      {
       "name": "public-shipments-get-head",
@@ -4475,7 +5115,8 @@
       "path": "/v1/shipments",
       "backend": "shipment-api.example:443",
       "timeout": "9s",
-      "app": "shipment"
+      "app": "shipment",
+      "route_id": "shipment-v1-shipments-1f0e4866"
      },
      {
       "name": "returns-create",
@@ -4484,7 +5125,8 @@
       "path": "/v1/returns",
       "backend": "returns-api.example:443",
       "timeout": "9s",
-      "app": "returns"
+      "app": "returns",
+      "route_id": "returns-v1-returns-ea3fd856"
      },
      {
       "name": "returns-item-get",
@@ -4493,7 +5135,8 @@
       "path": "/v1/returns/{*}",
       "backend": "returns-api.example:443",
       "timeout": "9s",
-      "app": "returns"
+      "app": "returns",
+      "route_id": "returns-v1-returns-id-02e5266d"
      },
      {
       "name": "tracking-get",
@@ -4502,7 +5145,8 @@
       "path": "/v1/tracking",
       "backend": "tracking-api.example:443",
       "timeout": "3s",
-      "app": "tracking"
+      "app": "tracking",
+      "route_id": "tracking-v1-tracking-fd5411db"
      },
      {
       "name": "tracking-item-get",
@@ -4511,7 +5155,8 @@
       "path": "/v1/tracking/{*}",
       "backend": "tracking-api.example:443",
       "timeout": "5s",
-      "app": "tracking"
+      "app": "tracking",
+      "route_id": "tracking-v1-tracking-id-48a6c725"
      }
     ],
     "21": [
@@ -4522,7 +5167,8 @@
       "path": "/v1/labels",
       "backend": "labels-api.example:443",
       "timeout": "10s",
-      "app": "labels"
+      "app": "labels",
+      "route_id": "labels-v1-labels-172eed5d"
      },
      {
       "name": "labels-item-get",
@@ -4531,7 +5177,8 @@
       "path": "/v1/labels/{*}",
       "backend": "labels-api.example:443",
       "timeout": "15s",
-      "app": "labels"
+      "app": "labels",
+      "route_id": "labels-v1-labels-id-075b81f1"
      },
      {
       "name": "orders-collection-get",
@@ -4540,7 +5187,8 @@
       "path": "/v1/orders",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-7c8314de"
      },
      {
       "name": "orders-collection-post",
@@ -4549,7 +5197,8 @@
       "path": "/v1/orders",
       "backend": "orders-api.example:443",
       "timeout": "20s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-7c8314de"
      },
      {
       "name": "orders-item-get",
@@ -4558,7 +5207,8 @@
       "path": "/v1/orders/{*}",
       "backend": "orders-api-2.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-id-440f95f5"
      },
      {
       "name": "orders-item-items-get",
@@ -4567,7 +5217,8 @@
       "path": "/v1/orders/{*}/items",
       "backend": "orders-api.example:443",
       "timeout": "9s",
-      "app": "orders"
+      "app": "orders",
+      "route_id": "orders-v1-orders-id-items-517ecf06"
      },
      {
       "name": "public-shipment-item-get",
@@ -4576,7 +5227,8 @@
       "path": "/v1/shipments/{*}/detail",
       "backend": "shipment-api.example:443",
       "timeout": "9s",
-      "app": "shipment"
+      "app": "shipment",
+      "route_id": "shipment-v1-shipments-id-detail-823ed72b"
      },
      {
       "name": "public-shipments-get-get",
@@ -4585,7 +5237,8 @@
       "path": "/v1/shipments",
       "backend": "shipment-api.example:443",
       "timeout": "9s",
-      "app": "shipment"
+      "app": "shipment",
+      "route_id": "shipment-v1-shipments-1f0e4866"
      },
      {
       "name": "public-shipments-get-head",
@@ -4594,7 +5247,8 @@
       "path": "/v1/shipments",
       "backend": "shipment-api.example:443",
       "timeout": "9s",
-      "app": "shipment"
+      "app": "shipment",
+      "route_id": "shipment-v1-shipments-1f0e4866"
      },
      {
       "name": "returns-create",
@@ -4603,7 +5257,8 @@
       "path": "/v1/returns",
       "backend": "returns-api.example:443",
       "timeout": "9s",
-      "app": "returns"
+      "app": "returns",
+      "route_id": "returns-v1-returns-ea3fd856"
      },
      {
       "name": "tracking-get",
@@ -4612,7 +5267,8 @@
       "path": "/v1/tracking",
       "backend": "tracking-api.example:443",
       "timeout": "5s",
-      "app": "tracking"
+      "app": "tracking",
+      "route_id": "tracking-v1-tracking-fd5411db"
      },
      {
       "name": "tracking-item-get",
@@ -4621,7 +5277,8 @@
       "path": "/v1/tracking/{*}",
       "backend": "tracking-api.example:443",
       "timeout": "5s",
-      "app": "tracking"
+      "app": "tracking",
+      "route_id": "tracking-v1-tracking-id-48a6c725"
      }
     ]
    },

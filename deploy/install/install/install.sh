@@ -497,6 +497,10 @@ PY
     if [ ! -e "$ROOT/limiter/blocks.json" ]; then
       ( umask 077; printf '{"entries":[]}\n' > "$ROOT/limiter/blocks.json" ); chmod 0600 "$ROOT/limiter/blocks.json"; own "$RUN_USER:" "$ROOT/limiter/blocks.json"
     fi
+    # 接口权限文件（ADR-0045）：同封禁文件，谁也没有限制是一份写着空列表的文件。只在没有时建：里面是控制台设的，换包、重跑 layout 都不动它。
+    if [ ! -e "$ROOT/limiter/grants.json" ]; then
+      ( umask 077; printf '{"version":"0","entries":[]}\n' > "$ROOT/limiter/grants.json" ); chmod 0600 "$ROOT/limiter/grants.json"; own "$RUN_USER:" "$ROOT/limiter/grants.json"
+    fi
   else
     install -m 0644 "$ROOT/pki/pdp.crt" "$ROOT/pdp-tls/server.crt"; install -m 0600 "$ROOT/pki/pdp.key" "$ROOT/pdp-tls/server.key"; install -m 0644 "$ROOT/pki/ca.crt" "$ROOT/pdp-tls/ca.crt"
   fi
@@ -688,6 +692,12 @@ start)
   fi
   [ ! -e "$F/state/state.json" ] || echo "start: --force-hand-snapshot：手写快照会盖掉 Fabric 发的配置，登记表（authz/policy/policy.json）和状态文件不动，三处从此不一致；由 Fabric 重发一条意图，或 fabric-rollback 收拾" >&2
   [ -z "$FABRIC" ] || [ "$KIND" = ingress ] || [ -s "$ROOT/authz/policy/policy.json" ] || { echo "start: 缺 $ROOT/authz/policy/policy.json，先跑 fabric（gateway-authz 的叠加文件挂的是这个目录）" >&2; exit 2; }
+  # 限流服务启动要读的三个文件都由 layout 建。换了包没有先 layout，新的程序找不到新的那一个（ADR-0045 的 grants.json），起不来，入口就停了：在动容器之前拦住。
+  if [ "$KIND" = ingress ]; then
+    for f in limits.json blocks.json grants.json; do
+      [ -s "$ROOT/limiter/$f" ] || { echo "start: 缺 $ROOT/limiter/$f，限流服务会起不来：先用这个包跑 layout；什么也没有动" >&2; exit 2; }
+    done
+  fi
   compose config -q
   # 切到 OTLP 通道（ADR-0033 工作包 4）：缺省（OTLP_STDOUT=syslog）这里什么容器都不重建，只是下面的热发布。选了 local 或 none，网关容器的日志驱动要从 syslog 换掉。驱动是容器的创建参数，换驱动就是重建容器，而重建出来的
   # 容器起来时放的是「最后一次确认的配置」。所以次序要保证没有一刻是「驱动已经是 local、在跑的配置里却还没有 otlp」：那一刻没有任何请求记录

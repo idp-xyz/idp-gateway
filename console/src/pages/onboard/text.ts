@@ -74,6 +74,7 @@ export const ERROR_CODES: { code: string; status: string; meaning: string }[] = 
   { code: "token_invalid", status: "401", meaning: "令牌不对，多半是受众（audience）不是这个应用的" },
   { code: "token_without_subject", status: "403", meaning: "令牌里没有写明是哪个客户端" },
   { code: "caller_blocked", status: "403", meaning: "这个客户端被停用了，联系我们" },
+  { code: "route_not_allowed", status: "403", meaning: "这个接口没有对你开通，要用就联系我们" },
   { code: "api_not_found", status: "404", meaning: "地址里的应用名不对" },
   { code: "route_not_found", status: "404", meaning: "路径或方法不对，对照上面的接口" },
   { code: "body_too_large", status: "413", meaning: "请求的正文太大" },
@@ -85,7 +86,7 @@ export const ERROR_CODES: { code: string; status: string; meaning: string }[] = 
 ];
 const PLAIN_ERRORS = [
   ["401", "没有带令牌、令牌过期，或者受众（audience）不是这个应用的"],
-  ["403", "令牌里没有写明是哪个客户端，或者这个客户端被停用了"],
+  ["403", "令牌里没有写明是哪个客户端，这个客户端被停用了，或者这个接口没有对你开通"],
   ["404", "路径或方法不对，对照上面的接口"],
   ["413", "请求的正文太大"],
   ["429", "超过限额，等 Retry-After 秒再试"],

@@ -22,7 +22,7 @@ func TestTheSharedRulesHoldForTheSharedClassifier(t *testing.T) {
 			Forwarded string  `json:"forwarded"`
 		} `json:"rows"`
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Rows) != 21 {
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Rows) != 22 {
 		t.Fatalf("%v: %d cases", err, len(doc.Rows))
 	}
 	for _, c := range doc.Rows {

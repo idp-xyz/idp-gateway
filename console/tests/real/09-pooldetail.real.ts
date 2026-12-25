@@ -197,9 +197,9 @@ test("the real answers have the stub's shapes", async ({ request }) => {
   expect(lines).toEqual([]);
 });
 
-// 路由的 app 只有入口有（ADR-0041）。真的这几份差别里，增和改都来自出站池，入口的只有删除：app 只在删除里比得到
+// 路由的 app 和 route_id 只有入口有（ADR-0041、ADR-0045）。真的这几份差别里，增和改都来自出站池，入口的只有删除：这两项只在删除里比得到
 function onlyRemovedHaveApp(d: ReturnType<typeof diffOf>) {
-  const bare = ({ app: _, ...r }: any) => r;
+  const bare = ({ app: _, route_id: __, ...r }: any) => r;
   return { added: d.added.map(bare), removed: d.removed, changed: d.changed.map((c) => ({ ...c, before: bare(c.before), after: bare(c.after) })) };
 }
 

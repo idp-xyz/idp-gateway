@@ -140,7 +140,8 @@ test("the whole form works from the keyboard, and the long texts can be scrolled
   await page.keyboard.press("Tab");
   await page.keyboard.press("Space");
   await expect(page.getByRole("checkbox").first()).toBeChecked();
-  for (let i = 0; i < 5; i++) await page.keyboard.press("Tab");
+  // 另外四个应用、「接口权限」的链接，再到地址
+  for (let i = 0; i < 6; i++) await page.keyboard.press("Tab");
   await expect(page.getByLabel("对外的地址")).toBeFocused();
   await page.keyboard.type("https://api.example.com");
   await note(page).focus();

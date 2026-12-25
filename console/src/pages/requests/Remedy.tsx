@@ -1,11 +1,13 @@
 // 请求被封禁、额度或停用拦下时：现在是什么在拦着它、谁在什么时候为什么加的，和当场能做的事。
 // 日志只说「被拦下了」，说不出是哪一条；这里拿现在的封禁表、额度表、停用表对上。对不上就是后来撤掉了，也要说：不然人会去找一条不存在的封禁。
 import { useEffect, useState, type ReactNode } from "react";
-import { getBlocks, getLimits, getOperationBans, getRevocations, type Block, type LimitRule, type RequestRow, type Result } from "../../api";
+import { getBlocks, getLimits, getOperationBans, getRevocations, type Block, type GrantTable, type LimitRule, type RequestRow, type Result } from "../../api";
 import { hrefOf } from "../../router";
 import { isDeny, pick, type PoolKind } from "../../requestwords";
 import { limitLine, whoText } from "../../wording";
 import { LoadError, Person, Time, until } from "../../ui";
+import { closest, keyOf } from "../access/model";
+import { EVERYONE_NAME, ruleName, useGrantTable } from "../access/who";
 import type { Ask } from "../limits/actions";
 import { KIND_WORD } from "../limits/BlocksTab";
 import { WORD, type Row as Stopped } from "../limits/EgressTab";
@@ -13,20 +15,21 @@ import type { Load } from "../pool/read";
 
 const LOADING = { kind: "loading" } as const;
 const NONE = { kind: "none" } as const;
-export type Gate = { blocks: Load<Block[]>; rules: Load<LimitRule[]>; stopped: Load<Stopped[]> };
+export type Gate = { blocks: Load<Block[]>; rules: Load<LimitRule[]>; stopped: Load<Stopped[]>; grants: Load<GrantTable> };
 
 export const denyOf = (row: RequestRow) => row.decisions.find(isDeny);
 
-// 选中一条请求时读：入口池的封禁表（不管这条有没有被拦：要知道该给「封禁」还是「解封」）；被限流的再读额度表；出站被停用拦下的读停用表。
+// 选中一条请求时读：入口池的封禁表（不管这条有没有被拦：要知道该给「封禁」还是「解封」）；被限流的再读额度表；没有开通的读接口权限；出站被停用拦下的读停用表。
 export function useGate(pool: string, kind: PoolKind, row: RequestRow | null, rev: number): Gate {
   const reason = row ? (denyOf(row)?.reason ?? "") : "";
   const wantBlocks = !!row && kind === "ingress" && !!pick(row, "subject");
   const wantRules = kind === "ingress" && reason === "RATE_LIMITED";
   const wantStopped = kind === "egress" && (reason === "ACCOUNT_REVOKED" || reason === "OPERATION_BANNED") ? reason : "";
-  const [gate, setGate] = useState<Gate>({ blocks: NONE, rules: NONE, stopped: NONE });
+  const [gate, setGate] = useState<Omit<Gate, "grants">>({ blocks: NONE, rules: NONE, stopped: NONE });
+  const [grants] = useGrantTable(pool, kind === "ingress" && reason === "ROUTE_NOT_ALLOWED", rev);
   useEffect(() => {
     let alive = true;
-    const read = async <T, U>(key: keyof Gate, want: boolean, get: () => Promise<Result<T>>, pickOut: (d: T) => U) => {
+    const read = async <T, U>(key: keyof Omit<Gate, "grants">, want: boolean, get: () => Promise<Result<T>>, pickOut: (d: T) => U) => {
       setGate((g) => ({ ...g, [key]: want ? LOADING : NONE }));
       if (!want) return;
       const r = await get();
@@ -40,7 +43,7 @@ export function useGate(pool: string, kind: PoolKind, row: RequestRow | null, re
       alive = false;
     };
   }, [pool, wantBlocks, wantRules, wantStopped, rev]);
-  return gate;
+  return { ...gate, grants };
 }
 
 // 现在拦着这条请求的封禁：调用方的或租户的，所有后端的或它要去的那个后端的。所有后端的在先。
@@ -82,6 +85,32 @@ export function Remedy({ row, pool, gate, canWrite, nameOf, start, retry }: { ro
       >
         <p><strong>{KIND_WORD[b.kind]} {b.kind === "subject" ? nameOf(b.value) : b.value}</strong>，{b.backend ? `只封后端 ${b.backend}` : "所有后端"}，{b.expires_at ? `${until(b.expires_at)}自动解封` : "不自动解封"}</p>
         <By who={b.by} at={b.at} reason={b.reason} />
+      </Card>
+    );
+  }
+  if (reason === "ROUTE_NOT_ALLOWED") {
+    if (gate.grants.kind === "loading") return <p className="muted remedy-wait" role="status">正在查现在给它开了哪些接口…</p>;
+    if (gate.grants.kind === "error") return <LoadError what="接口权限" error={gate.grants.failure} onRetry={retry} />;
+    if (gate.grants.kind !== "ok" || !deny) return null;
+    const subject = pick(row, "subject");
+    const app = deny.backend ?? "";
+    const method = pick(row, "method");
+    const g = closest(gate.grants.data.entries, app, { subject, tenant: pick(row, "tenant") });
+    if (!g || (deny.route && g.routes[deny.route]?.includes(method))) return <Card title="现在已经开通了"><p>当时没有对它开通这个接口，后来开了，它现在再来不会因为这个被拒绝。</p></Card>;
+    const open = (kind: string, who: string) => hrefOf("access", { pool, app, kind: kind === "default" ? undefined : kind, who: who || undefined, add: deny.route ? keyOf(deny.route, method) : undefined });
+    return (
+      <Card
+        title="没有对它开通这个接口"
+        actions={canWrite ? (
+          <>
+            {subject ? <a className="btn btn-sm" href={open("subject", subject)}>只给它开通…</a> : null}
+            {g.kind === "tenant" ? <a className="btn btn-sm" href={open("tenant", g.value ?? "")}>给整个公司开通…</a> : null}
+            {g.kind === "default" ? <a className="btn btn-sm" href={open("default", "")}>给{EVERYONE_NAME}都开通…</a> : null}
+          </>
+        ) : <a className="link-inline" href={hrefOf("access", { pool, app, kind: g.kind === "default" ? undefined : g.kind, who: g.value || undefined })}>看它能调哪些</a>}
+      >
+        <p>它在 {app} 能调哪些，按<strong>{ruleName(g, (t) => (t.kind === "subject" ? nameOf(t.value) : t.value), subject)}</strong>，里面没有这一个。</p>
+        <p><Person id={g.by} /> 在 <Time iso={g.at} /> 改的，理由：{g.reason || "（没有写）"}</p>
       </Card>
     );
   }

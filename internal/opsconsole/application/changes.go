@@ -64,12 +64,14 @@ const (
 // 取 10 秒，比默认的超时长，又远小于两次改动之间通常隔的时间；真正把两行认成一对的是下面的 id、sub、理由，时间只是再卡一道。
 const PairWindow = 10 * time.Second
 
-// 控制台与限流服务各自的操作名对应：只有这四种经限流服务，别的（出站的撤销与封禁）只有控制台一行。
+// 控制台与限流服务各自的操作名对应：只有这几种经限流服务，别的（出站的撤销与封禁）只有控制台一行。
 var limiterOperation = map[string]string{
 	"block.add":          "add_block",
 	"block.remove":       "remove_block",
 	"limits.upsert_rule": "upsert_rule",
 	"limits.remove_rule": "remove_rule",
+	"grant.set":          "set_grant",
+	"grant.remove":       "remove_grant",
 }
 
 // 限流服务的操作名换成控制台那一套（稳定的枚举名）。
@@ -78,6 +80,8 @@ var consoleOperation = map[string]string{
 	"remove_block": "block.remove",
 	"upsert_rule":  "limits.upsert_rule",
 	"remove_rule":  "limits.remove_rule",
+	"set_grant":    "grant.set",
+	"remove_grant": "grant.remove",
 }
 
 // 事件的结果。控制台审计的 result 是 ok、refused、failed；forbidden 是为「没有权限」留的：
@@ -96,7 +100,7 @@ type ChangeEvent struct {
 	Sub  string `json:"sub"`
 	Role string `json:"role,omitempty"`
 	Pool string `json:"pool,omitempty"`
-	// Operation 是稳定的名字：block.add、block.remove、limits.upsert_rule、limits.remove_rule、account.revoke、
+	// Operation 是稳定的名字：block.add、block.remove、limits.upsert_rule、limits.remove_rule、grant.set、grant.remove、account.revoke、
 	// account.restore、operation.ban、operation.unban；限流服务那边有、认不得的操作是 other。
 	Operation string `json:"operation"`
 	Target    string `json:"target,omitempty"`
@@ -258,7 +262,7 @@ func reliable(d draft, consoleTruncated bool, consoleHorizon time.Time) bool {
 // pairChanges 把控制台的行和限流服务的行对成事件。规则：
 //
 //  1. 控制台那行的 ref（封禁 id，或新的限额 version）等于限流服务那行的 after.id（加封禁）、before.id（解封）或 version（改规则、
-//     删规则）；操作对得上（block.add 对 add_block 等）；池相同；by 等于控制台的 sub；理由相同；时间相差不超过 PairWindow。
+//     删规则、改接口权限）；操作对得上（block.add 对 add_block 等）；池相同；by 等于控制台的 sub；理由相同；时间相差不超过 PairWindow。
 //  2. 一行能对上不止一行（或一行被不止一行对上）时，按时间最近的一对一对，剩下的各自成条。
 //  3. 第二轮，只给控制台记 failed 的行：下游没有给出能认的 ref（超时、或者「封禁生效了但没存盘」这样的 500，ref 是错误名），
 //     限流服务可能其实做了。不看 ref，只看操作、池、by、理由、时间，对第一轮剩下的限流服务的行，同样按最近一对一。
@@ -385,22 +389,30 @@ func idOf(v any) string {
 	return str(m, "id")
 }
 
-// limiterTarget 把限流服务那行里的对象写成控制台审计的 target 那样：封禁是 kind:value[@backend]，规则是规则的 id。
+// ScopeTarget 是审计里写「管谁、哪个应用」的样子：kind:value[@backend]。接口权限的默认没有 value，写成 default@backend。
+func ScopeTarget(kind, value, backend string) string {
+	target := kind
+	if value != "" {
+		target += ":" + value
+	}
+	if backend != "" {
+		target += "@" + backend
+	}
+	return target
+}
+
+// limiterTarget 把限流服务那行里的对象写成控制台审计的 target 那样：封禁和接口权限是 kind:value[@backend]，规则是规则的 id。
 func limiterTarget(row map[string]any) string {
 	switch str(row, "operation") {
-	case "add_block", "remove_block":
+	case "add_block", "remove_block", "set_grant", "remove_grant":
 		b, _ := row["after"].(map[string]any)
-		if str(row, "operation") == "remove_block" {
+		if b == nil {
 			b, _ = row["before"].(map[string]any)
 		}
-		target := str(b, "kind") + ":" + str(b, "value")
-		if backend := str(b, "backend"); backend != "" {
-			target += "@" + backend
-		}
-		if target == ":" {
+		if str(b, "kind") == "" {
 			return ""
 		}
-		return target
+		return ScopeTarget(str(b, "kind"), str(b, "value"), str(b, "backend"))
 	}
 	if id := idOf(row["after"]); id != "" {
 		return id

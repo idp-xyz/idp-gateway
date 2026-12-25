@@ -37,6 +37,8 @@
 //   fabricDown  正常，但 Fabric 的状态口读不到（502 downstream_unreachable）
 //   poolBodiesOff 正常，但池清单说这些池不记头与正文（record_bodies:false）：没有 req_id 的请求的详情答 pool_off
 //   revealAuditDown 正常，但「显示完整」写不成审计行（500 audit_not_written，没有正文）
+//   access      正常，请求是几个客户调在用的发布里的接口，有两种没有开通被拒的（fixtures.json 的 requests_access）
+//   grantsOff   正常，但限流服务没有打开接口权限（旧版本）：三个口都是 404 grants_not_configured
 //   many        每张表都有很多行（many.mjs）
 //   historyMismatch 正常，但看守报告万邦池在跑的快照与发布历史里最后生效的那一条的不一致
 //
@@ -44,7 +46,7 @@
 //   rollbackOff 池的看守没有打开回滚的开关（pooldetail.mjs）
 //   池回滚的几种结果见 rollback.mjs 开头（做成之后发布列表真的多一条 rollback）
 //   dup（封禁的值）           409 already_blocked
-//   stale-test                409 version_conflict（额度表）
+//   stale-test                409 version_conflict（额度表、接口权限）
 //   max_requests 为 1 的规则  422 invalid_rules
 //   not-persisted             已生效但没有写进文件：封禁是 502 downstream_error，下游是 500 block_in_effect_not_persisted；
 //                             停用账户、停用操作是 502 downstream_error，下游的 outcome 是 REVOKED_NOT_WRITTEN、BANNED_NOT_WRITTEN
@@ -285,7 +287,8 @@ async function api(req, res, url, scenario) {
     if (!reason || Buffer.byteLength(reason) > 512) return reply(400, { error: "bad_request", detail: "reason must be 1 to 512 bytes" });
     // 几个固定的触发：值叫 dup 的封禁已经存在；理由写成 stale-test 的额度表改动得到 409（别人刚改过）。
     if (route === "/v1/blocks" && b.value === "dup") return reply(409, { error: "already_blocked", block: shifted(fixtures.get["/v1/blocks"].blocks[0]) });
-    if ((route === "/v1/limits/upsert_rule" || route === "/v1/limits/remove_rule") && reason === "stale-test")
+    if (route.startsWith("/v1/grants/") && scenario.name === "grantsOff") return reply(404, { error: "grants_not_configured" });
+    if ((route === "/v1/limits/upsert_rule" || route === "/v1/limits/remove_rule" || route.startsWith("/v1/grants/")) && reason === "stale-test")
       return reply(409, { error: "version_conflict", current_version: "9f2c4e7a1b63" });
     if (route === "/v1/limits/upsert_rule" && b.rule && b.rule.max_requests === 1) return reply(422, { error: "invalid_rules", detail: "rule rejected by the stub: max_requests 1" });
     // 三种非常规的结局（理由写成触发词）。
@@ -436,13 +439,21 @@ async function api(req, res, url, scenario) {
       if (!pool) return reply(400, { error: "bad_request", detail: "pool is required" });
       if (!(pool in POOLS)) return reply(404, { error: "not_found", detail: `unknown pool ${JSON.stringify(pool)}` });
       if (scenario.name === "requestsDown") return reply(502, { error: "downstream_unreachable", detail: "dial tcp 10.0.0.7:9000: connect: connection refused" });
-      let rows = POOLS[pool] === "egress" ? shifted(fixtures.requests_egress) : data.requests;
+      let rows = POOLS[pool] === "egress" ? shifted(fixtures.requests_egress) : scenario.name === "access" ? shifted(fixtures.requests_access) : data.requests;
       // 两个出站池用同一批固定行；判定编号在真的日志里不会重复，所以第二个池的换一个
       if (pool === "sfintl") rows = JSON.parse(JSON.stringify(rows).replaceAll('"dec-', '"dec-5f'));
       if (empty) rows = [];
       if (quiet) rows = rows.slice(0, 1);
       const out = searchRequests(withReqIds(rows.map(derive), pool, fixtures.request_bodies), url.searchParams, scenario.name, pool);
       return reply(out.status, out.body);
+    }
+    case "/v1/grants": {
+      const wrong = needPool("ingress");
+      if (wrong) return wrong;
+      if (scenario.name === "limiterDown") return reply(502, { error: "downstream_unreachable" });
+      if (scenario.name === "grantsOff") return reply(404, { error: "grants_not_configured" });
+      if (empty || quiet) data.entries = [];
+      return reply(200, data);
     }
     case "/v1/blocks":
     case "/v1/limits": {

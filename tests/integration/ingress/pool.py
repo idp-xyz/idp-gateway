@@ -978,6 +978,8 @@ def prepare(control: str | None, binary: Path) -> bytes:
     set_limits(limits_document())
     # 封禁文件：没有封禁是一份写着空列表的文件，不是没有文件（install.sh layout 也这样建它）。
     put(WORK / 'limits/blocks.json', '{"entries":[]}\n', 0o600)
+    # 接口权限（ADR-0045）同样：没有限制是一份空的表。
+    put(WORK / 'limits/grants.json', '{"version":"0","entries":[]}\n', 0o600)
     put(WORK / 'pool/gateway.env', 'SESSION_KEY=' + os.urandom(32).hex() + '\n')
     build_bridge(control)
     original = compile_spec(binary)
@@ -2152,6 +2154,7 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     run_timeout_and_location_cases(results)
     run_caller_error_cases(results)
     run_block_cases(results)
+    run_grant_cases(results)
     run_stop_case(results)
     run_bridge_stop_case(results)
 
@@ -2995,6 +2998,43 @@ def serves_again(token: str, backend: str = 'bridged') -> str | None:
     return 'after forget, stop front and gateway, up -d' if wait_for(served, 40, 0.5) else None
 
 
+def run_grant_cases(results: Results) -> None:
+    """ADR-0045: which interfaces of a backend a caller may call, as far as the pool shows it."""
+    results.case('IN-71', 'interface permissions: a caller with an entry reaches only the route and method in it; a refused request is 403 '
+                          'ROUTE_NOT_ALLOWED, charges nothing and never reaches the application; the other callers are not touched')
+    sub, backend = 'grant-s', 'bridged'
+    token = limit_token(backend, sub, LIMIT_TENANT['caller'])
+    other = limit_token(backend, 'grant-other', LIMIT_TENANT['caller'])
+
+    def write(what: str, **more) -> dict:
+        version = (admin('GET', '/v1/ops/grants')['json'] or {}).get('version', '')
+        return admin('POST', f'/v1/ops/grants/{what}', {'kind': 'subject', 'value': sub, 'backend': backend, 'expected_version': version,
+                                                        'reason': 'suite: grants', 'by': 'ops-user-1', **more})
+
+    mark = limiter_mark()
+    first = call('GET', PATH[backend], other, backend=backend)
+    rows = decision_rows(limiter_since(mark, 1))
+    route = rows[0].get('route_id', '') if rows else ''
+    results.note('the route id of the request, as the limiter saw it', route)
+    results.check('without an entry the request is served, and the limiter knows its route id', first['status'] == 200 and bool(route))
+    closed = write('set', routes={route: ['POST']})
+    refused_answers = [exchange(backend, 'GET', PATH[backend], token) for _ in range(20)]
+    results.note('one refusal', reply_view(refused_answers[0][0]))
+    results.check('with an entry for another method of the same route: 20 requests are 403 ROUTE_NOT_ALLOWED, and the stand-in received none',
+                  closed['status'] == 200 and all(decision_ok(answer, 'ROUTE_NOT_ALLOWED') and seen == [] for answer, seen in refused_answers))
+    results.check('another caller of the same tenant is served meanwhile', call('GET', PATH[backend], other, backend=backend)['status'] == 200)
+    opened = write('set', routes={route: ['GET', 'POST']})
+    after = [answer['status'] for answer, _seen in run_burst(backend, token, 4)]
+    results.note('statuses right after it was opened', after)
+    results.check('opened: served from the next request, with the whole allowance (200 x3 then 429: the refused ones used none of it)',
+                  opened['status'] == 200 and after == [200, 200, 200, 429])
+    stale = admin('POST', '/v1/ops/grants/remove', {'kind': 'subject', 'value': sub, 'backend': backend, 'expected_version': '0', 'reason': 'x', 'by': 'x'})
+    removed = write('remove')
+    results.check('a write with an old version is 409; removing the entry is 200 and leaves the table empty',
+                  stale['status'] == 409 and removed['status'] == 200 and (admin('GET', '/v1/ops/grants')['json'] or {}).get('entries') == [])
+    results.check('the file is mode 0600', (WORK / 'limits/grants.json').stat().st_mode & 0o777 == 0o600)
+
+
 def run_block_cases(results: Results) -> None:
     """ADR-0031 decisions 5 and 6, as far as the pool shows them. Every subject and tenant is used by one case."""
     import concurrent.futures
@@ -3420,7 +3460,7 @@ class HostLimiter:
              '--tls-cert', str(self.pki / 'gateway-limiter.crt'), '--tls-key', str(self.pki / 'gateway-limiter.key'), '--client-ca', str(self.pki / 'ca.crt'),
              '--admin-client-ca', str(self.ops / 'ca.crt'),
              '--gateway-identity', 'spiffe://idp.test/egress/agentgateway', '--admin-identity', CONSOLE_ID,
-             '--limits', str(root / 'limiter/limits.json'), '--blocks', str(root / 'limiter/blocks.json'), '--changes-log', str(root / 'limiter/changes.jsonl')],
+             '--limits', str(root / 'limiter/limits.json'), '--blocks', str(root / 'limiter/blocks.json'), '--grants', str(root / 'limiter/grants.json'), '--changes-log', str(root / 'limiter/changes.jsonl')],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def call(self, method: str, path: str, payload=None) -> dict:
@@ -3478,10 +3518,11 @@ def run_layout_case(results: Results) -> None:
     first = install('layout', site_file)
     results.note('first layout', {'exit': first.returncode, 'stderr': first.stderr[-300:]})
     blocks_file = root / 'limiter/blocks.json'
-    results.check('layout of a fresh root: exit 0; the limits file is in $ROOT/limiter; an empty blocks.json (mode 0600) is made; '
+    results.check('layout of a fresh root: exit 0; the limits file is in $ROOT/limiter; empty blocks.json and grants.json (mode 0600) are made; '
                   'the pki has the limiter\'s certificate and the ops CA\'s public certificate, and no console certificate or key (the pool\'s CA signs none)',
                   first.returncode == 0 and live.read_bytes() == limits_file.read_bytes()
                   and blocks_file.read_text() == '{"entries":[]}\n' and blocks_file.stat().st_mode & 0o777 == 0o600
+                  and json.loads((root / 'limiter/grants.json').read_text()) == {'version': '0', 'entries': []} and (root / 'limiter/grants.json').stat().st_mode & 0o777 == 0o600
                   and not (root / 'pki/ops-console.crt').exists() and not (root / 'pki/ops-console.key').exists()
                   and (root / 'pki/gateway-limiter.crt').exists() and (root / 'pki/ops-ca.crt').read_bytes() == (ops_ca / 'ca.crt').read_bytes())
     env_text = (root / 'deploy/compose/.env').read_text()

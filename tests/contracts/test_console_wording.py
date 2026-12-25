@@ -54,7 +54,7 @@ class Wording(unittest.TestCase):
         reasons = found("internal/ingresslimit/application/service.go", r'^\s*Reason\w+\s*=\s*"([A-Z_]+)"')
         reasons += found("internal/ingresslimit/adapters/httpapi/handler.go", r'^\s*reason\w+\s*=\s*"([A-Z_]+)"')
         self.assert_covered("limiter_reason", reasons, "limiter reason codes")
-        self.assertGreaterEqual({c for c, _ in reasons}, {"WITHIN_LIMITS", "RATE_LIMITED", "UNAUTHENTICATED", "CALLER_BLOCKED"})
+        self.assertGreaterEqual({c for c, _ in reasons}, {"WITHIN_LIMITS", "RATE_LIMITED", "UNAUTHENTICATED", "CALLER_BLOCKED", "ROUTE_NOT_ALLOWED"})
 
     # ---- gateway-authz: what it writes into its audit log ----
     def test_authz_results_and_reasons(self):
@@ -79,9 +79,9 @@ class Wording(unittest.TestCase):
     # ---- the console's own audit: operations and results ----
     def test_console_audit_operations_and_results(self):
         writes = "internal/opsconsole/adapters/httpapi/writes.go"
-        operations = found(writes, r'"((?:block|limits|account|operation)\.[a-z_]+)"')
+        operations = found(writes, r'"((?:block|limits|grant|account|operation)\.[a-z_]+)"')
         self.assert_covered("console_operation", operations, "console audit operations")
-        self.assertEqual(len({c for c, _ in operations}), 8, "the console has eight write operations")
+        self.assertEqual(len({c for c, _ in operations}), 10, "the console has ten write operations")
         # the reading of a whole body is audited as an operation too (ADR-0033)
         self.assertIn(("request.body.reveal", "x"), [(c, "x") for c, _ in found("internal/opsconsole/application/bodies.go", r'OperationRevealBody\s*=\s*"([a-z.]+)"')])
         results = found("internal/opsconsole/application/service.go", r'record\.Result\s*=\s*"([a-z]+)"')

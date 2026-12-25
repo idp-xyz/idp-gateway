@@ -25,7 +25,7 @@
 # no-new-privileges，不是 root；挂进去的都只读。restart 是 "no"，与池里每个容器一样。
 #
 # 状态目录是整个加固里唯一放宽的一处（ADR-0031 决策 6 的代价）：挂进去的目录对它可写，根文件系统仍只读、别的挂载仍只读。
-# 里面放限额文件 limits.json、封禁文件 blocks.json（0600）、改动记录 changes.jsonl（0600）和它们的 .lock，写靠临时文件改名，
+# 里面放限额文件 limits.json、封禁文件 blocks.json（0600）、接口权限文件 grants.json（0600，ADR-0045）、改动记录 changes.jsonl（0600）和它们的 .lock，写靠临时文件改名，
 # 所以要的是目录可写，不是单个文件。限流服务只写这几个名字；目录属主是 RUN_USER（install.sh layout 做）。
 # 限额文件挂的是它所在的目录，不是文件本身：文件被换掉靠改名（写临时文件再 mv），它每次判定前 stat 一下，看到 inode 变了就重读；
 # 单独挂一个文件，容器里看到的永远是挂载那一刻的旧文件。新文件读不成就沿用上一份，并在日志里记一条错误。
@@ -48,6 +48,7 @@ services:
       - --admin-identity=${GATEWAY_LIMITER_ADMIN_IDENTITY:?see deploy/install/README.md, the ingress pool}
       - --limits=/limiter/state/limits.json
       - --blocks=/limiter/state/blocks.json
+      - --grants=/limiter/state/grants.json
       - --changes-log=/limiter/state/changes.jsonl
     volumes:
       - "${GATEWAY_LIMITER:?see deploy/install/README.md, the ingress pool}:/usr/local/bin/gateway-limiter:ro"

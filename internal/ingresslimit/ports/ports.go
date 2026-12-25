@@ -1,4 +1,4 @@
-// Package ports 是限流服务向外要的东西：此刻该用的那张限额表和封禁表，以及管理接口要的三样存储。
+// Package ports 是限流服务向外要的东西：此刻该用的限额表、封禁表和接口权限表，以及管理接口要的几样存储。
 package ports
 
 import (
@@ -18,6 +18,11 @@ type Limits interface {
 // 它自己决定什么时候重读磁盘，读不成沿用上一份。
 type Blocks interface {
 	Current() *domain.BlockTable
+}
+
+// Grants 给出此刻该用的接口权限表（ADR-0045）。和 Blocks 一样每个请求都问，读不成沿用上一份。
+type Grants interface {
+	Current() *domain.GrantTable
 }
 
 // 管理接口的存储会返回的错误。适配器用 errors.Is 认。
@@ -83,8 +88,30 @@ type BlockStore interface {
 	Remove(id string) (domain.Block, error)
 }
 
+// GrantsView 是此刻生效的整张接口权限表和它的来历。
+type GrantsView struct {
+	Version   string
+	ReadAt    time.Time
+	LoadError *LoadError
+	Entries   []domain.Grant
+}
+
+// GrantChange 是一次改接口权限的结果。Before 为 nil 是新加的，After 为 nil 是删掉的。
+type GrantChange struct {
+	PreviousVersion string
+	Version         string
+	Before, After   *domain.Grant
+}
+
+// GrantStore 是接口权限的存储。一次改动可能一些接口开、另一些关，所以和限额一样先写盘、再换内存：写不成就什么也没改。
+type GrantStore interface {
+	View() GrantsView
+	Set(grant domain.Grant, expectedVersion string) (GrantChange, error)
+	Remove(key domain.GrantKey, expectedVersion string) (GrantChange, error)
+}
+
 // ChangeRecord 是 changes.jsonl 的一行：做了什么、前后各是什么、谁做的、为什么。
-// Before 与 After 是 domain.Rule、domain.Block 或 nil。
+// Before 与 After 是 domain.Rule、domain.Block、domain.Grant 或 nil。
 type ChangeRecord struct {
 	Time      time.Time
 	Operation string
@@ -92,7 +119,7 @@ type ChangeRecord struct {
 	Reason    string
 	Before    any
 	After     any
-	// Version 是改限额之后的 version，封禁没有。
+	// Version 是改限额或接口权限之后的 version，封禁没有。
 	Version string
 	// Persisted 为 false 表示改动在内存里生效了，没有写成文件。
 	Persisted bool

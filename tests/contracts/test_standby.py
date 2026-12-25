@@ -71,6 +71,27 @@ class Import(Two):
         self.assertEqual((self.b / 'limiter/limits.json').stat().st_ino, inode)
         self.assertIn('什么也没碰', self.run_tool('import', self.b, stdin=self.sent()).stdout)
 
+    def test_interface_permissions_go_along_when_the_active_host_has_them(self):
+        """接口权限（ADR-0045）：主机有就带；主机的装机包旧、还没有这个文件，备机上的不动。"""
+        grants = lambda version, *who: json.dumps({'version': version, 'entries': [{'kind': 'tenant', 'value': w, 'backend': 'shop', 'routes': {}, 'reason': 'x', 'by': 'op', 'at': '2026-12-25T00:00:00Z'} for w in who]})  # noqa: E731
+        here = self.b / 'limiter/grants.json'
+        here.write_text(grants('0'))
+        os.chmod(here, 0o600)
+        self.assertEqual(self.run_tool('import', self.b, stdin=self.sent()).returncode, 0)
+        self.assertEqual(here.read_text(), grants('0'))
+        (self.a / 'limiter/grants.json').write_text(grants('1', 'acme'))
+        done = self.run_tool('import', self.b, stdin=self.sent())
+        self.assertIn('换了 limiter/grants.json', done.stdout, done.stderr)
+        self.assertEqual((here.read_text(), here.stat().st_mode & 0o777), (grants('1', 'acme'), 0o600))
+        self.assertEqual(json.loads((self.b / 'standby/grants.json.before').read_text())['version'], '0')
+        # 没有收过这个文件，可这台上的已经有人设过：不收
+        last = json.loads((self.b / 'standby/last.json').read_text())
+        del last['files']['limiter/grants.json']
+        (self.b / 'standby/last.json').write_text(json.dumps(last))
+        here.write_text(grants('2', 'set-after-takeover'))
+        (self.a / 'limiter/grants.json').write_text(grants('2', 'other'))
+        self.refuse(self.sent(), '已经接管')
+
     def refuse(self, stdin, why, *extra):
         before = {p: p.read_bytes() for p in self.b.rglob('*') if p.is_file()}
         done = self.run_tool('import', self.b, *extra, stdin=stdin)
@@ -108,7 +129,8 @@ class Import(Two):
         self.refuse('', '不是完整的一份')
         self.refuse(json.dumps({**doc, 'v': 2}), '不认识的格式')
         self.refuse(json.dumps({**doc, 'kind': 'egress'}), '主机导出的是 egress')
-        self.refuse(json.dumps({**doc, 'files': {**doc['files'], '../../etc/x': '{}'}}), '主机导出的是')
+        self.refuse(json.dumps({**doc, 'files': {**doc['files'], '../../etc/x': '{}'}}), '不是同一套')
+        self.refuse(json.dumps({**doc, 'files': {'limiter/limits.json': doc['files']['limiter/limits.json']}}), '不是同一套')
         self.refuse(json.dumps({**doc, 'files': {**doc['files'], 'limiter/blocks.json': '{}'}}), '没有 entries')
 
     def test_refuses_limits_this_limiter_would_not_start_with(self):
@@ -154,6 +176,18 @@ class Install(Two):
     def test_sfintl_does_not_start_on_a_standby(self):
         done = self.install('start', STANDBY='1', KIND='egress', CARRIER='sfintl', SF_CARRIER_URL='http://c.example/x', SF_EGRESS_HOST='c.example:80')
         self.assertEqual((done.returncode, '令牌' in done.stderr), (3, True))
+
+    def test_an_ingress_pool_does_not_start_before_layout_made_the_files_the_limiter_reads(self):
+        grants = self.b / 'limiter/grants.json'
+        grants.unlink(missing_ok=True)
+        with_docker_that_tells = dict(os.environ, PATH=f'{self.tmp}/bin:{os.environ["PATH"]}')
+        (self.tmp / 'bin').mkdir()
+        (self.tmp / 'bin/docker').write_text(f'#!/bin/sh\necho "$@" >> {self.tmp}/docker-calls\n')
+        (self.tmp / 'bin/docker').chmod(0o755)
+        self.install('standby-status')  # 写好 site.env
+        done = subprocess.run(['bash', INSTALL, str(self.tmp / 'site.env'), 'start'], capture_output=True, text=True, env=with_docker_that_tells)
+        self.assertEqual((done.returncode, 'limiter/grants.json' in done.stderr, 'layout' in done.stderr), (2, True, True), done.stderr)
+        self.assertFalse((self.tmp / 'docker-calls').exists())
 
     def test_the_units_pull_every_minute_and_name_this_site(self):
         out = self.tmp / 'units'

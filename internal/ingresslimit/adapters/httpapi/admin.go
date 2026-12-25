@@ -27,6 +27,9 @@ const (
 	PathAdminUpsertRule   = "/v1/ops/limits/upsert_rule"
 	PathAdminRemoveRule   = "/v1/ops/limits/remove_rule"
 	PathAdminChanges      = "/v1/ops/changes"
+	PathAdminGrants       = "/v1/ops/grants"
+	PathAdminSetGrant     = "/v1/ops/grants/set"
+	PathAdminRemoveGrant  = "/v1/ops/grants/remove"
 )
 
 // defaultChanges 是 GET /v1/ops/changes 不带 limit 时给多少行。
@@ -35,6 +38,8 @@ const defaultChanges = 50
 const (
 	reasonAdminUnauthenticated = "ADMIN_WORKLOAD_UNAUTHENTICATED"
 	maxAdminBodyBytes          = 64 << 10
+	// 一项接口权限要写出每个接口，比别的请求大：两千个接口约 200 KB
+	maxGrantBodyBytes = 512 << 10
 )
 
 // Admin 是管理接口。调用方是谁只看 TLS 握手里已验证的客户端证书：只认 identity 这一个（控制台的证书），
@@ -95,6 +100,16 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.readChanges(w, r)
+	case PathAdminGrants:
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, http.MethodGet)
+			return
+		}
+		a.readGrants(w)
+	case PathAdminSetGrant:
+		a.postUpTo(w, r, a.setGrant, caller, maxGrantBodyBytes)
+	case PathAdminRemoveGrant:
+		a.post(w, r, a.removeGrant, caller)
 	case PathAdminUpsertRule:
 		a.post(w, r, a.upsertRule, caller)
 	case PathAdminRemoveRule:
@@ -110,6 +125,10 @@ func methodNotAllowed(w http.ResponseWriter, allow string) {
 }
 
 func (a *Admin) post(w http.ResponseWriter, r *http.Request, handler func(http.ResponseWriter, []byte, string), caller string) {
+	a.postUpTo(w, r, handler, caller, maxAdminBodyBytes)
+}
+
+func (a *Admin) postUpTo(w http.ResponseWriter, r *http.Request, handler func(http.ResponseWriter, []byte, string), caller string, limit int64) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, http.MethodPost)
 		return
@@ -118,7 +137,7 @@ func (a *Admin) post(w http.ResponseWriter, r *http.Request, handler func(http.R
 		writeJSON(w, http.StatusUnsupportedMediaType, adminError{Error: "content_type_must_be_json"})
 		return
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAdminBodyBytes))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, adminError{Error: "invalid_request", Detail: "body is unreadable or too large"})
 		return
@@ -324,6 +343,9 @@ func errorStatus(err error) (int, any) {
 		return http.StatusConflict, map[string]any{"error": "version_conflict", "current_version": conflict.Current}
 	case errors.Is(err, application.ErrBadRequest):
 		return http.StatusBadRequest, adminError{Error: "invalid_request", Detail: err.Error()}
+	case errors.Is(err, application.ErrNoGrants):
+		// 控制台靠这个名字分得清「没有配」和「老版本没有这个地址」（not_found）；两种在页面上是同一句话。
+		return http.StatusNotFound, adminError{Error: "grants_not_configured"}
 	case errors.Is(err, ports.ErrInvalid):
 		return http.StatusUnprocessableEntity, adminError{Error: "invalid_rules", Detail: err.Error()}
 	case errors.Is(err, ports.ErrNotFound):

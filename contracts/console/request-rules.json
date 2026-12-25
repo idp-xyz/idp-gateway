@@ -76,6 +76,22 @@
    "forwarded": "no"
   },
   {
+   "name": "interface not opened to the caller",
+   "gateway": {
+    "source": "agentgateway",
+    "status": 403
+   },
+   "decisions": [
+    {
+     "source": "gateway-limiter",
+     "result": "DENY",
+     "reason": "ROUTE_NOT_ALLOWED"
+    }
+   ],
+   "class": "blocked",
+   "forwarded": "no"
+  },
+  {
    "name": "egress denied",
    "gateway": {
     "source": "agentgateway",

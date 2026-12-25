@@ -77,8 +77,8 @@ type errorBody struct {
 	Error string `json:"error"`
 }
 
-// limit 是 ExtAuthZ 交换：2xx 表示放行，其余都表示不转发。网关用原请求的方法调它，
-// 所以这里与 gateway-authz 一样不看方法，也不读正文。
+// limit 是 ExtAuthZ 交换：2xx 表示放行，其余都表示不转发。网关用原请求的方法调它（1.7.0 上对七种方法都量过，ADR-0045），
+// 所以哪种方法都答；方法只用来查接口权限。正文不读。
 func (h *Handler) limit(w http.ResponseWriter, r *http.Request) {
 	caller := workloadtls.PeerIdentity(r.TLS)
 	if caller == "" || caller != h.gateway {
@@ -90,6 +90,7 @@ func (h *Handler) limit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req, unique := trustedContext(r.Header)
+	req.Method = r.Method
 	var out application.Outcome
 	if unique {
 		out = h.service.Decide(req)
@@ -119,6 +120,9 @@ func (h *Handler) limit(w http.ResponseWriter, r *http.Request) {
 	}
 	if out.BlockID != "" {
 		attrs = append(attrs, slog.String("block_id", out.BlockID))
+	}
+	if out.GrantKind != "" {
+		attrs = append(attrs, slog.String("grant", out.GrantKind))
 	}
 	attrs = append(attrs, slog.String("backend", logged.Backend), slog.String("route_id", logged.Route),
 		slog.String("subject", logged.Subject), slog.String("tenant", logged.Tenant))

@@ -57,12 +57,14 @@ type Match struct {
 	Tenant  string
 }
 
-// Request 是一次请求里参与限流的四个值。Tenant 为空表示令牌里没有租户。
+// Request 是一次请求里参与限流的四个值，加上请求的方法。Tenant 为空表示令牌里没有租户。
+// Method 只有接口权限（grants.go）看：它是调用方原请求的方法，网关照原样用它来问，不是哪个头里写的。
 type Request struct {
 	Backend string
 	Subject string
 	Tenant  string
 	Route   string
+	Method  string
 }
 
 // ValidateRequest 检查网关交来的四个值。主体、后端、路由 id 必须在，且形状对；租户可以没有。

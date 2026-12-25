@@ -3,15 +3,15 @@ import { expect, test } from "@playwright/test";
 import type { RequestRow } from "../src/api";
 import { diagnose } from "../src/pages/tasks/diagnose";
 
-type Over = { status?: number; reason?: string; forwarded?: RequestRow["forwarded"]; method?: string; backend?: string; refused_by?: string };
+type Over = { status?: number; reason?: string; forwarded?: RequestRow["forwarded"]; method?: string; backend?: string; refused_by?: string; route?: string; path?: string };
 let n = 0;
 const row = (cls: string, over: Over = {}): RequestRow =>
   ({
     at: new Date(Date.UTC(2026, 11, 9, 8, 0, 0) - n++ * 1000).toISOString(),
     class: cls,
     forwarded: over.forwarded ?? "no",
-    gateway: { status: over.status, method: over.method ?? "GET", path: "/orders/v1/orders", backend: over.backend ?? "orders" },
-    decisions: over.reason ? [{ event: "ingress limit", result: "DENY", status: over.status, reason: over.reason, refused_by: over.refused_by }] : [],
+    gateway: { status: over.status, method: over.method ?? "GET", path: over.path ?? "/orders/v1/orders", backend: over.backend ?? "orders" },
+    decisions: over.reason ? [{ event: "ingress limit", result: "DENY", status: over.status, reason: over.reason, refused_by: over.refused_by, route: over.route }] : [],
   }) as unknown as RequestRow;
 const causes = (rows: RequestRow[]) => diagnose(rows).findings.map((f) => [f.cause, f.rows.length]);
 
@@ -40,6 +40,14 @@ test("each way of failing is its own cause, the block first, then by how often",
   expect(got.slice(0, 3)).toEqual([["blocked", 1], ["backend", 3], ["limited", 2]]);
   expect(got.slice(3).map(([c]) => c).sort()).toEqual(["app_refused", "gateway", "not_found", "refused", "token", "unknown"]);
   expect(diagnose(rows)).toMatchObject({ total: 12, failed: 12, lastFailed: true });
+});
+
+test("an interface that is not opened to the caller is one finding each, and the reply names it", () => {
+  const no = (method: string, route: string, path: string) => row("blocked", { status: 403, reason: "ROUTE_NOT_ALLOWED", method, route, path });
+  const d = diagnose([no("GET", "r1", "/orders/v1/orders/1"), no("POST", "r2", "/orders/v1/orders"), no("GET", "r1", "/orders/v1/orders/2"), no("DELETE", "r1", "/orders/v1/orders/2")]);
+  expect(d.findings.map((f) => [f.cause, f.key, f.rows.length])).toEqual([["not_allowed", "not_allowed r1 GET", 2], ["not_allowed", "not_allowed r2 POST", 1], ["not_allowed", "not_allowed r1 DELETE", 1]]);
+  expect(d.findings[1].title).toBe("POST /orders/v1/orders 没有对它开通（403）");
+  expect(d.findings[1].reply).toContain("POST /orders/v1/orders 没有对你们开通");
 });
 
 test("a 404 from the application is not an unpublished address", () => {

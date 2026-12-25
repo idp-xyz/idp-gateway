@@ -239,6 +239,7 @@ func (h *harness) run(ctx context.Context) (err error) {
 		{"id":"default-per-subject","key_dimensions":["subject"],"max_requests":600,"window_seconds":60,"burst":100},
 		{"id":"per-backend-orders","key_dimensions":["backend"],"max_requests":5,"window_seconds":1,"burst":5,"match":{"backend":"orders"}}]}`), 0o644)
 	h.write("limiter/blocks.json", []byte(`{"entries":[]}`), 0o600)
+	h.write("limiter/grants.json", []byte(`{"version":"0","entries":[]}`), 0o600)
 	h.write("limiter/changes.jsonl", nil, 0o600)
 	pki := filepath.Join(h.root, "pki", "ingress")
 	h.limiter, err = startProc("limiter", filepath.Join(h.root, "limiter.log"), forward("ingress.gateway-limiter"), h.bins["gateway-limiter"],
@@ -246,7 +247,7 @@ func (h *harness) run(ctx context.Context) (err error) {
 		"--tls-cert", filepath.Join(pki, "gateway-limiter.crt"), "--tls-key", filepath.Join(pki, "gateway-limiter.key"), "--client-ca", filepath.Join(pki, "ca.crt"),
 		"--admin-client-ca", filepath.Join(pki, "ops-ca.crt"), "--gateway-identity", "spiffe://idp.xyz/gateway", "--admin-identity", "spiffe://idp.xyz/ops-console",
 		"--limits", filepath.Join(h.root, "limiter", "limits.json"), "--blocks", filepath.Join(h.root, "limiter", "blocks.json"),
-		"--changes-log", filepath.Join(h.root, "limiter", "changes.jsonl"))
+		"--grants", filepath.Join(h.root, "limiter", "grants.json"), "--changes-log", filepath.Join(h.root, "limiter", "changes.jsonl"))
 	if err != nil {
 		return err
 	}
@@ -470,7 +471,7 @@ func (h *harness) control() http.Handler {
 		reply(w, 200, map[string]any{"log_root": h.logRoot, "public": h.public, "environment_label": envLabel, "operator_sub": operatorSub, "viewer_sub": viewerSub,
 			"tokens": h.tokens, "keeper_states": states, "keeper_state_names": keeperStates, "root": h.root})
 	})
-	files := map[string]string{"limits": "limiter/limits.json", "blocks": "limiter/blocks.json", "changes": "limiter/changes.jsonl",
+	files := map[string]string{"limits": "limiter/limits.json", "blocks": "limiter/blocks.json", "grants": "limiter/grants.json", "changes": "limiter/changes.jsonl",
 		"console-audit": "console-audit.jsonl", "revocations": "authz/revocations.json", "authz-audit": "authz/audit.jsonl", "roles": "roles.json",
 		"console-log": "console.log", "limiter-log": "limiter.log", "authz-log": "authz.log", "logd-log": "logd.log"}
 	mux.HandleFunc("/file", func(w http.ResponseWriter, r *http.Request) {

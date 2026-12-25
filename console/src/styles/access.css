@@ -1,0 +1,78 @@
+/* 接口权限（docs/adr/ADR-0045.md）：左边是谁，右边勾接口。 */
+.access-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); align-items: start; }
+
+/* 谁：一人一行，名字和开了几个在同一行上，选中的有底色和左边的一条 */
+.access-people { list-style: none; margin: 0; padding: 0 0 var(--s-2); max-height: 18rem; overflow-y: auto; scrollbar-width: thin; }
+.access-pick {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; justify-items: start; align-items: baseline; gap: 0 var(--s-3); width: 100%; min-height: 2.75rem; padding: var(--s-2) 1.125rem;
+  border: 0; border-top: 1px solid var(--c-line-soft); border-radius: 0; background: transparent; text-align: left; white-space: normal;
+}
+.access-pick:hover:not(:disabled) { background: var(--c-neutral-bg); }
+.access-pick[aria-current] { background: var(--c-selected); box-shadow: inset 3px 0 0 var(--c-accent); }
+.access-pick[aria-current] .access-name { font-weight: 600; }
+.access-pick:focus-visible { outline-offset: -3px; }
+.access-name { overflow-wrap: anywhere; }
+.access-n { justify-self: end; font-variant-numeric: tabular-nums; color: var(--c-text-2); white-space: nowrap; }
+.access-pick .badge { justify-self: end; }
+
+.access-main { overflow: clip; }
+.access-main .panel-title { padding: 0; }
+.access-quick { gap: var(--s-2); }
+.access-quick select { width: auto; max-width: min(100%, 12rem); min-height: var(--target-min); padding: 0 0.375rem; font-size: var(--fs-sm); }
+
+#access-h { scroll-margin-top: 5rem; }
+
+/* 一组一行：组名、读、写挨在一起，剩下的宽度写这一组里有哪些 */
+table.access { table-layout: fixed; }
+table.access th:first-child { width: 15rem; }
+table.access :is(th, td):first-child { padding-left: 1.125rem; }
+table.access th:nth-child(2), table.access th:nth-child(3) { width: 5.75rem; }
+table.access th.access-used { width: 9.5rem; }
+table.access td.access-peek { overflow: hidden; text-overflow: ellipsis; color: var(--c-text-2); font-size: var(--fs-xs); }
+.access-peek-sub { display: none; font-size: var(--fs-xs); color: var(--c-text-2); overflow-wrap: anywhere; white-space: normal; }
+table.access tr.is-focus td { background: var(--c-selected); }
+table.access td { vertical-align: middle; }
+table.access tbody { border-bottom: 1px solid var(--c-line-soft); }
+table.access tbody tr td { border-bottom: 0; }
+table.access td:first-child { overflow: hidden; text-overflow: ellipsis; }
+.access-group { min-height: var(--target-min); margin-left: calc(-1 * var(--s-1)); padding: 0 var(--s-1); border-color: transparent; background: transparent; font-weight: 600; max-width: 100%; }
+span.access-group { display: inline-flex; align-items: center; padding-left: 1.25rem; }
+button.access-group::before { content: ""; flex: none; width: 0.4375rem; height: 0.4375rem; margin: 0 0.375rem 0 0.1875rem; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); }
+.access-group[aria-expanded="true"]::before { transform: rotate(45deg); }
+table.access tbody tr.access-open td, table.access tbody tr.access-open:hover td { padding: 0 1.125rem var(--s-3) 2.25rem; background: var(--c-panel); white-space: normal; }
+
+/* 展开之后：宽就多排几列，不往下堆 */
+.access-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 25rem), 1fr)); gap: 0 var(--s-5); }
+.access-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s-2); min-width: 0; min-height: 1.75rem; border-radius: var(--r-sm); font-size: var(--fs-sm); }
+.access-list .check { flex: 0 1 auto; min-width: 0; }
+.access-method { flex: none; min-width: 3.5rem; color: var(--c-text-2); }
+.access-path { min-width: 0; overflow-wrap: anywhere; }
+.access-list > li.is-focus { background: var(--c-selected); outline: 2px solid var(--c-accent); outline-offset: 2px; }
+
+/* 开了几个、存不存：停在屏幕下沿，勾到哪里都看得见 */
+.access-save { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-4); padding: var(--s-3) 1.125rem; border-top: 1px solid var(--c-line); background: var(--c-panel); }
+@media (min-height: 40rem) { .access-save { position: sticky; bottom: 0; z-index: 2; } .access-list > li { scroll-margin-bottom: 5rem; } }
+
+/* 确认框里列多了少了哪些 */
+.access-diff h3 { margin-bottom: var(--s-1); }
+.access-diff ul { list-style: none; padding: 0; max-height: 14rem; overflow-y: auto; font-size: var(--fs-sm); }
+.access-diff li { overflow-wrap: anywhere; }
+
+@media (min-width: 70rem) {
+  .access-cols { grid-template-columns: clamp(16rem, 20vw, 22rem) minmax(0, 1fr); }
+  .access-who { position: sticky; top: 4.25rem; }
+  .access-people { max-height: calc(100vh - 11rem); }
+}
+@media (max-width: 80rem) {
+  table.access :is(th, td).access-peek { display: none; }
+  table.access th:first-child { width: auto; }
+  .access-peek-sub:not(:empty) { display: block; padding-left: 1rem; }
+}
+@media (max-width: 40rem) {
+  table.access :is(th, td).access-used { display: none; }
+  table.access th:nth-child(2), table.access th:nth-child(3) { width: 5.25rem; }
+  table.access :is(th, td):first-child { padding-left: var(--s-3); }
+  table.access tbody tr.access-open td { padding-left: var(--s-3); padding-right: var(--s-3); }
+}
+/* 调用方详情里「能调的接口」：一个应用一行 */
+.reach-line { display: block; }

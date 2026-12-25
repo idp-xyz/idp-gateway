@@ -15,6 +15,8 @@ WRITES = {
     "/v1/blocks/remove": "BlockRemove",
     "/v1/limits/upsert_rule": "UpsertRule",
     "/v1/limits/remove_rule": "RemoveRule",
+    "/v1/grants/set": "GrantSet",
+    "/v1/grants/remove": "GrantRemove",
     "/v1/revocations": "RevocationChange",
     "/v1/operation-bans": "OperationBanChange",
     "/v1/pools/rollback": "PoolRollback",
@@ -35,6 +37,9 @@ class ConsoleOpenAPI(unittest.TestCase):
                 "/v1/stats",
                 "/v1/blocks",
                 "/v1/blocks/remove",
+                "/v1/grants",
+                "/v1/grants/set",
+                "/v1/grants/remove",
                 "/v1/limits",
                 "/v1/limits/upsert_rule",
                 "/v1/limits/remove_rule",
@@ -99,6 +104,25 @@ class ConsoleOpenAPI(unittest.TestCase):
         for path in ("/v1/limits/upsert_rule", "/v1/limits/remove_rule"):
             self.assertIn("409", DOC["paths"][path]["post"]["responses"])
             self.assertIn("422", DOC["paths"][path]["post"]["responses"])
+
+    def test_interface_permissions_are_what_the_limiter_writes_and_takes(self):
+        import re
+
+        root = Path(__file__).resolve().parents[2]
+        schemas = DOC["components"]["schemas"]
+        wire = (root / "internal/ingresslimit/adapters/wire/grants.go").read_text(encoding="utf-8")
+        start = wire.index("type Grant struct")
+        tags = re.findall(r'`json:"([a-z_]+)[,"]', wire[start: wire.index("\n}\n", start)])
+        self.assertEqual(set(schemas["Grant"]["properties"]), set(tags))
+        self.assertEqual(set(schemas["Grant"]["required"]), set(tags))
+        kinds = re.findall(r'Grant(?:Subject|Tenant|Default)\s*=\s*"([a-z]+)"', (root / "internal/ingresslimit/domain/grants.go").read_text(encoding="utf-8"))
+        for name in ("Grant", "GrantSet", "GrantRemove"):
+            self.assertEqual(schemas[name]["properties"]["kind"]["enum"], kinds, name)
+        for path in ("/v1/grants/set", "/v1/grants/remove"):
+            for status in ("404", "409", "422"):
+                self.assertIn(status, DOC["paths"][path]["post"]["responses"], path)
+        limit = int(re.search(r"MaxGrantRoutes\s*=\s*(\d+)", (root / "internal/ingresslimit/domain/grants.go").read_text(encoding="utf-8")).group(1))
+        self.assertEqual(schemas["GrantRoutes"]["maxProperties"], limit)
 
     def test_request_lookup_is_bounded(self):
         params = {p["name"]: p for p in DOC["paths"]["/v1/requests"]["get"]["parameters"]}

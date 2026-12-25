@@ -19,6 +19,7 @@ services:
       - --admin-identity=${GATEWAY_LIMITER_ADMIN_IDENTITY:?see deploy/install/README.md, the ingress pool}
       - --limits=/limiter/state/limits.json
       - --blocks=/limiter/state/blocks.json
+      - --grants=/limiter/state/grants.json
       - --changes-log=/limiter/state/changes.jsonl
       - --admin-client-ca=/limiter/ops-ca.crt
     volumes:

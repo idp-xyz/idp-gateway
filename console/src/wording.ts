@@ -344,6 +344,11 @@ function parseBlockTarget(target?: string): { kind: string; value: string; backe
 }
 
 type Row = Record<string, unknown> | undefined | null;
+// 接口权限的记录里不写整张表，只写开了几个、多了哪些、少了哪些；接口按「接口加方法」数
+// 名字以字母、数字收尾时，后面接汉字要空一格
+export const spaced = (name: string): string => (/[\x21-\x7e]$/.test(name) ? `${name} ` : name);
+const grantCount = (row: Record<string, unknown>) => `开 ${num(row.routes) ?? "?"} 个接口`;
+const countRoutes = (routes: unknown) => (routes && typeof routes === "object" ? Object.values(routes).reduce((n: number, m) => n + (Array.isArray(m) ? m.length : 0), 0) : 0);
 const asRow = (v: unknown): Row => (v && typeof v === "object" ? (v as Record<string, unknown>) : null);
 
 // 「24 小时后自动解封」：到期减封禁时间正好是 1 小时、24 小时、7 天就这样写，别的写到期的时刻。
@@ -381,6 +386,11 @@ export function eventObject(ev: ChangeEvent): EventObject | null {
       const t = parseBlockTarget(ev.target);
       const kind = str(row?.kind) ?? t?.kind;
       return kind === "subject" || kind === "tenant" ? of(kind === "subject" ? "caller" : "tenant", str(row?.value) ?? t?.value) : null;
+    }
+    case "grant.set":
+    case "grant.remove": {
+      const t = parseBlockTarget(ev.target);
+      return t ? of(t.kind === "subject" ? "caller" : "tenant", t.value) : null;
     }
     case "limits.upsert_rule":
     case "limits.remove_rule":
@@ -425,6 +435,26 @@ export function describeEvent(ev: ChangeEvent, nameOf: (id: string) => string = 
     case "block.remove": {
       const value = str(before?.value);
       what = value ? `${want("解封了", "想解封")}${KIND_WORD[str(before?.kind) ?? ""] ?? "对象"} ${before?.kind === "subject" ? nameOf(value) : value}` : `${want("解除了", "想解除")}一条封禁（${target}）`;
+      break;
+    }
+    case "grant.set":
+    case "grant.remove": {
+      // target 是「subject:值@应用」「tenant:值@应用」「default@应用」
+      const t = parseBlockTarget(target);
+      const app = str((after ?? before)?.backend) ?? t?.backend ?? target.split("@").pop() ?? "";
+      const whose = t ? spaced(`${KIND_WORD[t.kind]} ${t.kind === "subject" ? nameOf(t.value) : t.value}`) : "没有单独设的客户";
+      if (ev.operation === "grant.remove") {
+        what = t ? `${want("去掉了", "想去掉")}${whose}在 ${app} 单独设的接口权限` : `${want("去掉了", "想去掉")} ${app} 对${whose}的接口限制`;
+        if (before) removed = grantCount(before);
+        break;
+      }
+      what = `${want("改了", "想改")}${whose}在 ${app} 能调的接口`;
+      if (after) {
+        const plus = countRoutes(after.added);
+        const minus = countRoutes(after.removed);
+        // 头一次设：从没有限制（或者跟着别的那一项）变成只开这几个
+        diff = { before: before ? grantCount(before) : "（没有这一项）", after: `${grantCount(after)}${before ? `，${[plus ? `多 ${plus} 个` : "", minus ? `少 ${minus} 个` : ""].filter(Boolean).join("、") || "没有多也没有少"}` : ""}` };
+      }
       break;
     }
     case "limits.upsert_rule": {
@@ -495,11 +525,12 @@ function resultNote(ev: ChangeEvent): EventText["note"] {
   }
 }
 
-// 修改记录的种类筛选：封禁、额度、出站停用、池回滚、接入客户、看正文（展开整份正文，读不是改动，但要留痕）。other 只出现在「全部」里。
+// 修改记录的种类筛选：封禁、额度、接口权限、出站停用、池回滚、接入客户、看正文（展开整份正文，读不是改动，但要留痕）。other 只出现在「全部」里。
 // 筛选的选项与地址里认的种类都从 CHANGE_KINDS 来（页面不再另写一份）。
 export const CHANGE_KINDS = [
   { id: "block", label: "封禁" },
   { id: "limit", label: "额度" },
+  { id: "grant", label: "接口权限" },
   { id: "egress", label: "出站停用" },
   { id: "rollback", label: "池回滚" },
   { id: "client", label: "接入客户" },
@@ -509,6 +540,7 @@ export type ChangeKind = (typeof CHANGE_KINDS)[number]["id"];
 export function changeKind(op: string): ChangeKind | "other" {
   if (op.startsWith("block.")) return "block";
   if (op.startsWith("limits.")) return "limit";
+  if (op.startsWith("grant.")) return "grant";
   if (op.startsWith("account.") || op.startsWith("operation.")) return "egress";
   if (op === "pool.rollback") return "rollback";
   if (op === "client.create") return "client";

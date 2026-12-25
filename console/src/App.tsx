@@ -16,6 +16,7 @@ import { Requests } from "./pages/Requests";
 import { Callers } from "./pages/Callers";
 import { Routes } from "./pages/Routes";
 import { Onboard } from "./pages/Onboard";
+import { Access } from "./pages/Access";
 import { Limits } from "./pages/Limits";
 import { RuleForm } from "./pages/RuleForm";
 import { Pool } from "./pages/Pool";
@@ -158,6 +159,7 @@ export function App() {
         {route.page === "callers" ? <Callers key={"callers" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "routes" ? <Routes key={"routes" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "onboard" ? <Onboard key={"onboard" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
+        {route.page === "access" ? <Access key={"access" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "limits" ? <Limits key={"limits" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "rule" ? <RuleForm key={"rule" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}
         {route.page === "pool" ? <Pool key={"pool" + attempt + route.rev} ctx={ctx} params={route.params} /> : null}

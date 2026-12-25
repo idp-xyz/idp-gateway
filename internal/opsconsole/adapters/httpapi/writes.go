@@ -49,10 +49,7 @@ func (h *handler) addBlock(w http.ResponseWriter, r *http.Request, p application
 		h.fail(w, err)
 		return
 	}
-	target := body.Kind + ":" + body.Value
-	if body.Backend != "" {
-		target += "@" + body.Backend
-	}
+	target := application.ScopeTarget(body.Kind, body.Value, body.Backend)
 	payload, _ := json.Marshal(map[string]string{"kind": body.Kind, "value": body.Value, "backend": body.Backend,
 		"expires_at": body.ExpiresAt, "reason": body.Reason, "by": p.Sub})
 	h.mutate(w, r, p, application.Change{Operation: "block.add", Pool: pool.Name, Target: target, Reason: body.Reason},
@@ -131,6 +128,68 @@ func (h *handler) removeRule(w http.ResponseWriter, r *http.Request, p applicati
 		func(ctx context.Context) (ports.Reply, error) {
 			return h.Service.Limiter.Call(ctx, pool.Name, http.MethodPost, limiterRemoveRule, payload)
 		})
+}
+
+// maxGrantBytes：一项接口权限要写出每个接口，比别的写请求大；和限流服务收的一样多。
+const maxGrantBytes = 512 << 10
+
+// 接口权限（ADR-0045）：routes 原样交给限流服务，形状由它验。
+func (h *handler) setGrant(w http.ResponseWriter, r *http.Request, p application.Principal) {
+	var body struct {
+		Pool            string          `json:"pool"`
+		Kind            string          `json:"kind"`
+		Value           string          `json:"value"`
+		Backend         string          `json:"backend"`
+		Routes          json.RawMessage `json:"routes"`
+		ExpectedVersion string          `json:"expected_version"`
+		Reason          string          `json:"reason"`
+	}
+	if !decodeBodyUpTo(w, r, &body, maxGrantBytes) || len(body.Routes) == 0 || !grantScope(body.Kind, body.Value, body.Backend) {
+		writeError(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	pool, err := h.Service.IngressPool(body.Pool)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{"kind": body.Kind, "value": body.Value, "backend": body.Backend, "routes": body.Routes,
+		"expected_version": body.ExpectedVersion, "reason": body.Reason, "by": p.Sub})
+	h.mutate(w, r, p, application.Change{Operation: "grant.set", Pool: pool.Name, Target: application.ScopeTarget(body.Kind, body.Value, body.Backend), Reason: body.Reason},
+		func(ctx context.Context) (ports.Reply, error) {
+			return h.Service.Limiter.Call(ctx, pool.Name, http.MethodPost, limiterSetGrant, payload)
+		})
+}
+
+func (h *handler) removeGrant(w http.ResponseWriter, r *http.Request, p application.Principal) {
+	var body struct {
+		Pool            string `json:"pool"`
+		Kind            string `json:"kind"`
+		Value           string `json:"value"`
+		Backend         string `json:"backend"`
+		ExpectedVersion string `json:"expected_version"`
+		Reason          string `json:"reason"`
+	}
+	if !decodeBody(w, r, &body) || !grantScope(body.Kind, body.Value, body.Backend) {
+		writeError(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	pool, err := h.Service.IngressPool(body.Pool)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	payload, _ := json.Marshal(map[string]string{"kind": body.Kind, "value": body.Value, "backend": body.Backend,
+		"expected_version": body.ExpectedVersion, "reason": body.Reason, "by": p.Sub})
+	h.mutate(w, r, p, application.Change{Operation: "grant.remove", Pool: pool.Name, Target: application.ScopeTarget(body.Kind, body.Value, body.Backend), Reason: body.Reason},
+		func(ctx context.Context) (ports.Reply, error) {
+			return h.Service.Limiter.Call(ctx, pool.Name, http.MethodPost, limiterRmGrant, payload)
+		})
+}
+
+// grantScope：三样会写进审计的一行，先看长短和换行；对不对由限流服务说。
+func grantScope(kind, value, backend string) bool {
+	return shortID(kind) && shortID(backend) && (value == "" || shortID(value))
 }
 
 func (h *handler) revoke(w http.ResponseWriter, r *http.Request, p application.Principal) {

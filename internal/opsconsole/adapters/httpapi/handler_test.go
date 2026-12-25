@@ -230,6 +230,8 @@ var writes = []struct{ name, path, body string }{
 	{"revoke", "/v1/revocations", `{"pool":"wan","account_id":"acct","revoked":true,"reason":"leak"}`},
 	{"restore", "/v1/revocations", `{"pool":"wan","account_id":"acct","revoked":false,"reason":"fixed"}`},
 	{"ban", "/v1/operation-bans", `{"pool":"wan","operation_id":"op","banned":true,"reason":"incident"}`},
+	{"set grant", "/v1/grants/set", `{"pool":"ingress","kind":"tenant","value":"acme","backend":"shop","routes":{"shop-items":["GET"]},"expected_version":"3","reason":"read only"}`},
+	{"remove grant", "/v1/grants/remove", `{"pool":"ingress","kind":"default","backend":"shop","expected_version":"3","reason":"open again"}`},
 	{"unban", "/v1/operation-bans", `{"pool":"wan","operation_id":"op","banned":false,"reason":"over"}`},
 }
 
@@ -815,6 +817,69 @@ func TestChangesNewestFirstAndBounded(t *testing.T) {
 	f.do(req{path: "/v1/changes?source=console", token: f.token("viewer")})
 	if f.limiter.count() != before {
 		t.Fatal("source=console asked the limiter")
+	}
+}
+
+// 接口权限（ADR-0045）：路由原样传给限流服务，by 是令牌里的 sub，审计写明是谁、哪个应用。
+func TestGrantWritesPassTheRoutesAndAreAudited(t *testing.T) {
+	f := newFixture(t, nil)
+	f.limiter.reply = func(method, path string) (ports.Reply, error) {
+		if path == "/v1/ops/grants/set" {
+			return ports.Reply{Status: 200, Body: []byte(`{"version":"4","previous_version":"3","before":null,"after":{"kind":"tenant"}}`)}, nil
+		}
+		return ports.Reply{Status: 409, Body: []byte(`{"error":"version_conflict","current_version":"4"}`)}, nil
+	}
+	post := func(path, body string) *httptest.ResponseRecorder {
+		return f.do(req{method: "POST", path: path, body: body, token: f.token("owner"), origin: str(origin)})
+	}
+	for _, w := range writes {
+		if strings.HasPrefix(w.path, "/v1/grants") {
+			if got, want := post(w.path, w.body).Code, map[string]int{"/v1/grants/set": 200, "/v1/grants/remove": 409}[w.path]; got != want {
+				t.Fatalf("%s: %d", w.name, got)
+			}
+		}
+	}
+	var sent struct {
+		Kind, Value, Backend, Reason, By string
+		Routes                           map[string][]string
+		ExpectedVersion                  string `json:"expected_version"`
+	}
+	if err := json.Unmarshal([]byte(f.limiter.bodies[0]), &sent); err != nil || sent.By != "owner" || sent.Kind != "tenant" || sent.Value != "acme" ||
+		sent.Backend != "shop" || sent.ExpectedVersion != "3" || len(sent.Routes["shop-items"]) != 1 {
+		t.Fatalf("limiter body %q %v", f.limiter.bodies[0], err)
+	}
+	lines := f.auditLines(t)
+	if len(lines) != 2 || lines[0]["operation"] != "grant.set" || lines[0]["target"] != "tenant:acme@shop" || lines[0]["ref"] != "4" || lines[0]["result"] != "ok" ||
+		lines[1]["operation"] != "grant.remove" || lines[1]["target"] != "default@shop" || lines[1]["result"] != "refused" {
+		t.Fatalf("audit: %v", lines)
+	}
+	// 一项里接口多，正文比别的写请求大；再大就不收
+	routes := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, `,"shop-a-long-enough-route-name-%06d":["GET"]`, i)
+		}
+		return `{"pool":"ingress","kind":"default","backend":"shop","routes":{` + b.String()[1:] + `},"expected_version":"4","reason":"r"}`
+	}
+	if got := post("/v1/grants/set", routes(2000)); got.Code != 200 {
+		t.Fatalf("2000 routes: %d", got.Code)
+	}
+	before := f.downstream()
+	for name, body := range map[string]string{
+		"too large":        routes(20000),
+		"no routes":        `{"pool":"ingress","kind":"default","backend":"shop","expected_version":"4","reason":"r"}`,
+		"no backend":       `{"pool":"ingress","kind":"default","routes":{},"expected_version":"4","reason":"r"}`,
+		"a line break":     `{"pool":"ingress","kind":"subject","value":"a\nb","backend":"shop","routes":{},"expected_version":"4","reason":"r"}`,
+		"by in the body":   `{"pool":"ingress","kind":"default","backend":"shop","routes":{},"expected_version":"4","reason":"r","by":"someone-else"}`,
+		"an egress pool":   `{"pool":"wan","kind":"default","backend":"shop","routes":{},"expected_version":"4","reason":"r"}`,
+		"a missing reason": `{"pool":"ingress","kind":"default","backend":"shop","routes":{},"expected_version":"4"}`,
+	} {
+		if got := post("/v1/grants/set", body); got.Code != 400 {
+			t.Errorf("%s: %d %s", name, got.Code, got.Body)
+		}
+	}
+	if f.downstream() != before {
+		t.Fatal("a refused request reached the limiter")
 	}
 }
 

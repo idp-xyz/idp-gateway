@@ -433,8 +433,8 @@ class PoolDetailFixtures(unittest.TestCase):
                 self.assertEqual([r["name"] for r in routes], sorted(r["name"] for r in routes), "sorted by name, as the reader gives them")
                 self.assertEqual(len({r["name"] for r in routes}), len(routes))
                 for route in routes:
-                    # app 只有入口的路由有（ADR-0041），其余的字段每条都有
-                    self.assertEqual(set(route), set(schema["properties"]) - (set() if pool in self.DETAIL["apps"] else {"app"}))
+                    # app 和 route_id 只有入口的路由有（ADR-0041、ADR-0045），其余的字段每条都有
+                    self.assertEqual(set(route), set(schema["properties"]) - (set() if pool in self.DETAIL["apps"] else {"app", "route_id"}))
                     self.assertIn(route["path_match"], schema["properties"]["path_match"]["enum"])
                     if route["path_match"] == "template":
                         self.assertIn("{*}", route["path"])

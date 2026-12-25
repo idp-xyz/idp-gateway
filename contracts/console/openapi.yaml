@@ -440,6 +440,60 @@ paths:
         "404": {description: No such block}
         "415": {$ref: "#/components/responses/UnsupportedMedia"}
         "502": {$ref: "#/components/responses/Downstream"}
+  /v1/grants:
+    get:
+      summary: The interface permissions of an ingress pool (ADR-0045) - who may call which routes of an application
+      description: >
+        For one request only the closest entry counts - the caller's own, else its company's (tenant), else the
+        application's default. With no entry at all every route of the application may be called.
+      parameters:
+        - {$ref: "#/components/parameters/pool"}
+      responses:
+        "200":
+          description: The limiter's answer, passed through
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GrantTable"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: "Unknown pool; or grants_not_configured - this pool's limiter was started without a permissions file"}
+        "502": {$ref: "#/components/responses/Downstream"}
+  /v1/grants/set:
+    post:
+      summary: Say which routes of an application a caller, a company or everybody else may call; replaces the entry for the same target
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GrantSet"}
+      responses:
+        "200": {$ref: "#/components/responses/Changed"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: "Unknown pool, or grants_not_configured"}
+        "409": {description: "version_conflict; current_version is the version in force"}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {description: "invalid_grants - the limiter refused the entry; nothing changed"}
+        "502": {$ref: "#/components/responses/Downstream"}
+  /v1/grants/remove:
+    post:
+      summary: Remove the entry for one target; the next closest entry, or no restriction at all, then applies
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GrantRemove"}
+      responses:
+        "200": {$ref: "#/components/responses/Changed"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {description: "Unknown pool, no such entry, or grants_not_configured"}
+        "409": {description: "version_conflict; current_version is the version in force"}
+        "415": {$ref: "#/components/responses/UnsupportedMedia"}
+        "422": {description: "invalid_grants - the limiter refused the change; nothing changed"}
+        "502": {$ref: "#/components/responses/Downstream"}
   /v1/limits:
     get:
       summary: The effective limits table of an ingress pool (version, read_at, buckets, last_load_error, rules)
@@ -1171,7 +1225,7 @@ components:
         pool: {type: string}
         operation:
           type: string
-          enum: [block.add, block.remove, limits.upsert_rule, limits.remove_rule, account.revoke, account.restore, operation.ban, operation.unban, other, pool.rollback, client.create, request.body.reveal]
+          enum: [block.add, block.remove, limits.upsert_rule, limits.remove_rule, grant.set, grant.remove, account.revoke, account.restore, operation.ban, operation.unban, other, pool.rollback, client.create, request.body.reveal]
           description: other is a limiter operation this version does not know; the raw row is in limiter_record
         target: {type: string}
         reason: {type: string}
@@ -1277,6 +1331,41 @@ components:
         rules:
           type: array
           items: {$ref: "#/components/schemas/LimitRule"}
+    GrantRoutes:
+      type: object
+      description: "By route id (SnapshotRoute.route_id), the methods that may be called. An empty object means no interface at all."
+      maxProperties: 2000
+      additionalProperties:
+        type: array
+        minItems: 1
+        items: {type: string}
+    Grant:
+      type: object
+      additionalProperties: false
+      required: [kind, value, backend, routes, reason, by, at]
+      properties:
+        kind: {type: string, enum: [subject, tenant, default], description: "A caller, a company, or everybody without an entry of their own"}
+        value: {type: string, description: "The caller's sub or the tenant id; empty for default"}
+        backend: {type: string, description: The key of the application}
+        routes: {$ref: "#/components/schemas/GrantRoutes"}
+        reason: {type: string}
+        by: {type: string}
+        at: {type: string, format: date-time}
+    GrantTable:
+      type: object
+      required: [version, read_at, last_load_error, entries]
+      properties:
+        version: {type: string}
+        read_at: {type: string, format: date-time}
+        last_load_error:
+          nullable: true
+          type: object
+          properties:
+            at: {type: string, format: date-time}
+            error: {type: string}
+        entries:
+          type: array
+          items: {$ref: "#/components/schemas/Grant"}
     Changed:
       type: object
       properties:
@@ -1786,6 +1875,29 @@ components:
         id: {type: string, minLength: 1, maxLength: 256}
         expected_version: {type: string}
         reason: {type: string, minLength: 1, maxLength: 512}
+    GrantSet:
+      type: object
+      additionalProperties: false
+      required: [kind, backend, routes, expected_version, reason]
+      properties:
+        pool: {type: string}
+        kind: {type: string, enum: [subject, tenant, default]}
+        value: {type: string, maxLength: 256, description: "Required for subject and tenant, absent or empty for default"}
+        backend: {type: string, minLength: 1, maxLength: 256}
+        routes: {$ref: "#/components/schemas/GrantRoutes"}
+        expected_version: {type: string}
+        reason: {type: string, minLength: 1, maxLength: 512}
+    GrantRemove:
+      type: object
+      additionalProperties: false
+      required: [kind, backend, expected_version, reason]
+      properties:
+        pool: {type: string}
+        kind: {type: string, enum: [subject, tenant, default]}
+        value: {type: string, maxLength: 256}
+        backend: {type: string, minLength: 1, maxLength: 256}
+        expected_version: {type: string}
+        reason: {type: string, minLength: 1, maxLength: 512}
     RevocationChange:
       type: object
       additionalProperties: false
@@ -1900,6 +2012,7 @@ components:
         backend: {type: string}
         timeout: {type: string}
         app: {type: string, description: "Ingress only: the key of the application the route belongs to, the first segment of the public address"}
+        route_id: {type: string, description: "Ingress only: the id the gateway tells the limiter, the one interface permissions are kept by; one id may have several methods. Absent from a keeper before ADR-0045"}
     OnboardChoices:
       type: object
       additionalProperties: false
