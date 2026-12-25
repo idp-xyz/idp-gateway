@@ -560,7 +560,7 @@ install.sh <site.env> app list                  # 各应用由谁发布、几条
 
 **还要人做的**，`apply` 最后会列出来：Gatekeeper 里的受众和客户端；Fabric 里点「发布应用」；请求体上限或超时变大时，宿主机 nginx 站点的对应项。命令不碰这三处。从规格里拿掉一个早先接上的应用，不在这条命令里。
 
-**演练**（开发机）：`flock /tmp/idp-up/docker.lock python3 tests/integration/ingress/app_command_rehearsal.py --work <目录>`，约 5 分钟；真的 `install.sh`、池、看守、gateway-fabric，systemd 和 Fabric 用替身。
+**演练**（开发机）：`flock /tmp/idp-up/docker.lock python3 tests/integration/ingress/app_command_rehearsal.py --work <目录>`，约 5 分钟；真的 `install.sh`、池、看守、gateway-fabric、日志收集程序，systemd 和 Fabric 用替身；最后一段验不保存正文的路径（ADR-0046）。
 
 **真机上（2026-12-24 14:52，所有者同意后做的，包 `c981d13`；不是验收通过）。** 入口池用新包跑了一遍 `layout`、`fabric`，池的目录里只有 `gateway-fabric` 一个文件变了，单元没变；重启 `<POOL_NAME>-fabric` 到重新在听 0.33 秒，容器没有重启，代次和 Fabric 的状态文件没变，期间 55 次不带令牌的探测都是 401。`app list`、`app check standin`、`app check myshop` 都是「一切正常」。15:10 Fabric 换成会读的版本，约 3 秒后读到了两个应用，与 `ingress-target.json` 逐项相同。`apply` 和 `back` 没有在真机上用过。脚本、日志和换之前的文件在机器的 `/root/ingress-swap-c981d13*`。**对入口池跑 `app`、`layout`、`fabric` 都用 `/opt/idp-gateway/bundle.c981d13` 或更新的**；`bundle` 是 `85caadf`，没有 `app`，会把 `gateway-fabric` 换回旧的。
 
