@@ -79,12 +79,28 @@ class Derive(unittest.TestCase):
         changed = spec['backends'][0]
         self.assertEqual((changed['route_timeout'], changed['max_request_body'], changed['fabric']), ('30s', '1m', {'path_prefixes': ['/v1', '/v2'], 'methods': ['GET', 'POST']}))
 
+    def test_paths_whose_bodies_are_not_kept(self):
+        before = json.loads(SPEC)
+        spec, bridge = self.derive(orders(unrecorded_body_paths=[]))
+        self.assertEqual(spec, before)
+        spec, bridge = self.derive(orders(unrecorded_body_paths=['/v1/items']))
+        self.assertEqual((spec['backends'][0]['unrecorded_body_paths'], bridge), (['/v1/items'], json.loads(BRIDGE)))
+        self.assertEqual(app.describe('orders', before, bridge, spec, bridge), ['不保存正文的路径：多了 /v1/items'])
+        # 没写的保持原样，写空的是去掉
+        again, _ = app.derive(spec, bridge, orders())
+        self.assertEqual(again, spec)
+        gone, _ = app.derive(spec, bridge, orders(unrecorded_body_paths=[]))
+        self.assertEqual(app.describe('orders', spec, bridge, gone, bridge), ['不保存正文的路径：少了 /v1/items'])
+        new, _ = self.derive(shop(address='shop-api:9000', unrecorded_body_paths=['/api/orders']))
+        self.assertEqual(new['backends'][1]['unrecorded_body_paths'], ['/api/orders'])
+
     def test_wrong_input_names_the_field_and_how_to_write_it(self):
         for over, word in ((dict(adress='x'), "不认识的字段 'adress'"), (dict(audiences=None), '缺字段 audiences'), (dict(key='Shop'), 'key 写错了'),
                            (dict(key='default'), 'nginx'), (dict(address='http://shop-api:80'), '容器名或别名:端口'), (dict(address='10.0.0.1:80'), '容器名或别名'),
                            (dict(audiences=[]), 'audiences 写错了'), (dict(path_prefixes=['/api/']), 'path_prefixes 写错了'), (dict(methods=['get']), 'methods 写错了'),
                            (dict(route_timeout='1m'), '1s 到 300s'), (dict(max_request_body='100m'), '1k 到 999k'), (dict(caller_token='KEEP'), 'PRESERVE'),
-                           (dict(forward_request_headers=['authorization']), 'forward_request_headers 写错了'), (dict(response_location='KEEP'), 'PREFIX_PATH')):
+                           (dict(forward_request_headers=['authorization']), 'forward_request_headers 写错了'), (dict(response_location='KEEP'), 'PREFIX_PATH'),
+                           (dict(unrecorded_body_paths=['/']), 'unrecorded_body_paths 写错了'), (dict(unrecorded_body_paths=['/api/{id}']), 'unrecorded_body_paths 写错了')):
             with self.subTest(over=over), self.assertRaises(app.Refused) as caught:
                 app.parse_app(shop(**{"address": "shop-api:80", **over}))
             self.assertIn(word, str(caught.exception))

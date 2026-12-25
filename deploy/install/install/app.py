@@ -25,9 +25,9 @@ METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
 REQUIRED = ('key', 'network', 'address', 'host_header', 'audiences', 'path_prefixes')
 # 只对新应用写明的缺省；已经在规格里的应用，文件里没写的字段保持原样。
 NEW_DEFAULTS = {'route_timeout': '9s', 'max_request_body': '1m'}
-OPTIONAL = ('methods', 'route_timeout', 'max_request_body', 'caller_token', 'forward_request_headers', 'response_location')
+OPTIONAL = ('methods', 'route_timeout', 'max_request_body', 'caller_token', 'forward_request_headers', 'response_location', 'unrecorded_body_paths')
 # 规格里不写某个字段时它的意思。
-IMPLIED = {'caller_token': 'STRIP', 'response_location': 'STRIP', 'forward_request_headers': []}
+IMPLIED = {'caller_token': 'STRIP', 'response_location': 'STRIP', 'forward_request_headers': [], 'unrecorded_body_paths': []}
 PREFIX = re.compile(r'^(?:/|(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+)$')
 # 与 contracts/gateway/ingress-compile-spec.schema.json 的 forward_request_headers 相同。
 HEADER = re.compile(r'^(?!(?:authorization|cookie|set-cookie|host|connection|keep-alive|proxy-authenticate|proxy-authorization|proxy-connection|te|trailer|'
@@ -232,6 +232,9 @@ def parse_app(doc):
     text('caller_token', re.compile(r'^(STRIP|PRESERVE)$'), 'STRIP（令牌不给应用）或 PRESERVE（原样给应用）')
     strings('forward_request_headers', HEADER.match, '小写的请求头名，例如 ["idempotency-key"]；凭证、逐跳头、x-idp- 和 x-forwarded- 开头的不行', empty=True)
     text('response_location', re.compile(r'^(STRIP|PREFIX_PATH)$'), 'STRIP 或 PREFIX_PATH')
+    strings('unrecorded_body_paths', lambda x: x != '/' and PREFIX.match(x), '不保存正文的路径，例如 ["/v1/orders"]；不带模板段和结尾斜杠', empty=True)
+    if isinstance(doc.get('unrecorded_body_paths'), list) and len(doc['unrecorded_body_paths']) > 16:
+        bad.append('unrecorded_body_paths 至多 16 个')
     if bad:
         raise Refused('app.json 不对：\n' + '\n'.join('  - ' + b for b in bad))
     return doc
@@ -268,7 +271,7 @@ def derive(spec, bridge, app):
                    'audiences': app['audiences'], 'upstream_host': gateway, 'upstream_port': bridge['listen_port'],
                    'upstream_tls': 'VERIFY_REQUIRED', 'upstream_sni': f'{key}.{sni}'}
         backend.update({k: app.get(k, v) for k, v in NEW_DEFAULTS.items()})
-        for k in ('caller_token', 'forward_request_headers', 'response_location'):
+        for k in IMPLIED:
             if k in app and app[k] != IMPLIED[k]:
                 backend[k] = app[k]
         if any(b['hostname'] == backend['hostname'] for b in spec['backends']):
@@ -280,7 +283,7 @@ def derive(spec, bridge, app):
         if entry is None or backend['upstream_host'] != gateway:
             raise Refused(f'应用 {key} 不经桥接（不是同机的明文后端），这条命令不管它')
         backend['audiences'] = keep_order(backend['audiences'], app['audiences'])
-        for k in ('route_timeout', 'max_request_body', 'caller_token', 'forward_request_headers', 'response_location'):
+        for k in (*NEW_DEFAULTS, *IMPLIED):
             if k in app and (k in backend or app[k] != IMPLIED.get(k)):
                 backend[k] = keep_order(backend.get(k), app[k])
         entry['upstream'], entry['network'] = app['address'], app['network']
@@ -555,7 +558,7 @@ def describe(key, old_spec, old_bridge, spec, bridge):
                f'受众 {" ".join(b["audiences"])}；超时 {b["route_timeout"]}；请求体上限 {b["max_request_body"]}；'
                f'令牌{"原样给应用" if b.get("caller_token") == "PRESERVE" else "不给应用"}',
                f'开放给 Fabric：路径 {" ".join(scope["path_prefixes"])}；方法 {" ".join(scope.get("methods") or ["全部"])}']
-        return out
+        return out + ([f'不保存正文的路径：{" ".join(b["unrecorded_body_paths"])}'] if b.get('unrecorded_body_paths') else [])
     out = []
     old = a.get('fabric')
     if old is None:
@@ -564,6 +567,7 @@ def describe(key, old_spec, old_bridge, spec, bridge):
         out += [list_diff('开放路径', old['path_prefixes'], scope['path_prefixes']), list_diff('开放方法', methods(old), methods(scope))]
     out.append(list_diff('受众', a['audiences'], b['audiences']))
     out.append(list_diff('转给应用的请求头', a.get('forward_request_headers', []), b.get('forward_request_headers', [])))
+    out.append(list_diff('不保存正文的路径', a.get('unrecorded_body_paths', []), b.get('unrecorded_body_paths', [])))
     for field, label in (('route_timeout', '超时'), ('max_request_body', '请求体上限'), ('caller_token', '调用方令牌'), ('response_location', 'Location 头')):
         before, after = a.get(field, IMPLIED.get(field)), b.get(field, IMPLIED.get(field))
         if before != after:
@@ -623,7 +627,7 @@ def make_plan(pool, key, spec_text, bridge_text, work):
         plan.notes.append('不重建任何容器，不断流量')
     plan.notes.append('做的时候看守' + ('停一会儿；' if plan.start else '不停；') + 'gateway-fabric 停下再起，这几秒 Fabric 连不上')
     if gateway and pool.hold():
-        plan.notes.append('受众、超时、请求头这些网关里的设置，要到 Fabric 下一次发布才生效')
+        plan.notes.append('受众、超时、请求头、不保存正文的路径这些网关里的设置，要到 Fabric 下一次发布才生效')
     return plan
 
 

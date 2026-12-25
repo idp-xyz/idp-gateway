@@ -39,7 +39,7 @@ type BodiesLine struct {
 // ErrBadBodiesLine：这一行不是约定的形状。
 var ErrBadBodiesLine = errors.New("gatewaylogs: the bodies line is not in the agreed shape")
 
-var knownWhy = map[string]bool{WhyTooLarge: true, WhyCompressed: true, WhyBinary: true, WhyFieldMissing: true, WhyGuard: true, WhyNotRead: true}
+var knownWhy = map[string]bool{WhyTooLarge: true, WhyCompressed: true, WhyBinary: true, WhyFieldMissing: true, WhyGuard: true, WhyNotRead: true, WhyByRule: true}
 
 // rawSide 与 BodySide 的区别：头的值先按原样收下再逐个检查。
 type rawSide struct {

@@ -588,6 +588,7 @@ def spec_document() -> dict:
                 'upstream_sni': UPSTREAM_HOST,
                 'route_timeout': ROUTE_TIMEOUT_DIRECT,
                 'max_request_body': BODY_LIMIT['direct'],
+                'unrecorded_body_paths': [UPLOAD['direct']],     # ADR-0046: IN-72
                 'response_location': 'PREFIX_PATH',     # ADR-0034: the one backend whose Location reaches the caller, rewritten by front
             },
             {
@@ -2155,6 +2156,7 @@ def run_cases(results: Results, published: dict, snapshot: bytes) -> None:
     run_caller_error_cases(results)
     run_block_cases(results)
     run_grant_cases(results)
+    run_unrecorded_body_case(results)
     run_stop_case(results)
     run_bridge_stop_case(results)
 
@@ -2842,6 +2844,36 @@ def run_caller_error_cases(results: Results) -> None:
     results.check('one id, returned and logged', answer['header_names'].count('x-request-id') == 1
                   and [line.get('request_id') for line in lines].count(answer['headers'].get('x-request-id')) == 1)
     results.check('the application got no X-Request-Id: it is not in forward_request_headers', bool(seen) and 'x-request-id' not in (seen[0].get('headers') or {}))
+
+
+def run_unrecorded_body_case(results: Results) -> None:
+    """ADR-0046: a path whose bodies are not kept. The other backend's POST is the control: the same search finds its body."""
+    results.case('IN-72', 'a path in unrecorded_body_paths: the application gets the body byte for byte, the gateway logs its size and never its text')
+    for backend, kept in (('direct', False), ('bridged', True)):
+        marker = 'bm' + os.urandom(8).hex()
+        body = json.dumps({'consignee': marker, 'phone': '1' + marker}).encode()
+        before = len(access_lines())
+        answer, seen = exchange(backend, 'POST', UPLOAD[backend], TOKENS[backend], body=body)
+        lines = [line for line in logged_since(before) if line.get('http.path') == UPLOAD[backend]]
+        time.sleep(1.0)
+        count, line = log_text('agentgateway').count(marker), lines[0] if len(lines) == 1 else {}
+        results.note(f'{backend}: status, occurrences of the marker in the gateway log, the fields',
+                     [answer['status'], count, {k: line.get(k) for k in ('req_body_size', 'resp_body_size', 'body_rule')}])
+        results.check(f'{backend}: 200 and the stand-in has the body byte for byte',
+                      answer['status'] == 200 and len(seen) == 1 and seen[0].get('body_sha256') == hashlib.sha256(body).hexdigest())
+        results.check(f'{backend}: one access line with both sizes', line.get('req_body_size') == str(len(body)) and int(line.get('resp_body_size') or 0) > 0)
+        if kept:
+            results.check(f'{backend}: not in the list, so the body is in the log as before', count > 0 and not line.get('body_rule'))
+        else:
+            results.check(f'{backend}: the marker is nowhere in the gateway log, both texts are empty and the line says it is the rule',
+                          count == 0 and line.get('body_rule') == 'unrecorded' and line.get('req_body') == '' and line.get('resp_body') == '')
+    # 换一种写法绕不过去：路由拿同一个原文去匹配，匹配不上就是 404，正文没有被读。
+    for path in ('/v1/%75ploads', '/v1//uploads', '/v1/uploads/'):
+        marker = 'bm' + os.urandom(8).hex()
+        answer, seen = exchange('direct', 'POST', path, TOKENS['direct'], body=json.dumps({'consignee': marker}).encode())
+        time.sleep(1.0)
+        results.check(f'{path}: not served, and the marker is not in the gateway log',
+                      answer['status'] in (400, 404) and seen == [] and log_text('agentgateway').count(marker) == 0)
 
 
 class AdminConnection(http.client.HTTPSConnection):

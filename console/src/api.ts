@@ -136,7 +136,7 @@ export type RequestResult = {
 };
 // 一个请求的请求头与正文（GET /v1/requests/detail，ADR-0033；契约在 openapi.yaml 的 RequestBodies）。
 export type BodiesState = "ok" | "no_req_id" | "file_missing" | "not_in_file" | "unreadable";
-export type BodyWhy = "too_large" | "compressed" | "binary" | "field_missing" | "guard" | "not_read" | "unknown";
+export type BodyWhy = "too_large" | "compressed" | "binary" | "field_missing" | "guard" | "not_read" | "by_rule" | "unknown";
 export type BodiesFacts = {
   headers_state: "recorded" | "not_recorded";
   body_state: "recorded" | "empty" | "not_recorded";

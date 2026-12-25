@@ -13,6 +13,7 @@ import (
 //
 //	req_id="…"  req_h="名字: 值\n名字: 值"  req_h_masked="名字: 缩短后的值\n…"  req_body="…"  req_body_size=N
 //	resp_h  resp_h_masked  resp_body  resp_body_size（同样）
+//	body_rule="unrecorded"  这个请求的路径在规格的名单里，正文不留（ADR-0046）；没有名单的池没有这一项
 //
 // 字符串都带引号，里面是 Rust 的 Debug 转义（\" \\ \n \r \t \0 \u{1f}）；大小是裸整数。logd 把它们拆到
 // <池>/<日>.bodies.jsonl 的一行里（格式见 BodiesRecord），元数据行只多一个 req_id。
@@ -31,6 +32,7 @@ const (
 	WhyBinary       = "binary"        // 不是有效的 UTF-8 文本
 	WhyFieldMissing = "field_missing" // 网关没写这个字段，也不知道更好的原因
 	WhyNotRead      = "not_read"      // 网关在读请求正文之前就答了（401、403、404、429……）；只用于请求一侧
+	WhyByRule       = "by_rule"       // 入口规格写了这个路径的正文不留（ADR-0046）
 	WhyGuard        = "guard"         // 守卫拒绝存它（这一版不会写出来：守卫只换不拒，见 guard.go）
 )
 
@@ -92,14 +94,16 @@ func bodiesFrom(fields map[string]rawField, ts string, g *Guard, opts NormaliseO
 	if !ok || !reqIDShape.MatchString(id) {
 		return "", nil
 	}
+	rule, _ := fields["body_rule"].text()
+	unrecorded := rule == "unrecorded"
 	return id, &BodiesRecord{
 		V: BodiesVersion, ReqID: id, Ts: ts,
-		Req:  side(fields, "req", g, opts),
-		Resp: side(fields, "resp", g, opts),
+		Req:  side(fields, "req", unrecorded, g, opts),
+		Resp: side(fields, "resp", unrecorded, g, opts),
 	}
 }
 
-func side(fields map[string]rawField, prefix string, g *Guard, opts NormaliseOptions) Side {
+func side(fields map[string]rawField, prefix string, unrecorded bool, g *Guard, opts NormaliseOptions) Side {
 	s := Side{HeadersState: StateNotRecorded, Headers: map[string]string{}, Masked: []MaskedHeader{}}
 	plain, plainOK := fields[prefix+"_h"].text()
 	masked, maskedOK := fields[prefix+"_h_masked"].text()
@@ -172,6 +176,9 @@ func side(fields map[string]rawField, prefix string, g *Guard, opts NormaliseOpt
 		s.BodySize = &contentLength
 	case size == 0:
 		s.BodyState = StateEmpty
+	case unrecorded:
+		// 正文字段这时本来就是空的；真带着字也不留。
+		s.BodyState, s.Why = StateNotRecorded, WhyByRule
 	case compressed(contentEncoding):
 		s.BodyState, s.Why = StateNotRecorded, WhyCompressed
 	case !utf8.ValidString(text) || notText(text):

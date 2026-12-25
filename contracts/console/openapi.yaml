@@ -1807,7 +1807,7 @@ components:
         why:
           type: string
           nullable: true
-          enum: [too_large, compressed, binary, field_missing, guard, not_read, unknown, null]
+          enum: [too_large, compressed, binary, field_missing, guard, not_read, by_rule, unknown, null]
           description: Why something was not recorded (only with not_recorded); a code the console does not know is passed on as unknown
     BodiesFactsSide:
       type: object
@@ -1821,7 +1821,7 @@ components:
         why:
           type: string
           nullable: true
-          enum: [too_large, compressed, binary, field_missing, guard, not_read, unknown, null]
+          enum: [too_large, compressed, binary, field_missing, guard, not_read, by_rule, unknown, null]
     RequestResult:
       type: object
       additionalProperties: false
